@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type {
   CameraMode,
+  CameraState,
   ObservatorySnapshot,
   RenderOverlayFlags,
   TerrainPatchMeta,
@@ -16,6 +17,11 @@ export interface ViewportCanvasProps {
   rendererFactory?: (canvas: HTMLCanvasElement) => VectorRendererHandle;
   /** Optional imperative hook so App can push 60fps snapshots without React re-renders. */
   onRendererReady?: (handle: VectorRendererHandle | null) => void;
+  /**
+   * Optional throttled (~15 Hz) camera geometry callback for zoom-aware HUD overlays.
+   * Fires only when `distanceM`, `fovDeg`, `mode`, or `viewportHeightPx` changes by > 0.5%.
+   */
+  onCameraChange?: (state: CameraState, viewportHeightPx: number) => void;
 }
 
 interface PointerPoint {
@@ -23,8 +29,21 @@ interface PointerPoint {
   y: number;
 }
 
+interface ReportedCameraSnapshot {
+  mode: CameraMode;
+  distanceM: number;
+  fovDeg: number;
+  viewportHeightPx: number;
+}
+
 const ORBIT_SENSITIVITY_RAD_PER_PX = 0.0055;
 const WHEEL_ZOOM_SCALE = 0.0012;
+const CAMERA_EMIT_MIN_MS = 66; // ~15 Hz throttle
+const CAMERA_CHANGE_REL_TOL = 0.005; // 0.5% delta threshold
+
+function hasRelativeDelta(next: number, prev: number, minAbs = 1e-4): boolean {
+  return Math.abs(next - prev) > Math.max(minAbs, Math.abs(prev) * CAMERA_CHANGE_REL_TOL);
+}
 
 export function ViewportCanvas({
   snapshot,
@@ -33,6 +52,7 @@ export function ViewportCanvas({
   overlays,
   rendererFactory = createVectorRenderer,
   onRendererReady,
+  onCameraChange,
 }: ViewportCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -41,6 +61,9 @@ export function ViewportCanvas({
   factoryRef.current = rendererFactory;
   const onRendererReadyRef = useRef(onRendererReady);
   onRendererReadyRef.current = onRendererReady;
+  const onCameraChangeRef = useRef(onCameraChange);
+  onCameraChangeRef.current = onCameraChange;
+  const checkCameraRef = useRef<((force?: boolean) => void) | null>(null);
 
   // Keep latest props in refs so initial mount can apply them immediately.
   const latestSnapshotRef = useRef(snapshot);
@@ -74,12 +97,50 @@ export function ViewportCanvas({
       renderer.updateSnapshot(latestSnapshotRef.current);
     }
 
+    let viewportHeightPx = 1;
+    let lastCameraEmitMs = -Infinity;
+    let lastReported: ReportedCameraSnapshot | null = null;
+
+    const maybeEmitCameraState = (nowMs: number, force = false) => {
+      const cb = onCameraChangeRef.current;
+      if (!cb) {
+        return;
+      }
+      if (!force && nowMs >= lastCameraEmitMs && nowMs - lastCameraEmitMs < CAMERA_EMIT_MIN_MS) {
+        return;
+      }
+      const cam = renderer.getCameraState();
+      const changed =
+        lastReported === null ||
+        cam.mode !== lastReported.mode ||
+        hasRelativeDelta(cam.distanceM, lastReported.distanceM) ||
+        hasRelativeDelta(cam.fovDeg, lastReported.fovDeg) ||
+        hasRelativeDelta(viewportHeightPx, lastReported.viewportHeightPx, 1);
+
+      if (changed) {
+        lastCameraEmitMs = nowMs;
+        lastReported = {
+          mode: cam.mode,
+          distanceM: cam.distanceM,
+          fovDeg: cam.fovDeg,
+          viewportHeightPx,
+        };
+        cb(cam, viewportHeightPx);
+      }
+    };
+
+    checkCameraRef.current = (force = false) => {
+      maybeEmitCameraState(performance.now(), force);
+    };
+
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
       const width = Math.max(1, Math.floor(rect.width || window.innerWidth || 1));
       const height = Math.max(1, Math.floor(rect.height || window.innerHeight || 1));
       const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
+      viewportHeightPx = height;
       renderer.resize(width, height, dpr);
+      maybeEmitCameraState(performance.now(), true);
     };
     syncSize();
 
@@ -174,12 +235,14 @@ export function ViewportCanvas({
         return;
       }
       renderer.render(nowMs);
+      maybeEmitCameraState(nowMs);
       rafId = window.requestAnimationFrame(renderFrame);
     };
     rafId = window.requestAnimationFrame(renderFrame);
 
     return () => {
       active = false;
+      checkCameraRef.current = null;
       window.cancelAnimationFrame(rafId);
       if (resizeObserver) {
         resizeObserver.disconnect();
@@ -213,6 +276,7 @@ export function ViewportCanvas({
   useEffect(() => {
     if (rendererRef.current) {
       rendererRef.current.setCameraMode(cameraMode);
+      checkCameraRef.current?.(true);
     }
   }, [cameraMode]);
 

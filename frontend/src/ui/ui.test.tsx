@@ -7,7 +7,13 @@ import { App } from "../App";
 import {
   AgcChannelIds,
   IDENTITY_QUAT,
+  MOON_MU,
+  MOON_OMEGA,
+  MOON_RADIUS,
+  STANDARD_G0,
+  TRANQUILITY_LAT_DEG,
   type AgcSnapshot,
+  type CameraMode,
   type CameraState,
   type DapPhasePlaneState,
   type DskyState,
@@ -23,7 +29,10 @@ import { createDefaultOverlayFlags } from "../renderer";
 import { AgcInspector } from "./AgcInspector";
 import { DskyPanel } from "./DskyPanel";
 import { FdaiBall } from "./FdaiBall";
+import { FlightStatsBar } from "./FlightStatsBar";
 import { GuidanceInspector } from "./GuidanceInspector";
+import { ScaleBar } from "./ScaleBar";
+import { SCALE_STEPS_M, computeScaleBar } from "./scaleBarMath";
 import { ViewportCanvas } from "./ViewportCanvas";
 import {
   agc15ToSigned,
@@ -33,6 +42,7 @@ import {
   formatMet,
   formatOctal,
 } from "./format";
+import { computeOrbitalFlightStats, formatApsisLabel } from "./orbitalStats";
 import type { SimClient, SimClientListener } from "./simClient";
 
 // Enable React 19 act environment flag for happy-dom tests
@@ -1290,5 +1300,381 @@ describe("Perilune Observatory UI Components", () => {
     );
     expect(container.querySelector('[data-testid="agc-waitlist-wrap"]')).toBe(waitlistWrap);
     expect(container.querySelectorAll('[data-testid="agc-waitlist-row"]').length).toBe(4);
+  });
+
+  it("renders both FlightStatsBar and ScaleBar cleanly inside App", () => {
+    const mock = createMockSimClient();
+    const renderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => renderer} />);
+    });
+
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "LUMINARY-099-PERILUNE",
+        romVersion: "099",
+        terrainMeta: makeMockTerrainMeta(),
+      });
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot(),
+      });
+    });
+
+    const statsBar = container.querySelector('[data-testid="flight-stats-bar"]');
+    expect(statsBar).not.toBeNull();
+    expect(statsBar?.textContent).toContain("VEL");
+    expect(statsBar?.textContent).toContain("ALT");
+    expect(statsBar?.textContent).toContain("TGT");
+    expect(statsBar?.textContent).toContain("THR");
+    expect(statsBar?.textContent).toContain("FUEL");
+    expect(statsBar?.textContent).toContain("ΔV");
+    // Mock vehicle at [2400, -120] vs mock Tranquility Base [-400, 50] => hypot(2800, 170) = 2.81 km
+    expect(container.querySelector('[data-testid="fs-target"]')?.textContent).toContain("2.81 km");
+
+    const scaleBar = container.querySelector('[data-testid="scale-bar"]');
+    expect(scaleBar).not.toBeNull();
+    expect(container.querySelector('[data-testid="scale-bar-label"]')?.textContent).toMatch(
+      /^\d+(\.\d+)?\s(m|km)$/
+    );
+    expect(container.querySelector('[data-testid="scale-bar-caption"]')?.textContent).toContain(
+      "DIST 35.0 m"
+    );
+  });
+
+  it("ViewportCanvas throttles and deduplicates onCameraChange when camera is steady", () => {
+    const onCameraChange = vi.fn();
+    let mode: CameraMode = "CHASE_ORBIT";
+    let distanceM = 18.5;
+    const renderer: VectorRendererHandle = {
+      ...createMockRenderer(),
+      setCameraMode: vi.fn((m: CameraMode) => {
+        mode = m;
+      }),
+      getCameraState: () => ({
+        mode,
+        azimuthRad: 0,
+        elevationRad: 0.34,
+        distanceM,
+        fovDeg: 46,
+        targetEnuM: [0, 0, 0],
+        positionEnuM: [distanceM, 0, 6],
+      }),
+    };
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    try {
+      act(() => {
+        root.render(
+          <ViewportCanvas
+            snapshot={null}
+            terrainMeta={null}
+            cameraMode="CHASE_ORBIT"
+            overlays={createDefaultOverlayFlags()}
+            rendererFactory={() => renderer}
+            onCameraChange={onCameraChange}
+          />
+        );
+      });
+
+      // Initial mount emits once
+      const baseNow = performance.now();
+      expect(onCameraChange).toHaveBeenCalledTimes(1);
+      expect(onCameraChange.mock.calls[0]?.[0].distanceM).toBe(18.5);
+
+      // Tiny sub-0.5% jitter over many frames triggers zero extra emits
+      distanceM = 18.54;
+      act(() => {
+        rafCallbacks.at(-1)?.(baseNow + 100);
+        rafCallbacks.at(-1)?.(baseNow + 200);
+      });
+      expect(onCameraChange).toHaveBeenCalledTimes(1);
+
+      // Meaningful zoom within 66 ms throttle window is deferred
+      distanceM = 42.0;
+      act(() => {
+        rafCallbacks.at(-1)?.(baseNow + 20);
+      });
+      expect(onCameraChange).toHaveBeenCalledTimes(1);
+
+      // Meaningful zoom (>0.5% delta) past throttle window emits cleanly
+      act(() => {
+        rafCallbacks.at(-1)?.(baseNow + 300);
+      });
+      expect(onCameraChange).toHaveBeenCalledTimes(2);
+      expect(onCameraChange.mock.calls[1]?.[0].distanceM).toBe(42.0);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+});
+
+describe("computeOrbitalFlightStats (Kerbal HUD orbital & propulsion math)", () => {
+  it("computes exact Ap ≈ 15.24 km and Pe ≈ 15.24 km for a circular lunar orbit at 15.24 km altitude", () => {
+    const altM = 15_240;
+    const r = MOON_RADIUS + altM;
+    const vCircInertial = Math.sqrt(MOON_MU / r); // ~1,672.54 m/s
+    // Compensate for lunar eastward spin Omega * r * cos(lat) so inertial westward speed is exact v_circ
+    const spinEastMps = MOON_OMEGA * Math.cos((TRANQUILITY_LAT_DEG * Math.PI) / 180) * r;
+    const vEnuWest = -(vCircInertial + spinEastMps);
+
+    const vehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      positionEnuM: [0, 0, altM],
+      velocityEnuMps: [vEnuWest, 0, 0],
+      altitudeM: altM,
+      verticalSpeedMps: 0,
+      horizontalSpeedMps: Math.abs(vEnuWest),
+      mass: {
+        ...makeMockVehicle().mass,
+        dryMassKg: 6_895,
+        totalMassKg: 15_095,
+      },
+      propellant: {
+        ...makeMockVehicle().propellant,
+        dpsPropellantTotalKg: 8_200,
+        dpsPropellantPct: 100,
+      },
+      dps: {
+        ...makeMockVehicle().dps,
+        thrustN: 45_040,
+        ispSec: 311,
+      },
+      touchdownStatus: "IN_FLIGHT",
+    };
+
+    const stats = computeOrbitalFlightStats(vehicle, [0, 0, 0]);
+
+    expect(stats.orbitRegime).toBe("ORBITAL");
+    expect(stats.isSurface).toBe(false);
+    expect(stats.isSuborbital).toBe(false);
+    expect(stats.apoapsisM).not.toBeNull();
+    expect(stats.periapsisM).not.toBeNull();
+    expect((stats.apoapsisM ?? 0) / 1000).toBeCloseTo(15.24, 2);
+    expect((stats.periapsisM ?? 0) / 1000).toBeCloseTo(15.24, 2);
+    expect(stats.eccentricity ?? 1).toBeLessThan(1e-4);
+
+    // Westward equatorial Apollo orbit is retrograde (~179.3 deg relative to lunar North pole)
+    expect(stats.inclinationDeg).not.toBeNull();
+    expect(stats.inclinationDeg ?? 0).toBeCloseTo(180 - TRANQUILITY_LAT_DEG, 1);
+    expect(stats.isRetrograde).toBe(true);
+
+    // Exact Tsiolkovsky delta-V: Isp * g0 * ln(m_total / m_dry)
+    const expectedDv = 311 * STANDARD_G0 * Math.log(15_095 / 6_895);
+    expect(stats.remainingDeltaVMps).toBeCloseTo(expectedDv, 4);
+
+    // Exact live lunar TWR: thrustN / (totalMassKg * (MOON_MU / r^2))
+    const gLocal = MOON_MU / (r * r);
+    const expectedTwr = 45_040 / (15_095 * gLocal);
+    expect(stats.lunarTwr).toBeCloseTo(expectedTwr, 6);
+  });
+
+  it("computes Apollo 11 PDI 15.24 km / 1,695 m/s descent orbit perilune, target range, and bearing", () => {
+    const altM = 15_240;
+    const vehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      positionEnuM: [478_100, 0, altM - 67_000], // Curved sphere uprange East
+      velocityEnuMps: [-1_695, 0, 0],
+      altitudeM: altM,
+      verticalSpeedMps: 0,
+      horizontalSpeedMps: 1_695,
+      touchdownStatus: "IN_FLIGHT",
+    };
+
+    const stats = computeOrbitalFlightStats(vehicle, [0, 0, 0]);
+    expect(stats.targetDistanceM).toBeCloseTo(478_100, 1);
+    expect(stats.targetBearingDeg).toBeCloseTo(270, 2);
+    expect(stats.targetCardinal).toBe("W");
+
+    // Verify 15.24 km / 1,695 m/s perilune directly over datum yields Pe ≈ 15.24 km & elliptical Ap
+    const periluneVehicle: VehicleState6Dof = {
+      ...vehicle,
+      positionEnuM: [0, 0, altM],
+      velocityEnuMps: [-1_695, 0, 0],
+    };
+    const pdiStats = computeOrbitalFlightStats(periluneVehicle, [0, 0, 0]);
+    expect(pdiStats.orbitRegime).toBe("ORBITAL");
+    expect((pdiStats.periapsisM ?? 0) / 1000).toBeCloseTo(15.24, 1);
+    expect((pdiStats.apoapsisM ?? 0) / 1000).toBeGreaterThan(80);
+    expect((pdiStats.apoapsisM ?? 0) / 1000).toBeLessThan(105);
+  });
+
+  it("classifies braking descent as SUBORBITAL and formats Pe as SUB", () => {
+    const vehicle = makeMockVehicle(); // alt 1524 m, speed ~51.7 m/s
+    const stats = computeOrbitalFlightStats(vehicle, [0, 0, 0]);
+
+    expect(stats.orbitRegime).toBe("SUBORBITAL");
+    expect(stats.isSuborbital).toBe(true);
+    expect(stats.periapsisM ?? 0).toBeLessThan(0);
+    expect(formatApsisLabel(stats.periapsisM, "Pe", stats.orbitRegime)).toBe("SUB");
+    // Exact horizontal distance hypot(2400, -120)
+    expect(stats.targetDistanceM).toBeCloseTo(Math.hypot(2400, -120), 6);
+  });
+
+  it("handles landed / stationary and degenerate inputs safely with zero NaNs", () => {
+    const landedVehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      positionEnuM: [12.4, -6.8, 0],
+      velocityEnuMps: [0, 0, 0],
+      altitudeM: 0,
+      verticalSpeedMps: 0,
+      horizontalSpeedMps: 0,
+      dps: {
+        ...makeMockVehicle().dps,
+        ignited: false,
+        thrustN: 0,
+      },
+      propellant: {
+        ...makeMockVehicle().propellant,
+        dpsPropellantTotalKg: 0,
+        dpsPropellantPct: 0,
+      },
+      touchdownStatus: "LANDED_NOMINAL",
+    };
+
+    const stats = computeOrbitalFlightStats(landedVehicle, [0, 0, 0]);
+    expect(stats.isSurface).toBe(true);
+    expect(stats.orbitRegime).toBe("SURFACE");
+    expect(stats.apoapsisM).toBeNull();
+    expect(stats.periapsisM).toBeNull();
+    expect(stats.inclinationDeg).toBeNull();
+    expect(stats.surfaceSpeedMps).toBe(0);
+    expect(stats.lunarTwr).toBe(0);
+    expect(stats.remainingDeltaVMps).toBe(0);
+    expect(stats.targetDistanceM).toBeCloseTo(Math.hypot(12.4, -6.8), 6);
+    expect(formatApsisLabel(stats.apoapsisM, "Ap", stats.orbitRegime)).toBe("SURFACE");
+
+    // Verify zero NaNs across all numeric fields
+    for (const value of Object.values(stats)) {
+      if (typeof value === "number") {
+        expect(Number.isNaN(value)).toBe(false);
+        expect(Number.isFinite(value)).toBe(true);
+      }
+    }
+
+    // Degenerate NaN vehicle inputs still produce finite zero-NaN outputs
+    const nanVehicle: VehicleState6Dof = {
+      ...landedVehicle,
+      positionEnuM: [Number.NaN, Number.POSITIVE_INFINITY, Number.NaN],
+      velocityEnuMps: [Number.NaN, 0, Number.NaN],
+      mass: { ...landedVehicle.mass, totalMassKg: 0, dryMassKg: 0 },
+      touchdownStatus: "IN_FLIGHT",
+    };
+    const safeStats = computeOrbitalFlightStats(nanVehicle, [0, 0, 0]);
+    for (const value of Object.values(safeStats)) {
+      if (typeof value === "number") {
+        expect(Number.isNaN(value)).toBe(false);
+        expect(Number.isFinite(value)).toBe(true);
+      }
+    }
+  });
+});
+
+describe("computeScaleBar (1-2-5 zoom-aware metric scale bar)", () => {
+  it("selects exact 1-2-5 metric steps landing inside ~64-148 px from 18 m close-up to 200 km orbital view", () => {
+    const sampleDistancesM = [4.5, 18, 18.5, 45, 120, 380, 1_200, 5_000, 18_000, 60_000, 200_000];
+    const fovDeg = 46;
+    const viewportHeightPx = 900;
+
+    let prevStep = 0;
+    for (const distM of sampleDistancesM) {
+      const m = computeScaleBar(distM, fovDeg, viewportHeightPx);
+      expect(SCALE_STEPS_M).toContain(m.stepMeters);
+      expect(m.widthPx).toBeGreaterThanOrEqual(60);
+      expect(m.widthPx).toBeLessThanOrEqual(156);
+      expect(m.widthPx).toBeCloseTo(m.stepMeters / m.metersPerPixel, 4);
+      expect(m.stepMeters).toBeGreaterThanOrEqual(prevStep);
+      prevStep = m.stepMeters;
+    }
+
+    // Close-up 18 m zoom => 2 m step (~118 px at 46 deg FOV, 900 px height)
+    const close = computeScaleBar(18, 46, 900);
+    expect(close.stepMeters).toBe(2);
+    expect(close.label).toBe("2 m");
+    expect(close.halfLabel).toBe("1 m");
+    expect(close.widthPx).toBeGreaterThanOrEqual(64);
+    expect(close.widthPx).toBeLessThanOrEqual(148);
+
+    // Orbital 200 km view => 20 km step (~106 px at 46 deg FOV, 900 px height)
+    const orbital = computeScaleBar(200_000, 46, 900);
+    expect(orbital.stepMeters).toBe(20_000);
+    expect(orbital.label).toBe("20 km");
+    expect(orbital.halfLabel).toBe("10 km");
+    expect(orbital.widthPx).toBeGreaterThanOrEqual(64);
+    expect(orbital.widthPx).toBeLessThanOrEqual(148);
+  });
+
+  it("handles sub-meter close-ups, km transitions, and invalid inputs gracefully", () => {
+    const ultraClose = computeScaleBar(4.5, 46, 900);
+    expect(ultraClose.stepMeters).toBe(0.5);
+    expect(ultraClose.label).toBe("0.5 m");
+    expect(ultraClose.halfLabel).toBe("0.25 m");
+
+    const kmScale = computeScaleBar(12_000, 46, 900);
+    expect(kmScale.stepMeters).toBe(1_000);
+    expect(kmScale.label).toBe("1 km");
+    expect(kmScale.halfLabel).toBe("500 m");
+
+    const degenerate = computeScaleBar(Number.NaN, 0, 0);
+    expect(Number.isFinite(degenerate.widthPx)).toBe(true);
+    expect(Number.isFinite(degenerate.metersPerPixel)).toBe(true);
+  });
+
+  it("renders FlightStatsBar SURFACE badge and ScaleBar vector SVG cleanly", () => {
+    const div = document.createElement("div");
+    document.body.appendChild(div);
+    const r = createRoot(div);
+    try {
+      const landed = {
+        ...makeMockVehicle(),
+        touchdownStatus: "LANDED_NOMINAL" as const,
+        altitudeM: 0,
+        velocityEnuMps: [0, 0, 0] as const,
+      };
+      const cam: CameraState = {
+        mode: "FREE_ORBIT",
+        azimuthRad: 0,
+        elevationRad: 0.4,
+        distanceM: 12_400,
+        fovDeg: 50,
+        targetEnuM: [0, 0, 0],
+        positionEnuM: [12_400, 0, 4_000],
+      };
+
+      act(() => {
+        r.render(
+          <>
+            <FlightStatsBar vehicle={landed} targetSiteEnuM={[0, 0, 0]} />
+            <ScaleBar cameraState={cam} viewportHeightPx={900} />
+          </>
+        );
+      });
+
+      expect(div.querySelector('[data-testid="fs-orbit-regime"]')?.textContent).toBe("SURFACE");
+      expect(div.querySelector('[data-testid="scale-bar-label"]')?.textContent).toBe("1 km");
+      expect(div.querySelector('[data-testid="scale-bar-caption"]')?.textContent).toContain(
+        "ORBIT"
+      );
+      expect(div.querySelector('[data-testid="scale-bar-caption"]')?.textContent).toContain(
+        "DIST 12.4 km"
+      );
+      expect(div.querySelector('[data-testid="scale-bar-svg"] path')).not.toBeNull();
+    } finally {
+      act(() => {
+        r.unmount();
+      });
+      div.remove();
+    }
   });
 });

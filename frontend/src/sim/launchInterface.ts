@@ -25,6 +25,7 @@ import { BaseAgcHardwareInterface, decodeSigned7 } from "./agcInterfaceBase";
 export class LaunchVehicleInterface extends BaseAgcHardwareInterface {
   private holdDownReleased = false;
   private towerCleared = false;
+  private activeStage: SaturnVStageIndex = 1;
 
   /** Decode Saturn V actuator & staging commands strictly from AGC output channels `0o06`, `0o12`, `0o14`. */
   public readActuators(): SaturnVActuatorCommand {
@@ -88,10 +89,11 @@ export class LaunchVehicleInterface extends BaseAgcHardwareInterface {
     // 1. Cycle-stealing PIPA pulses & 15-bit 72 deg Launch REFSMMAT IMU CDU gimbal angles
     this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
 
-    // 2. Discrete mode/liftoff flags & RHC counters
+    // 2. Discrete mode/liftoff/stage flags & RHC counters
     if (launch) {
       this.holdDownReleased = launch.holdDownReleased;
       this.towerCleared = launch.towerCleared;
+      this.activeStage = launch.activeStage;
     }
     this.pushDiscretes(vehicle);
   }
@@ -111,6 +113,15 @@ export class LaunchVehicleInterface extends BaseAgcHardwareInterface {
     }
     if (this.towerCleared) {
       modeWord &= ~LAUNCH_MODE_BITS.TOWER_CLEARED;
+    }
+    if (this.activeStage >= 2) {
+      modeWord &= ~LAUNCH_MODE_BITS.STAGE_S2;
+    }
+    if (this.activeStage >= 3) {
+      modeWord &= ~LAUNCH_MODE_BITS.STAGE_S4B;
+    }
+    if (this.activeStage >= 4) {
+      modeWord &= ~LAUNCH_MODE_BITS.SECO1_CUTOFF;
     }
 
     const modeCode = this.encodeControlModeBits();

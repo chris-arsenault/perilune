@@ -122,6 +122,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
   private lastCislunar: CislunarTelemetry | null = null;
   private lastStackConfig: CislunarStackConfig = "SIVB_STACK";
   private lastGimbalLockWarning = false;
+  private lvdcSeco2Discrete = false;
 
   /**
    * Decode Cislunar 6-DOF actuator & pyro commands strictly from AGC output channels
@@ -211,10 +212,12 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
   public pushSensors(
     vehicle: VehicleState6Dof,
     pipaDeltaPulses: Vec3,
-    cislunar?: CislunarTelemetry
+    cislunar?: CislunarTelemetry,
+    lvdcSeco2Discrete = false
   ): void {
     const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude);
     this.lastGimbalLockWarning = cmcCdu.gimbalLockWarning;
+    this.lvdcSeco2Discrete = lvdcSeco2Discrete;
 
     // 1. Cycle-stealing PIPA pulses & CMC orbital-plane CDU counters
     this.pushImuCounters(
@@ -328,6 +331,9 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       }
       if (isCaptured) {
         ch33 &= ~CISLUNAR_STATUS_BITS.ORBIT_CAPTURED;
+      }
+      if (this.lvdcSeco2Discrete) {
+        ch33 &= ~CISLUNAR_STATUS_BITS.LVDC_SECO2;
       }
     }
 

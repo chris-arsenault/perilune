@@ -3,6 +3,7 @@
 import type { DapAxisPhasePlane, DapPhasePlaneState, StickDeflection } from "../contracts";
 
 function clampUnit(v: number): number {
+  if (!Number.isFinite(v) || v === 0) return 0;
   return Math.max(-1, Math.min(1, v));
 }
 
@@ -18,5 +19,23 @@ export function dapEquivalentStick(dap: DapPhasePlaneState): StickDeflection {
     pitch: axisDeflection(dap.pitch),
     roll: axisDeflection(dap.roll),
     yaw: axisDeflection(dap.yaw),
+  };
+}
+
+/**
+ * Express TVC engine gimbal pitch/yaw deflections and DAP roll axis state as a normalized
+ * hand-controller deflection mirror in `[-1, 1]` during `AUTO` powered flight.
+ */
+export function gimbalEquivalentStick(
+  gimbalPitchRad: number,
+  gimbalYawRad: number,
+  gimbalMaxRad: number,
+  dapRoll: DapAxisPhasePlane
+): StickDeflection {
+  const invMax = Number.isFinite(gimbalMaxRad) && gimbalMaxRad > 1e-9 ? 1 / gimbalMaxRad : 0;
+  return {
+    pitch: clampUnit(gimbalPitchRad * invMax),
+    roll: axisDeflection(dapRoll),
+    yaw: clampUnit(gimbalYawRad * invMax),
   };
 }

@@ -5,8 +5,12 @@
  * MCT advancement, and common command dispatch; orchestrates:
  * - `SaturnVPhysicsEngine` (6-DOF rigid-body Earth ascent, US-76 atmosphere, transonic aero,
  *   3-stage ambient-pressure propulsion, ballistic companion spent stages, PIPA/CDU sensors)
+ * - `SaturnVLvdc` (IBM Saturn V Launch Vehicle Digital Computer & ST-124M inertial platform
+ *   providing primary ascent guidance, staging, and TVC steering in `AUTO` / `LVDC_PRIMARY`)
  * - `LaunchComputerHarness` (Block II `AgcCpu` executing clean-room `COLOSSUS-249-PERILUNE`
- *   Program `P11` + Vacuum IGM + 10 Hz TVC DAP strictly across hardware I/O channels)
+ *   Program `P11` Monitor + Backup TVC DAP strictly across hardware I/O channels on every tick,
+ *   assuming primary steering in `MANUAL` / `CMC_BACKUP`)
+ * - `AutomatedCrew` (scripted Apollo 11 crew typing `V16 N62 E` / `V06 N62 E` DSKY procedures)
  * - `FlightRecorder` (bounded mission event ring buffer + altitude-adaptive ascent trail)
  * - `getActiveLaunchCrewCallout` (authentic Apollo 11 SA-506 air-to-ground voice tape)
  *
@@ -18,14 +22,17 @@ import {
   DEFAULT_PERTURBATIONS,
   EARTH_RADIUS,
   LAUNCH_TLI_STAGE,
+  SATURN_V_STAGES,
   type AgcRomImage,
   type CompanionBodyState,
   type GuidancePhase,
   type LaunchScenarioPreset,
   type LaunchVehicleTelemetry,
+  type LvdcAuthority,
   type MissionEvent,
   type MissionStageDescriptor,
   type ObservatorySnapshot,
+  type OperationMode,
   type PerturbationConfig,
   type SaturnVStageIndex,
   type SimScenarioPreset,
@@ -33,7 +40,14 @@ import {
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
-import { getActiveLaunchCrewCallout } from "../crew";
+import {
+  AutomatedCrew,
+  dapEquivalentStick,
+  getActiveLaunchCrewCallout,
+  gimbalEquivalentStick,
+  LAUNCH_PROCEDURES,
+} from "../crew";
+import { LVDC_ROLL_TORQUE_FULL_SCALE_NM, SaturnVLvdc, type LvdcLaunchSensors } from "../lvdc";
 import {
   clamp,
   computeEarthGravityEnu,
@@ -42,6 +56,7 @@ import {
   rk4CombineVec3,
   SaturnVPhysicsEngine,
   vecAddScaled,
+  type SaturnVActuatorCommand,
   type SaturnVStepResult,
 } from "../physics";
 import { BaseStageSimulation, type StageComputerHandle } from "./baseSimulation";
@@ -191,6 +206,8 @@ export class LaunchSimulation extends BaseStageSimulation {
   public readonly terrainMeta: TerrainPatchMeta | null = null;
 
   private readonly computer: LaunchComputerHarness;
+  private readonly lvdc = new SaturnVLvdc();
+  private readonly crew = new AutomatedCrew(LAUNCH_PROCEDURES);
   private readonly recorder = new FlightRecorder({
     idPrefix: "launch-evt",
     maxEvents: 80,
@@ -240,6 +257,14 @@ export class LaunchSimulation extends BaseStageSimulation {
     const stepRes = this.physics.loadPreset(launchPreset);
     this.latestStep = stepRes;
 
+    this.lvdc.resetForLaunch(
+      launchPreset,
+      stepRes.state.positionEnuM,
+      stepRes.state.velocityEnuMps,
+      stepRes.launch.activeStage
+    );
+    this.crew.takeOver(stepRes.state.missionTimeSec);
+
     const { progId, phase } = this.computer.resetWithUplink(
       launchPreset,
       stepRes.state,
@@ -281,17 +306,20 @@ export class LaunchSimulation extends BaseStageSimulation {
     const klumpp = this.computer.readGuidance(vehicle);
     const dap = this.computer.readDap();
     const { controlMode, input } = this.computer.switches;
+    const authority = this.getLvdcAuthority();
 
-    const autoStick = {
-      pitch: clamp(launch.gimbalPitchRad / 0.122, -1, 1),
-      roll: clamp(dap.roll.current.angleErrorDeg / 10, -1, 1),
-      yaw: clamp(launch.gimbalYawRad / 0.122, -1, 1),
-    };
+    const gimbalMaxRad =
+      launch.activeStage <= 3 ? SATURN_V_STAGES[launch.activeStage - 1].gimbalMaxRad : 0;
+    const autoStick =
+      gimbalMaxRad > 0
+        ? gimbalEquivalentStick(launch.gimbalPitchRad, launch.gimbalYawRad, gimbalMaxRad, dap.roll)
+        : dapEquivalentStick(dap);
 
     return {
       stage: this.stage,
       companionBodies,
       launch,
+      lvdc: this.lvdc.getSnapshot(authority),
       simTimeSec: vehicle.missionTimeSec,
       paused: this.paused,
       timeScale: this.timeScale,
@@ -348,21 +376,95 @@ export class LaunchSimulation extends BaseStageSimulation {
     this.recorder.addEvent(this.latestStep.state.missionTimeSec, kind, severity, title, detail);
   }
 
+  protected override onOperationModeChanged(mode: OperationMode): void {
+    if (mode === "AUTO") {
+      this.crew.takeOver(this.latestStep.state.missionTimeSec);
+      this.recordEvent(
+        "PHASE",
+        "info",
+        "LVDC PRIMARY AUTHORITY",
+        "LV Guidance switch set to IBM Saturn V LVDC primary ascent steering."
+      );
+    } else {
+      this.recordEvent(
+        "PHASE",
+        "warn",
+        "CMC BACKUP AUTHORITY",
+        "LV Guidance switch set to Block II AGC (CMC) manual backup steering."
+      );
+    }
+  }
+
   protected stepClosedLoopTick(dtSec: number): number {
-    // 1. Read Saturn V actuators strictly from AGC output channels & step 6-DOF physics
-    const result = this.physics.step(dtSec, this.computer.readActuators());
+    // 1. Scripted Apollo 11 crew operates the CMC DSKY in AUTO
+    if (this.operationMode === "AUTO") {
+      const seen = {
+        missionTimeSec: this.latestStep.state.missionTimeSec,
+        progLampLit: this.computer.isProgLampLit(),
+      };
+      for (const action of this.crew.step(seen)) {
+        this.executeCommand(action, "CREW");
+      }
+    }
+
+    // 2. IBM LVDC + ST-124M runs on every tick strictly from sensed inertial & stage discretes
+    const authority = this.getLvdcAuthority();
+    const curState = this.latestStep.state;
+    const curLaunch = this.latestStep.launch;
+    const lvdcSensors: LvdcLaunchSensors = {
+      missionTimeSec: curState.missionTimeSec,
+      activeStage: curLaunch.activeStage,
+      stagePropellantKg: curLaunch.stagePropellantKg,
+      stagePropellantPct: curLaunch.stagePropellantPct,
+      attitude: curState.attitude,
+      angularVelocityBodyRadPerSec: curState.angularVelocityBodyRadPerSec,
+      sensedSpecificForceBodyMps2: curState.imu.sensedAccelBodyMps2,
+      holdDownReleased: curLaunch.holdDownReleased,
+      interstageAttached: curLaunch.interstageAttached,
+      lesAttached: curLaunch.lesAttached,
+      centerEngineCutoff: curLaunch.centerEngineCutoff,
+      engineStopDiscrete: this.computer.switches.input.engineStop,
+    };
+    const lvdcCmd = this.lvdc.stepLaunch(dtSec, lvdcSensors, authority);
+    const lvdcSnap = this.lvdc.getSnapshot(authority);
+
+    // 3. Authentic Apollo 11 "LV Guidance" actuator mux: LVDC primary (AUTO) vs CMC backup (MANUAL)
+    const agcActuator = this.computer.readActuators();
+    const actuatorCmd: SaturnVActuatorCommand =
+      authority === "LVDC_PRIMARY"
+        ? {
+            enginesIgnited: lvdcCmd.ignited,
+            throttleCmd: lvdcCmd.throttleCmd,
+            centerEngineCutoff: lvdcCmd.centerEngineCutoff,
+            commandedStage: lvdcSnap.activeStage,
+            jettisonInterstage: lvdcCmd.jettisonInterstage,
+            jettisonLes: lvdcCmd.jettisonLes,
+            gimbalPitchRad: lvdcCmd.gimbalPitchRad,
+            gimbalYawRad: lvdcCmd.gimbalYawRad,
+            rollTorqueCmd: clamp(
+              lvdcCmd.rcsTorqueCmdBodyNm[2] / LVDC_ROLL_TORQUE_FULL_SCALE_NM,
+              -1,
+              1
+            ),
+          }
+        : agcActuator;
+
+    // 4. Step 6-DOF Saturn V physics
+    const result = this.physics.step(dtSec, actuatorCmd);
     this.latestStep = result;
 
-    // 2. Push PIPA pulses, 72 deg REFSMMAT CDU angles & discrete switches strictly to AGC hardware
+    // 5. Block II AGC (CMC) runs on every tick strictly across hardware counters & channels
     this.computer.pushSensors(result.state, result.pipaDeltaPulses, result.launch);
-
-    // 3. Advance Block II AGC CPU by exact matching MCTs with fractional carry
     const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
 
     this.observe();
     this.computer.recordTelemetry(mctsAdvanced);
     this.recorder.recordPosition(result.state.positionEnuM);
     return mctsAdvanced;
+  }
+
+  private getLvdcAuthority(): LvdcAuthority {
+    return this.operationMode === "AUTO" ? "LVDC_PRIMARY" : "CMC_BACKUP";
   }
 
   protected observe(): void {

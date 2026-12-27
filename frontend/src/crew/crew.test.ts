@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
-import type { DskyKey } from "../contracts";
+import type { DapAxisPhasePlane, DskyKey } from "../contracts";
 import {
   ALARM_REACTION_SEC,
   AutomatedCrew,
   CISLUNAR_CREW_TAPE,
+  CISLUNAR_PROCEDURES,
   CREW_TAPE,
+  DISPLAY_N62_KEYS,
   getActiveCislunarCrewCallout,
   getActiveCrewCallout,
   getActiveLaunchCrewCallout,
   getActiveTapeEvent,
+  gimbalEquivalentStick,
   LAUNCH_CREW_TAPE,
+  LAUNCH_PROCEDURES,
+  MONITOR_N40_KEYS,
+  MONITOR_N62_KEYS,
   MONITOR_N68_KEYS,
 } from "./index";
 
@@ -57,6 +63,100 @@ describe("AutomatedCrew", () => {
     expect(pressed.map((p) => p.key)).toEqual(["KEY_REL", "KEY_REL"]);
     expect(pressed[0].t).toBeCloseTo(5 + ALARM_REACTION_SEC, 1);
     expect(pressed[1].t).toBeCloseTo(30 + ALARM_REACTION_SEC, 1);
+  });
+
+  it("executes LAUNCH_PROCEDURES in chronological order across liftoff, staging, and S-IVB orbit insertion", () => {
+    expect(LAUNCH_PROCEDURES.map((p) => p.missionTimeSec)).toEqual([4.0, 165.0, 552.0]);
+    expect(LAUNCH_PROCEDURES.map((p) => p.keys)).toEqual([
+      MONITOR_N62_KEYS,
+      DISPLAY_N62_KEYS,
+      MONITOR_N62_KEYS,
+    ]);
+
+    const crew = new AutomatedCrew(LAUNCH_PROCEDURES);
+    crew.takeOver(0);
+    const liftoffKeys = run(crew, 0, 10);
+    expect(liftoffKeys.map((p) => p.key)).toEqual(MONITOR_N62_KEYS);
+    expect(liftoffKeys[0].t).toBeCloseTo(4.0, 6);
+
+    const stagingKeys = run(crew, 164, 170);
+    expect(stagingKeys.map((p) => p.key)).toEqual(DISPLAY_N62_KEYS);
+    expect(stagingKeys[0].t).toBeCloseTo(165.0, 6);
+
+    const orbitKeys = run(crew, 551, 558);
+    expect(orbitKeys.map((p) => p.key)).toEqual(MONITOR_N62_KEYS);
+    expect(orbitKeys[0].t).toBeCloseTo(552.0, 6);
+  });
+
+  it("executes CISLUNAR_PROCEDURES in chronological order across TLI, TD&E, and pre-LOI-1", () => {
+    expect(CISLUNAR_PROCEDURES.map((p) => p.missionTimeSec)).toEqual([
+      2.0, 296.0, 1802.0, 267_560.0,
+    ]);
+    expect(CISLUNAR_PROCEDURES.map((p) => p.keys)).toEqual([
+      MONITOR_N40_KEYS,
+      MONITOR_N62_KEYS,
+      MONITOR_N62_KEYS,
+      MONITOR_N40_KEYS,
+    ]);
+
+    const crew = new AutomatedCrew(CISLUNAR_PROCEDURES);
+    crew.takeOver(0);
+    const tliKeys = run(crew, 0, 6);
+    expect(tliKeys.map((p) => p.key)).toEqual(MONITOR_N40_KEYS);
+    expect(tliKeys[0].t).toBeCloseTo(2.0, 6);
+
+    const tdeKeys = run(crew, 295, 300);
+    expect(tdeKeys.map((p) => p.key)).toEqual(MONITOR_N62_KEYS);
+    expect(tdeKeys[0].t).toBeCloseTo(296.0, 6);
+
+    const tdePresetCrew = new AutomatedCrew(CISLUNAR_PROCEDURES);
+    tdePresetCrew.takeOver(1800);
+    const tdePresetKeys = run(tdePresetCrew, 1800, 1806);
+    expect(tdePresetKeys.map((p) => p.key)).toEqual(MONITOR_N62_KEYS);
+    expect(tdePresetKeys[0].t).toBeCloseTo(1802.0, 6);
+
+    const loiCrew = new AutomatedCrew(CISLUNAR_PROCEDURES);
+    loiCrew.takeOver(267_500);
+    const loiKeys = run(loiCrew, 267_555, 267_565);
+    expect(loiKeys.map((p) => p.key)).toEqual(MONITOR_N40_KEYS);
+    expect(loiKeys[0].t).toBeCloseTo(267_560.0, 6);
+  });
+});
+
+describe("gimbalEquivalentStick", () => {
+  const makeRollPlane = (
+    angleErrorDeg: number,
+    rateErrorDegPerSec: number,
+    firing: -1 | 0 | 1
+  ): DapAxisPhasePlane => ({
+    axis: "ROLL",
+    current: { angleErrorDeg, rateErrorDegPerSec, firing },
+    trail: [],
+    deadbandDeg: 0.3,
+    rateLimitDegPerSec: 6.0,
+    switchLinearSec: 0.9,
+    switchQuadSec2PerDeg: 0.05,
+  });
+
+  it("normalizes gimbal pitch/yaw by gimbalMaxRad and mirrors DAP roll axis deflection", () => {
+    const rollPlane = makeRollPlane(6, 0, 1);
+    const stick = gimbalEquivalentStick(0.06, -0.03, 0.12, rollPlane);
+    expect(stick.pitch).toBeCloseTo(0.5, 6);
+    expect(stick.yaw).toBeCloseTo(-0.25, 6);
+    // 1 * 0.55 + (6 / 12) * 0.45 = 0.775
+    expect(stick.roll).toBeCloseTo(0.775, 6);
+  });
+
+  it("clamps saturated deflections to [-1, 1] and guards zero/non-finite gimbal limits", () => {
+    const neutralRoll = makeRollPlane(0, 0, 0);
+    const clamped = gimbalEquivalentStick(0.5, -0.5, 0.1, neutralRoll);
+    expect(clamped).toEqual({ pitch: 1, roll: 0, yaw: -1 });
+
+    const zeroMax = gimbalEquivalentStick(0.05, -0.05, 0, neutralRoll);
+    expect(zeroMax).toEqual({ pitch: 0, roll: 0, yaw: 0 });
+
+    const nonFinite = gimbalEquivalentStick(Number.NaN, Number.POSITIVE_INFINITY, 0.1, neutralRoll);
+    expect(nonFinite).toEqual({ pitch: 0, roll: 0, yaw: 0 });
   });
 });
 

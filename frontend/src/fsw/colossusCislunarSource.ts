@@ -139,6 +139,8 @@ export const CISLUNAR_STATUS_BITS = {
   SPS_PROP_LOW: 0o00004,
   /** Bit 3: Closed lunar capture orbit achieved (`0 = captured`). */
   ORBIT_CAPTURED: 0o00010,
+  /** Bit 4: IU/LVDC S-IVB TLI SECO-2 cutoff discrete (`0 = cutoff complete`). */
+  LVDC_SECO2: 0o00020,
 } as const;
 
 /** Onboard Cislunar flight subphase state machine codes stored in `SUBPHASE`. */
@@ -951,6 +953,11 @@ SP_TLI_BURN:
         MASK    G_BIT_S4BLOW
         BZF     TLI_SECO2
 
+        # Check IU/LVDC SECO-2 cutoff discrete (CH33 bit 4 active-low)
+        CA      SENS_CH33
+        MASK    G_BIT_SECO2
+        BZF     TLI_SECO2
+
         # Check closed-loop PIPA VG remaining == 0 -> SECO-2!
         CA      VG_HI
         BZMF    TLI_CHK_VGLO
@@ -1580,6 +1587,7 @@ G_BIT_LMDOCK:   OCT     01000
 G_BIT_DOCKCAP:  OCT     04000
 G_BIT_S4BLOW:   OCT     00002
 G_BIT_SPSLOW:   OCT     00004
+G_BIT_SECO2:    OCT     00020           # CH33 bit 4: IU/LVDC SECO-2 cutoff discrete (active-low)
 G_CH14_SLA:     OCT     00001
 G_CH14_SEP:     OCT     00003           # DEPLOY_SLA | SEPARATE_S4B
 G_CH14_DOCK:    OCT     00005           # DEPLOY_SLA | DOCK_LM

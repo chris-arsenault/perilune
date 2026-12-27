@@ -8,10 +8,13 @@ import {
   cduWordToRad,
   CISLUNAR_ERASABLE,
   CISLUNAR_IDLE_LOOP_MCT,
+  CISLUNAR_STATUS_BITS,
+  CISLUNAR_SUBPHASE,
   FSW_ERASABLE,
   IDLE_LOOP_MCT,
   LAUNCH_ERASABLE,
   LAUNCH_IDLE_LOOP_MCT,
+  LAUNCH_MODE_BITS,
   metersToAgcPosDP,
   MODE_FLAG_BITS,
   RADAR_CTRL_BITS,
@@ -383,13 +386,68 @@ describe("COLOSSUS-249-PERILUNE Saturn V Launch Block II Flight Software", () =>
     expect(dsky.r2.digits).toBe("00012");
     expect(dsky.r3.digits).toBe("01852");
 
-    // Verify KEYRUPT1 switches monitor verb V16 N62 E live
+    // Verify KEYRUPT1 switches monitor verb V16 N62 E live with zero OPR ERR and continuous refresh
     for (const k of ["VERB", "1", "6", "NOUN", "6", "2", "ENTR"] as const) {
       cpu.pressDskyKey(k);
       cpu.advanceMcts(600);
     }
     expect(cpu.dsky.getState().verb).toBe("16");
     expect(cpu.dsky.getState().noun).toBe("62");
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.DISP_VERB])).toBe(16);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.DISP_NOUN])).toBe(62);
+
+    // Advance 250 ms and verify V16 N62 continues refreshing R1/R2/R3 cleanly with zero restarts
+    cpu.advanceMcts(22_000);
+    expect(cpu.dsky.getState().verb).toBe("16");
+    expect(cpu.dsky.getState().noun).toBe("62");
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.RESTART_CNT])).toBe(0);
+  });
+
+  it("syncs ACTIVE_STAGE to IU/LVDC stage and SECO-1 hardware discretes on Channel 0o30", () => {
+    const rom = buildColossusLaunchRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    const e = cpu.memory.erasable;
+    e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
+    e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
+    e[LAUNCH_ERASABLE.DISP_VERB] = e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
+    e[LAUNCH_ERASABLE.DISP_NOUN] = e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
+    e[LAUNCH_ERASABLE.DAP_INIT_OK] = toAgc15(1);
+
+    // Assert HOLD_DOWN_REL + STAGE_S2 active-low -> LGUID advances ACTIVE_STAGE 1 -> 2
+    cpu.setExternalChannel(
+      AgcChannelIds.CHAN_MODE_FLAGS,
+      0o77777 & ~(LAUNCH_MODE_BITS.HOLD_DOWN_REL | LAUNCH_MODE_BITS.STAGE_S2)
+    );
+    cpu.advanceMcts(22_000);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.ACTIVE_STAGE])).toBe(2);
+
+    // Advance past 0.8 s S-IC/S-II coast and assert STAGE_S4B -> ACTIVE_STAGE 2 -> 3
+    cpu.setExternalChannel(
+      AgcChannelIds.CHAN_MODE_FLAGS,
+      0o77777 &
+        ~(LAUNCH_MODE_BITS.HOLD_DOWN_REL | LAUNCH_MODE_BITS.STAGE_S2 | LAUNCH_MODE_BITS.STAGE_S4B)
+    );
+    cpu.advanceMcts(100_000);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.ACTIVE_STAGE])).toBe(3);
+
+    // Advance past 1.0 s S-II/S-IVB coast and assert SECO1_CUTOFF -> ACTIVE_STAGE 3 -> 4
+    cpu.setExternalChannel(
+      AgcChannelIds.CHAN_MODE_FLAGS,
+      0o77777 &
+        ~(
+          LAUNCH_MODE_BITS.HOLD_DOWN_REL |
+          LAUNCH_MODE_BITS.STAGE_S2 |
+          LAUNCH_MODE_BITS.STAGE_S4B |
+          LAUNCH_MODE_BITS.SECO1_CUTOFF
+        )
+    );
+    cpu.advanceMcts(120_000);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.ACTIVE_STAGE])).toBe(4);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.ENG_IGN_FLG])).toBe(0);
+    expect(fromAgc15(e[LAUNCH_ERASABLE.RESTART_CNT])).toBe(0);
   });
 
   it("spends LAUNCH_IDLE_LOOP_MCT per idle pass for accurate CPU load telemetry", () => {
@@ -571,6 +629,34 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     }
     expect(cpu.dsky.getState().prog).toBe("00");
     expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+  });
+
+  it("transitions P15 TLI_BURN cleanly into P20 TDE_SEP when IU/LVDC SECO-2 discrete asserts on Channel 0o33", () => {
+    const rom = buildColossusCislunarRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    const e = cpu.memory.erasable;
+    e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(15);
+    e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(CISLUNAR_SUBPHASE.TLI_BURN);
+    e[CISLUNAR_ERASABLE.ENG_ID] = toAgc15(1);
+    e[CISLUNAR_ERASABLE.ENG_IGN_FLG] = toAgc15(1);
+    e[CISLUNAR_ERASABLE.VG_HI] = toAgc15(1);
+    e[CISLUNAR_ERASABLE.VG_LO] = toAgc15(500);
+    e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
+    e[CISLUNAR_ERASABLE.DISP_VERB] = e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(16);
+    e[CISLUNAR_ERASABLE.DISP_NOUN] = e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(40);
+
+    cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~0o00014);
+    cpu.setExternalChannel(
+      AgcChannelIds.CHAN_RADAR_DATA,
+      0o77777 & ~CISLUNAR_STATUS_BITS.LVDC_SECO2
+    );
+
+    cpu.advanceMcts(15_000);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.PROG_ID])).toBe(20);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE])).toBe(CISLUNAR_SUBPHASE.TDE_SEP);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.ENG_IGN_FLG])).toBe(0);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])).toBe(0);
   });
 
   it("spends CISLUNAR_IDLE_LOOP_MCT per idle pass for accurate CPU load telemetry", () => {

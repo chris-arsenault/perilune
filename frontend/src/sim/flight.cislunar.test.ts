@@ -4,20 +4,28 @@ import { computeLunarOrbitElements } from "../physics";
 import { CislunarSimulation } from "./cislunarSimulation";
 import { createStageController } from "./stageDirector";
 
-describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-CISLUNAR)", () => {
-  it("flies TLI_FULL 100% autonomously under Block II .agc opcodes from 185 km EPO through TLI, TD&E, 3-body Coast, Far-Side LOS & SPS LOI-1 into stable Lunar Orbit", async () => {
+describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -> Block II AGC TD&E / LOI-1)", () => {
+  it("flies TLI_FULL under LVDC_PRIMARY -> DETACHED handoff -> Block II AGC TD&E, 3-body Coast, Far-Side LOS & SPS LOI-1 into stable Lunar Orbit with AutomatedCrew", async () => {
     const sim = new CislunarSimulation("TLI_FULL");
     let snap = sim.getSnapshot();
 
-    // Clean GOJAM + DSKYMON bootstrap
+    // Clean GOJAM + DSKYMON bootstrap & LVDC_PRIMARY pre-TLI state
     expect(snap.agc.registers.inhint).toBe(false);
     expect(snap.agc.dsky.prog).toBe("15");
     expect(snap.agc.dsky.verb).toBe("06");
     expect(snap.agc.dsky.noun).toBe("40");
     expect(snap.cislunar?.stackConfig).toBe("SIVB_STACK");
     expect(snap.cislunar?.earthAltitudeM).toBeCloseTo(185_200, -1);
+    expect(snap.lvdc).toBeDefined();
+    expect(snap.lvdc!.authority).toBe("LVDC_PRIMARY");
+    expect(snap.lvdc!.mode).toBe("ORBIT_HOLD");
 
     let sawTliBurn = false;
+    let sawLvdcTliIgm = false;
+    let sawCrewTliV16N40 = false;
+    let sawCrewTdeV16N62 = false;
+    let sawCrewLoiV16N40 = false;
+    let sawLvdcDetached = false;
     let tliCutoffSpeedMps = 0;
     let tliDvAgcMps = 0;
     let sawTdeDocking = false;
@@ -45,6 +53,18 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
       const c = snap.cislunar!;
       if (snap.phase === "TLI_BURN" && c.engineIgnited && c.activeEngine === "J2_TLI") {
         sawTliBurn = true;
+        if (snap.lvdc!.authority === "LVDC_PRIMARY" && snap.lvdc!.mode === "TLI_IGM") {
+          sawLvdcTliIgm = true;
+        }
+      }
+      if (
+        snap.simTimeSec >= 4 &&
+        snap.simTimeSec <= 15 &&
+        snap.agc.dsky.verb === "16" &&
+        snap.agc.dsky.noun === "40" &&
+        snap.crew.lastKeypress?.by === "CREW"
+      ) {
+        sawCrewTliV16N40 = true;
       }
       if (snap.phase === "TDE_DOCKING") {
         if (!sawTdeDocking) {
@@ -52,11 +72,25 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
           tliCutoffSpeedMps = c.earthSpeedMps;
           tliDvAgcMps = sim.getAgcGuidanceDebug().dvAccumMps;
         }
+        if (c.stackConfig !== "SIVB_STACK") {
+          expect(snap.lvdc!.authority).toBe("DETACHED");
+          expect(snap.lvdc!.mode).toBe("DETACHED");
+          sawLvdcDetached = true;
+        }
+        if (
+          snap.simTimeSec >= 298 &&
+          snap.agc.dsky.verb === "16" &&
+          snap.agc.dsky.noun === "62" &&
+          snap.crew.lastKeypress?.by === "CREW"
+        ) {
+          sawCrewTdeV16N62 = true;
+        }
         if (c.slaPanelsDeployed) sawSlaDeploy = true;
         if (c.lmDocked) sawLmDock = true;
       }
       if (snap.phase === "TRANSLUNAR_COAST") {
         sawCoast = true;
+        expect(snap.lvdc!.authority).toBe("DETACHED");
         if (snap.timeScale >= 4096) sawHighWarp4096 = true;
         if (c.lunarPeriluneAltM !== null && periluneBeforeLoiKm === null) {
           periluneBeforeLoiKm = c.lunarPeriluneAltM / 1000;
@@ -64,8 +98,19 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
       }
       if (c.dominantBody === "MOON") sawLunarSoi = true;
       if (c.losBehindMoon) sawFarSideLos = true;
-      if (snap.phase === "LOI_BURN" && c.engineIgnited && c.activeEngine === "SPS") {
-        sawLoiBurn = true;
+      if (snap.phase === "LOI_BURN") {
+        expect(snap.lvdc!.authority).toBe("DETACHED");
+        if (
+          snap.agc.dsky.verb === "16" &&
+          snap.agc.dsky.noun === "40" &&
+          snap.crew.lastKeypress?.by === "CREW" &&
+          snap.crew.lastKeypress.missionTimeSec >= 267_560
+        ) {
+          sawCrewLoiV16N40 = true;
+        }
+        if (c.engineIgnited && c.activeEngine === "SPS") {
+          sawLoiBurn = true;
+        }
       }
 
       if (snap.phase === "LUNAR_ORBIT") {
@@ -85,19 +130,30 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
       snap.simTimeSec
     );
 
-    // 1. TLI burn & closed-loop PIPA VG cutoff
+    // 1. TLI burn under LVDC_PRIMARY & closed-loop ST-124M / PIPA VG cutoff
     expect(sawTliBurn).toBe(true);
+    expect(sawLvdcTliIgm).toBe(true);
     expect(tliDvAgcMps).toBeGreaterThan(3_150);
     expect(tliCutoffSpeedMps).toBeGreaterThan(10_800);
 
-    // 2. TD&E transposition, SLA deploy, LM dock & spent S-IVB companion
+    // 2. Clean SECO-2 handoff to DETACHED & Block II AGC TD&E docking + spent S-IVB companion
     expect(sawTdeDocking).toBe(true);
+    expect(sawLvdcDetached).toBe(true);
     expect(sawSlaDeploy).toBe(true);
     expect(sawLmDock).toBe(true);
+    expect(snap.lvdc!.authority).toBe("DETACHED");
+    expect(snap.lvdc!.mode).toBe("DETACHED");
     expect(snap.cislunar!.stackConfig).toBe("CSM_LM_DOCKED");
     expect((snap.companionBodies ?? []).map((b) => b.id)).toContain("s4b-spent");
 
-    // 3. 3-body Translunar Coast at 4096x warp (< 50 ms/frame) into Lunar SOI & Far-Side LOS
+    // 3. AutomatedCrew typed V16 N40 E (TLI), V16 N62 E (TD&E), and V16 N40 E (LOI-1) cleanly
+    expect(sawCrewTliV16N40).toBe(true);
+    expect(sawCrewTdeV16N62).toBe(true);
+    expect(sawCrewLoiV16N40).toBe(true);
+    expect(snap.crew.lastKeypress).toMatchObject({ by: "CREW", key: "ENTR" });
+    expect(snap.agc.dsky.lamps.oprErr).toBe(false);
+
+    // 4. 3-body Translunar Coast at 4096x warp (< 50 ms/frame) into Lunar SOI & Far-Side LOS
     expect(sawCoast).toBe(true);
     expect(sawHighWarp4096).toBe(true);
     expect(maxHighWarpFrameMs).toBeLessThan(50);
@@ -107,7 +163,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
     expect(periluneBeforeLoiKm!).toBeGreaterThan(75);
     expect(periluneBeforeLoiKm!).toBeLessThan(180);
 
-    // 4. Autonomous P40 SPS retrograde LOI-1 capture into stable closed lunar orbit
+    // 5. Autonomous Block II AGC P40 SPS retrograde LOI-1 capture into stable closed lunar orbit
     expect(sawLoiBurn).toBe(true);
     expect(snap.phase).toBe("LUNAR_ORBIT");
     expect(snap.cislunar!.engineIgnited).toBe(false);
@@ -123,7 +179,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
     expect(snap.predictedTrajectoryEnuM.length).toBe(80);
     expect(snap.trajectoryHistoryEnuM.length).toBeGreaterThan(10);
 
-    // 5. Mission event log accurately distinguishes J-2 SECO-2 from SPS LOI-1 SECO
+    // 6. Mission event log accurately distinguishes J-2 SECO-2 from SPS LOI-1 SECO
     const eventTitles = snap.events.map((e) => e.title);
     expect(eventTitles).toContain("SECO-2 — TRANSLUNAR INJECTION COMPLETE");
     expect(eventTitles).toContain("SPS SECO — LUNAR ORBIT CAPTURE");
@@ -189,6 +245,10 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
 
     expect(snap1x.phase).toBe("LUNAR_ORBIT");
     expect(snap8x.phase).toBe("LUNAR_ORBIT");
+    expect(snap1x.lvdc!.authority).toBe("DETACHED");
+    expect(snap1x.lvdc!.mode).toBe("DETACHED");
+    expect(snap8x.lvdc!.authority).toBe("DETACHED");
+    expect(snap8x.lvdc!.mode).toBe("DETACHED");
 
     // Bit-exact position, velocity, propellant & AGC cycle count across 1x vs 8x!
     expect(snap8x.vehicle.positionEnuM).toEqual(snap1x.vehicle.positionEnuM);
@@ -272,11 +332,14 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
     expect(n40.agc.dsky.noun).toBe("40");
     expect(n40.agc.dsky.lamps.oprErr).toBe(false);
 
-    // MANUAL_DIRECT pitch stick deflects J-2 TVC gimbal strictly via RHC -> CDAP -> CH12
-    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    // MANUAL flips LVDC authority to CMC_BACKUP and routes stick through RHC -> CDAP -> CH12
+    expect(n40.lvdc!.authority).toBe("LVDC_PRIMARY");
+    const afterManual = sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    expect(afterManual.lvdc!.authority).toBe("CMC_BACKUP");
     sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { pitchRateCmd: 0.75 } });
     const afterStick = sim.step(0.25);
     expect(afterStick.controlMode).toBe("MANUAL_DIRECT");
+    expect(afterStick.lvdc!.authority).toBe("CMC_BACKUP");
     expect(afterStick.cislunar!.gimbalPitchRad).toBeGreaterThan(0.02);
 
     // ENGINE_STOP cuts J-2 strictly via CH30 -> CGUID -> CH12

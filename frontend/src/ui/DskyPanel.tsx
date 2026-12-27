@@ -230,7 +230,11 @@ export function DskyPanel({
             </div>
             <div
               className="obs-dsky-pair"
-              {...explain("dsky-prog", () => buildDskyDisplayPopup("PROG", state), "right")}
+              {...explain(
+                "dsky-prog",
+                () => buildDskyDisplayPopup("PROG", state, stageId),
+                "right"
+              )}
             >
               <span className="obs-dsky-pair-label">PROG</span>
               <span className="obs-dsky-digits obs-dsky-digits--2" data-testid="dsky-prog">

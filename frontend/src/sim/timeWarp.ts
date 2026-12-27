@@ -1,6 +1,12 @@
 /** Adaptive AUTO time warp policy: cruise through quiet stretches, slow down for events. */
 
-import type { GuidancePhase, LaunchVehicleTelemetry, VehicleState6Dof } from "../contracts";
+import type {
+  CislunarTelemetry,
+  GuidancePhase,
+  LaunchVehicleTelemetry,
+  VehicleState6Dof,
+} from "../contracts";
+import { computeTimeToLoiIgnitionSec } from "./cislunarInterface";
 
 /**
  * Compute adaptive AUTO time multiplier:
@@ -109,4 +115,61 @@ export function computeLaunchAutoTimeScale(
 
   // Atmospheric S-IC boost and transition ramps
   return 2;
+}
+
+/**
+ * Compute adaptive AUTO time multiplier for Apollo 11 Cislunar & LOI (`CISLUNAR_LOI`):
+ * - `1x` during alarms, TLI pre-ignition/ignition (`t < 30 s`), TLI cutoff (`vgo < 180 m/s`),
+ *   TD&E docking, Lunar Orbit, LOI-1 pre-ignition/ignition (`tLoi <= 35 s`), and LOI cutoff (`vgo < 60 m/s`).
+ * - `4x..8x` during mid-burn steady thrust (TLI & LOI-1).
+ * - Smoothly ramps `64x -> 512x -> 4096x` across deep Translunar Coast, then decelerates
+ *   `512x -> 64x -> 8x -> 1x` approaching Lunar SOI and LOI-1.
+ */
+export function computeCislunarAutoTimeScale(
+  vehicle: VehicleState6Dof,
+  cislunar: CislunarTelemetry,
+  phase: GuidancePhase,
+  alarmCode: number | null = null
+): number {
+  if (alarmCode !== null || phase === "TDE_DOCKING" || phase === "LUNAR_ORBIT") {
+    return 1;
+  }
+
+  if (phase === "TLI_BURN") {
+    if (!cislunar.engineIgnited || vehicle.missionTimeSec < 30 || cislunar.vgoMps < 180) {
+      return 1;
+    }
+    if (cislunar.vgoMps < 550) {
+      return 4;
+    }
+    return 8;
+  }
+
+  if (phase === "LOI_BURN") {
+    const tLoi = computeTimeToLoiIgnitionSec(cislunar);
+    if (!cislunar.engineIgnited) {
+      if (tLoi !== null && tLoi > 120) return 8;
+      if (tLoi !== null && tLoi > 40) return 4;
+      return 1;
+    }
+    if (cislunar.burnDurationSec < 15 || cislunar.vgoMps < 60) {
+      return 1;
+    }
+    return 4;
+  }
+
+  if (phase === "TRANSLUNAR_COAST") {
+    const tLoi = computeTimeToLoiIgnitionSec(cislunar);
+    if (tLoi !== null) {
+      if (tLoi <= 180) return 1;
+      if (tLoi <= 300) return 8;
+      if (tLoi <= 7_200) return 64;
+      if (tLoi <= 54_000 || cislunar.moonDistanceM <= 90_000_000) return 512;
+    }
+    if (cislunar.earthDistanceM < 30_000_000) return 64;
+    if (cislunar.earthDistanceM < 90_000_000) return 512;
+    return 4096;
+  }
+
+  return 1;
 }

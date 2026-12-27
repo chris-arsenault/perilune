@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { SoundEngineState } from "../audio";
 import type {
   CameraMode,
+  CislunarTelemetry,
+  GuidancePhase,
   LaunchVehicleTelemetry,
   MissionStageId,
   ObservatorySnapshot,
@@ -19,18 +21,20 @@ import {
 } from "./format";
 import {
   MISSION_STAGES,
-  TIME_SCALES,
   camerasForStage,
   formatAutoScale,
   guidancePhaseTone,
   overlaysForStage,
   presetsForStage,
+  timeScalesForStage,
   touchdownStatusTone,
 } from "./missionControls";
 import { useExplain } from "./observatoryPopupContext";
 import {
   buildAudioPopup,
   buildCameraPopup,
+  buildCislunarSoiBadgePopup,
+  buildCislunarStatusBadgePopup,
   buildClockPopup,
   buildContactLightPopup,
   buildDockTogglePopup,
@@ -93,6 +97,28 @@ function formatLaunchStageBadge(launch: LaunchVehicleTelemetry | null, altitudeM
   return `ORBIT ${(altitudeM / 1000).toFixed(0)} km`;
 }
 
+function formatCislunarStatusBadge(
+  phase: GuidancePhase,
+  cislunar: CislunarTelemetry | null
+): string {
+  switch (phase) {
+    case "TLI_BURN":
+      return cislunar?.engineIgnited ? "TLI · J-2" : "TLI";
+    case "TDE_DOCKING":
+      return "TD&E";
+    case "TRANSLUNAR_COAST":
+      return cislunar?.ptcRollActive ? "COAST · PTC" : "COAST";
+    case "MCC_BURN":
+      return "MCC";
+    case "LOI_BURN":
+      return cislunar?.engineIgnited ? "LOI-1 · SPS" : "LOI-1";
+    case "LUNAR_ORBIT":
+      return "MOON ORB";
+    default:
+      return "CISLUNAR";
+  }
+}
+
 export function TopBar({
   romName,
   romVersion,
@@ -151,11 +177,14 @@ export function TopBar({
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const stageMeta = getStageUiMeta(activeStage);
   const showLaunchTelemetry = stageMeta.capabilities.hasAero;
+  const showCislunarTelemetry = stageMeta.capabilities.hasCislunar;
   const launch = showLaunchTelemetry ? (snapshot?.launch ?? null) : null;
+  const cislunar = showCislunarTelemetry ? (snapshot?.cislunar ?? null) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const stagePresets = presetsForStage(activeStage);
   const stageCameras = camerasForStage(activeStage);
   const stageOverlays = overlaysForStage(activeStage);
+  const stageTimeScales = timeScalesForStage(activeStage);
   const activeOverlayCount = stageOverlays.reduce(
     (acc, item) => acc + (overlays[item.key] ? 1 : 0),
     0
@@ -163,6 +192,17 @@ export function TopBar({
 
   const touchdownTone = touchdownStatusTone(touchdownStatus);
   const phaseTone = guidancePhaseTone(phase);
+  const cislunarStatusTone =
+    phase === "LUNAR_ORBIT"
+      ? "emerald"
+      : cislunar?.engineIgnited || phase === "TDE_DOCKING"
+        ? "amber"
+        : "cyan";
+  const cislunarSoiTone = cislunar?.losBehindMoon
+    ? "crimson"
+    : cislunar?.dominantBody === "MOON"
+      ? "emerald"
+      : "cyan";
   const launchQKpa = launch ? launch.aero.dynamicPressurePa / 1000 : 0;
   const launchHighQ = launch !== null && launchQKpa >= 25;
   const launchStageTone = !launch ? "muted" : launch.activeStage === 4 ? "emerald" : "amber";
@@ -323,6 +363,37 @@ export function TopBar({
                     ? `MAX-Q · ${launch.axialGLoad.toFixed(1)} G`
                     : `${launch.axialGLoad.toFixed(1)} G`
                   : "1.0 G"}
+              </span>
+            </>
+          ) : showCislunarTelemetry ? (
+            <>
+              <span
+                className={`obs-pill obs-pill--${cislunarStatusTone}`}
+                data-testid="cislunar-status-badge"
+                aria-live="polite"
+                {...explain(
+                  "cislunar-status-badge",
+                  () => buildCislunarStatusBadgePopup(phase, cislunar),
+                  "bottom"
+                )}
+              >
+                {formatCislunarStatusBadge(phase, cislunar)}
+              </span>
+
+              <span
+                className={`obs-pill obs-pill--${cislunarSoiTone}`}
+                data-testid="cislunar-soi-badge"
+                {...explain(
+                  "cislunar-soi-badge",
+                  () => buildCislunarSoiBadgePopup(cislunar),
+                  "bottom"
+                )}
+              >
+                {cislunar?.losBehindMoon
+                  ? "LOS"
+                  : cislunar?.dominantBody === "MOON"
+                    ? "LUNAR SOI"
+                    : "EARTH SOI"}
               </span>
             </>
           ) : (
@@ -531,7 +602,7 @@ export function TopBar({
             >
               {autoTimeScale ? `AUTO ${formatAutoScale(timeScale)}` : "AUTO"}
             </button>
-            {TIME_SCALES.map((scale) => {
+            {stageTimeScales.map((scale) => {
               const matched = Math.abs(timeScale - scale) < 1e-4;
               const manualActive = !autoTimeScale && matched;
               const autoIndicator = autoTimeScale && matched;

@@ -38,7 +38,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-stage-switch",
     title: "Choose a flight",
-    text: "LAUNCH is the Saturn V leaving Earth. DESCENT is Eagle landing on the Moon. The PRESET buttons below jump to key moments in each.",
+    text: "LAUNCH is the Saturn V leaving Earth. CISLUNAR is the trip to the Moon. DESCENT is Eagle landing on the Moon. The PRESET buttons below jump to key moments in each.",
   },
   {
     element: '[aria-label="Simulation Transport Controls"]',
@@ -133,7 +133,7 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: '[data-testid="phone-menu"]',
     title: "Menu",
-    text: "Switch between the launch and the Moon landing, jump to key moments, and set sound and layers.",
+    text: "Switch between the launch, the trip to the Moon and the landing, jump to key moments, and set sound and layers.",
   },
   {
     element: '[data-testid="btn-help"]',

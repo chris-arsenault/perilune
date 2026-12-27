@@ -19,16 +19,17 @@ import {
 } from "./format";
 import {
   MISSION_STAGES,
-  TIME_SCALES,
   camerasForStage,
   formatAutoScale,
   guidancePhaseTone,
   overlaysForStage,
   presetsForStage,
+  timeScalesForStage,
   touchdownStatusTone,
 } from "./missionControls";
 import { useExplain } from "./observatoryPopupContext";
 import {
+  buildCislunarSoiBadgePopup,
   buildClockPopup,
   buildLaunchStageBadgePopup,
   buildOperationModePopup,
@@ -151,6 +152,7 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
   const explain = useExplain();
   const stageMeta = getStageUiMeta(activeStage);
   const launch = stageMeta.capabilities.hasAero ? (snapshot?.launch ?? null) : null;
+  const cislunar = stageMeta.capabilities.hasCislunar ? (snapshot?.cislunar ?? null) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
@@ -182,6 +184,24 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
           {...explain("launch-stage", () => buildLaunchStageBadgePopup(launch, snapshot), "bottom")}
         >
           {launch.axialGLoad.toFixed(1)} G
+        </span>
+      ) : stageMeta.capabilities.hasCislunar ? (
+        <span
+          className={`obs-pill obs-pill--${
+            cislunar?.losBehindMoon
+              ? "crimson"
+              : cislunar?.dominantBody === "MOON"
+                ? "emerald"
+                : "cyan"
+          }`}
+          data-testid="cislunar-soi-badge"
+          {...explain("cislunar-soi", () => buildCislunarSoiBadgePopup(cislunar), "bottom")}
+        >
+          {cislunar?.losBehindMoon
+            ? "LOS"
+            : cislunar?.dominantBody === "MOON"
+              ? "LUNAR SOI"
+              : "EARTH SOI"}
         </span>
       ) : (
         touchdownStatus !== "IN_FLIGHT" && (
@@ -225,6 +245,7 @@ function PhoneTransport({
   const timeScale = snapshot?.timeScale ?? 1;
   const auto = snapshot?.autoTimeScale ?? true;
   const stageCameras = camerasForStage(activeStage);
+  const stageTimeScales = timeScalesForStage(activeStage);
 
   return (
     <div className="obs-phone-transport" role="group" aria-label="Playback and Camera">
@@ -255,7 +276,7 @@ function PhoneTransport({
         data-testid="phone-time-scale"
       >
         <option value="AUTO">{auto ? `AUTO ${formatAutoScale(timeScale)}` : "AUTO"}</option>
-        {TIME_SCALES.map((scale) => (
+        {stageTimeScales.map((scale) => (
           <option key={scale} value={scale}>
             {scale}×
           </option>

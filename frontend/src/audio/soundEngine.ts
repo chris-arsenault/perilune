@@ -1,21 +1,24 @@
 /**
  * Perilune Procedural Web Audio SFX & Stage-Reactive Voltaflora Soundtrack Engine.
  *
- * - Plays 7 stage-tagged, soothing-to-exciting Voltaflora soundtrack loops with smooth
+ * - Plays 9 stage-tagged, soothing-to-exciting Voltaflora soundtrack loops with smooth
  *   equal-power crossfades across mission stages and flight phases:
  *   - Saturn V Launch (`LAUNCH_TLI`):
  *     - `./audio/launch-ascent.mp3` ("Cape Ignition" — LC-39A liftoff & Max-Q)
- *     - `./audio/launch-climb.mp3` ("Upper Atmosphere" — S-II & S-IVB vacuum ascent)
+ *     - `./audio/launch-climb.mp3` ("Upper Atmosphere" — S-II, S-IVB & TLI vacuum boost)
  *     - `./audio/launch-orbit.mp3` ("Earth Horizon" — 185 km Earth Parking Orbit)
+ *   - Cislunar Coast & LOI (`CISLUNAR_LOI`):
+ *     - `./audio/cislunar-coast.mp3` ("Translunar Drift" — TD&E, 73h coast & MCC)
+ *     - `./audio/cislunar-loi.mp3` ("Far Side Capture" — LOI-1 burn & Lunar Orbit)
  *   - Lunar Powered Descent (`POWERED_DESCENT`):
  *     - `./audio/descent-braking.mp3` ("Perilune Horizon" — P63 Braking)
  *     - `./audio/descent-approach.mp3` ("High Gate Descent" — P64 Approach)
  *     - `./audio/descent-terminal.mp3` ("Low Gate Hover" — P65/P66 Terminal & shared ABORT cue)
  *     - `./audio/descent-tranquility.mp3` ("Statio Tranquillitatis" — P68 Touchdown)
  * - Synthesizes authentic boops & beeps (DSKY keypad tones, radar lock chirp, phase chimes,
- *   1202/1201 caution warble, Contact Light chime, staging clunks, SECO chime) and physical
- *   shudders (F-1/J-2 launch rumble, Max-Q aerodynamic buffet, DPS sub-bass, RCS puffs,
- *   and damped honeycomb-strut touchdown thud).
+ *   1202/1201 caution warble, Contact Light chime, staging clunks, docking latch chime, SECO
+ *   chime) and physical shudders (F-1/J-2 launch & TLI roar, AJ10-137 SPS vacuum hum, Max-Q
+ *   aerodynamic buffet, DPS sub-bass, RCS puffs, and damped honeycomb-strut touchdown thud).
  * - Gracefully handles browser autoplay restrictions by unlocking `AudioContext` on the
  *   first user pointer/keyboard gesture.
  */
@@ -26,6 +29,8 @@ export type SoundtrackTrackId =
   | "launch-ascent"
   | "launch-climb"
   | "launch-orbit"
+  | "cislunar-coast"
+  | "cislunar-loi"
   | "descent-braking"
   | "descent-approach"
   | "descent-terminal"
@@ -78,10 +83,32 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/launch-orbit.mp3",
     sourceDoc: "launch-orbit.vf.txt",
     primaryStage: "LAUNCH_TLI",
-    phases: ["EARTH_ORBIT", "TDE_DOCKING", "TRANSLUNAR_COAST", "MCC_BURN"],
-    reusableFor: ["TRANSLUNAR_COAST", "RENDEZVOUS_DOCKING"],
+    phases: ["EARTH_ORBIT"],
+    reusableFor: ["RENDEZVOUS_DOCKING"],
     mood: "Luminous weightless ambient — 185 km Earth Parking Orbit",
     bpm: 68,
+  },
+  "cislunar-coast": {
+    id: "cislunar-coast",
+    title: "Translunar Drift",
+    url: "./audio/cislunar-coast.mp3",
+    sourceDoc: "cislunar-coast.vf.txt",
+    primaryStage: "CISLUNAR_LOI",
+    phases: ["TDE_DOCKING", "TRANSLUNAR_COAST", "MCC_BURN"],
+    reusableFor: ["RENDEZVOUS_DOCKING"],
+    mood: "Deep-space cislunar drift — TD&E & 73h coast",
+    bpm: 66,
+  },
+  "cislunar-loi": {
+    id: "cislunar-loi",
+    title: "Far Side Capture",
+    url: "./audio/cislunar-loi.mp3",
+    sourceDoc: "cislunar-loi.vf.txt",
+    primaryStage: "CISLUNAR_LOI",
+    phases: ["LOI_BURN", "LUNAR_ORBIT"],
+    reusableFor: ["TEI"],
+    mood: "Focused retrograde lunar capture — LOI-1 & Lunar Orbit",
+    bpm: 82,
   },
   "descent-braking": {
     id: "descent-braking",
@@ -89,8 +116,7 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/descent-braking.mp3",
     sourceDoc: "descent-braking.vf.txt",
     primaryStage: "POWERED_DESCENT",
-    phases: ["PRE_PDI", "P63_BRAKING", "LOI_BURN", "LUNAR_ORBIT"],
-    reusableFor: ["LOI", "TEI"],
+    phases: ["PRE_PDI", "P63_BRAKING"],
     mood: "Soothing deep-space braking drift — P63 Powered Descent",
     bpm: 74,
   },
@@ -231,6 +257,7 @@ export class PeriluneSoundEngine {
   private prevStageId: MissionStageId | null = null;
   private prevPhase: GuidancePhase | null = null;
   private prevLaunchStage: number | null = null;
+  private prevLmDocked = false;
   private prevRadarGood = false;
   private prevContactLight = false;
   private prevAnyFootpad = false;
@@ -238,6 +265,7 @@ export class PeriluneSoundEngine {
   private prevRcsMask = 0;
   private lastRcsPuffMs = 0;
   private prevSimTime = -1;
+  private prevTimeScale = 1;
 
   private listeners = new Set<(state: SoundEngineState) => void>();
 
@@ -556,7 +584,7 @@ export class PeriluneSoundEngine {
     const now = ctx.currentTime;
 
     const notes =
-      phase === "P68_LANDED" || phase === "EARTH_ORBIT"
+      phase === "P68_LANDED" || phase === "EARTH_ORBIT" || phase === "LUNAR_ORBIT"
         ? [587.33, 880.0, 1174.66]
         : phase === "ABORT"
           ? [622.25, 466.16]
@@ -755,6 +783,50 @@ export class PeriluneSoundEngine {
     });
   }
 
+  /** Play crisp metallic probe-and-drogue capture latch chime on CSM/LM hard dock. */
+  public playDockingLatch(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    // Mechanical capture-latch click & metallic clunk
+    this.triggerClick(ctx, out, now, 0.2);
+
+    const clunk = ctx.createOscillator();
+    clunk.type = "triangle";
+    clunk.frequency.setValueAtTime(195, now);
+    clunk.frequency.exponentialRampToValueAtTime(68, now + 0.14);
+
+    const clunkEnv = ctx.createGain();
+    clunkEnv.gain.setValueAtTime(0.0001, now);
+    clunkEnv.gain.linearRampToValueAtTime(0.22, now + 0.005);
+    clunkEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+    clunk.connect(clunkEnv);
+    clunkEnv.connect(out);
+    clunk.start(now);
+    clunk.stop(now + 0.18);
+
+    // Bright dual-harmonic metallic ring confirming 12 capture latches locked
+    [987.77, 1479.98].forEach((freq, idx) => {
+      const t0 = now + 0.03 + idx * 0.045;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(idx === 0 ? 0.13 : 0.09, t0 + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    });
+  }
+
   /** Play low-frequency metallic strut & regolith touchdown shudder. */
   private playTouchdownShudder(impactSpeedMps: number): void {
     if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
@@ -839,13 +911,23 @@ export class PeriluneSoundEngine {
 
     // Detect scenario reset, preset jump, or stage switch to reset edge trackers cleanly
     const launchStage = snapshot.launch?.activeStage ?? null;
+    const lmDocked = Boolean(snapshot.cislunar?.lmDocked);
     const stageId: MissionStageId =
-      snapshot.stage?.id ?? (launchStage !== null ? "LAUNCH_TLI" : "POWERED_DESCENT");
+      snapshot.stage?.id ??
+      (launchStage !== null
+        ? "LAUNCH_TLI"
+        : snapshot.cislunar
+          ? "CISLUNAR_LOI"
+          : "POWERED_DESCENT");
     const stageChanged = this.prevStageId !== null && stageId !== this.prevStageId;
+    const safeTimeScale =
+      Number.isFinite(snapshot.timeScale) && snapshot.timeScale > 0 ? snapshot.timeScale : 1;
+    const effectiveScale = Math.max(safeTimeScale, this.prevTimeScale);
+    const maxContinuousStepSec = Math.max(5, Math.min(1200, effectiveScale * 0.25));
     const timeJumped =
       this.prevPhase !== null &&
       (this.prevSimTime > snapshot.simTimeSec + 0.5 ||
-        Math.abs(snapshot.simTimeSec - this.prevSimTime) > 5);
+        Math.abs(snapshot.simTimeSec - this.prevSimTime) > maxContinuousStepSec);
     const isReset = this.prevPhase === null || stageChanged || timeJumped;
     this.prevSimTime = snapshot.simTimeSec;
 
@@ -857,7 +939,7 @@ export class PeriluneSoundEngine {
       this.emitState();
     }
 
-    // 2. Continuous main engine shudder (Saturn V F-1/J-2 + Max-Q rumble OR lunar DPS shudder)
+    // 2. Continuous main engine shudder (Saturn V F-1/J-2 + Max-Q, Cislunar J-2/SPS, or LM DPS)
     if (this.ctx && this.dpsGain && this.dpsNoiseFilter && this.dpsShudderLfoGain) {
       const now = this.ctx.currentTime;
       if (snapshot.launch) {
@@ -887,6 +969,33 @@ export class PeriluneSoundEngine {
           this.dpsNoiseFilter.frequency.setTargetAtTime(targetCutoff, now, 0.08);
           this.dpsShudderLfoGain.gain.setTargetAtTime(targetLfoDepth, now, 0.1);
           this.dpsSubOsc1?.frequency.setTargetAtTime(subFreq, now, 0.12);
+        }
+      } else if (snapshot.cislunar) {
+        const cislunar = snapshot.cislunar;
+        if (snapshot.paused) {
+          this.dpsGain.gain.setTargetAtTime(0, now, 0.06);
+        } else {
+          const safeThrustN = Number.isFinite(cislunar.engineThrustN)
+            ? Math.max(0, cislunar.engineThrustN)
+            : 0;
+          const burning = Boolean(cislunar.engineIgnited) && safeThrustN > 50;
+          if (!burning) {
+            this.dpsGain.gain.setTargetAtTime(0, now, 0.07);
+          } else if (cislunar.activeEngine === "J2_TLI") {
+            // Deep cryogenic J-2 vacuum TLI roar (~1.02 MN)
+            const drive = Math.min(1, Math.pow(safeThrustN / 1_023_000, 0.5));
+            this.dpsGain.gain.setTargetAtTime(0.05 + 0.24 * drive, now, 0.07);
+            this.dpsNoiseFilter.frequency.setTargetAtTime(90 + 185 * drive, now, 0.08);
+            this.dpsShudderLfoGain.gain.setTargetAtTime(14 + 34 * drive, now, 0.1);
+            this.dpsSubOsc1?.frequency.setTargetAtTime(32, now, 0.12);
+          } else {
+            // Smooth hypergolic AJ10-137 SPS vacuum hum (~91.2 kN)
+            const drive = Math.min(1, Math.pow(safeThrustN / 91_188, 0.5));
+            this.dpsGain.gain.setTargetAtTime(0.04 + 0.17 * drive, now, 0.07);
+            this.dpsNoiseFilter.frequency.setTargetAtTime(105 + 125 * drive, now, 0.08);
+            this.dpsShudderLfoGain.gain.setTargetAtTime(8 + 18 * drive, now, 0.1);
+            this.dpsSubOsc1?.frequency.setTargetAtTime(42, now, 0.12);
+          }
         }
       } else {
         const throttle =
@@ -930,6 +1039,11 @@ export class PeriluneSoundEngine {
         this.playPhaseTransition(snapshot.phase);
       }
 
+      // CSM/LM probe-and-drogue hard-dock capture latch chime
+      if (lmDocked && !this.prevLmDocked) {
+        this.playDockingLatch();
+      }
+
       // Landing Radar acquisition chime
       if (snapshot.vehicle.radar.dataGood && !this.prevRadarGood) {
         this.playRadarLock();
@@ -966,11 +1080,13 @@ export class PeriluneSoundEngine {
     this.prevStageId = stageId;
     this.prevPhase = snapshot.phase;
     this.prevLaunchStage = launchStage;
+    this.prevLmDocked = lmDocked;
     this.prevRadarGood = snapshot.vehicle.radar.dataGood;
     this.prevContactLight = snapshot.vehicle.contactLight;
     this.prevAnyFootpad = anyFootpad;
     this.prevAlarmCount = snapshot.agc.dsky.alarmCount;
     this.prevRcsMask = rcsMask;
+    this.prevTimeScale = safeTimeScale;
   }
 
   public dispose(): void {

@@ -50,6 +50,14 @@ export function overlaysForStage(stageId: MissionStageId): readonly StageOverlay
 
 export const TIME_SCALES: readonly number[] = [0.25, 1, 2, 4, 8, 16];
 
+/** High-warp manual time-scale choices for multi-day cislunar transfer stages. */
+export const HIGH_WARP_TIME_SCALES: readonly number[] = [1, 8, 64, 512, 4096];
+
+/** Return manual time-scale buttons appropriate for the active stage's `maxTimeScale`. */
+export function timeScalesForStage(stageId: MissionStageId): readonly number[] {
+  return getStageUiMeta(stageId).descriptor.maxTimeScale > 16 ? HIGH_WARP_TIME_SCALES : TIME_SCALES;
+}
+
 export function formatAutoScale(scale: number): string {
   if (!Number.isFinite(scale) || scale <= 0) {
     return "1×";
@@ -88,12 +96,15 @@ export function guidancePhaseTone(phase: GuidancePhase): StatusTone {
   switch (phase) {
     case "P68_LANDED":
     case "EARTH_ORBIT":
+    case "LUNAR_ORBIT":
       return "emerald";
     case "ABORT":
       return "crimson";
     case "P66_TERMINAL":
+    case "TDE_DOCKING":
       return "amber";
     case "PRE_LAUNCH":
+    case "TRANSLUNAR_COAST":
       return "muted";
     default:
       return "cyan";

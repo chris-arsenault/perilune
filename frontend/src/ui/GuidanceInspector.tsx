@@ -1,6 +1,7 @@
 import { useId } from "react";
 import {
   RAD_TO_DEG,
+  type CislunarTelemetry,
   type DapAxisPhasePlane,
   type DapPhasePlaneState,
   type KlumppState,
@@ -10,6 +11,7 @@ import {
 } from "../contracts";
 import { formatDistance, formatRadAsDeg, formatSigned, safeFinite } from "./format";
 import { useExplain } from "./observatoryPopupContext";
+import { formatHudDistance } from "./orbitalStats";
 import {
   buildDapFlagPopup,
   buildKlumppPopup,
@@ -25,6 +27,7 @@ export interface GuidanceInspectorProps {
   vehicle: VehicleState6Dof | null;
   stageId?: MissionStageId;
   launch?: LaunchVehicleTelemetry | null;
+  cislunar?: CislunarTelemetry | null;
 }
 
 const PP_W = 120;
@@ -243,12 +246,31 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
   );
 }
 
+function formatPeriluneEta(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) {
+    return "—";
+  }
+  const s = Math.max(0, seconds);
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return `${h}h ${String(m).padStart(2, "0")}m`;
+  }
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    const rem = Math.floor(s % 60);
+    return `${m}m ${String(rem).padStart(2, "0")}s`;
+  }
+  return `${s.toFixed(0)}s`;
+}
+
 export function GuidanceInspector({
   dap,
   klumpp,
   vehicle,
   stageId = "POWERED_DESCENT",
   launch = null,
+  cislunar = null,
 }: GuidanceInspectorProps) {
   const explain = useExplain();
   const { capabilities } = getStageUiMeta(stageId);
@@ -258,7 +280,9 @@ export function GuidanceInspector({
         <span>
           {capabilities.hasLpd
             ? "AWAITING DAP & KLUMPP GUIDANCE TELEMETRY..."
-            : "AWAITING P11 / IGM ASCENT GUIDANCE TELEMETRY..."}
+            : capabilities.hasCislunar
+              ? "AWAITING P15 / P40 CISLUNAR GUIDANCE TELEMETRY..."
+              : "AWAITING P11 / IGM ASCENT GUIDANCE TELEMETRY..."}
         </span>
       </div>
     );
@@ -282,7 +306,11 @@ export function GuidanceInspector({
       <section className="obs-subpanel" aria-label="3-Axis Digital Autopilot Phase Planes">
         <header className="obs-subpanel-header">
           <span className="obs-subhead">
-            {capabilities.hasAero ? "TVC / ATTITUDE PHASE PLANES" : "DAP PHASE-PLANE PORTRAITS"}
+            {capabilities.hasAero
+              ? "TVC / ATTITUDE PHASE PLANES"
+              : capabilities.hasCislunar
+                ? "CMC / SM RCS PHASE PLANES"
+                : "DAP PHASE-PLANE PORTRAITS"}
           </span>
           <div className="obs-flag-strip">
             <span
@@ -307,15 +335,23 @@ export function GuidanceInspector({
         </div>
       </section>
 
-      {/* Guidance Section: Klumpp Powered Descent vs Saturn V P11 / IGM Ascent */}
+      {/* Guidance Section: Klumpp Powered Descent, P15/P40 Cislunar, or Saturn V P11 / IGM Ascent */}
       <section
         className="obs-subpanel"
         aria-label={
           capabilities.hasLpd
             ? "Klumpp Powered Descent Guidance"
-            : "Saturn V P11 and IGM Ascent Guidance"
+            : capabilities.hasCislunar
+              ? "P15 and P40 Cislunar Guidance"
+              : "Saturn V P11 and IGM Ascent Guidance"
         }
-        data-testid={capabilities.hasLpd ? "klumpp-guidance-panel" : "launch-igm-guidance"}
+        data-testid={
+          capabilities.hasLpd
+            ? "klumpp-guidance-panel"
+            : capabilities.hasCislunar
+              ? "cislunar-guidance-panel"
+              : "launch-igm-guidance"
+        }
       >
         <header
           className="obs-subpanel-header"
@@ -327,7 +363,11 @@ export function GuidanceInspector({
           )}
         >
           <span className="obs-subhead">
-            {capabilities.hasLpd ? "KLUMPP GUIDANCE" : "P11 / IGM ASCENT GUIDANCE"}
+            {capabilities.hasLpd
+              ? "KLUMPP GUIDANCE"
+              : capabilities.hasCislunar
+                ? "P15 / P40 CISLUNAR GUIDANCE"
+                : "P11 / IGM ASCENT GUIDANCE"}
           </span>
           <div className="obs-panel-meta">
             <span className="obs-badge obs-badge--cyan">P{klumpp.program}</span>
@@ -371,8 +411,61 @@ export function GuidanceInspector({
           </div>
         )}
 
+        {/* Cislunar P15 / P40 Guidance Summary */}
+        {capabilities.hasCislunar && (
+          <div className="obs-kv-group" data-testid="cislunar-guidance-summary">
+            <div className="obs-kv">
+              <span>ACTIVE PROGRAM</span>
+              <span className="obs-val obs-txt-cyan">
+                {klumpp.program === 15
+                  ? "P15 S-IVB TLI"
+                  : klumpp.program === 40
+                    ? "P40 SPS BURN"
+                    : klumpp.program === 20
+                      ? "P20 LUNAR ORBIT"
+                      : `P${klumpp.program} CISLUNAR NAV`}
+              </span>
+            </div>
+            {cislunar && (
+              <>
+                <div className="obs-kv">
+                  <span>VGO / BURN TIME</span>
+                  <span className="obs-val obs-txt-amber">
+                    {safeFinite(cislunar.vgoMps, 0).toFixed(1)} m/s ·{" "}
+                    {safeFinite(cislunar.burnDurationSec, 0).toFixed(1)} s
+                  </span>
+                </div>
+                <div className="obs-kv">
+                  <span>ACTIVE SOI</span>
+                  <span
+                    className={`obs-val ${cislunar.dominantBody === "MOON" ? "obs-txt-emerald" : "obs-txt-cyan"}`}
+                  >
+                    {cislunar.dominantBody === "MOON" ? "LUNAR SOI" : "EARTH SOI"}
+                    {cislunar.losBehindMoon ? " · FAR-SIDE LOS" : ""}
+                  </span>
+                </div>
+                <div className="obs-kv">
+                  <span>PERILUNE / ETA</span>
+                  <span className="obs-val obs-txt-emerald">
+                    {cislunar.lunarPeriluneAltM !== null
+                      ? `${formatDistance(cislunar.lunarPeriluneAltM)} · ${formatPeriluneEta(cislunar.timeToPeriluneSec)}`
+                      : "—"}
+                  </span>
+                </div>
+              </>
+            )}
+            <div className="obs-kv">
+              <span>ATT ERR (R/P/Y)</span>
+              <span className="obs-val obs-txt-violet">
+                {formatSigned(attErr[0], 2)}° / {formatSigned(attErr[1], 2)}° /{" "}
+                {formatSigned(attErr[2], 2)}°
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Saturn V P11 / IGM Ascent Guidance Summary */}
-        {!capabilities.hasLpd && (
+        {capabilities.hasLaunchStaging && (
           <div className="obs-kv-group" data-testid="launch-igm-summary">
             <div className="obs-kv">
               <span>GUIDANCE MODE</span>
@@ -431,11 +524,22 @@ export function GuidanceInspector({
             </tr>
           </thead>
           <tbody>
-            {(["E", "N", "U"] as const).map((axis, i) => (
+            {(capabilities.hasCislunar
+              ? (["X", "Y", "Z"] as const)
+              : (["E", "N", "U"] as const)
+            ).map((axis, i) => (
               <tr key={axis}>
                 <td className="obs-txt-cyan">{axis} POS</td>
-                <td>{formatDistance(vehicle.positionEnuM[i])}</td>
-                <td className="obs-txt-dim">{formatDistance(klumpp.targetPosEnuM[i])}</td>
+                <td>
+                  {capabilities.hasCislunar
+                    ? formatHudDistance(vehicle.positionEnuM[i])
+                    : formatDistance(vehicle.positionEnuM[i])}
+                </td>
+                <td className="obs-txt-dim">
+                  {capabilities.hasCislunar
+                    ? formatHudDistance(klumpp.targetPosEnuM[i])
+                    : formatDistance(klumpp.targetPosEnuM[i])}
+                </td>
                 <td className="obs-txt-violet">
                   {formatSigned(klumpp.commandedAccelEnuMps2[i], 2)} m/s²
                 </td>
@@ -487,14 +591,18 @@ export function GuidanceInspector({
         aria-label={
           capabilities.hasLandingRadar
             ? "IMU and Landing Radar Sensors"
-            : "IU and CMC Inertial Platform Sensors"
+            : capabilities.hasCislunar
+              ? "CMC Inertial Platform Sensors"
+              : "IU and CMC Inertial Platform Sensors"
         }
       >
         <header className="obs-subpanel-header">
           <span className="obs-subhead">
             {capabilities.hasLandingRadar
               ? "IMU & LANDING RADAR"
-              : "IU / CMC INERTIAL PLATFORM (IMU)"}
+              : capabilities.hasCislunar
+                ? "CMC INERTIAL PLATFORM (IMU)"
+                : "IU / CMC INERTIAL PLATFORM (IMU)"}
           </span>
           <div className="obs-flag-strip">
             <span className={`obs-flag ${imu.gimbalLockWarning ? "is-on obs-flag--crimson" : ""}`}>

@@ -14,6 +14,7 @@
 
 import {
   DEG_TO_RAD,
+  EARTH_MOON_DISTANCE_M,
   EARTH_RADIUS,
   IDENTITY_QUAT,
   MOON_RADIUS,
@@ -26,7 +27,8 @@ import {
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
-import { isLaunchStageSnapshot } from "./dynamicOverlay";
+import { isCislunarStageSnapshot, isLaunchStageSnapshot } from "./dynamicOverlay";
+import { CSM_GEOMETRY_CONSTANTS } from "./geometry/csmGeometry";
 import {
   KSC_GROUND_LEVEL_Z_M,
   earthCurvatureDropM,
@@ -514,11 +516,217 @@ const LAUNCH_TLI_CAMERA_PROFILE: CameraStageProfile = {
   },
 };
 
+/**
+ * Camera profile for Apollo 11 TLI, TD&E Docking, Translunar Coast & LOI
+ * (`CISLUNAR_LOI`, `EARTH_INERTIAL` 3-body frame).
+ *
+ * CRITICAL ZERO-JITTER INVARIANT:
+ * All `positionEnuM` and `targetEnuM` coordinates emitted by this profile are
+ * strictly **vehicle-relative** (vehicle CG sits at `[0, 0, 0]`) so that
+ * `mat4LookAtCameraRelative` and downstream `CislunarScene` Float64 origin
+ * shifting maintain sub-millimeter precision even at `384,400 km` from Earth!
+ */
+const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
+  stageId: "CISLUNAR_LOI",
+  bodyRadiusM: EARTH_RADIUS,
+
+  createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
+    return {
+      CHASE_ORBIT: {
+        // Smooth 3/4 view (~38 m during S-IVB TLI stack, ~24 m during CSM/LM coast & LOI),
+        // zoomable all the way from 6 m inspection to 600,000 km Earth-Moon overview
+        azimuthRad: -0.78,
+        elevationRad: 0.28,
+        distanceM: 32,
+        fovDeg: 46,
+        minDistM: 6,
+        maxDistM: 600_000_000,
+        minElRad: -1.48,
+        maxElRad: 1.48,
+      },
+      COCKPIT_LPD: {
+        // Command Module forward rendezvous window looking along +Z docking probe
+        azimuthRad: 0,
+        elevationRad: 0,
+        distanceM: 120,
+        fovDeg: 58,
+        minDistM: 10,
+        maxDistM: 50_000,
+        minElRad: -0.45,
+        maxElRad: 0.45,
+      },
+      SURFACE_TRACK: {
+        // Earth-Moon Corridor / Body-Anchored Track framing spacecraft against dominant body
+        azimuthRad: 0.34,
+        elevationRad: 0.16,
+        distanceM: 42,
+        fovDeg: 44,
+        minDistM: 6,
+        maxDistM: 600_000_000,
+        minElRad: -1.35,
+        maxElRad: 1.35,
+      },
+      RADAR_BEAM: {
+        // Burn / Docking Alignment View framing velocity/thrust axis & 3-body transfer curve
+        azimuthRad: -0.58,
+        elevationRad: 0.2,
+        distanceM: 46,
+        fovDeg: 48,
+        minDistM: 6,
+        maxDistM: 600_000_000,
+        minElRad: -1.35,
+        maxElRad: 1.35,
+      },
+      FREE_ORBIT: {
+        // Wide cislunar orbital overview starting at 2,500 km, zoomable up to 600,000 km
+        azimuthRad: -0.85,
+        elevationRad: 0.52,
+        distanceM: 2_500_000,
+        fovDeg: 50,
+        minDistM: 12,
+        maxDistM: 600_000_000,
+        minElRad: -1.48,
+        maxElRad: 1.48,
+      },
+    };
+  },
+
+  evaluateLocalUp(): Vec3Mut {
+    return [0, 0, 1];
+  },
+
+  clampAboveSurface(posEnuM): Vec3Mut {
+    return posEnuM;
+  },
+
+  computeDesiredPose(mode, p, snapshot): CameraDesiredPose {
+    const att: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
+    const cislunar = snapshot?.cislunar;
+    const originEci: Vec3 = snapshot
+      ? snapshot.vehicle.positionEnuM
+      : [EARTH_RADIUS + 185_200, 0, 0];
+    const moonPosEci: Vec3 = cislunar ? cislunar.moonPositionEciM : [EARTH_MOON_DISTANCE_M, 0, 0];
+    const isMoonDom = cislunar?.dominantBody === "MOON";
+
+    // Unit vector pointing from spacecraft toward the dominant celestial body (Earth or Moon)
+    const toDominantBody = vec3Normalize(
+      isMoonDom ? vec3Sub(moonPosEci, originEci) : [-originEci[0], -originEci[1], -originEci[2]],
+      [-1, 0, 0]
+    );
+    const orbitalUp: Vec3Mut = [0, 0, 1];
+
+    switch (mode) {
+      case "CHASE_ORBIT": {
+        const target: Vec3Mut = [0, 0, 0];
+        // Frame full 37 m S-IVB stack at ~38 m and 18 m CSM+LM stack at ~24 m at default zoom
+        const stackScale = cislunar?.stackConfig === "SIVB_STACK" ? 1.1875 : 0.75;
+        const effDist = clamp(p.distanceM * stackScale, p.minDistM, p.maxDistM);
+        // Reference azimuth against away-from-body direction so Earth/Moon sits cleanly in backdrop
+        const bodyAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
+        const offset = computeEnuOrbitOffset(bodyAz + p.azimuthRad, p.elevationRad, effDist);
+        return { pos: offset, target, up: orbitalUp, fovDeg: p.fovDeg, floorClearanceM: 0 };
+      }
+
+      case "COCKPIT_LPD": {
+        // Command Module forward rendezvous window looking along +Z docking probe
+        const zShift =
+          cislunar?.stackConfig === "SIVB_STACK" ? CSM_GEOMETRY_CONSTANTS.sivbStackCsmZOffsetM : 0;
+        const eyeBody: Vec3 = [
+          CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[0],
+          CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[1],
+          CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[2] + zShift,
+        ];
+        const cgRot = snapshot ? quatRotateVec3(att, snapshot.vehicle.mass.cgBodyM) : [0, 0, 0];
+        const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
+        const pos = bodyPointToWorldEnu(eyeBody, structOriginVehRel, att);
+
+        // Look forward (+Z) with subtle crew head-look offsets
+        const lookDirBody: Vec3 = vec3Normalize([
+          Math.sin(p.elevationRad),
+          Math.sin(p.azimuthRad) * Math.cos(p.elevationRad),
+          Math.cos(p.elevationRad) * Math.cos(p.azimuthRad),
+        ]);
+        const dirEci = vec3Normalize(quatRotateVec3(att, lookDirBody), [0, 0, 1]);
+        const target = vec3Add(pos, vec3Scale(dirEci, p.distanceM));
+        const up = vec3Normalize(quatRotateVec3(att, [1, 0, 0]), [0, 0, 1]);
+        return { pos, target, up, fovDeg: p.fovDeg, floorClearanceM: 0 };
+      }
+
+      case "SURFACE_TRACK": {
+        // Earth-Moon Corridor / Body-Anchored Track: sit on the far side of the CSM looking
+        // through the spacecraft toward the glowing Earth (TLI) or Moon (SOI/LOI)!
+        const target: Vec3Mut = [0, 0, 0];
+        const backAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
+        const offset = computeEnuOrbitOffset(backAz + p.azimuthRad, p.elevationRad, p.distanceM);
+        return { pos: offset, target, up: orbitalUp, fovDeg: p.fovDeg, floorClearanceM: 0 };
+      }
+
+      case "RADAR_BEAM": {
+        // Burn / Docking Alignment View: frame the thrust/velocity axis or TD&E docking corridor
+        const isTde =
+          snapshot?.phase === "TDE_DOCKING" ||
+          (cislunar !== undefined && !cislunar.lmDocked && cislunar.stackConfig === "CSM_FREE_TDE");
+
+        let axisDir: Vec3Mut = vec3Normalize(quatRotateVec3(att, [0, 0, 1]), [1, 0, 0]);
+        let target: Vec3Mut = [0, 0, 0];
+
+        if (isTde && snapshot?.companionBodies && snapshot.companionBodies.length > 0) {
+          const lmComp =
+            snapshot.companionBodies.find((c) => c.id === "lm-eagle-stowed") ??
+            snapshot.companionBodies[0];
+          const compVehRel: Vec3Mut = [
+            lmComp.positionM[0] - originEci[0],
+            lmComp.positionM[1] - originEci[1],
+            lmComp.positionM[2] - originEci[2],
+          ];
+          target = vec3Scale(compVehRel, 0.45);
+          axisDir = vec3Normalize(compVehRel, axisDir);
+        } else if (snapshot) {
+          const relVel =
+            isMoonDom && cislunar
+              ? vec3Sub(snapshot.vehicle.velocityEnuMps, cislunar.moonVelocityEciMps)
+              : snapshot.vehicle.velocityEnuMps;
+          if (vec3Length(relVel) > 1.0) {
+            axisDir = vec3Normalize(relVel, axisDir);
+          }
+        }
+
+        const baseAz = Math.atan2(-axisDir[1], -axisDir[0]);
+        const offset = computeEnuOrbitOffset(baseAz + p.azimuthRad, p.elevationRad, p.distanceM);
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
+      }
+
+      case "FREE_ORBIT": {
+        // Wide cislunar orbital overview centered cleanly near spacecraft (zoomable to 600,000 km)
+        const target: Vec3Mut = [0, 0, 0];
+        const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, p.distanceM);
+        return { pos: offset, target, up: orbitalUp, fovDeg: p.fovDeg, floorClearanceM: 0 };
+      }
+    }
+  },
+
+  computeNearFar(mode, activeDistanceM): [number, number] {
+    const far = Math.max(120_000_000, activeDistanceM * 40);
+    if (mode === "COCKPIT_LPD") {
+      return [0.2, far];
+    }
+    const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
+    return [near, far];
+  },
+};
+
 /** Registry of data-driven camera profiles keyed by `MissionStageId`. */
 export const CAMERA_STAGE_PROFILES: Readonly<Partial<Record<MissionStageId, CameraStageProfile>>> =
   {
     POWERED_DESCENT: POWERED_DESCENT_CAMERA_PROFILE,
     LAUNCH_TLI: LAUNCH_TLI_CAMERA_PROFILE,
+    CISLUNAR_LOI: CISLUNAR_LOI_CAMERA_PROFILE,
   };
 
 /** Look up the `CameraStageProfile` for `stageId` (falling back to `POWERED_DESCENT`). */
@@ -529,6 +737,9 @@ export function getCameraStageProfile(stageId: MissionStageId): CameraStageProfi
 function resolveCameraStageId(snapshot: ObservatorySnapshot | null): MissionStageId {
   if (!snapshot) {
     return "POWERED_DESCENT";
+  }
+  if (isCislunarStageSnapshot(snapshot)) {
+    return "CISLUNAR_LOI";
   }
   if (isLaunchStageSnapshot(snapshot)) {
     return "LAUNCH_TLI";

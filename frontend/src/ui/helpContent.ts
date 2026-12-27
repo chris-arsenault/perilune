@@ -34,7 +34,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "How real is it?",
         paragraphs: [
           "The computer's instructions, memory layout and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modelled on the originals, but they are not the 1969 code.",
-          "For the launch, one thing is deliberately different. In 1969 a separate computer inside the rocket steered the Saturn V, and the spacecraft's computer watched. Here the emulated AGC does the steering.",
+          "One thing is simplified. In 1969 a separate computer inside the rocket, the LVDC, steered the Saturn V, and the spacecraft's computer watched. That second computer is not simulated yet. Here the emulated AGC steers the rocket too, even where a note credits the LVDC.",
         ],
       },
     ],
@@ -61,7 +61,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "A good first ten minutes",
         paragraphs: [
-          "Let the launch run and watch the stages drop away. Then choose DESCENT to see the landing from the start.",
+          "Let the launch run and watch the stages drop away. Choose CISLUNAR to leave for the Moon, then DESCENT to see the landing from the start.",
           "Next, pick the 1202 ALARM starting point and watch the computer overload, restart and carry on. Finally, start from HOVER, switch to MANUAL and try to land it yourself.",
         ],
       },
@@ -69,7 +69,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
   },
   {
     id: "missions",
-    title: "The two flights",
+    title: "The three flights",
     blocks: [
       {
         heading: "LAUNCH",
@@ -86,6 +86,30 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           {
             term: "ORBIT INS",
             text: "The third stage adds the last of the speed. The engine stops once the vehicle is fast enough to keep falling around the Earth.",
+          },
+        ],
+      },
+      {
+        heading: "CISLUNAR",
+        paragraphs: [
+          "The trip from the Earth to the Moon. The rocket's third stage fires once more to leave Earth orbit. Columbia, the command ship, then turns around, docks with Eagle and pulls it free. About three days of coasting follow, and a last burn behind the Moon slows them into orbit.",
+        ],
+        terms: [
+          {
+            term: "TLI",
+            text: "Trans-Lunar Injection, the burn that sends the spacecraft to the Moon. TLI FULL starts ten seconds before it, and TLI BURN as the engine lights.",
+          },
+          {
+            term: "TD&E",
+            text: "Transposition, Docking and Extraction: turning around to collect Eagle from the top of the rocket.",
+          },
+          {
+            term: "COAST",
+            text: "Falling towards the Moon with the engines off, turning slowly so the Sun heats every side evenly.",
+          },
+          {
+            term: "LOI-1",
+            text: "Lunar Orbit Insertion. The engine fires against the direction of travel so the Moon's gravity can hold on to the spacecraft.",
           },
         ],
       },
@@ -144,17 +168,21 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         terms: [
           {
             term: "VEL",
-            text: "Speed over the ground. V↓ is the up-and-down part, and is negative when descending. V→ is the sideways part.",
+            text: "Speed over the ground, or past the Earth or Moon on the way between them. V↓ is the up-and-down part, and is negative when descending. V→ is the sideways part.",
           },
           {
             term: "ALT",
-            text: "Height. Above sea level during launch, above the ground below during the landing.",
+            text: "Height. Above sea level during launch, above the ground below during the landing. On the way to the Moon it is measured from whichever of the Earth and Moon has the stronger hold.",
           },
           { term: "DNR", text: "Launch only: how far the rocket has travelled from the pad." },
+          {
+            term: "MOON, DOCK, PERI",
+            text: "Trip to the Moon only: the distance to the Moon, the gap left while docking, or how close to the Moon the present path will pass.",
+          },
           { term: "TGT", text: "Landing only: how far away the landing site is, and which way." },
           {
             term: "THR",
-            text: "Engine thrust. TWR compares it with the vehicle's weight: above 1, a vehicle pointing straight up can climb.",
+            text: "Engine thrust. TWR compares it with the vehicle's weight: above 1, a vehicle pointing straight up can climb. VGO, on the way to the Moon, is the change of speed the burn still has to make.",
           },
           {
             term: "FUEL",
@@ -177,7 +205,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "PLAY / PAUSE", text: "Freezes the computer and the spacecraft together." },
           {
             term: "Speed",
-            text: "Runs the flight slower or faster than real life. The result is the same at any speed.",
+            text: "Runs the flight slower or faster than real life. The long coast to the Moon can run up to 4,096 times faster.",
           },
           {
             term: "AUTO speed",
@@ -260,7 +288,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "AUTO and MANUAL",
         paragraphs: [
-          "In AUTO, the computer flies and a scripted crew presses the buttons the astronauts pressed. The stick on screen moves to show what the autopilot is asking for.",
+          "In AUTO, the computer flies. During the landing, a scripted crew also presses buttons on the DSKY, as the astronauts did. The other two flights have no scripted crew yet, only the radio calls. The stick on screen moves to show what the autopilot is doing.",
           "In MANUAL, the stick is yours. Drag it, or use the keyboard. In the landing you also control how fast you come down. The computer still helps, as it did for Neil Armstrong: you ask for a turn, and it works out which thrusters to fire.",
         ],
       },

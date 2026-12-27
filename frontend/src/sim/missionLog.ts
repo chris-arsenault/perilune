@@ -1,20 +1,24 @@
 /** Mission event log and flight path history. Observes the flight; never influences it. */
 
 import type { GuidancePhase, MissionEvent, Vec3, VehicleState6Dof } from "../contracts";
-import { vecDistance } from "../physics";
+import { getAltitudeAboveDatum } from "../physics";
 import type { readProgramState } from "./agcDownlink";
+import { FlightRecorder } from "./flightRecorder";
 
 type ProgramState = ReturnType<typeof readProgramState>;
 
-const MAX_HISTORY_POINTS = 400;
-const MAX_MISSION_EVENTS = 80;
-
 export class MissionLog {
-  private missionTimeSec = 0;
-  private eventSeq = 0;
-  private events: MissionEvent[] = [];
-  private trajectoryHistoryEnuM: Vec3[] = [];
+  private readonly recorder = new FlightRecorder({
+    idPrefix: "evt",
+    maxEvents: 80,
+    maxHistoryPoints: 400,
+    minSpacingFn: (posEnuM) => {
+      const alt = getAltitudeAboveDatum(posEnuM);
+      return alt < 500 ? 4 : alt < 3_000 ? 40 : 400;
+    },
+  });
 
+  private missionTimeSec = 0;
   private prevPhase: GuidancePhase = "P63_BRAKING";
   private prevAlarmCode: number | null = null;
   private prevRestartCount = 0;
@@ -25,9 +29,7 @@ export class MissionLog {
 
   public reset(vehicle: VehicleState6Dof, phase: GuidancePhase): void {
     this.missionTimeSec = vehicle.missionTimeSec;
-    this.eventSeq = 0;
-    this.events = [];
-    this.trajectoryHistoryEnuM = [vehicle.positionEnuM];
+    this.recorder.reset(vehicle.positionEnuM);
     this.prevPhase = phase;
     this.prevAlarmCode = null;
     this.prevRestartCount = 0;
@@ -38,11 +40,11 @@ export class MissionLog {
   }
 
   public getEvents(): MissionEvent[] {
-    return [...this.events];
+    return this.recorder.getEvents();
   }
 
   public getTrajectory(): Vec3[] {
-    return [...this.trajectoryHistoryEnuM];
+    return this.recorder.getTrajectoryHistory();
   }
 
   public add(
@@ -51,18 +53,7 @@ export class MissionLog {
     title: string,
     detail: string
   ): void {
-    this.eventSeq += 1;
-    this.events.push({
-      id: `evt-${this.eventSeq}`,
-      missionTimeSec: this.missionTimeSec,
-      kind,
-      severity,
-      title,
-      detail,
-    });
-    if (this.events.length > MAX_MISSION_EVENTS) {
-      this.events.shift();
-    }
+    this.recorder.addEvent(this.missionTimeSec, kind, severity, title, detail);
   }
 
   /** Log whatever changed since the last call. */
@@ -154,19 +145,6 @@ export class MissionLog {
   }
 
   public recordPosition(vehicle: VehicleState6Dof): void {
-    const last = this.trajectoryHistoryEnuM[this.trajectoryHistoryEnuM.length - 1];
-    const minSpacingM = vehicle.altitudeM < 500 ? 4 : vehicle.altitudeM < 3_000 ? 40 : 400;
-    if (!last || vecDistance(last, vehicle.positionEnuM) >= minSpacingM) {
-      this.trajectoryHistoryEnuM.push(vehicle.positionEnuM);
-      if (this.trajectoryHistoryEnuM.length > MAX_HISTORY_POINTS) {
-        // Uniform decimation keeping first and recent points
-        const compacted: Vec3[] = [];
-        for (let i = 0; i < this.trajectoryHistoryEnuM.length; i += 2) {
-          compacted.push(this.trajectoryHistoryEnuM[i]);
-        }
-        compacted.push(vehicle.positionEnuM);
-        this.trajectoryHistoryEnuM = compacted;
-      }
-    }
+    this.recorder.recordPosition(vehicle.positionEnuM);
   }
 }

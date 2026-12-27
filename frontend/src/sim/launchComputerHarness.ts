@@ -2,36 +2,27 @@
  * Block II Apollo Guidance Computer harness for the Apollo 11 Saturn V Launch stage
  * (`COLOSSUS-249-PERILUNE` Program `P11` Earth Orbit Insertion + IGM + TVC DAP).
  *
- * Implements `FlightComputerHarness<VehicleState6Dof, SaturnVActuatorCommand, KlumppState>`.
+ * Extends `BaseAgcHarness<VehicleState6Dof, SaturnVActuatorCommand, KlumppState, LaunchVehicleInterface, LaunchVehicleTelemetry, void>`.
  * Strictly obeys the hardware boundary:
  * - Pre-flight ground uplink writes initial erasable state ONCE at preset load.
  * - Mid-flight, ZERO writes to AGC erasable memory ever occur.
  * - All downlink readers are strictly read-only telemetry decoders.
  */
 
-import { AgcAddr, AgcCpu, fromAgc15, fromAgcDP, toAgc15 } from "../agc";
+import { AgcAddr, fromAgc15, fromAgcDP, toAgc15, type AgcCpu } from "../agc";
 import {
   AgcChannelIds,
-  APOLLO11_LAUNCH_AZIMUTH_DEG,
   APOLLO11_PARKING_ORBIT_ALT_M,
-  DEG_TO_RAD,
   EARTH_KSC_FRAME_DESCRIPTOR,
   EARTH_MU,
   EARTH_RADIUS,
   localEnuToBodyInertial,
   RAD_TO_DEG,
-  type AgcRomImage,
-  type AgcSnapshot,
   type AgcWaitlistEntry,
-  type DapAxisPhasePlane,
-  type DapPhasePlaneState,
-  type DapPhasePoint,
-  type DskyKey,
   type FlightComputerId,
   type GuidancePhase,
   type KlumppState,
   type LaunchVehicleTelemetry,
-  type Quat,
   type SaturnVStageIndex,
   type SimScenarioPreset,
   type Vec3,
@@ -51,52 +42,58 @@ import {
   radToCduWord,
 } from "../fsw";
 import {
+  cduAnglesToQuat,
   clamp,
   getEarthLocalUpUnitEnu,
-  quatFromBasisEnu,
+  LAUNCH_REFSMMAT_TRANSPOSE,
+  mat3MulVec,
+  mat3Transpose,
   vecDot,
   vecNorm,
   type SaturnVActuatorCommand,
 } from "../physics";
-import { NEUTRAL_INPUT, type CockpitSwitches } from "./agcInterface";
-import type { ComputerProgramState, FlightComputerHarness } from "./computerHarness";
+import {
+  AgcDapRecorder,
+  AgcExecutiveMonitor,
+  readAgcWaitlist,
+  type AgcWaitlistTimerSpec,
+} from "./agcDownlinkBase";
+import { BaseAgcHarness, type ComputerProgramState } from "./computerHarness";
 import { LaunchVehicleInterface } from "./launchInterface";
 
-const MAX_PHASE_TRAIL = 60;
+const LAUNCH_REFSMMAT = mat3Transpose(LAUNCH_REFSMMAT_TRANSPOSE);
+const LAUNCH_X_REF_ENU: Vec3 = [
+  LAUNCH_REFSMMAT_TRANSPOSE[0],
+  LAUNCH_REFSMMAT_TRANSPOSE[1],
+  LAUNCH_REFSMMAT_TRANSPOSE[2],
+];
 
-const LAUNCH_AZ_RAD = APOLLO11_LAUNCH_AZIMUTH_DEG * DEG_TO_RAD;
-const LAUNCH_X_REF_ENU: Vec3 = [Math.sin(LAUNCH_AZ_RAD), Math.cos(LAUNCH_AZ_RAD), 0];
-const LAUNCH_Y_REF_ENU: Vec3 = [-Math.cos(LAUNCH_AZ_RAD), Math.sin(LAUNCH_AZ_RAD), 0];
-
-/** Rotate a vector from `EARTH_KSC_ENU` into the 72 deg Launch REFSMMAT frame. */
-function enuToLaunchRef(v: Vec3): Vec3 {
-  return [vecDot(v, LAUNCH_X_REF_ENU), vecDot(v, LAUNCH_Y_REF_ENU), v[2]];
-}
-
-/** Rotate a vector from the 72 deg Launch REFSMMAT frame back into `EARTH_KSC_ENU`. */
-function launchRefToEnu(v: Vec3): Vec3 {
-  return [
-    v[0] * LAUNCH_X_REF_ENU[0] + v[1] * LAUNCH_Y_REF_ENU[0],
-    v[0] * LAUNCH_X_REF_ENU[1] + v[1] * LAUNCH_Y_REF_ENU[1],
-    v[2],
-  ];
-}
-
-/** Convert 72 deg Launch REFSMMAT CDU angles `[outerX, innerY, middleZ]` (rad) to Body->ENU quaternion. */
-function launchCduToQuatEnu(outerX: number, innerY: number, middleZ: number): Quat {
-  const sx = Math.sin(outerX);
-  const cx = Math.cos(outerX);
-  const sy = Math.sin(innerY);
-  const cy = Math.cos(innerY);
-  const sz = Math.sin(middleZ);
-  const cz = Math.cos(middleZ);
-
-  const bxRef: Vec3 = [cy * cz, sz, -sy * cz];
-  const byRef: Vec3 = [-cy * sz * cx + sy * sx, cz * cx, sy * sz * cx + cy * sx];
-  const bzRef: Vec3 = [cy * sz * sx + sy * cx, -cz * sx, -sy * sz * sx + cy * cx];
-
-  return quatFromBasisEnu(launchRefToEnu(bxRef), launchRefToEnu(byRef), launchRefToEnu(bzRef));
-}
+const COLOSSUS_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
+  {
+    counter: "time5",
+    id: "ldap-t5",
+    routine: "LDAPDAP",
+    label: "LDAPDAP_ENTRY",
+    fallbackAddress: 0o4010,
+    priority: 30,
+  },
+  {
+    counter: "time3",
+    id: "lservicer-t3",
+    routine: "LNAVINT",
+    label: "LNAVINT_ENTRY",
+    fallbackAddress: 0o4014,
+    priority: 20,
+  },
+  {
+    counter: "time4",
+    id: "dsky-t4",
+    routine: "DSKYMON",
+    label: "DSKYMON_ENTRY",
+    fallbackAddress: 0o4020,
+    priority: 10,
+  },
+];
 
 /** Map active Saturn V stage integer (`1..4`) to `GuidancePhase`. */
 export function launchStageToPhase(activeStage: number): GuidancePhase {
@@ -129,8 +126,8 @@ export function uplinkLaunchInitialState(
     e[addr + 1] = pair[1];
   };
 
-  const posRef = enuToLaunchRef(vehicle.positionEnuM);
-  const velRef = enuToLaunchRef(vehicle.velocityEnuMps);
+  const posRef = mat3MulVec(LAUNCH_REFSMMAT_TRANSPOSE, vehicle.positionEnuM);
+  const velRef = mat3MulVec(LAUNCH_REFSMMAT_TRANSPOSE, vehicle.velocityEnuMps);
 
   writeDP(LAUNCH_ERASABLE.NAV_RX, launchMetersToAgcPosDP(posRef[0]));
   writeDP(LAUNCH_ERASABLE.NAV_RY, launchMetersToAgcPosDP(posRef[1]));
@@ -240,184 +237,76 @@ export function uplinkLaunchInitialState(
   cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, ch14);
 }
 
-/** Read-only executive load monitor for Colossus 249. */
-class LaunchExecutiveMonitor {
-  private loadPct = 0;
-  private lastIdleCount = 0;
-  private idlePasses = 0;
-  private mcts = 0;
-
-  public reset(cpu: AgcCpu): void {
-    this.loadPct = 0;
-    this.lastIdleCount = cpu.memory.erasable[LAUNCH_ERASABLE.IDLE_CNT];
-    this.idlePasses = 0;
-    this.mcts = 0;
-  }
-
-  public record(cpu: AgcCpu, mcts: number): void {
-    const count = cpu.memory.erasable[LAUNCH_ERASABLE.IDLE_CNT];
-    this.idlePasses += (count - this.lastIdleCount + 16_384) % 16_384;
-    this.lastIdleCount = count;
-    this.mcts += mcts;
-    if (this.mcts >= 34_000) {
-      this.loadPct = clamp(
-        100 * (1 - (this.idlePasses * LAUNCH_IDLE_LOOP_MCT) / this.mcts),
-        0,
-        100
-      );
-      this.idlePasses = 0;
-      this.mcts = 0;
-    }
-  }
-
-  public read(cpu: AgcCpu) {
-    const e = cpu.memory.erasable;
-    return {
-      execLoadPct: this.loadPct,
-      coreSetsUsed: clamp(fromAgc15(e[LAUNCH_ERASABLE.CORE_SETS]), 0, LAUNCH_EXEC_LIMITS.CORE_SETS),
-      coreSetsMax: LAUNCH_EXEC_LIMITS.CORE_SETS,
-      vacUsed: clamp(fromAgc15(e[LAUNCH_ERASABLE.VAC_USED]), 0, LAUNCH_EXEC_LIMITS.VAC_AREAS),
-      vacMax: LAUNCH_EXEC_LIMITS.VAC_AREAS,
-    };
-  }
-}
-
-/** Read-only 3-axis Launch TVC DAP phase-plane recorder. */
-class LaunchDapRecorder {
-  private pitchTrail: DapPhasePoint[] = [];
-  private rollTrail: DapPhasePoint[] = [];
-  private yawTrail: DapPhasePoint[] = [];
-
-  public reset(): void {
-    this.pitchTrail = [];
-    this.rollTrail = [];
-    this.yawTrail = [];
-  }
-
-  public record(cpu: AgcCpu): void {
-    const e = cpu.memory.erasable;
-    const pushPoint = (
-      trail: DapPhasePoint[],
-      errAddr: number,
-      rateAddr: number,
-      cmdAddr: number
-    ): void => {
-      const errDeg = fromAgc15(e[errAddr]) / LAUNCH_SCALES.CDU_LSB_PER_DEG;
-      const rateDps = fromAgc15(e[rateAddr]) / LAUNCH_SCALES.CDU_RATE_TICK_LSB_PER_DPS;
-      const cmdRaw = fromAgc15(e[cmdAddr]);
-      const firing: -1 | 0 | 1 = cmdRaw > 2 ? 1 : cmdRaw < -2 ? -1 : 0;
-      trail.push({ angleErrorDeg: errDeg, rateErrorDegPerSec: rateDps, firing });
-      if (trail.length > MAX_PHASE_TRAIL) {
-        trail.shift();
-      }
-    };
-
-    // Note Launch REFSMMAT axes: CDUY = Pitch, CDUX = Yaw, CDUZ = Roll
-    pushPoint(
-      this.pitchTrail,
-      LAUNCH_ERASABLE.DAP_ERR_Y,
-      LAUNCH_ERASABLE.DAP_RATE_Y,
-      LAUNCH_ERASABLE.DAP_FIRE_Y
-    );
-    pushPoint(
-      this.yawTrail,
-      LAUNCH_ERASABLE.DAP_ERR_X,
-      LAUNCH_ERASABLE.DAP_RATE_X,
-      LAUNCH_ERASABLE.DAP_FIRE_X
-    );
-    pushPoint(
-      this.rollTrail,
-      LAUNCH_ERASABLE.DAP_ERR_Z,
-      LAUNCH_ERASABLE.DAP_RATE_Z,
-      LAUNCH_ERASABLE.DAP_FIRE_Z
-    );
-  }
-
-  public read(): DapPhasePlaneState {
-    const buildAxis = (
-      axis: "PITCH" | "ROLL" | "YAW",
-      trail: readonly DapPhasePoint[]
-    ): DapAxisPhasePlane => {
-      const current = trail[trail.length - 1] ?? {
-        angleErrorDeg: 0,
-        rateErrorDegPerSec: 0,
-        firing: 0 as const,
-      };
-      return {
-        axis,
-        current,
-        trail: [...trail],
-        deadbandDeg: LAUNCH_DAP_LAW.DEADBAND_DEG,
-        rateLimitDegPerSec: LAUNCH_DAP_LAW.RATE_LIMIT_DPS,
-        switchLinearSec: LAUNCH_DAP_LAW.SWITCH_LINEAR_SEC,
-        switchQuadSec2PerDeg: LAUNCH_DAP_LAW.SWITCH_QUAD_SEC2_PER_DEG,
-      };
-    };
-
-    return {
-      pitch: buildAxis("PITCH", this.pitchTrail),
-      roll: buildAxis("ROLL", this.rollTrail),
-      yaw: buildAxis("YAW", this.yawTrail),
-      wideDeadband: false,
-      minImpulseMode: false,
-    };
-  }
-}
-
 /**
  * Block II Command Module Computer (CMC) harness executing clean-room
  * `COLOSSUS-249-PERILUNE` for Apollo 11 Saturn V Launch.
  */
-export class LaunchComputerHarness implements FlightComputerHarness<
+export class LaunchComputerHarness extends BaseAgcHarness<
   VehicleState6Dof,
   SaturnVActuatorCommand,
-  KlumppState
+  KlumppState,
+  LaunchVehicleInterface,
+  LaunchVehicleTelemetry,
+  void
 > {
   public readonly computerId: FlightComputerId = "CMC_COLOSSUS";
-  public readonly rom: AgcRomImage;
-  public readonly cpu: AgcCpu;
-  public readonly io: LaunchVehicleInterface;
-
-  private readonly dap = new LaunchDapRecorder();
-  private readonly executive = new LaunchExecutiveMonitor();
-  private latchedRestartCount = 0;
 
   constructor() {
-    this.rom = buildColossusLaunchRom();
-    this.cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 });
-    this.io = new LaunchVehicleInterface(this.cpu);
-  }
-
-  public get switches(): CockpitSwitches {
-    return this.io.switches;
-  }
-
-  public set switches(next: CockpitSwitches) {
-    this.io.switches = next;
-  }
-
-  public resetSwitches(controlMode: CockpitSwitches["controlMode"]): void {
-    this.io.switches = {
-      controlMode,
-      input: { ...NEUTRAL_INPUT },
-    };
+    super(
+      buildColossusLaunchRom(),
+      (cpu) => new LaunchVehicleInterface(cpu),
+      new AgcDapRecorder({
+        // Launch REFSMMAT axes: CDUY = Pitch, CDUX = Yaw, CDUZ = Roll
+        axes: {
+          pitch: {
+            errAddr: LAUNCH_ERASABLE.DAP_ERR_Y,
+            rateAddr: LAUNCH_ERASABLE.DAP_RATE_Y,
+            fireAddr: LAUNCH_ERASABLE.DAP_FIRE_Y,
+          },
+          yaw: {
+            errAddr: LAUNCH_ERASABLE.DAP_ERR_X,
+            rateAddr: LAUNCH_ERASABLE.DAP_RATE_X,
+            fireAddr: LAUNCH_ERASABLE.DAP_FIRE_X,
+          },
+          roll: {
+            errAddr: LAUNCH_ERASABLE.DAP_ERR_Z,
+            rateAddr: LAUNCH_ERASABLE.DAP_RATE_Z,
+            fireAddr: LAUNCH_ERASABLE.DAP_FIRE_Z,
+          },
+        },
+        cduLsbPerDeg: LAUNCH_SCALES.CDU_LSB_PER_DEG,
+        rateLsbPerDps: LAUNCH_SCALES.CDU_RATE_TICK_LSB_PER_DPS,
+        firingThreshold: 2,
+        switchLinearSec: LAUNCH_DAP_LAW.SWITCH_LINEAR_SEC,
+        switchQuadSec2PerDeg: LAUNCH_DAP_LAW.SWITCH_QUAD_SEC2_PER_DEG,
+        limits: {
+          kind: "static",
+          deadbandDeg: LAUNCH_DAP_LAW.DEADBAND_DEG,
+          rateLimitDegPerSec: LAUNCH_DAP_LAW.RATE_LIMIT_DPS,
+        },
+      }),
+      new AgcExecutiveMonitor({
+        idleCntAddr: LAUNCH_ERASABLE.IDLE_CNT,
+        coreSetsAddr: LAUNCH_ERASABLE.CORE_SETS,
+        vacUsedAddr: LAUNCH_ERASABLE.VAC_USED,
+        idleLoopMct: LAUNCH_IDLE_LOOP_MCT,
+        limits: LAUNCH_EXEC_LIMITS,
+      })
+    );
   }
 
   public resetWithUplink(
     _preset: SimScenarioPreset,
     vehicle: VehicleState6Dof,
-    initialDeltaPulses: Vec3 = [0, 0, 0],
-    launch?: LaunchVehicleTelemetry
+    initialDeltaPulses: Vec3,
+    launch: LaunchVehicleTelemetry
   ): ComputerProgramState {
     this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
-    if (launch) {
-      uplinkLaunchInitialState(this.cpu, vehicle, launch);
-    }
+    uplinkLaunchInitialState(this.cpu, vehicle, launch);
     this.io.pushSensors(vehicle, initialDeltaPulses, launch);
     this.cpu.advanceMcts(1_000); // Execute GOJAM + complete DSKYMON + RELINT into EXEC_START
-    this.dap.reset();
-    this.executive.reset(this.cpu);
+    this.resetTelemetryMonitors();
     return this.readProgramState();
   }
 
@@ -428,53 +317,13 @@ export class LaunchComputerHarness implements FlightComputerHarness<
   public pushSensors(
     vehicle: VehicleState6Dof,
     pipaDeltaPulses: Vec3,
-    launch?: LaunchVehicleTelemetry
+    launch: LaunchVehicleTelemetry
   ): void {
     this.io.pushSensors(vehicle, pipaDeltaPulses, launch);
   }
 
   public pushDiscretes(vehicle: VehicleState6Dof): void {
     this.io.pushDiscretes(vehicle);
-  }
-
-  public injectCycleSteal(mcts: number): void {
-    this.cpu.injectCycleSteal(mcts);
-  }
-
-  public advanceMcts(mcts: number): { mctsAdvanced: number } {
-    return this.cpu.advanceMcts(mcts);
-  }
-
-  public stepSingleInstruction(): { mctCost: number } {
-    return this.cpu.stepInstruction();
-  }
-
-  public pressDskyKey(key: DskyKey): void {
-    this.io.pressDskyKey(key);
-  }
-
-  public isProgLampLit(): boolean {
-    return this.cpu.dsky.getState().lamps.prog;
-  }
-
-  public syncDisplayAlarms(): ComputerProgramState {
-    const program = this.readProgramState();
-    const shown = this.cpu.dsky.getState();
-    if (program.alarmCode !== null) {
-      if (shown.alarmCode === null || program.restartCount > this.latchedRestartCount) {
-        this.cpu.dsky.latchAlarm(program.alarmCode);
-      }
-    } else if (shown.alarmCode !== null) {
-      this.cpu.dsky.clearAlarm();
-      this.cpu.dsky.setRestartLamp(false);
-    }
-    this.latchedRestartCount = program.restartCount;
-    return program;
-  }
-
-  public recordTelemetry(mctsAdvanced: number): void {
-    this.dap.record(this.cpu);
-    this.executive.record(this.cpu, mctsAdvanced);
   }
 
   public readProgramState(): ComputerProgramState {
@@ -490,7 +339,7 @@ export class LaunchComputerHarness implements FlightComputerHarness<
     };
   }
 
-  public readGuidance(vehicle: VehicleState6Dof, _boulderFieldAtLanding: boolean): KlumppState {
+  public readGuidance(vehicle: VehicleState6Dof): KlumppState {
     const e = this.cpu.memory.erasable;
     const progRaw = fromAgc15(e[LAUNCH_ERASABLE.PROG_ID]);
     const program: KlumppState["program"] = progRaw === 15 ? 15 : 11;
@@ -536,7 +385,7 @@ export class LaunchComputerHarness implements FlightComputerHarness<
     const cmdOx = cduWordToRad(e[LAUNCH_ERASABLE.CDUX_CMD]);
     const cmdIy = cduWordToRad(e[LAUNCH_ERASABLE.CDUY_CMD]);
     const cmdMz = cduWordToRad(e[LAUNCH_ERASABLE.CDUZ_CMD]);
-    const commandedAttitude = launchCduToQuatEnu(cmdOx, cmdIy, cmdMz);
+    const commandedAttitude = cduAnglesToQuat([cmdOx, cmdIy, cmdMz], LAUNCH_REFSMMAT);
 
     const commandedThrottle = clamp(
       fromAgc15(e[LAUNCH_ERASABLE.THROT_CMD]) / LAUNCH_SCALES.THROT_MAX_WORD,
@@ -564,54 +413,8 @@ export class LaunchComputerHarness implements FlightComputerHarness<
     };
   }
 
-  public readDap(): DapPhasePlaneState {
-    return this.dap.read();
-  }
-
   public readWaitlist(): AgcWaitlistEntry[] {
-    const counters = this.cpu.memory.getHardwareCounters();
-    const t3Rem = Math.max(0, 0o37777 - (counters.time3 & 0o37777));
-    const t4Rem = Math.max(0, 0o37777 - (counters.time4 & 0o37777));
-    const t5Rem = Math.max(0, 0o37777 - (counters.time5 & 0o37777));
-    const byLabel = this.rom.sourceMap.byLabel;
-
-    return [
-      {
-        id: "ldap-t5",
-        routine: "LDAPDAP",
-        address: byLabel["LDAPDAP_ENTRY"] ?? 0o4010,
-        ticksRemaining: t5Rem,
-        priority: 30,
-        active: true,
-      },
-      {
-        id: "lservicer-t3",
-        routine: "LNAVINT",
-        address: byLabel["LNAVINT_ENTRY"] ?? 0o4014,
-        ticksRemaining: t3Rem,
-        priority: 20,
-        active: true,
-      },
-      {
-        id: "dsky-t4",
-        routine: "DSKYMON",
-        address: byLabel["DSKYMON_ENTRY"] ?? 0o4020,
-        ticksRemaining: t4Rem,
-        priority: 10,
-        active: true,
-      },
-    ];
-  }
-
-  public readSnapshot(): AgcSnapshot {
-    const { alarmCode, restartCount } = this.readProgramState();
-    return this.cpu.snapshot({
-      waitlist: this.readWaitlist(),
-      ...this.executive.read(this.cpu),
-      restartCount,
-      lastAlarmCode: alarmCode,
-      erasableSampleCount: 256,
-    });
+    return readAgcWaitlist(this.cpu, this.rom, COLOSSUS_WAITLIST_TIMERS);
   }
 
   /** Read-only diagnostic view of the AGC's onboard launch navigation & sequencer state. */

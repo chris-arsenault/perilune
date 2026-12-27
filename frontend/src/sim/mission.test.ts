@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { decodeSigned7, encodeControlModeBits } from "./agcInterfaceBase";
+import { FlightRecorder } from "./flightRecorder";
 import { FIXED_TICK_SEC, MissionSimulation } from "./missionSimulation";
 import { createStageController, listRegisteredStages } from "./stageDirector";
 import { computeAutoTimeScale } from "./timeWarp";
@@ -262,5 +264,48 @@ describe("MissionSimulation commands and time warp", () => {
     expect(defaultCtrl.getSnapshot().launch?.activeStage).toBe(1);
 
     expect(() => createStageController("CISLUNAR_LOI")).toThrow(/not registered/i);
+  });
+
+  it("enforces bounded event ring buffer and 2x trajectory compaction in FlightRecorder", () => {
+    const rec = new FlightRecorder({
+      idPrefix: "test-evt",
+      maxEvents: 3,
+      maxHistoryPoints: 4,
+      minSpacingFn: (pos) => (pos[2] < 100 ? 5 : 50),
+    });
+    rec.reset([0, 0, 0]);
+    for (let i = 1; i <= 5; i++) {
+      rec.addEvent(i * 10, "PHASE", "info", `Event ${i}`, `Detail ${i}`);
+    }
+    const events = rec.getEvents();
+    expect(events).toHaveLength(3);
+    expect(events.map((e) => e.id)).toEqual(["test-evt-3", "test-evt-4", "test-evt-5"]);
+
+    // Below minSpacing (5 m at z < 100) is ignored; >= 5 m is appended and triggers 2x compaction past 4
+    rec.recordPosition([2, 0, 0]);
+    expect(rec.getTrajectoryHistory()).toHaveLength(1);
+    rec.recordPosition([10, 0, 0]);
+    rec.recordPosition([20, 0, 0]);
+    rec.recordPosition([30, 0, 0]);
+    expect(rec.getTrajectoryHistory()).toHaveLength(4);
+    rec.recordPosition([40, 0, 0]);
+    // 5 points compacted by stride 2 (indices 0, 2, 4) + latest point -> 4 points
+    const history = rec.getTrajectoryHistory();
+    expect(history.length).toBeLessThanOrEqual(4);
+    expect(history[0]).toEqual([0, 0, 0]);
+    expect(history[history.length - 1]).toEqual([40, 0, 0]);
+  });
+
+  it("decodes 7-bit signed hardware channel fields and encodes 2-bit control mode codes", () => {
+    expect(decodeSigned7(0)).toBe(0);
+    expect(decodeSigned7(63)).toBe(63);
+    expect(decodeSigned7(64)).toBe(-64);
+    expect(decodeSigned7(127)).toBe(-1);
+    expect(decodeSigned7(0x1ff)).toBe(-1);
+
+    expect(encodeControlModeBits("PGNS_AUTO")).toBe(0);
+    expect(encodeControlModeBits("PGNS_ATT_HOLD")).toBe(1);
+    expect(encodeControlModeBits("P66_ROD")).toBe(2);
+    expect(encodeControlModeBits("MANUAL_DIRECT")).toBe(3);
   });
 });

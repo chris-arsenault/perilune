@@ -2,16 +2,17 @@
  * Flight Computer Harness abstraction decoupling simulation orchestration from a
  * specific onboard computer ROM / erasable memory map.
  *
- * Today `LuminaryLgcHarness` binds the Block II `AgcCpu` + `LUMINARY-099-PERILUNE` ROM
- * for Powered Descent (and future Lunar Ascent / Rendezvous). Future stages plug in
- * `ColossusCmcHarness` (CSM LOI/TEI/Reentry) or `LvdcHarness` (Saturn V Launch/TLI)
- * through this same contract without changing the closed-loop simulation director.
+ * `BaseAgcHarness` factors out all shared Block II AGC lifecycle, DSKY alarm latch,
+ * telemetry recording, and snapshot assembly wrappers, while stage-specific harnesses
+ * (`LuminaryLgcHarness`, `LaunchComputerHarness`, and future stages) implement only
+ * their stage's uplink, sensor/actuator wiring, guidance downlink, and waitlist specs.
  */
 
 import { AgcCpu } from "../agc";
 import type {
   AgcRomImage,
   AgcSnapshot,
+  AgcWaitlistEntry,
   DapPhasePlaneState,
   DskyKey,
   FlightComputerId,
@@ -31,7 +32,9 @@ import {
   readProgramState,
   readWaitlist,
 } from "./agcDownlink";
-import { AgcVehicleInterface, NEUTRAL_INPUT, type CockpitSwitches } from "./agcInterface";
+import type { AgcDapRecorder, AgcExecutiveMonitor } from "./agcDownlinkBase";
+import { AgcVehicleInterface } from "./agcInterface";
+import type { BaseAgcHardwareInterface, CockpitSwitches } from "./agcInterfaceBase";
 import { uplinkInitialState } from "./agcUplink";
 
 export interface ComputerProgramState {
@@ -42,16 +45,27 @@ export interface ComputerProgramState {
 }
 
 /** Narrow hardware-boundary harness between a simulation stage and its onboard computer. */
-export interface FlightComputerHarness<TVehicle, TActuator, TGuidance> {
+export interface FlightComputerHarness<
+  TVehicle,
+  TActuator,
+  TGuidance,
+  TSensorCtx = void,
+  TGuidanceCtx = void,
+> {
   readonly computerId: FlightComputerId;
   readonly rom: AgcRomImage;
   resetWithUplink(
     preset: SimScenarioPreset,
     vehicle: TVehicle,
-    initialDeltaPulses: Vec3
+    initialDeltaPulses: Vec3,
+    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
   ): ComputerProgramState;
   readActuators(): TActuator;
-  pushSensors(vehicle: TVehicle, deltaPulses: Vec3): void;
+  pushSensors(
+    vehicle: TVehicle,
+    deltaPulses: Vec3,
+    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
+  ): void;
   pushDiscretes(vehicle: TVehicle): void;
   injectCycleSteal(mcts: number): void;
   advanceMcts(mcts: number): { mctsAdvanced: number };
@@ -61,30 +75,46 @@ export interface FlightComputerHarness<TVehicle, TActuator, TGuidance> {
   syncDisplayAlarms(): ComputerProgramState;
   recordTelemetry(mctsAdvanced: number): void;
   readProgramState(): ComputerProgramState;
-  readGuidance(vehicle: TVehicle, boulderFieldAtLanding: boolean): TGuidance;
+  readGuidance(
+    vehicle: TVehicle,
+    ...ctx: TGuidanceCtx extends void ? [] : [guidanceCtx: TGuidanceCtx]
+  ): TGuidance;
   readDap(): DapPhasePlaneState;
+  readWaitlist(): AgcWaitlistEntry[];
   readSnapshot(): AgcSnapshot;
 }
 
-/** Block II Lunar Module Guidance Computer (LGC) running clean-room `LUMINARY-099-PERILUNE`. */
-export class LuminaryLgcHarness implements FlightComputerHarness<
-  VehicleState6Dof,
-  LmActuatorCommand,
-  KlumppState
-> {
-  public readonly computerId: FlightComputerId = "LGC_LUMINARY";
+/**
+ * Shared abstract base harness for Block II AGC flight computers (LGC Luminary & CMC Colossus).
+ */
+export abstract class BaseAgcHarness<
+  TVehicle,
+  TActuator,
+  TGuidance,
+  TInterface extends BaseAgcHardwareInterface,
+  TSensorCtx = void,
+  TGuidanceCtx = void,
+> implements FlightComputerHarness<TVehicle, TActuator, TGuidance, TSensorCtx, TGuidanceCtx> {
+  public abstract readonly computerId: FlightComputerId;
   public readonly rom: AgcRomImage;
   public readonly cpu: AgcCpu;
-  public readonly io: AgcVehicleInterface;
+  public readonly io: TInterface;
 
-  private readonly dap = new DapRecorder();
-  private readonly executive = new ExecutiveMonitor();
-  private latchedRestartCount = 0;
+  protected readonly dap: AgcDapRecorder;
+  protected readonly executive: AgcExecutiveMonitor;
+  protected latchedRestartCount = 0;
 
-  constructor() {
-    this.rom = buildLuminaryRom();
+  constructor(
+    rom: AgcRomImage,
+    createIo: (cpu: AgcCpu) => TInterface,
+    dap: AgcDapRecorder,
+    executive: AgcExecutiveMonitor
+  ) {
+    this.rom = rom;
     this.cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 });
-    this.io = new AgcVehicleInterface(this.cpu);
+    this.io = createIo(this.cpu);
+    this.dap = dap;
+    this.executive = executive;
   }
 
   public get switches(): CockpitSwitches {
@@ -96,37 +126,7 @@ export class LuminaryLgcHarness implements FlightComputerHarness<
   }
 
   public resetSwitches(controlMode: CockpitSwitches["controlMode"]): void {
-    this.io.switches = {
-      controlMode,
-      input: { ...NEUTRAL_INPUT },
-    };
-  }
-
-  public resetWithUplink(
-    preset: SimScenarioPreset,
-    vehicle: VehicleState6Dof,
-    initialDeltaPulses: Vec3 = [0, 0, 0]
-  ): ComputerProgramState {
-    this.latchedRestartCount = 0;
-    this.cpu.loadRom(this.rom);
-    uplinkInitialState(this.cpu, preset, vehicle);
-    this.io.pushSensors(vehicle, initialDeltaPulses);
-    this.cpu.advanceMcts(250); // GOJAM
-    this.dap.reset();
-    this.executive.reset(this.cpu);
-    return readProgramState(this.cpu);
-  }
-
-  public readActuators(): LmActuatorCommand {
-    return this.io.readActuators();
-  }
-
-  public pushSensors(vehicle: VehicleState6Dof, pipaDeltaPulses: Vec3): void {
-    this.io.pushSensors(vehicle, pipaDeltaPulses);
-  }
-
-  public pushDiscretes(vehicle: VehicleState6Dof): void {
-    this.io.pushDiscretes(vehicle);
+    this.io.resetSwitches(controlMode);
   }
 
   public injectCycleSteal(mcts: number): void {
@@ -145,21 +145,13 @@ export class LuminaryLgcHarness implements FlightComputerHarness<
     this.io.pressDskyKey(key);
   }
 
-  public clickLpd(downrangeClicks: number, crossrangeClicks: number): void {
-    this.io.clickLpd(downrangeClicks, crossrangeClicks);
-  }
-
-  public clickRod(deltaClicks: number): void {
-    this.io.clickRod(deltaClicks);
-  }
-
   public isProgLampLit(): boolean {
     return this.cpu.dsky.getState().lamps.prog;
   }
 
   /** Mirror active AGC alarm state onto the DSKY telemetry latch. */
   public syncDisplayAlarms(): ComputerProgramState {
-    const program = readProgramState(this.cpu);
+    const program = this.readProgramState();
     const shown = this.cpu.dsky.getState();
     if (program.alarmCode !== null) {
       if (shown.alarmCode === null || program.restartCount > this.latchedRestartCount) {
@@ -178,6 +170,101 @@ export class LuminaryLgcHarness implements FlightComputerHarness<
     this.executive.record(this.cpu, mctsAdvanced);
   }
 
+  public readDap(): DapPhasePlaneState {
+    return this.dap.read(this.cpu);
+  }
+
+  public readSnapshot(): AgcSnapshot {
+    const { alarmCode, restartCount } = this.readProgramState();
+    return this.cpu.snapshot({
+      waitlist: this.readWaitlist(),
+      ...this.executive.read(this.cpu),
+      restartCount,
+      lastAlarmCode: alarmCode,
+      erasableSampleCount: 256,
+    });
+  }
+
+  protected resetTelemetryMonitors(): void {
+    this.dap.reset();
+    this.executive.reset(this.cpu);
+  }
+
+  public abstract resetWithUplink(
+    preset: SimScenarioPreset,
+    vehicle: TVehicle,
+    initialDeltaPulses: Vec3,
+    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
+  ): ComputerProgramState;
+  public abstract readActuators(): TActuator;
+  public abstract pushSensors(
+    vehicle: TVehicle,
+    deltaPulses: Vec3,
+    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
+  ): void;
+  public abstract pushDiscretes(vehicle: TVehicle): void;
+  public abstract readProgramState(): ComputerProgramState;
+  public abstract readGuidance(
+    vehicle: TVehicle,
+    ...ctx: TGuidanceCtx extends void ? [] : [guidanceCtx: TGuidanceCtx]
+  ): TGuidance;
+  public abstract readWaitlist(): AgcWaitlistEntry[];
+}
+
+/** Block II Lunar Module Guidance Computer (LGC) running clean-room `LUMINARY-099-PERILUNE`. */
+export class LuminaryLgcHarness extends BaseAgcHarness<
+  VehicleState6Dof,
+  LmActuatorCommand,
+  KlumppState,
+  AgcVehicleInterface,
+  void,
+  boolean
+> {
+  public readonly computerId: FlightComputerId = "LGC_LUMINARY";
+
+  constructor() {
+    super(
+      buildLuminaryRom(),
+      (cpu) => new AgcVehicleInterface(cpu),
+      new DapRecorder(),
+      new ExecutiveMonitor()
+    );
+  }
+
+  public resetWithUplink(
+    preset: SimScenarioPreset,
+    vehicle: VehicleState6Dof,
+    initialDeltaPulses: Vec3 = [0, 0, 0]
+  ): ComputerProgramState {
+    this.latchedRestartCount = 0;
+    this.cpu.loadRom(this.rom);
+    uplinkInitialState(this.cpu, preset, vehicle);
+    this.io.pushSensors(vehicle, initialDeltaPulses);
+    this.cpu.advanceMcts(250); // GOJAM
+    this.resetTelemetryMonitors();
+    return this.readProgramState();
+  }
+
+  public readActuators(): LmActuatorCommand {
+    return this.io.readActuators();
+  }
+
+  public pushSensors(vehicle: VehicleState6Dof, pipaDeltaPulses: Vec3): void {
+    this.io.pushSensors(vehicle, pipaDeltaPulses);
+  }
+
+  public pushDiscretes(vehicle: VehicleState6Dof): void {
+    this.io.pushDiscretes(vehicle);
+  }
+
+  public clickLpd(downrangeClicks: number, crossrangeClicks: number): void {
+    this.io.clickLpd(downrangeClicks, crossrangeClicks);
+  }
+
+  public clickRod(deltaClicks: number): void {
+    this.io.clickRod(deltaClicks);
+  }
+
   public readProgramState(): ComputerProgramState {
     return readProgramState(this.cpu);
   }
@@ -190,18 +277,7 @@ export class LuminaryLgcHarness implements FlightComputerHarness<
     return readGuidance(this.cpu, vehicle, boulderFieldAtLanding);
   }
 
-  public readDap(): DapPhasePlaneState {
-    return this.dap.read(this.cpu);
-  }
-
-  public readSnapshot(): AgcSnapshot {
-    const { alarmCode, restartCount } = readProgramState(this.cpu);
-    return this.cpu.snapshot({
-      waitlist: readWaitlist(this.cpu, this.rom),
-      ...this.executive.read(this.cpu),
-      restartCount,
-      lastAlarmCode: alarmCode,
-      erasableSampleCount: 256,
-    });
+  public readWaitlist(): AgcWaitlistEntry[] {
+    return readWaitlist(this.cpu, this.rom);
   }
 }

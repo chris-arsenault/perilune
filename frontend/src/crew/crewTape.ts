@@ -6,6 +6,7 @@
  */
 
 import type { CrewTapeEvent } from "../contracts";
+import { getActiveTapeEvent } from "./tapeLookup";
 
 /** Ordered Apollo 11 Powered Descent historical voice callouts (PDI = 0 s to Landing = 755 s). */
 export const CREW_TAPE: readonly CrewTapeEvent[] = [
@@ -192,15 +193,5 @@ export const CREW_TAPE: readonly CrewTapeEvent[] = [
  * recent callout within `windowSec` seconds of its timestamp, or `null` if none active).
  */
 export function getActiveCrewCallout(missionTimeSec: number, windowSec = 10): CrewTapeEvent | null {
-  let latest: CrewTapeEvent | null = null;
-  for (let i = 0; i < CREW_TAPE.length; i++) {
-    const evt = CREW_TAPE[i];
-    if (evt.missionTimeSec <= missionTimeSec) {
-      latest = evt;
-    } else {
-      break;
-    }
-  }
-  if (!latest) return null;
-  return missionTimeSec - latest.missionTimeSec <= windowSec ? latest : null;
+  return getActiveTapeEvent(CREW_TAPE, missionTimeSec, windowSec);
 }

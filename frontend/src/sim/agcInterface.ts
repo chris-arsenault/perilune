@@ -9,11 +9,7 @@ import { AgcAddr, toAgc15, type AgcCpu } from "../agc";
 import {
   AgcChannelIds,
   DPS_GIMBAL_MAX_RAD,
-  type AgcInterruptId,
-  type ControlMode,
-  type DskyKey,
   type LandingRadarState,
-  type ManualControlInput,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
@@ -23,39 +19,23 @@ import {
   MODE_FLAG_BITS,
   RADAR_CTRL_BITS,
   RADAR_DATA_BITS,
-  radToCduWord,
 } from "../fsw";
 import { clamp, type LmActuatorCommand } from "../physics";
+import {
+  BaseAgcHardwareInterface,
+  decodeSigned7,
+  NEUTRAL_INPUT,
+  type CockpitSwitches,
+} from "./agcInterfaceBase";
 
-/** Cockpit switches and controllers as currently set. */
-export interface CockpitSwitches {
-  controlMode: ControlMode;
-  input: ManualControlInput;
-}
+export { NEUTRAL_INPUT, type CockpitSwitches };
 
-export const NEUTRAL_INPUT: ManualControlInput = {
-  pitchRateCmd: 0,
-  rollRateCmd: 0,
-  yawRateCmd: 0,
-  throttleOverride: null,
-  engineStop: false,
-};
-
-/** Decode a 7-bit signed two's-complement integer (`0..127` -> `-64..+63`). */
-function decodeSigned7(bits7: number): number {
-  const v = bits7 & 0x7f;
-  return v >= 64 ? v - 128 : v;
-}
-
-export class AgcVehicleInterface {
-  public switches: CockpitSwitches = {
-    controlMode: "PGNS_AUTO",
-    input: { ...NEUTRAL_INPUT },
-  };
+export class AgcVehicleInterface extends BaseAgcHardwareInterface {
   private radar: LandingRadarState | null = null;
   private contactLight = false;
 
-  constructor(private readonly cpu: AgcCpu) {
+  constructor(cpu: AgcCpu) {
+    super(cpu);
     // Channel 0o13 doubles as the Doppler axis strobe
     cpu.onChannelWrite((evt) => {
       if (evt.channel === AgcChannelIds.CHAN_RADAR_CTRL) {
@@ -109,18 +89,10 @@ export class AgcVehicleInterface {
 
   /** Push IMU PIPA pulses, CDU gimbal angles, 4-beam Landing Radar, and discrete switches to AGC hardware. */
   public pushSensors(vehicle: VehicleState6Dof, pipaDeltaPulses: Vec3): void {
-    // 1. Cycle-stealing PIPA pulse increments (0.0585 m/s per pulse)
-    this.cpu.pulseInputCounter(AgcAddr.PIPAX, pipaDeltaPulses[0]);
-    this.cpu.pulseInputCounter(AgcAddr.PIPAY, pipaDeltaPulses[1]);
-    this.cpu.pulseInputCounter(AgcAddr.PIPAZ, pipaDeltaPulses[2]);
+    // 1. Cycle-stealing PIPA pulse increments (0.0585 m/s per pulse) & 15-bit IMU CDU gimbal angles
+    this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
 
-    // 2. Quantized 15-bit two's-complement IMU CDU gimbal angles
-    const [outerX, innerY, middleZ] = vehicle.imu.gimbalAnglesRad;
-    this.cpu.setInputCounter(AgcAddr.CDUX, radToCduWord(outerX));
-    this.cpu.setInputCounter(AgcAddr.CDUY, radToCduWord(innerY));
-    this.cpu.setInputCounter(AgcAddr.CDUZ, radToCduWord(middleZ));
-
-    // 3. 4-Beam Landing Radar altimeter & validity discretes
+    // 2. 4-Beam Landing Radar altimeter & validity discretes
     const radar = vehicle.radar;
     this.radar = radar;
     let radarDataWord = 0o77777; // active-low defaults (all unasserted = 1)
@@ -159,7 +131,7 @@ export class AgcVehicleInterface {
     }
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, radarDataWord);
 
-    // 4. Discrete mode flags & ACA hand controller counters
+    // 3. Discrete mode flags & ACA hand controller counters
     this.pushDiscretes(vehicle);
   }
 
@@ -185,32 +157,11 @@ export class AgcVehicleInterface {
       modeWord &= ~MODE_FLAG_BITS.LANDED;
     }
 
-    // Encode 2-bit ControlMode in bits 3..2 (00=PGNS_AUTO, 01=ATT_HOLD, 10=P66_ROD, 11=MANUAL_DIRECT)
-    const modeCode =
-      this.switches.controlMode === "PGNS_AUTO"
-        ? 0
-        : this.switches.controlMode === "PGNS_ATT_HOLD"
-          ? 1
-          : this.switches.controlMode === "P66_ROD"
-            ? 2
-            : 3;
+    const modeCode = this.encodeControlModeBits();
     modeWord = (modeWord & ~MODE_FLAG_BITS.MODE_MASK) | (modeCode << MODE_FLAG_BITS.MODE_SHIFT);
 
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, modeWord);
-
-    // Rotational Hand Controller (ACA) signed deflections in [-1024..+1024]
-    this.cpu.setInputCounter(
-      AgcAddr.P_RHC,
-      toAgc15(Math.round(clamp(this.switches.input.rollRateCmd, -1, 1) * 1024))
-    );
-    this.cpu.setInputCounter(
-      AgcAddr.Q_RHC,
-      toAgc15(Math.round(clamp(this.switches.input.pitchRateCmd, -1, 1) * 1024))
-    );
-    this.cpu.setInputCounter(
-      AgcAddr.R_RHC,
-      toAgc15(Math.round(clamp(this.switches.input.yawRateCmd, -1, 1) * 1024))
-    );
+    this.pushRhcCounters();
   }
 
   /** Hardware callback invoked when `.agc` writes `CHAN_RADAR_CTRL` to strobe 3-axis Doppler velocity. */
@@ -226,20 +177,6 @@ export class AgcVehicleInterface {
       AgcAddr.RADARVEL,
       toAgc15(Math.round(clamp(velMps * FSW_SCALES.RADAR_VEL_LSB_PER_MPS, -16_383, 16_383)))
     );
-  }
-
-  /** Press a DSKY key and run the CPU until the key has been taken. */
-  public pressDskyKey(key: DskyKey): void {
-    this.cpu.pressDskyKey(key);
-    if (key === "PRO") {
-      // PRO is a level on Channel 0o32, not an interrupt: hold it long enough to be sampled
-      for (let i = 0; i < 400; i++) {
-        this.cpu.stepInstruction();
-      }
-      this.cpu.releaseDskyProceed();
-    } else {
-      this.runUntilServiced("KEYRUPT1", 500);
-    }
   }
 
   /** Click the P64 redesignation controller. */
@@ -267,15 +204,6 @@ export class AgcVehicleInterface {
       this.cpu.requestInterrupt("HANDRUPT");
       this.runUntilServiced("HANDRUPT", 300);
       this.cpu.setExternalChannel(AgcChannelIds.CHAN_HAND_CTRL, 0o77777);
-    }
-  }
-
-  private runUntilServiced(interrupt: AgcInterruptId, maxInstructions: number): void {
-    for (let i = 0; i < maxInstructions; i++) {
-      this.cpu.stepInstruction();
-      if (!this.cpu.getPendingInterrupts().includes(interrupt) && !this.cpu.getRegisters().inrupt) {
-        break;
-      }
     }
   }
 }

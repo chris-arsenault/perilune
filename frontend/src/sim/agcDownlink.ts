@@ -1,6 +1,6 @@
 /**
- * Telemetry decoded from AGC erasable memory. Read-only: nothing here feeds back into the
- * computer or the vehicle.
+ * Telemetry decoded from Luminary 099 AGC erasable memory. Read-only: nothing here
+ * feeds back into the computer or the vehicle.
  */
 
 import { AgcAddr, fromAgc15, fromAgcDP, type AgcCpu } from "../agc";
@@ -10,12 +10,8 @@ import {
   RAD_TO_DEG,
   type AgcRomImage,
   type AgcWaitlistEntry,
-  type DapAxisPhasePlane,
-  type DapPhasePlaneState,
-  type DapPhasePoint,
   type GuidancePhase,
   type KlumppState,
-  type Quat,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
@@ -28,15 +24,14 @@ import {
   IDLE_LOOP_MCT,
   RADAR_CTRL_BITS,
 } from "../fsw";
+import { cduAnglesToQuat, clamp, getLocalUpUnitEnu, getSurfaceEnuZ, vecDistance } from "../physics";
 import {
-  clamp,
-  getLocalUpUnitEnu,
-  getSurfaceEnuZ,
-  quatFromBasisEnu,
-  vecDistance,
-} from "../physics";
+  AgcDapRecorder,
+  AgcExecutiveMonitor,
+  readAgcWaitlist,
+  type AgcWaitlistTimerSpec,
+} from "./agcDownlinkBase";
 
-const MAX_PHASE_TRAIL = 60;
 const PREDICTED_SAMPLES = 24;
 
 /** `DAP_LAW` converted to degrees and degrees per second. */
@@ -44,6 +39,42 @@ const RATE_LSB = FSW_SCALES.CDU_RATE_TICK_LSB_PER_DPS;
 const SWITCH_LINEAR_SEC = (DAP_LAW.LINEAR * RATE_LSB) / FSW_SCALES.CDU_LSB_PER_DEG;
 const SWITCH_QUAD_SEC2_PER_DEG =
   (RATE_LSB * RATE_LSB) / DAP_LAW.QUAD_DIV / FSW_SCALES.CDU_LSB_PER_DEG;
+
+const LUMINARY_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
+  {
+    counter: "time6",
+    id: "rcs-t6",
+    routine: "T6RUPT",
+    label: "ISR_T6",
+    fallbackAddress: 0o4004,
+    priority: 40,
+    armedCheck: { channel: AgcChannelIds.CHAN_RADAR_CTRL, mask: RADAR_CTRL_BITS.TIME6_EN },
+  },
+  {
+    counter: "time5",
+    id: "dap-t5",
+    routine: "DAPEXEC",
+    label: "DAPEXEC_ENTRY",
+    fallbackAddress: 0o4010,
+    priority: 30,
+  },
+  {
+    counter: "time3",
+    id: "servicer-t3",
+    routine: "SERVICER",
+    label: "NAVINT_ENTRY",
+    fallbackAddress: 0o4014,
+    priority: 20,
+  },
+  {
+    counter: "time4",
+    id: "dsky-t4",
+    routine: "DSKYMON",
+    label: "DSKYMON_ENTRY",
+    fallbackAddress: 0o4020,
+    priority: 10,
+  },
+];
 
 /** Map AGC `PROG_ID` integer to `GuidancePhase` enum. */
 export function programToPhase(progId: number): GuidancePhase {
@@ -84,22 +115,6 @@ function clampProgramId(progId: number): KlumppState["program"] {
   return 63;
 }
 
-/** Convert REFSMMAT CDU gimbal angles `[outerX, innerY, middleZ]` (rad) to Body->ENU quaternion. */
-function cduAnglesToQuatEnu(outerX: number, innerY: number, middleZ: number): Quat {
-  const sx = Math.sin(outerX);
-  const cx = Math.cos(outerX);
-  const sy = Math.sin(innerY);
-  const cy = Math.cos(innerY);
-  const sz = Math.sin(middleZ);
-  const cz = Math.cos(middleZ);
-
-  // R_body_to_enu = diag(-1, -1, +1) * R_y(innerY) * R_z(middleZ) * R_x(outerX)
-  const bx: Vec3 = [-cy * cz, -sz, -sy * cz];
-  const by: Vec3 = [cy * sz * cx - sy * sx, -cz * cx, sy * sz * cx + cy * sx];
-  const bz: Vec3 = [-cy * sz * sx - sy * cx, cz * sx, -sy * sz * sx + cy * cx];
-  return quatFromBasisEnu(bx, by, bz);
-}
-
 /** Program, alarm and restart state. */
 export function readProgramState(cpu: AgcCpu): {
   progId: number;
@@ -118,130 +133,53 @@ export function readProgramState(cpu: AgcCpu): {
   };
 }
 
-/** Measures CPU load from how often the idle job gets to run. */
-export class ExecutiveMonitor {
-  private loadPct = 0;
-  private lastIdleCount = 0;
-  private idlePasses = 0;
-  private mcts = 0;
-
-  public reset(cpu: AgcCpu): void {
-    this.loadPct = 0;
-    this.lastIdleCount = cpu.memory.erasable[FSW_ERASABLE.IDLE_CNT];
-    this.idlePasses = 0;
-    this.mcts = 0;
-  }
-
-  /** Account for `mcts` of machine time, stolen cycles included. Averages over 0.4 s. */
-  public record(cpu: AgcCpu, mcts: number): void {
-    const count = cpu.memory.erasable[FSW_ERASABLE.IDLE_CNT];
-    this.idlePasses += (count - this.lastIdleCount + 16_384) % 16_384;
-    this.lastIdleCount = count;
-    this.mcts += mcts;
-    if (this.mcts >= 34_000) {
-      this.loadPct = clamp(100 * (1 - (this.idlePasses * IDLE_LOOP_MCT) / this.mcts), 0, 100);
-      this.idlePasses = 0;
-      this.mcts = 0;
-    }
-  }
-
-  public read(cpu: AgcCpu) {
-    const e = cpu.memory.erasable;
-    return {
-      execLoadPct: this.loadPct,
-      coreSetsUsed: clamp(fromAgc15(e[FSW_ERASABLE.CORE_SETS]), 0, EXEC_LIMITS.CORE_SETS),
-      coreSetsMax: EXEC_LIMITS.CORE_SETS,
-      vacUsed: clamp(fromAgc15(e[FSW_ERASABLE.VAC_USED]), 0, EXEC_LIMITS.VAC_AREAS),
-      vacMax: EXEC_LIMITS.VAC_AREAS,
-    };
+/** Luminary 099 executive load & core-set/VAC monitor. */
+export class ExecutiveMonitor extends AgcExecutiveMonitor {
+  constructor() {
+    super({
+      idleCntAddr: FSW_ERASABLE.IDLE_CNT,
+      coreSetsAddr: FSW_ERASABLE.CORE_SETS,
+      vacUsedAddr: FSW_ERASABLE.VAC_USED,
+      idleLoopMct: IDLE_LOOP_MCT,
+      limits: EXEC_LIMITS,
+    });
   }
 }
 
-/** Autopilot phase-plane state with its recent trail. */
-export class DapRecorder {
-  private pitchTrail: DapPhasePoint[] = [];
-  private rollTrail: DapPhasePoint[] = [];
-  private yawTrail: DapPhasePoint[] = [];
-
-  public reset(): void {
-    this.pitchTrail = [];
-    this.rollTrail = [];
-    this.yawTrail = [];
-  }
-
-  public record(cpu: AgcCpu): void {
-    const e = cpu.memory.erasable;
-    const pushPoint = (
-      trail: DapPhasePoint[],
-      errAddr: number,
-      rateAddr: number,
-      fireAddr: number
-    ): void => {
-      const errDeg = fromAgc15(e[errAddr]) / FSW_SCALES.CDU_LSB_PER_DEG;
-      const rateDps = fromAgc15(e[rateAddr]) / FSW_SCALES.CDU_RATE_TICK_LSB_PER_DPS;
-      const fireRaw = fromAgc15(e[fireAddr]);
-      const firing: -1 | 0 | 1 = fireRaw > 0 ? 1 : fireRaw < 0 ? -1 : 0;
-      trail.push({ angleErrorDeg: errDeg, rateErrorDegPerSec: rateDps, firing });
-      if (trail.length > MAX_PHASE_TRAIL) {
-        trail.shift();
-      }
-    };
-
-    pushPoint(
-      this.rollTrail,
-      FSW_ERASABLE.DAP_ERR_X,
-      FSW_ERASABLE.DAP_RATE_X,
-      FSW_ERASABLE.DAP_FIRE_X
-    );
-    pushPoint(
-      this.pitchTrail,
-      FSW_ERASABLE.DAP_ERR_Y,
-      FSW_ERASABLE.DAP_RATE_Y,
-      FSW_ERASABLE.DAP_FIRE_Y
-    );
-    pushPoint(
-      this.yawTrail,
-      FSW_ERASABLE.DAP_ERR_Z,
-      FSW_ERASABLE.DAP_RATE_Z,
-      FSW_ERASABLE.DAP_FIRE_Z
-    );
-  }
-
-  public read(cpu: AgcCpu): DapPhasePlaneState {
-    const e = cpu.memory.erasable;
-    const wideDeadband = fromAgc15(e[FSW_ERASABLE.DAP_DB_WIDE]) !== 0;
-    const minImpulseMode = fromAgc15(e[FSW_ERASABLE.DAP_MIN_IMP]) !== 0;
-    const deadbandDeg = fromAgc15(e[FSW_ERASABLE.DAP_DB]) / FSW_SCALES.CDU_LSB_PER_DEG;
-    const rateLimitDegPerSec =
-      fromAgc15(e[FSW_ERASABLE.DAP_WMAX]) / FSW_SCALES.CDU_RATE_TICK_LSB_PER_DPS;
-
-    const buildAxis = (
-      axis: "PITCH" | "ROLL" | "YAW",
-      trail: readonly DapPhasePoint[]
-    ): DapAxisPhasePlane => {
-      const current = trail[trail.length - 1] ?? {
-        angleErrorDeg: 0,
-        rateErrorDegPerSec: 0,
-        firing: 0 as const,
-      };
-      return {
-        axis,
-        current,
-        trail: [...trail],
-        deadbandDeg,
-        rateLimitDegPerSec,
-        switchLinearSec: SWITCH_LINEAR_SEC,
-        switchQuadSec2PerDeg: SWITCH_QUAD_SEC2_PER_DEG,
-      };
-    };
-
-    return {
-      pitch: buildAxis("PITCH", this.pitchTrail),
-      roll: buildAxis("ROLL", this.rollTrail),
-      yaw: buildAxis("YAW", this.yawTrail),
-      wideDeadband,
-      minImpulseMode,
-    };
+/** Luminary 099 3-axis RCS DAP phase-plane recorder. */
+export class DapRecorder extends AgcDapRecorder {
+  constructor() {
+    super({
+      axes: {
+        roll: {
+          errAddr: FSW_ERASABLE.DAP_ERR_X,
+          rateAddr: FSW_ERASABLE.DAP_RATE_X,
+          fireAddr: FSW_ERASABLE.DAP_FIRE_X,
+        },
+        pitch: {
+          errAddr: FSW_ERASABLE.DAP_ERR_Y,
+          rateAddr: FSW_ERASABLE.DAP_RATE_Y,
+          fireAddr: FSW_ERASABLE.DAP_FIRE_Y,
+        },
+        yaw: {
+          errAddr: FSW_ERASABLE.DAP_ERR_Z,
+          rateAddr: FSW_ERASABLE.DAP_RATE_Z,
+          fireAddr: FSW_ERASABLE.DAP_FIRE_Z,
+        },
+      },
+      cduLsbPerDeg: FSW_SCALES.CDU_LSB_PER_DEG,
+      rateLsbPerDps: FSW_SCALES.CDU_RATE_TICK_LSB_PER_DPS,
+      firingThreshold: 0,
+      switchLinearSec: SWITCH_LINEAR_SEC,
+      switchQuadSec2PerDeg: SWITCH_QUAD_SEC2_PER_DEG,
+      limits: {
+        kind: "dynamic",
+        deadbandAddr: FSW_ERASABLE.DAP_DB,
+        rateLimitAddr: FSW_ERASABLE.DAP_WMAX,
+        wideDeadbandAddr: FSW_ERASABLE.DAP_DB_WIDE,
+        minImpulseAddr: FSW_ERASABLE.DAP_MIN_IMP,
+      },
+    });
   }
 }
 
@@ -285,7 +223,7 @@ export function readGuidance(
   const cmdOx = cduWordToRad(e[FSW_ERASABLE.CDUX_CMD]);
   const cmdIy = cduWordToRad(e[FSW_ERASABLE.CDUY_CMD]);
   const cmdMz = cduWordToRad(e[FSW_ERASABLE.CDUZ_CMD]);
-  const commandedAttitude = cduAnglesToQuatEnu(cmdOx, cmdIy, cmdMz);
+  const commandedAttitude = cduAnglesToQuat([cmdOx, cmdIy, cmdMz]);
 
   const commandedThrottle = clamp(
     fromAgc15(e[FSW_ERASABLE.THROT_CMD]) / FSW_SCALES.THROT_MAX_WORD,
@@ -319,51 +257,7 @@ export function readGuidance(
 }
 
 export function readWaitlist(cpu: AgcCpu, rom: AgcRomImage): AgcWaitlistEntry[] {
-  const counters = cpu.memory.getHardwareCounters();
-  const t3Rem = Math.max(0, 0o37777 - (counters.time3 & 0o37777));
-  const t4Rem = Math.max(0, 0o37777 - (counters.time4 & 0o37777));
-  const t5Rem = Math.max(0, 0o37777 - (counters.time5 & 0o37777));
-  const t6Armed = (cpu.getChannel(AgcChannelIds.CHAN_RADAR_CTRL) & RADAR_CTRL_BITS.TIME6_EN) !== 0;
-  const byLabel = rom.sourceMap.byLabel;
-
-  const entries: AgcWaitlistEntry[] = [
-    {
-      id: "dap-t5",
-      routine: "DAPEXEC",
-      address: byLabel["DAPEXEC_ENTRY"] ?? 0o4010,
-      ticksRemaining: t5Rem,
-      priority: 30,
-      active: true,
-    },
-    {
-      id: "servicer-t3",
-      routine: "SERVICER",
-      address: byLabel["NAVINT_ENTRY"] ?? 0o4014,
-      ticksRemaining: t3Rem,
-      priority: 20,
-      active: true,
-    },
-    {
-      id: "dsky-t4",
-      routine: "DSKYMON",
-      address: byLabel["DSKYMON_ENTRY"] ?? 0o4020,
-      ticksRemaining: t4Rem,
-      priority: 10,
-      active: true,
-    },
-  ];
-
-  if (t6Armed) {
-    entries.unshift({
-      id: "rcs-t6",
-      routine: "T6RUPT",
-      address: byLabel["ISR_T6"] ?? 0o4004,
-      ticksRemaining: Math.max(1, Math.round((counters.time6 & 0o37777) / 16)),
-      priority: 40,
-      active: true,
-    });
-  }
-  return entries;
+  return readAgcWaitlist(cpu, rom, LUMINARY_WAITLIST_TIMERS);
 }
 
 /** Project forward cubic Klumpp trajectory curve from current vehicle state to active target. */

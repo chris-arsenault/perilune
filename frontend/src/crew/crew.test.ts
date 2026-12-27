@@ -6,6 +6,7 @@ import {
   CREW_TAPE,
   getActiveCrewCallout,
   getActiveLaunchCrewCallout,
+  getActiveTapeEvent,
   LAUNCH_CREW_TAPE,
   MONITOR_N68_KEYS,
 } from "./index";
@@ -86,5 +87,19 @@ describe("Crew tape", () => {
     expect(getActiveLaunchCrewCallout(550)?.text).toContain("S-IVB ignition");
     expect(getActiveLaunchCrewCallout(700)?.text).toContain("SECO");
     expect(getActiveLaunchCrewCallout(750)).toBeNull();
+  });
+
+  it("supports generic time-windowed lookup via getActiveTapeEvent", () => {
+    const tape = [
+      { missionTimeSec: 10, label: "first" },
+      { missionTimeSec: 25, label: "second" },
+    ] as const;
+    expect(getActiveTapeEvent([], 10)).toBeNull();
+    expect(getActiveTapeEvent(tape, 9.9)).toBeNull();
+    expect(getActiveTapeEvent(tape, 10)).toEqual(tape[0]);
+    expect(getActiveTapeEvent(tape, 20, 10)).toEqual(tape[0]);
+    expect(getActiveTapeEvent(tape, 20.1, 10)).toBeNull();
+    expect(getActiveTapeEvent(tape, 30, 5)).toEqual(tape[1]);
+    expect(getActiveTapeEvent(tape, 30.1, 5)).toBeNull();
   });
 });

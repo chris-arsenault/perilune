@@ -6,13 +6,17 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  CISLUNAR_LOI_STAGE,
+  CSM_SPEC,
   DEG_TO_RAD,
+  EARTH_MOON_DISTANCE_M,
   EARTH_RADIUS,
   IDENTITY_QUAT,
   LAUNCH_TLI_STAGE,
   MOON_RADIUS,
   POWERED_DESCENT_STAGE,
   SATURN_V_GEOMETRY,
+  SIVB_TLI_SPEC,
   evaluateCanonicalTranquilityReliefM,
   evaluateLunarCurvatureDropM,
   APOLLO11_REGIONAL_CRATERS,
@@ -21,6 +25,11 @@ import {
   evaluatePlanetaryReliefM,
   type AgcSnapshot,
   type CameraMode,
+  type CislunarEngineId,
+  type CislunarPhase,
+  type CislunarStackConfig,
+  type CislunarTelemetry,
+  type CompanionBodyState,
   type DapAxisPhasePlane,
   type LandingLegState,
   type LaunchVehicleTelemetry,
@@ -35,12 +44,28 @@ import {
   STAGE_OVERLAY_BUILDERS,
   buildDynamicOverlays,
   createDefaultOverlayFlags,
+  isCislunarStageSnapshot,
   isLaunchStageSnapshot,
   pushCgTriad,
   pushFlightVectors,
   pushPredictedTrajectory,
   pushTrajectoryRibbon,
 } from "./dynamicOverlay";
+import {
+  buildCelestialSphereOccluder,
+  buildEarthGlobeGeometry,
+  buildMoonGlobeGeometry,
+  computeAngularPreservingBodyProxy,
+  pushCelestialLimbRing,
+} from "./geometry/celestialBodyGeometry";
+import {
+  CSM_GEOMETRY_CONSTANTS,
+  buildCsmStaticGeometry,
+  buildS4bJ2BellDynamicGeometry,
+  buildS4bSlaGeometry,
+  buildSpsBellDynamicGeometry,
+  pushCislunarPlumes,
+} from "./geometry/csmGeometry";
 import {
   addSolidBox,
   addSolidFrustum,
@@ -109,6 +134,7 @@ import {
 } from "./math";
 import { PALETTE, XRAY_RGB } from "./palette";
 import {
+  CislunarScene,
   LunarDescentScene,
   SaturnLaunchScene,
   SceneDrawLists,
@@ -1873,11 +1899,12 @@ describe("CameraStageProfile registry & dynamic near/far scaling", () => {
   it("registers profiles keyed by MissionStageId and scales far plane across cislunar distances", () => {
     expect(CAMERA_STAGE_PROFILES.POWERED_DESCENT?.stageId).toBe("POWERED_DESCENT");
     expect(CAMERA_STAGE_PROFILES.LAUNCH_TLI?.stageId).toBe("LAUNCH_TLI");
+    expect(CAMERA_STAGE_PROFILES.CISLUNAR_LOI?.stageId).toBe("CISLUNAR_LOI");
 
     const lunarProfile = getCameraStageProfile("POWERED_DESCENT");
     const launchProfile = getCameraStageProfile("LAUNCH_TLI");
     // Unregistered future stage falls back gracefully to POWERED_DESCENT
-    expect(getCameraStageProfile("CISLUNAR_LOI").stageId).toBe("POWERED_DESCENT");
+    expect(getCameraStageProfile("LUNAR_ASCENT_RENDEZVOUS").stageId).toBe("POWERED_DESCENT");
 
     // Lunar near/far precision at close chase distance vs cislunar scale
     const [lunarCloseNear, lunarCloseFar] = lunarProfile.computeNearFar("CHASE_ORBIT", 18.5);
@@ -2095,11 +2122,13 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
   it("selects registered SceneDriver instances by MissionStageId and resolves snapshots accurately", () => {
     expect(hasSceneDriver("POWERED_DESCENT")).toBe(true);
     expect(hasSceneDriver("LAUNCH_TLI")).toBe(true);
-    expect(hasSceneDriver("CISLUNAR_LOI")).toBe(false);
+    expect(hasSceneDriver("CISLUNAR_LOI")).toBe(true);
+    expect(hasSceneDriver("LUNAR_ASCENT_RENDEZVOUS")).toBe(false);
 
     expect(createSceneDriver("POWERED_DESCENT")).toBeInstanceOf(LunarDescentScene);
     expect(createSceneDriver("LAUNCH_TLI")).toBeInstanceOf(SaturnLaunchScene);
-    expect(createSceneDriver("CISLUNAR_LOI")).toBeInstanceOf(LunarDescentScene);
+    expect(createSceneDriver("CISLUNAR_LOI")).toBeInstanceOf(CislunarScene);
+    expect(createSceneDriver("LUNAR_ASCENT_RENDEZVOUS")).toBeInstanceOf(LunarDescentScene);
 
     expect(resolveSceneStageId(null)).toBe("POWERED_DESCENT");
     expect(resolveSceneStageId(makeMockSnapshot())).toBe("POWERED_DESCENT");
@@ -2113,6 +2142,17 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
       PALETTE.terrainXray[2],
     ]);
     expect(XRAY_RGB.saturnV).toEqual([PALETTE.svXray[0], PALETTE.svXray[1], PALETTE.svXray[2]]);
+    expect(XRAY_RGB.csm).toEqual([PALETTE.csmXray[0], PALETTE.csmXray[1], PALETTE.csmXray[2]]);
+    expect(XRAY_RGB.earth).toEqual([
+      PALETTE.earthGlobeXray[0],
+      PALETTE.earthGlobeXray[1],
+      PALETTE.earthGlobeXray[2],
+    ]);
+    expect(XRAY_RGB.moon).toEqual([
+      PALETTE.moonGlobeXray[0],
+      PALETTE.moonGlobeXray[1],
+      PALETTE.moonGlobeXray[2],
+    ]);
   });
 
   it("LunarDescentScene populates all 4 chimera draw lists and disposes every GPU buffer cleanly", () => {
@@ -2214,18 +2254,18 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
 
   it("reuses a single fallback SceneDriver across repeated frames for an unregistered future stage without thrashing", () => {
     const stub = createStubSceneContext();
-    const cislunarSnap: ObservatorySnapshot = {
+    const futureAscentSnap: ObservatorySnapshot = {
       ...makeMockSnapshot([10_000, 2_000, 5_000]),
       stage: {
         ...POWERED_DESCENT_STAGE,
-        id: "CISLUNAR_LOI",
-        label: "Cislunar Coast",
-        shortLabel: "CISLUNAR",
+        id: "LUNAR_ASCENT_RENDEZVOUS",
+        label: "Lunar Ascent & Rendezvous",
+        shortLabel: "ASCENT",
       },
     };
 
-    expect(resolveSceneStageId(cislunarSnap)).toBe("CISLUNAR_LOI");
-    expect(resolveSceneDriverStageId(cislunarSnap)).toBe("POWERED_DESCENT");
+    expect(resolveSceneStageId(futureAscentSnap)).toBe("LUNAR_ASCENT_RENDEZVOUS");
+    expect(resolveSceneDriverStageId(futureAscentSnap)).toBe("POWERED_DESCENT");
     expect(resolveSceneDriverStageId(null)).toBe("POWERED_DESCENT");
     expect(resolveSceneDriverStageId(makeMockLaunchSnapshot())).toBe("LAUNCH_TLI");
 
@@ -2235,12 +2275,12 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
     const drawLists = new SceneDrawLists();
     drawLists.prewarm();
     const camCtrl = new CameraController();
-    camCtrl.update(cislunarSnap, 1 / 60);
+    camCtrl.update(futureAscentSnap, 1 / 60);
     const cam = camCtrl.getCameraState();
     const vp = mat4Identity();
 
     for (let frame = 0; frame < 5; frame++) {
-      const nextStageId = resolveSceneDriverStageId(cislunarSnap);
+      const nextStageId = resolveSceneDriverStageId(futureAscentSnap);
       if (!activeScene || activeScene.stageId !== nextStageId) {
         if (activeScene) {
           activeScene.dispose();
@@ -2253,7 +2293,7 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
       drawLists.reset();
       activeScene.prepareFrame(
         stub.ctx,
-        cislunarSnap,
+        futureAscentSnap,
         cam,
         createDefaultOverlayFlags(),
         vp,
@@ -2269,5 +2309,631 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
     activeScene?.dispose();
     expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
     expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
+  });
+});
+
+describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, CislunarScene, Camera & Overlays", () => {
+  function makeMockCislunarSnapshot(opts?: {
+    positionEciM?: Vec3;
+    velocityEciMps?: Vec3;
+    moonPositionEciM?: Vec3;
+    phase?: CislunarPhase;
+    stackConfig?: CislunarStackConfig;
+    activeEngine?: CislunarEngineId;
+    engineIgnited?: boolean;
+    dominantBody?: "EARTH" | "MOON";
+    slaPanelsDeployed?: boolean;
+    lmDocked?: boolean;
+    lunarPeriluneAltM?: number | null;
+    gimbalPitchRad?: number;
+    gimbalYawRad?: number;
+    companions?: readonly CompanionBodyState[];
+    smRcsFiring?: boolean;
+  }): ObservatorySnapshot {
+    const posEci: Vec3 = opts?.positionEciM ?? [EARTH_MOON_DISTANCE_M - 1_850_000, 120_000, 0];
+    const velEci: Vec3 = opts?.velocityEciMps ?? [850, 1_650, 0];
+    const moonPosEci: Vec3 = opts?.moonPositionEciM ?? [EARTH_MOON_DISTANCE_M, 0, 0];
+    const stackConfig: CislunarStackConfig = opts?.stackConfig ?? "CSM_LM_DOCKED";
+    const activeEngine: CislunarEngineId = opts?.activeEngine ?? "SPS";
+    const engineIgnited = opts?.engineIgnited ?? true;
+    const dominantBody = opts?.dominantBody ?? "MOON";
+    const zQuad =
+      (stackConfig === "SIVB_STACK" ? CSM_GEOMETRY_CONSTANTS.sivbStackCsmZOffsetM : 0) +
+      CSM_GEOMETRY_CONSTANTS.smRcsQuadZM;
+    const smRcsFiring = opts?.smRcsFiring ?? true;
+
+    const rcsJets: RcsJetState[] = [
+      {
+        id: "SM-Q1-F",
+        quad: 1,
+        positionBodyM: [CSM_GEOMETRY_CONSTANTS.smRcsQuadRadiusM, 0, zQuad],
+        forceDirBody: [0, 0, 1],
+        thrustN: smRcsFiring ? CSM_SPEC.smRcsJetThrustN : 0,
+        firing: smRcsFiring,
+        dutyCycle: smRcsFiring ? 1 : 0,
+        pulseCount: 5,
+        channel: 0o5,
+        bitMask: 1,
+      },
+      {
+        id: "SM-Q3-A",
+        quad: 3,
+        positionBodyM: [-CSM_GEOMETRY_CONSTANTS.smRcsQuadRadiusM, 0, zQuad],
+        forceDirBody: [0, 0, -1],
+        thrustN: smRcsFiring ? CSM_SPEC.smRcsJetThrustN : 0,
+        firing: smRcsFiring,
+        dutyCycle: smRcsFiring ? 0.9 : 0,
+        pulseCount: 5,
+        channel: 0o5,
+        bitMask: 2,
+      },
+    ];
+
+    const earthDist = vec3Length(posEci);
+    const moonDist = vec3Length(vec3Sub(posEci, moonPosEci));
+
+    const cislunar: CislunarTelemetry = {
+      stackConfig,
+      activeEngine,
+      engineIgnited,
+      engineThrustN: engineIgnited
+        ? activeEngine === "J2_TLI"
+          ? SIVB_TLI_SPEC.thrustVacN
+          : CSM_SPEC.spsThrustVacN
+        : 0,
+      engineIspSec: activeEngine === "J2_TLI" ? SIVB_TLI_SPEC.ispVacSec : CSM_SPEC.spsIspVacSec,
+      gimbalPitchRad: opts?.gimbalPitchRad ?? 0.03,
+      gimbalYawRad: opts?.gimbalYawRad ?? -0.02,
+      s4bPropellantKg: stackConfig === "SIVB_STACK" ? 42_000 : 0,
+      s4bPropellantInitialKg: SIVB_TLI_SPEC.initialPropellantKg,
+      spsPropellantKg: 14_500,
+      spsPropellantInitialKg: CSM_SPEC.spsPropellantLoadedKg,
+      smRcsPropellantKg: 540,
+      dominantBody,
+      earthDistanceM: earthDist,
+      earthAltitudeM: earthDist - EARTH_RADIUS,
+      earthSpeedMps: vec3Length(velEci),
+      moonPositionEciM: moonPosEci,
+      moonVelocityEciMps: [0, 1_022, 0],
+      moonDistanceM: moonDist,
+      moonAltitudeM: moonDist - MOON_RADIUS,
+      moonRelativeSpeedMps: 2_380,
+      lunarPeriluneAltM: opts?.lunarPeriluneAltM !== undefined ? opts.lunarPeriluneAltM : 112_000,
+      timeToPeriluneSec: 420,
+      losBehindMoon: dominantBody === "MOON",
+      slaPanelsDeployed: opts?.slaPanelsDeployed ?? stackConfig !== "SIVB_STACK",
+      lmDocked: opts?.lmDocked ?? stackConfig === "CSM_LM_DOCKED",
+      dockingRangeM: stackConfig === "CSM_FREE_TDE" ? 16 : 0,
+      dockingClosureMps: stackConfig === "CSM_FREE_TDE" ? 0.35 : 0,
+      vgoMps: engineIgnited ? 420 : 0,
+      burnDurationSec: engineIgnited ? 185 : 0,
+      ptcRollActive: !engineIgnited,
+      coastIntegratorActive: !engineIgnited,
+    };
+
+    // 72-point 3-body transfer / lunar approach arc near 384,400 km
+    const predicted: Vec3[] = [];
+    for (let i = 0; i < 72; i++) {
+      const f = i / 71;
+      const angle = f * Math.PI * 0.65;
+      predicted.push([
+        moonPosEci[0] - Math.cos(angle) * 1_850_000,
+        moonPosEci[1] + Math.sin(angle) * 1_850_000,
+        0,
+      ]);
+    }
+    const history: Vec3[] = [
+      [posEci[0] - 40_000, posEci[1] - 18_000, 0],
+      [posEci[0] - 20_000, posEci[1] - 9_000, 0],
+      [posEci[0] - 5_000, posEci[1] - 2_200, 0],
+    ];
+
+    const base = makeMockSnapshot(posEci);
+    return {
+      ...base,
+      stage: CISLUNAR_LOI_STAGE,
+      phase: opts?.phase ?? "LOI_BURN",
+      cislunar,
+      companionBodies: opts?.companions ?? [],
+      vehicle: {
+        ...base.vehicle,
+        positionEnuM: posEci,
+        velocityEnuMps: velEci,
+        attitude: IDENTITY_QUAT,
+        mass: {
+          ...base.vehicle.mass,
+          cgBodyM: [0, 0, stackConfig === "SIVB_STACK" ? 14.5 : 6.2],
+        },
+        rcsJets,
+      },
+      trajectoryHistoryEnuM: history,
+      predictedTrajectoryEnuM: predicted,
+    };
+  }
+
+  function createCislunarStubContext(): {
+    lineBuffersCreated: number;
+    lineBuffersDisposed: number;
+    solidMeshesCreated: number;
+    solidMeshesDisposed: number;
+    ctx: SceneContext;
+  } {
+    const tracker = {
+      lineBuffersCreated: 0,
+      lineBuffersDisposed: 0,
+      solidMeshesCreated: 0,
+      solidMeshesDisposed: 0,
+      ctx: null as unknown as SceneContext,
+    };
+
+    const fakePipeline = {
+      createLineBuffer: () => {
+        tracker.lineBuffersCreated += 1;
+        let segs = 0;
+        let disposed = false;
+        return {
+          get segmentCount() {
+            return segs;
+          },
+          upload(batch: LineSegmentBatch) {
+            segs = batch.segmentCount;
+          },
+          dispose() {
+            if (!disposed) {
+              disposed = true;
+              tracker.lineBuffersDisposed += 1;
+            }
+          },
+        } as unknown as GpuLineBuffer;
+      },
+      createSolidMesh: (data: { indices: Uint32Array }) => {
+        tracker.solidMeshesCreated += 1;
+        let idxCount = data.indices.length;
+        let disposed = false;
+        return {
+          get indexCount() {
+            return idxCount;
+          },
+          upload(nextData: { indices: Uint32Array }) {
+            idxCount = nextData.indices.length;
+          },
+          dispose() {
+            if (!disposed) {
+              disposed = true;
+              tracker.solidMeshesDisposed += 1;
+            }
+          },
+        } as unknown as GpuSolidMesh;
+      },
+    } as unknown as LinePipeline;
+
+    const fakeGl = {
+      STATIC_DRAW: 0x88e4,
+      DYNAMIC_DRAW: 0x88e8,
+    } as unknown as WebGL2RenderingContext;
+
+    tracker.ctx = { gl: fakeGl, linePipeline: fakePipeline };
+    return tracker;
+  }
+
+  it("builds CSM-107 static geometry, gimbaled SPS & J-2 bells, and closed/open 4-petal S-IVB/SLA assemblies", () => {
+    const csmDeployed = buildCsmStaticGeometry({ highGainDeployed: true });
+    const csmStowed = buildCsmStaticGeometry({ highGainDeployed: false });
+    expect(csmDeployed.wireframe.segmentCount).toBeGreaterThan(csmStowed.wireframe.segmentCount);
+    expect(csmDeployed.wireframe.segmentCount).toBeGreaterThan(450);
+    expect(csmDeployed.occluder.indices.length).toBeGreaterThan(200);
+    assertAllFinite(csmDeployed.wireframe.getDataView());
+    assertAllFinite(csmDeployed.occluder.positions);
+
+    // Gimbaled AJ10-137 SPS bell pivots smoothly with pitch & yaw
+    const spsNeutral = new LineSegmentBatch(256);
+    const spsGimbaled = new LineSegmentBatch(256);
+    buildSpsBellDynamicGeometry(spsNeutral, 0, 0, false);
+    buildSpsBellDynamicGeometry(spsGimbaled, 0.07, -0.05, true);
+    expect(spsNeutral.segmentCount).toBe(spsGimbaled.segmentCount);
+    expect(spsGimbaled.segmentCount).toBeGreaterThan(150);
+    assertAllFinite(spsGimbaled.getDataView());
+    // Verify nozzle vertices physically shifted under gimbal deflection
+    const nData = spsNeutral.getDataView();
+    const gData = spsGimbaled.getDataView();
+    let maxDelta = 0;
+    for (let i = 0; i < nData.length; i += LINE_INSTANCE_STRIDE_FLOATS) {
+      maxDelta = Math.max(
+        maxDelta,
+        Math.abs(nData[i] - gData[i]),
+        Math.abs(nData[i + 1] - gData[i + 1])
+      );
+    }
+    expect(maxDelta).toBeGreaterThan(0.15);
+
+    // Gimbaled S-IVB J-2 bell
+    const j2Bell = new LineSegmentBatch(256);
+    buildS4bJ2BellDynamicGeometry(j2Bell, 0.09, 0.04, true);
+    expect(j2Bell.segmentCount).toBeGreaterThan(100);
+    assertAllFinite(j2Bell.getDataView());
+
+    // S-IVB + IU + SLA closed shroud vs open 4-petal hinged panels
+    const s4bClosed = buildS4bSlaGeometry({ slaPanelsDeployed: false });
+    const s4bOpen = buildS4bSlaGeometry({ slaPanelsDeployed: true });
+    expect(s4bClosed.wireframe.segmentCount).toBeGreaterThan(400);
+    expect(s4bOpen.wireframe.segmentCount).toBeGreaterThan(400);
+    expect(s4bClosed.occluder.indices.length).toBeGreaterThan(100);
+    expect(s4bOpen.occluder.indices.length).toBeGreaterThan(100);
+    assertAllFinite(s4bClosed.wireframe.getDataView());
+    assertAllFinite(s4bOpen.wireframe.getDataView());
+    assertAllFinite(s4bOpen.occluder.positions);
+
+    // Open 4-petal SLA petals splay well beyond the 3.3 m S-IVB cylinder radius!
+    const openView = s4bOpen.wireframe.getDataView();
+    let maxOpenRadius = 0;
+    for (let i = 0; i < openView.length; i += LINE_INSTANCE_STRIDE_FLOATS) {
+      const r0 = Math.hypot(openView[i], openView[i + 1]);
+      const r1 = Math.hypot(openView[i + 3], openView[i + 4]);
+      if (r0 > maxOpenRadius) maxOpenRadius = r0;
+      if (r1 > maxOpenRadius) maxOpenRadius = r1;
+    }
+    expect(maxOpenRadius).toBeGreaterThan(7.5);
+  });
+
+  it("emits J-2 TLI cryogenic, AJ10-137 SPS vacuum, and 16-jet SM RCS plumes with zero jitter at 384,400 km", () => {
+    const j2Snap = makeMockCislunarSnapshot({
+      positionEciM: [EARTH_RADIUS + 200_000, 0, 0],
+      stackConfig: "SIVB_STACK",
+      activeEngine: "J2_TLI",
+      engineIgnited: true,
+      smRcsFiring: false,
+    });
+    const j2Batch = new LineSegmentBatch(512);
+    pushCislunarPlumes(j2Batch, j2Snap, [20, -25, 10], 2_500);
+    expect(j2Batch.segmentCount).toBeGreaterThan(150);
+    assertAllFinite(j2Batch.getDataView());
+
+    const spsSnap = makeMockCislunarSnapshot({
+      positionEciM: [EARTH_MOON_DISTANCE_M - 1_850_000, 50_000, 0],
+      stackConfig: "CSM_LM_DOCKED",
+      activeEngine: "SPS",
+      engineIgnited: true,
+      smRcsFiring: true,
+    });
+    const spsBatch = new LineSegmentBatch(512);
+    pushCislunarPlumes(spsBatch, spsSnap, [18, -14, 8], 5_000);
+    expect(spsBatch.segmentCount).toBeGreaterThan(180);
+    assertAllFinite(spsBatch.getDataView());
+
+    // RCS-only firing during TD&E (main engine off)
+    const rcsOnlySnap = makeMockCislunarSnapshot({
+      positionEciM: [25_000_000, 12_000_000, 0],
+      stackConfig: "CSM_FREE_TDE",
+      activeEngine: "NONE",
+      engineIgnited: false,
+      smRcsFiring: true,
+    });
+    const rcsBatch = new LineSegmentBatch(256);
+    pushCislunarPlumes(rcsBatch, rcsOnlySnap, [15, -15, 6], 7_000);
+    expect(rcsBatch.segmentCount).toBeGreaterThanOrEqual(20);
+    assertAllFinite(rcsBatch.getDataView());
+  });
+
+  it("builds dual-body Earth & Moon globes and preserves exact apparent angular radius at 384,400 km", () => {
+    const earth = buildEarthGlobeGeometry();
+    const moon = buildMoonGlobeGeometry();
+    const sphereOcc = buildCelestialSphereOccluder();
+
+    expect(earth.wireframe.segmentCount).toBeGreaterThan(900);
+    expect(moon.wireframe.segmentCount).toBeGreaterThan(750);
+    expect(sphereOcc.indices.length).toBeGreaterThan(1_000);
+    assertAllFinite(earth.wireframe.getDataView());
+    assertAllFinite(moon.wireframe.getDataView());
+
+    // Angular-size-preserving distance proxy at 384,400 km when farPlane = 120,000 km
+    const farM = 120_000_000;
+    const bodyCamRel: Vec3 = [-EARTH_MOON_DISTANCE_M, 0, 0];
+    const outCenter: [number, number, number] = [0, 0, 0];
+    const proxyR = computeAngularPreservingBodyProxy(bodyCamRel, EARTH_RADIUS, farM, outCenter);
+    const proxyDist = vec3Length(outCenter);
+    expect(proxyDist + proxyR).toBeLessThan(farM);
+    expect(proxyDist).toBeGreaterThan(farM * 0.45);
+    // Apparent angular ratio rProxy / dProxy matches rTrue / dTrue to float64 precision!
+    expect(proxyR / proxyDist).toBeCloseTo(EARTH_RADIUS / EARTH_MOON_DISTANCE_M, 12);
+
+    // Near body stays 100% unscaled
+    const nearMoon: Vec3 = [1_850_000, 0, 0];
+    const nearOut: [number, number, number] = [0, 0, 0];
+    const nearR = computeAngularPreservingBodyProxy(nearMoon, MOON_RADIUS, farM, nearOut);
+    expect(nearR).toBe(MOON_RADIUS);
+    expect(nearOut[0]).toBe(1_850_000);
+
+    // View-aligned horizon limb ring
+    const limbBatch = new LineSegmentBatch(128);
+    pushCelestialLimbRing(limbBatch, outCenter, proxyR, PALETTE.earthGlobeLimb);
+    expect(limbBatch.segmentCount).toBe(56);
+    assertAllFinite(limbBatch.getDataView());
+  });
+
+  it("CislunarScene handles all 3 stack configs, Float64 origin shift at 384,400 km, zero-alloc reuse & full disposal", () => {
+    const stub = createCislunarStubContext();
+    const scene = createSceneDriver("CISLUNAR_LOI");
+    expect(scene).toBeInstanceOf(CislunarScene);
+    expect(scene.stageId).toBe("CISLUNAR_LOI");
+
+    scene.initGpu(stub.ctx);
+    const camCtrl = new CameraController();
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    // 1. SIVB_STACK (TLI burn near Earth)
+    const tliSnap = makeMockCislunarSnapshot({
+      positionEciM: [EARTH_RADIUS + 185_200, 0, 0],
+      phase: "TLI_BURN",
+      stackConfig: "SIVB_STACK",
+      activeEngine: "J2_TLI",
+      engineIgnited: true,
+      dominantBody: "EARTH",
+      slaPanelsDeployed: false,
+      lmDocked: false,
+    });
+    expect(isCislunarStageSnapshot(tliSnap)).toBe(true);
+    expect(resolveSceneStageId(tliSnap)).toBe("CISLUNAR_LOI");
+    expect(resolveSceneDriverStageId(tliSnap)).toBe("CISLUNAR_LOI");
+
+    camCtrl.update(tliSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      tliSnap,
+      camCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      1_000,
+      drawLists
+    );
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + S-IVB/SLA + CSM
+    expect(drawLists.additiveLineCount).toBe(1); // J-2 plume
+
+    // 2. CSM_FREE_TDE with s4b-spent (open 4-petal SLA) + lm-eagle-stowed companions at 384,400 km!
+    const originFar: Vec3 = [EARTH_MOON_DISTANCE_M - 12_000_000, 4_500_000, 0];
+    const tdeSnap = makeMockCislunarSnapshot({
+      positionEciM: originFar,
+      phase: "TDE_DOCKING",
+      stackConfig: "CSM_FREE_TDE",
+      activeEngine: "NONE",
+      engineIgnited: false,
+      dominantBody: "MOON",
+      slaPanelsDeployed: true,
+      lmDocked: false,
+      companions: [
+        {
+          id: "s4b-spent",
+          label: "S-IVB Third Stage",
+          vehicleModel: "SATURN_V",
+          positionM: [originFar[0] - 22, originFar[1], originFar[2]],
+          velocityMps: [850, 1_650, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+        {
+          id: "lm-eagle-stowed",
+          label: "LM-5 Eagle (SLA Stowed)",
+          vehicleModel: "LM_EAGLE_DESCENT",
+          positionM: [originFar[0] - 16, originFar[1], originFar[2]],
+          velocityMps: [850, 1_650, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+
+    camCtrl.update(tdeSnap, 1 / 60);
+    const tdeCam = camCtrl.getCameraState();
+    // Verify camera operates strictly in vehicle-relative coordinates (near [0, 0, 0], NOT 384,400 km!)
+    expect(vec3Length(tdeCam.positionEnuM)).toBeLessThan(100);
+    expect(vec3Length(tdeCam.targetEnuM)).toBeLessThan(1);
+
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      tdeSnap,
+      tdeCam,
+      createDefaultOverlayFlags(),
+      vp,
+      2_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(2);
+    expect(drawLists.occluderCount).toBe(5); // Earth + Moon + CSM + s4b-spent + lm-eagle-stowed
+
+    const comp0Ref = drawLists.companions[0];
+    const comp0MvpRef = comp0Ref.mvp;
+    const comp1MvpRef = drawLists.companions[1].mvp;
+    assertAllFinite(comp0MvpRef);
+    assertAllFinite(comp1MvpRef);
+
+    // Check Float64 origin shift precision: with vp = I, companion translation columns must match
+    // (-22 - camPos) and (-16 - camPos) to sub-millimeter precision even at 3.72e8 m from Earth!
+    expect(comp0MvpRef[12]).toBeCloseTo(-22 - tdeCam.positionEnuM[0], 3);
+    expect(comp1MvpRef[12]).toBeCloseTo(-16 - tdeCam.positionEnuM[0], 3);
+
+    // Frame 2: zero new GPU buffers, identical companion slot & Float32Array MVP reused!
+    const createdLinesAfterTde = stub.lineBuffersCreated;
+    const createdMeshesAfterTde = stub.solidMeshesCreated;
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      tdeSnap,
+      tdeCam,
+      createDefaultOverlayFlags(),
+      vp,
+      2_016,
+      drawLists
+    );
+    expect(drawLists.companions[0]).toBe(comp0Ref);
+    expect(drawLists.companions[0].mvp).toBe(comp0MvpRef);
+    expect(stub.lineBuffersCreated).toBe(createdLinesAfterTde);
+    expect(stub.solidMeshesCreated).toBe(createdMeshesAfterTde);
+
+    // 3. CSM_LM_DOCKED (LOI burn behind the Moon at 384,400 km)
+    const loiSnap = makeMockCislunarSnapshot({
+      positionEciM: [EARTH_MOON_DISTANCE_M + 1_850_000, 0, 0],
+      phase: "LOI_BURN",
+      stackConfig: "CSM_LM_DOCKED",
+      activeEngine: "SPS",
+      engineIgnited: true,
+      dominantBody: "MOON",
+      lmDocked: true,
+    });
+    camCtrl.update(loiSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      loiSnap,
+      camCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      3_000,
+      drawLists
+    );
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + docked LM-5 Eagle
+    expect(drawLists.additiveLineCount).toBe(1); // SPS + SM RCS plumes
+
+    // Context loss & full GPU disposal check
+    scene.onContextLost();
+    expect(stub.lineBuffersDisposed).toBe(0);
+    scene.initGpu(stub.ctx);
+    const totalCreatedLines = stub.lineBuffersCreated;
+    const totalCreatedMeshes = stub.solidMeshesCreated;
+    scene.dispose();
+    expect(stub.lineBuffersDisposed).toBe(totalCreatedLines / 2);
+    expect(stub.solidMeshesDisposed).toBe(totalCreatedMeshes / 2);
+  });
+
+  it("CISLUNAR_LOI CameraStageProfile supports all 5 modes & 6 m -> 600,000 km zoom with valid near < far", () => {
+    expect(CAMERA_STAGE_PROFILES.CISLUNAR_LOI).toBeDefined();
+    const profile = getCameraStageProfile("CISLUNAR_LOI");
+    expect(profile.stageId).toBe("CISLUNAR_LOI");
+
+    const loiSnap = makeMockCislunarSnapshot({
+      positionEciM: [EARTH_MOON_DISTANCE_M - 1_850_000, 0, 0],
+      stackConfig: "CSM_LM_DOCKED",
+      dominantBody: "MOON",
+    });
+
+    const modes: readonly CameraMode[] = [
+      "CHASE_ORBIT",
+      "COCKPIT_LPD",
+      "SURFACE_TRACK",
+      "RADAR_BEAM",
+      "FREE_ORBIT",
+    ];
+    const camCtrl = new CameraController();
+
+    for (const mode of modes) {
+      camCtrl.setMode(mode);
+      camCtrl.update(loiSnap, 1 / 60);
+      const st = camCtrl.getCameraState();
+      const [near, far] = camCtrl.computeNearFar();
+
+      expect(camCtrl.getStageId()).toBe("CISLUNAR_LOI");
+      expect(st.mode).toBe(mode);
+      assertAllFinite(st.positionEnuM);
+      assertAllFinite(st.targetEnuM);
+      assertAllFinite(camCtrl.getViewUpEnu());
+      expect(near).toBeGreaterThan(0);
+      expect(near).toBeLessThan(far);
+      expect(far).toBeGreaterThanOrEqual(120_000_000);
+
+      // All camera coordinates remain vehicle-relative (never polluted by 3.84e8 m ECI offset!)
+      if (mode !== "FREE_ORBIT") {
+        expect(vec3Length(st.positionEnuM)).toBeLessThan(500);
+      }
+    }
+
+    // Verify full 6 m -> 600,000 km cislunar zoom range in CHASE_ORBIT
+    camCtrl.setMode("CHASE_ORBIT");
+    camCtrl.update(loiSnap, 1 / 60);
+    // Zoom in to minimum 6 m and let smoothing settle
+    for (let i = 0; i < 8; i++) {
+      camCtrl.zoom(0.5);
+    }
+    for (let i = 0; i < 20; i++) {
+      camCtrl.update(loiSnap, 0.1);
+    }
+    const [nearClose, farClose] = camCtrl.computeNearFar();
+    expect(camCtrl.getCameraState().distanceM).toBeCloseTo(6, 1);
+    expect(nearClose).toBeCloseTo(0.25, 2);
+    expect(farClose).toBeGreaterThanOrEqual(120_000_000);
+
+    // Zoom all the way out to 600,000 km Earth-Moon corridor scale!
+    for (let i = 0; i < 40; i++) {
+      camCtrl.zoom(2.0);
+    }
+    camCtrl.update(loiSnap, 0.1);
+    // Step smoothing to settle at 600,000 km
+    for (let i = 0; i < 40; i++) {
+      camCtrl.update(loiSnap, 0.1);
+    }
+    const farState = camCtrl.getCameraState();
+    const [nearFar, farFar] = camCtrl.computeNearFar();
+    expect(farState.distanceM).toBeGreaterThan(300_000_000);
+    expect(nearFar).toBeLessThanOrEqual(50_000);
+    expect(farFar).toBeGreaterThan(10_000_000_000);
+    expect(nearFar).toBeLessThan(farFar);
+  });
+
+  it("STAGE_OVERLAY_BUILDERS.CISLUNAR_LOI emits Float64-shifted plumes, vectors, docking sightline & 3-body arc", () => {
+    const originFar: Vec3 = [EARTH_MOON_DISTANCE_M - 1_850_000, 120_000, 0];
+    const tdeSnap = makeMockCislunarSnapshot({
+      positionEciM: originFar,
+      phase: "TDE_DOCKING",
+      stackConfig: "CSM_FREE_TDE",
+      activeEngine: "SPS",
+      engineIgnited: true,
+      lunarPeriluneAltM: 112_000,
+      companions: [
+        {
+          id: "lm-eagle-stowed",
+          label: "LM-5 Eagle",
+          vehicleModel: "LM_EAGLE_DESCENT",
+          positionM: [originFar[0], originFar[1], originFar[2] + 18],
+          velocityMps: [850, 1_650, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+
+    const batch = new LineSegmentBatch(2048);
+    const plume = new LineSegmentBatch(1024);
+    buildDynamicOverlays(
+      batch,
+      plume,
+      tdeSnap,
+      [18, -16, 8],
+      "CHASE_ORBIT",
+      createDefaultOverlayFlags(),
+      TRANQUILITY_TERRAIN_META,
+      4_000
+    );
+
+    expect(batch.segmentCount).toBeGreaterThan(120);
+    expect(plume.segmentCount).toBeGreaterThan(180);
+    assertAllFinite(batch.getDataView());
+    assertAllFinite(plume.getDataView());
+
+    // Cockpit COAS reticle mode
+    const cockpitBatch = new LineSegmentBatch(512);
+    const cockpitPlume = new LineSegmentBatch(256);
+    buildDynamicOverlays(
+      cockpitBatch,
+      cockpitPlume,
+      tdeSnap,
+      [0.68, 0.34, 2.2],
+      "COCKPIT_LPD",
+      createDefaultOverlayFlags(),
+      TRANQUILITY_TERRAIN_META,
+      4_500
+    );
+    expect(cockpitBatch.segmentCount).toBeGreaterThan(40);
+    assertAllFinite(cockpitBatch.getDataView());
   });
 });

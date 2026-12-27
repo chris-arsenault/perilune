@@ -20,6 +20,7 @@ import {
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
+import { CSM_GEOMETRY_CONSTANTS, pushCislunarPlumes } from "./geometry/csmGeometry";
 import {
   appendEarthAtmosphericHorizonAndBands,
   evaluateEarthLocalUpEnu,
@@ -29,6 +30,7 @@ import {
   computeGimbaledExhaustDirBody,
   computeGimbaledNozzleExitBodyM,
 } from "./geometry/lmGeometry";
+import { applyGimbalRotation } from "./geometry/primitives";
 import {
   SATURN_V_RENDER_CONSTANTS,
   applySaturnVGimbalRotation,
@@ -199,6 +201,50 @@ const LAUNCH_PREDICTED_DASH: PredictedTrajectoryDashStrategy = {
   glowWeight: 0.52,
 };
 
+const CISLUNAR_VECTOR_CONFIG: FlightVectorScaleConfig = {
+  cgRadiusM: 0.85,
+  cgWidthPx: 1.65,
+  cgGlowWeight: 0.45,
+  cgRingRadiusScale: 0.75,
+  cgRingSegments: 14,
+  cgRingWidthPx: 1.25,
+  minSpeedMps: 0.2,
+  velBaseLenM: 5.5,
+  velLogScaleM: 3.4,
+  velMinLenM: 5.5,
+  velMaxLenM: 38.0,
+  velWidthPx: 2.1,
+  velGlowWeight: 0.52,
+  minAccelMps2: 0.05,
+  accBaseLenM: 6.0,
+  accScaleSec2: 1.6,
+  accMinLenM: 6.0,
+  accMaxLenM: 28.0,
+  accWidthPx: 2.0,
+  accGlowWeight: 0.55,
+  gravityLenM: 14.0,
+  gravityWidthPx: 1.55,
+};
+
+const CISLUNAR_RIBBON_STYLE: TrajectoryRibbonStyle = {
+  baseWidthPx: 1.25,
+  widthGainPx: 0.75,
+  glowThresholdT: 0.74,
+  glowWeight: 0.3,
+  liveWidthPx: 1.9,
+  liveGlowWeight: 0.36,
+};
+
+const CISLUNAR_PREDICTED_DASH: PredictedTrajectoryDashStrategy = {
+  metric: "arcLength",
+  dashFraction: 0.016,
+  minDashM: 15,
+  maxDashM: 12_000_000,
+  gapRatio: 0.58,
+  widthPx: 1.65,
+  glowWeight: 0.55,
+};
+
 const GLOBAL_UP_ENU: Vec3 = [0, 0, 1];
 
 /** True when `snapshot` represents the Apollo 11 Saturn V Launch stage (`LAUNCH_TLI`). */
@@ -207,6 +253,14 @@ export function isLaunchStageSnapshot(snapshot: ObservatorySnapshot | null | und
     return false;
   }
   return snapshot.stage?.id === "LAUNCH_TLI" || snapshot.launch !== undefined;
+}
+
+/** True when `snapshot` represents the Apollo 11 Cislunar / TLI / LOI stage (`CISLUNAR_LOI`). */
+export function isCislunarStageSnapshot(snapshot: ObservatorySnapshot | null | undefined): boolean {
+  if (!snapshot) {
+    return false;
+  }
+  return snapshot.stage?.id === "CISLUNAR_LOI" || snapshot.cislunar !== undefined;
 }
 
 /** Default overlay toggle state (all signature Chimera overlays enabled). */
@@ -922,9 +976,296 @@ function buildLunarDescentDynamicOverlays(
 }
 
 /**
+ * Cislunar (`CISLUNAR_LOI`) dynamic overlays in **Float64 vehicle-relative
+ * coordinates** (`ptEci - vehicle.positionEnuM - cameraPosVehRelM`) for zero
+ * float32 jitter across the 384,400 km Earth–Moon corridor:
+ * - J-2 TLI cryogenic, AJ10-137 SPS gold-amber/rose, and 16-jet SM RCS plumes
+ * - Vehicle CG triad, dominant-body velocity, thrust, and gravity vectors
+ * - Float64-shifted cislunar history ribbon & 64–96 pt dashed 3-body predicted arc
+ * - Glowing emerald Perilune diamond marker when `lunarPeriluneAltM !== null`
+ * - Docking alignment sightline + corridor range rings during `TDE_DOCKING`
+ * - Command Module rendezvous COAS reticle in `COCKPIT_LPD` mode
+ */
+function buildCislunarDynamicOverlays(
+  batch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
+  snapshot: ObservatorySnapshot,
+  cameraPosRelM: Vec3,
+  cameraMode: CameraMode,
+  overlays: RenderOverlayFlags,
+  _terrainMeta: TerrainPatchMeta,
+  nowMs: number
+): void {
+  const { vehicle, klumpp, cislunar } = snapshot;
+  const originEci = vehicle.positionEnuM;
+  const att = vehicle.attitude;
+  const timeSec = nowMs * 0.001;
+
+  // Vehicle CG is at [0, 0, 0] in vehicle-relative coordinates -> camera-relative CG is -cameraPosRelM
+  const cgRel: Vec3 = [-cameraPosRelM[0], -cameraPosRelM[1], -cameraPosRelM[2]];
+  const cgRotated = quatRotateVec3(att, vehicle.mass.cgBodyM);
+  const structOriginVehRel: Vec3 = [-cgRotated[0], -cgRotated[1], -cgRotated[2]];
+
+  // Effective ECI origin offset so (ptEci - originEci) - cameraPosRelM == ptEci - combinedOriginEci
+  const combinedOriginEci: Vec3 = [
+    originEci[0] + cameraPosRelM[0],
+    originEci[1] + cameraPosRelM[1],
+    originEci[2] + cameraPosRelM[2],
+  ];
+
+  // 1. Cislunar propulsion plumes (J-2 TLI, AJ10-137 SPS, 16-jet SM RCS)
+  if (overlays.thrustAndRcsPlumes) {
+    pushCislunarPlumes(plumeBatch, snapshot, cameraPosRelM, nowMs);
+  }
+
+  // 2. CG triad & dominant-body flight vectors (velocity, thrust, dominant-body gravity)
+  if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
+    const isMoonDom = cislunar?.dominantBody === "MOON";
+    const relVel: Vec3 =
+      isMoonDom && cislunar
+        ? vec3Sub(vehicle.velocityEnuMps, cislunar.moonVelocityEciMps)
+        : vehicle.velocityEnuMps;
+    const localUp: Vec3 =
+      isMoonDom && cislunar
+        ? vec3Normalize(vec3Sub(originEci, cislunar.moonPositionEciM), [0, 0, 1])
+        : vec3Normalize(originEci, [0, 0, 1]);
+
+    pushFlightVectors(
+      batch,
+      cgRel,
+      relVel,
+      klumpp.commandedAccelEnuMps2,
+      localUp,
+      CISLUNAR_VECTOR_CONFIG
+    );
+
+    // Live gimbaled main-engine thrust vector axis line through CG
+    if (cislunar && cislunar.engineIgnited && cislunar.engineThrustN > 100) {
+      const thrustDirBody = vec3Normalize(
+        applyGimbalRotation([0, 0, 1], cislunar.gimbalPitchRad, cislunar.gimbalYawRad)
+      );
+      const thrustAxisEci = vec3Normalize(quatRotateVec3(att, thrustDirBody));
+      const thrustLen = cislunar.activeEngine === "J2_TLI" ? 36 : 24;
+      const thrustCol =
+        cislunar.activeEngine === "J2_TLI" ? PALETTE.j2PlumeInner : PALETTE.spsPlumeInner;
+      batch.pushDashedPolyline(
+        [cgRel, vec3Add(cgRel, vec3Scale(thrustAxisEci, thrustLen))],
+        thrustCol,
+        1.5,
+        0.55,
+        2.4,
+        1.8
+      );
+    }
+  }
+
+  // 3. Cislunar trajectory history ribbon (Float64-shifted to vehicle-relative coords)
+  if (overlays.trajectoryRibbon && snapshot.trajectoryHistoryEnuM.length >= 2) {
+    const count = snapshot.trajectoryHistoryEnuM.length;
+    let prevRel: Vec3 = [
+      snapshot.trajectoryHistoryEnuM[0][0] - originEci[0] - cameraPosRelM[0],
+      snapshot.trajectoryHistoryEnuM[0][1] - originEci[1] - cameraPosRelM[1],
+      snapshot.trajectoryHistoryEnuM[0][2] - originEci[2] - cameraPosRelM[2],
+    ];
+    for (let i = 1; i < count; i++) {
+      const pt = snapshot.trajectoryHistoryEnuM[i];
+      const curRel: Vec3 = [
+        pt[0] - originEci[0] - cameraPosRelM[0],
+        pt[1] - originEci[1] - cameraPosRelM[1],
+        pt[2] - originEci[2] - cameraPosRelM[2],
+      ];
+      const t = i / (count - 1);
+      const col: Rgba = [
+        PALETTE.trajHistoryStart[0] * (1 - t) + PALETTE.trajHistoryEnd[0] * t,
+        PALETTE.trajHistoryStart[1] * (1 - t) + PALETTE.trajHistoryEnd[1] * t,
+        PALETTE.trajHistoryStart[2] * (1 - t) + PALETTE.trajHistoryEnd[2] * t,
+        PALETTE.trajHistoryStart[3] * (1 - t) + PALETTE.trajHistoryEnd[3] * t,
+      ];
+      batch.pushSegment(
+        prevRel,
+        curRel,
+        col,
+        CISLUNAR_RIBBON_STYLE.baseWidthPx + CISLUNAR_RIBBON_STYLE.widthGainPx * t,
+        t > CISLUNAR_RIBBON_STYLE.glowThresholdT ? CISLUNAR_RIBBON_STYLE.glowWeight : 0
+      );
+      prevRel = curRel;
+    }
+    batch.pushSegment(
+      prevRel,
+      cgRel,
+      PALETTE.trajHistoryEnd,
+      CISLUNAR_RIBBON_STYLE.liveWidthPx,
+      CISLUNAR_RIBBON_STYLE.liveGlowWeight
+    );
+  }
+
+  // 4. Predicted 3-body orbital transfer / capture arc (arcLength dashes) + Perilune diamond
+  if (overlays.predictedPath && snapshot.predictedTrajectoryEnuM.length >= 2) {
+    pushPredictedTrajectory(
+      batch,
+      snapshot.predictedTrajectoryEnuM,
+      combinedOriginEci,
+      CISLUNAR_PREDICTED_DASH
+    );
+
+    // Glowing emerald Perilune diamond marker at closest lunar approach along predicted curve
+    if (cislunar && cislunar.lunarPeriluneAltM !== null) {
+      const moonPos = cislunar.moonPositionEciM;
+      let bestIdx = -1;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      const pts = snapshot.predictedTrajectoryEnuM;
+      for (let i = 0; i < pts.length; i++) {
+        const dx = pts[i][0] - moonPos[0];
+        const dy = pts[i][1] - moonPos[1];
+        const dz = pts[i][2] - moonPos[2];
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        const pEci = pts[bestIdx];
+        const pRel: Vec3 = [
+          pEci[0] - originEci[0] - cameraPosRelM[0],
+          pEci[1] - originEci[1] - cameraPosRelM[1],
+          pEci[2] - originEci[2] - cameraPosRelM[2],
+        ];
+        const distFromCam = vec3Length(pRel);
+        const pulse = 1 + 0.14 * Math.sin(timeSec * 4.2);
+        // Scale diamond proportionally to view distance so it stays crisp from 10 km to 400,000 km
+        const dSize = clamp(distFromCam * 0.018, 25, 4_500_000) * pulse;
+        const px = pRel[0];
+        const py = pRel[1];
+        const pz = pRel[2];
+
+        // 3D wireframe octahedron diamond marker
+        const top: Vec3 = [px, py, pz + dSize];
+        const bot: Vec3 = [px, py, pz - dSize];
+        const ring: Vec3[] = [
+          [px + dSize, py, pz],
+          [px, py + dSize, pz],
+          [px - dSize, py, pz],
+          [px, py - dSize, pz],
+        ];
+        batch.pushPolyline(ring, PALETTE.periluneMarker, 1.85, 0.92, true);
+        for (let k = 0; k < 4; k++) {
+          batch.pushSegment(top, ring[k], PALETTE.periluneMarker, 1.7, 0.9);
+          batch.pushSegment(bot, ring[k], PALETTE.periluneMarker, 1.7, 0.9);
+        }
+        batch.pushCircle(
+          pRel,
+          [1, 0, 0],
+          [0, 1, 0],
+          dSize * 1.45,
+          20,
+          withAlpha(PALETTE.periluneMarker, 0.65),
+          1.2,
+          0.65
+        );
+      }
+    }
+  }
+
+  // 5. Docking alignment sightline during TD&E & CM rendezvous COAS reticle in COCKPIT_LPD
+  if (overlays.lpdReticle) {
+    const isTdeDocking =
+      snapshot.phase === "TDE_DOCKING" ||
+      (cislunar !== undefined && !cislunar.lmDocked && cislunar.stackConfig === "CSM_FREE_TDE");
+
+    if (isTdeDocking && snapshot.companionBodies && snapshot.companionBodies.length > 0) {
+      const targetComp =
+        snapshot.companionBodies.find((c) => c.id === "lm-eagle-stowed") ??
+        snapshot.companionBodies.find((c) => c.vehicleModel === "LM_EAGLE_DESCENT") ??
+        snapshot.companionBodies[0];
+      if (targetComp) {
+        const probeBody: Vec3 = [0, 0, CSM_GEOMETRY_CONSTANTS.cmDockingProbeTipZM];
+        const probeRel = bodyPointToCamRel(probeBody, structOriginVehRel, att, cameraPosRelM);
+        const targetRel: Vec3 = [
+          targetComp.positionM[0] - originEci[0] - cameraPosRelM[0],
+          targetComp.positionM[1] - originEci[1] - cameraPosRelM[1],
+          targetComp.positionM[2] - originEci[2] - cameraPosRelM[2],
+        ];
+        const delta = vec3Sub(targetRel, probeRel);
+        const rangeM = vec3Length(delta);
+        if (rangeM > 0.2 && rangeM < 5_000) {
+          const dashLen = clamp(rangeM * 0.05, 0.35, 6.0);
+          batch.pushDashedPolyline(
+            [probeRel, targetRel],
+            PALETTE.dockingSightline,
+            1.45,
+            0.62,
+            dashLen,
+            dashLen * 0.65
+          );
+          // 3 alignment corridor rings along docking sightline
+          const dir = vec3Scale(delta, 1 / rangeM);
+          const ref: Vec3 = Math.abs(dir[2]) < 0.85 ? [0, 0, 1] : [1, 0, 0];
+          const u = vec3Normalize(vec3Cross(dir, ref));
+          const v = vec3Cross(dir, u);
+          for (const f of [0.25, 0.55, 0.85]) {
+            const cPt = vec3Add(probeRel, vec3Scale(dir, rangeM * f));
+            const ringR = 0.55 + 0.55 * f;
+            batch.pushCircle(
+              cPt,
+              u,
+              v,
+              ringR,
+              16,
+              withAlpha(PALETTE.dockingSightline, 0.62),
+              1.1,
+              0.42
+            );
+          }
+        }
+      }
+    }
+
+    // Command Module rendezvous window Crew Optical Alignment Sight (COAS) reticle
+    if (cameraMode === "COCKPIT_LPD") {
+      const zShift =
+        cislunar?.stackConfig === "SIVB_STACK" ? CSM_GEOMETRY_CONSTANTS.sivbStackCsmZOffsetM : 0;
+      const eyeBody: Vec3 = [
+        CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[0],
+        CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[1],
+        CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[2] + zShift,
+      ];
+      const reticleCenterBody: Vec3 = [eyeBody[0], eyeBody[1], eyeBody[2] + 0.72];
+      const centerRel = bodyPointToCamRel(
+        reticleCenterBody,
+        structOriginVehRel,
+        att,
+        cameraPosRelM
+      );
+      const uEci = vec3Normalize(quatRotateVec3(att, [0, 1, 0]));
+      const vEci = vec3Normalize(quatRotateVec3(att, [1, 0, 0]));
+
+      batch.pushCircle(centerRel, uEci, vEci, 0.048, 16, PALETTE.lpdScale, 1.35, 0.55);
+      batch.pushCircle(centerRel, uEci, vEci, 0.016, 12, PALETTE.lpdActiveMark, 1.4, 0.75);
+      for (const [du, dv] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const inner = vec3Add(
+          centerRel,
+          vec3Add(vec3Scale(uEci, du * 0.024), vec3Scale(vEci, dv * 0.024))
+        );
+        const outer = vec3Add(
+          centerRel,
+          vec3Add(vec3Scale(uEci, du * 0.095), vec3Scale(vEci, dv * 0.095))
+        );
+        batch.pushSegment(inner, outer, PALETTE.lpdScale, 1.3, 0.5);
+      }
+    }
+  }
+}
+
+/**
  * Generic orbital/spacecraft dynamic overlay builder shared by future stages
- * (`CISLUNAR_LOI`, `LUNAR_ASCENT_RENDEZVOUS`, `TEI_REENTRY_SPLASHDOWN`) until
- * dedicated stage-specific instrumentation is added.
+ * (`LUNAR_ASCENT_RENDEZVOUS`, `TEI_REENTRY_SPLASHDOWN`) until dedicated
+ * stage-specific instrumentation is added.
  */
 function buildGenericOrbitalDynamicOverlays(
   batch: LineSegmentBatch,
@@ -971,14 +1312,14 @@ function buildGenericOrbitalDynamicOverlays(
 export const STAGE_OVERLAY_BUILDERS: Readonly<Record<MissionStageId, StageOverlayBuilder>> = {
   LAUNCH_TLI: buildLaunchDynamicOverlays,
   POWERED_DESCENT: buildLunarDescentDynamicOverlays,
-  CISLUNAR_LOI: buildGenericOrbitalDynamicOverlays,
+  CISLUNAR_LOI: buildCislunarDynamicOverlays,
   LUNAR_ASCENT_RENDEZVOUS: buildGenericOrbitalDynamicOverlays,
   TEI_REENTRY_SPLASHDOWN: buildGenericOrbitalDynamicOverlays,
 };
 
 /**
  * Populate `batch` (standard crisp/occluded world overlays) and `plumeBatch`
- * (additive HDR-emissive propulsion plumes) in camera-relative ENU coordinates.
+ * (additive HDR-emissive propulsion plumes) in camera-relative coordinates.
  */
 export function buildDynamicOverlays(
   batch: LineSegmentBatch,
@@ -990,9 +1331,11 @@ export function buildDynamicOverlays(
   terrainMeta: TerrainPatchMeta,
   nowMs: number
 ): void {
-  const stageId: MissionStageId = isLaunchStageSnapshot(snapshot)
-    ? "LAUNCH_TLI"
-    : (snapshot.stage?.id ?? "POWERED_DESCENT");
+  const stageId: MissionStageId = isCislunarStageSnapshot(snapshot)
+    ? "CISLUNAR_LOI"
+    : isLaunchStageSnapshot(snapshot)
+      ? "LAUNCH_TLI"
+      : (snapshot.stage?.id ?? "POWERED_DESCENT");
   const builder = STAGE_OVERLAY_BUILDERS[stageId] ?? buildLunarDescentDynamicOverlays;
   builder(batch, plumeBatch, snapshot, cameraPosEnuM, cameraMode, overlays, terrainMeta, nowMs);
 }

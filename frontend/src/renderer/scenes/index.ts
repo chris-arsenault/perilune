@@ -3,11 +3,13 @@
  */
 
 import type { MissionStageId, ObservatorySnapshot } from "../../contracts";
-import { isLaunchStageSnapshot } from "../dynamicOverlay";
+import { isCislunarStageSnapshot, isLaunchStageSnapshot } from "../dynamicOverlay";
+import { CislunarScene } from "./cislunarScene";
 import { LunarDescentScene } from "./lunarDescentScene";
 import { SaturnLaunchScene } from "./saturnLaunchScene";
 import type { SceneDriver } from "./types";
 
+export { CislunarScene } from "./cislunarScene";
 export { LunarDescentScene } from "./lunarDescentScene";
 export { SaturnLaunchScene } from "./saturnLaunchScene";
 export {
@@ -26,12 +28,16 @@ export {
 const SCENE_DRIVER_FACTORIES: Readonly<Partial<Record<MissionStageId, () => SceneDriver>>> = {
   POWERED_DESCENT: () => new LunarDescentScene(),
   LAUNCH_TLI: () => new SaturnLaunchScene(),
+  CISLUNAR_LOI: () => new CislunarScene(),
 };
 
 /** Resolve the active `MissionStageId` for a telemetry snapshot (null defaults to `POWERED_DESCENT`). */
 export function resolveSceneStageId(snapshot: ObservatorySnapshot | null): MissionStageId {
   if (!snapshot) {
     return "POWERED_DESCENT";
+  }
+  if (isCislunarStageSnapshot(snapshot)) {
+    return "CISLUNAR_LOI";
   }
   if (isLaunchStageSnapshot(snapshot)) {
     return "LAUNCH_TLI";

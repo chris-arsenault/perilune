@@ -5,6 +5,8 @@ import {
   AutomatedCrew,
   CREW_TAPE,
   getActiveCrewCallout,
+  getActiveLaunchCrewCallout,
+  LAUNCH_CREW_TAPE,
   MONITOR_N68_KEYS,
 } from "./index";
 
@@ -65,5 +67,24 @@ describe("Crew tape", () => {
     expect(alarmCall?.text).toContain("1202");
     const landedCall = getActiveCrewCallout(754);
     expect(landedCall?.text).toContain("Eagle has landed");
+  });
+
+  it("provides ordered historical Apollo 11 Saturn V launch crew tape callouts", () => {
+    expect(LAUNCH_CREW_TAPE.length).toBeGreaterThanOrEqual(10);
+    for (let i = 1; i < LAUNCH_CREW_TAPE.length; i++) {
+      expect(LAUNCH_CREW_TAPE[i].missionTimeSec).toBeGreaterThan(
+        LAUNCH_CREW_TAPE[i - 1].missionTimeSec
+      );
+    }
+    expect(getActiveLaunchCrewCallout(0)?.text).toContain("Liftoff");
+    expect(getActiveLaunchCrewCallout(12)?.text).toContain("Roll program");
+    expect(getActiveLaunchCrewCallout(84)?.text).toContain("Max-Q");
+    expect(getActiveLaunchCrewCallout(136)?.text).toContain("Inboard cutoff");
+    expect(getActiveLaunchCrewCallout(163)?.text).toContain("five J-2s");
+    expect(getActiveLaunchCrewCallout(199)?.text).toContain("Tower jettisoned");
+    expect(getActiveLaunchCrewCallout(462)?.text).toContain("center engine cutoff");
+    expect(getActiveLaunchCrewCallout(550)?.text).toContain("S-IVB ignition");
+    expect(getActiveLaunchCrewCallout(700)?.text).toContain("SECO");
+    expect(getActiveLaunchCrewCallout(750)).toBeNull();
   });
 });

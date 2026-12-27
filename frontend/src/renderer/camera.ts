@@ -227,7 +227,15 @@ export class CameraController {
           -Math.sin(lookDownRad),
         ];
         const dirEnu = vec3Normalize(quatRotateVec3(attitude, dirBody));
-        desiredTarget = vec3Add(desiredPos, vec3Scale(dirEnu, 120));
+        // Compute realistic slant distance along the LPD sightline to the lunar surface
+        // instead of a hardcoded 120 m, so cockpit scale readouts reflect real ground range.
+        const altM = snapshot ? Math.max(2, snapshot.vehicle.altitudeM) : 120;
+        const downComponent = -dirEnu[2];
+        const lpdSlantM =
+          downComponent > 0.08
+            ? clamp(altM / downComponent, 8, 120_000)
+            : clamp(altM * 8, 40, 120_000);
+        desiredTarget = vec3Add(desiredPos, vec3Scale(dirEnu, lpdSlantM));
 
         // Align cockpit camera up with LM Body +Z so horizon rolls authentically with Eagle
         const bodyUpEnu = vec3Normalize(quatRotateVec3(attitude, [0, 0, 1]));

@@ -8,6 +8,17 @@ import type {
   SimCommand,
 } from "../contracts";
 import { formatControlMode, formatSigned } from "./format";
+import { useExplain } from "./observatoryPopupContext";
+import {
+  buildAcaStickPopup,
+  buildDpsThrottleBarPopup,
+  buildDskyMacroPopup,
+  buildLpdOffsetPopup,
+  buildManualActionPopup,
+  buildPerturbationPopup,
+  buildRodTargetPopup,
+  buildYawAxisPopup,
+} from "./popupContentFlightDeck";
 import type { OperationMode } from "./TopBar";
 
 export interface ControlPanelProps {
@@ -91,6 +102,7 @@ export function ControlPanel({
 }: ControlPanelProps) {
   const isAuto = operationMode === "AUTO";
   const [physicsLabOpen, setPhysicsLabOpen] = useState(false);
+  const explain = useExplain();
 
   // Manual vector stick state (spring-returns to [0, 0] on release)
   const [manualStick, setManualStick] = useState<{ pitch: number; roll: number }>({
@@ -268,6 +280,11 @@ export function ControlPanel({
             onPointerCancel={releaseStick}
             onLostPointerCapture={releaseStick}
             data-testid="vector-aca-stick"
+            {...explain(
+              "aca-stick",
+              () => buildAcaStickPopup(isAuto, controlMode, dispPitch, dispRoll),
+              "right"
+            )}
           >
             {/* Outer gimbal ring & deadband reticle */}
             <circle
@@ -353,7 +370,14 @@ export function ControlPanel({
         {/* Right Side: Vertical DPS Throttle / ROD Gauge + Yaw Axis Strip */}
         <div className="obs-aca-side">
           <div className="obs-aca-gauge-row">
-            <div className="obs-vbar-wrap" title="DPS Actual vs AGC Commanded Throttle">
+            <div
+              className="obs-vbar-wrap"
+              {...explain(
+                "dps-vbar",
+                () => buildDpsThrottleBarPopup(throttlePct, cmdThrottlePct, dps),
+                "right"
+              )}
+            >
               <span className="obs-subhead">DPS</span>
               <div className="obs-vbar-track">
                 <div className="obs-vbar-cmd" style={{ bottom: `${cmdThrottlePct.toFixed(1)}%` }} />
@@ -363,7 +387,10 @@ export function ControlPanel({
             </div>
 
             <div className="obs-aca-metrics">
-              <div className="obs-aca-stat">
+              <div
+                className="obs-aca-stat"
+                {...explain("yaw-axis", () => buildYawAxisPopup(isAuto, dispYaw), "right")}
+              >
                 <span className="obs-subhead">YAW</span>
                 <div
                   ref={yawBarRef}
@@ -391,14 +418,20 @@ export function ControlPanel({
                 </div>
               </div>
 
-              <div className="obs-aca-stat">
+              <div
+                className="obs-aca-stat"
+                {...explain("rod-tgt", () => buildRodTargetPopup(klumpp), "right")}
+              >
                 <span className="obs-subhead">ROD TGT</span>
                 <span className="obs-mono-val">
                   {klumpp ? `${klumpp.targetVelEnuMps[2].toFixed(1)} m/s` : "--"}
                 </span>
               </div>
 
-              <div className="obs-aca-stat">
+              <div
+                className="obs-aca-stat"
+                {...explain("lpd-delta", () => buildLpdOffsetPopup(offsetE, offsetN), "right")}
+              >
                 <span className="obs-subhead">LPD Δ</span>
                 <span className="obs-mono-dim">
                   {formatSigned(offsetE, 0)}E / {formatSigned(offsetN, 0)}N
@@ -416,8 +449,12 @@ export function ControlPanel({
                     type="button"
                     className="obs-btn obs-btn--xxs"
                     onClick={() => onCommand({ type: "ROD_CLICK", deltaClicks: -1 })}
-                    title="Increase Descent Rate (-1 ft/s)"
                     data-testid="btn-rod-minus"
+                    {...explain(
+                      "rod-minus",
+                      () => buildManualActionPopup("ROD_MINUS", controlMode),
+                      "right"
+                    )}
                   >
                     ROD −1
                   </button>
@@ -425,8 +462,12 @@ export function ControlPanel({
                     type="button"
                     className="obs-btn obs-btn--xxs"
                     onClick={() => onCommand({ type: "ROD_CLICK", deltaClicks: 1 })}
-                    title="Decrease Descent Rate (+1 ft/s)"
                     data-testid="btn-rod-plus"
+                    {...explain(
+                      "rod-plus",
+                      () => buildManualActionPopup("ROD_PLUS", controlMode),
+                      "right"
+                    )}
                   >
                     ROD +1
                   </button>
@@ -449,6 +490,11 @@ export function ControlPanel({
                 onClick={() => onCommand({ type: "SET_CONTROL_MODE", mode })}
                 aria-pressed={controlMode === mode}
                 data-testid={`ctrl-mode-${mode}`}
+                {...explain(
+                  `ctrl-mode-${mode}`,
+                  () => buildManualActionPopup(mode, controlMode),
+                  "right"
+                )}
               >
                 {formatControlMode(mode)}
               </button>
@@ -460,6 +506,11 @@ export function ControlPanel({
               className="obs-btn obs-btn--xxs obs-btn--amber"
               onClick={() => onCommand({ type: "ENGAGE_P66" })}
               data-testid="btn-engage-p66"
+              {...explain(
+                "btn-p66",
+                () => buildManualActionPopup("ENGAGE_P66", controlMode),
+                "right"
+              )}
             >
               P66
             </button>
@@ -468,6 +519,11 @@ export function ControlPanel({
               className="obs-btn obs-btn--xxs obs-btn--crimson"
               onClick={() => onCommand({ type: "ENGINE_STOP" })}
               data-testid="btn-engine-stop"
+              {...explain(
+                "btn-eng-stop",
+                () => buildManualActionPopup("ENGINE_STOP", controlMode),
+                "right"
+              )}
             >
               ENG STOP
             </button>
@@ -483,6 +539,28 @@ export function ControlPanel({
           onClick={() => setPhysicsLabOpen((prev) => !prev)}
           aria-expanded={physicsLabOpen}
           data-testid="btn-toggle-physics-lab"
+          {...explain(
+            "physics-lab-toggle",
+            () => ({
+              category: "PHYSICS LAB",
+              title: "REALISM & PERTURBATION LAB",
+              badge: {
+                label: `${activePerturbCount}/${PERTURBATION_TOGGLES.length} ON`,
+                tone: "cyan",
+              },
+              what: "Expandable drawer to toggle individual Apollo 11 physical perturbations (J2 gravity, Coriolis, slosh, CG shift, radar noise, RR 1202 alarm, boulders) live.",
+              howToRead:
+                "Toggle any effect off to isolate how it impacts Eagle's trajectory and the AGC's control loops.",
+              now: physicsLabOpen
+                ? `OPEN (${activePerturbCount}/${PERTURBATION_TOGGLES.length} active)`
+                : `COLLAPSED (${activePerturbCount}/${PERTURBATION_TOGGLES.length} active)`,
+              means: physicsLabOpen
+                ? "Click any chip below to enable or bypass its physical perturbation in real time."
+                : "Click to expand the 7 physical perturbation switches and 1202 fault injector.",
+              tone: "cyan",
+            }),
+            "right"
+          )}
         >
           <span className="obs-subhead">
             PHYSICS LAB ({activePerturbCount}/{PERTURBATION_TOGGLES.length})
@@ -508,9 +586,13 @@ export function ControlPanel({
                         perturbations: { [item.key]: !active },
                       })
                     }
-                    title={item.title}
                     aria-pressed={active}
                     data-testid={`perturb-${item.key}`}
+                    {...explain(
+                      `perturb-${item.key}`,
+                      () => buildPerturbationPopup(item.key, active),
+                      "right"
+                    )}
                   >
                     <span className="obs-toggle-dot" aria-hidden="true" />
                     <span>{item.label}</span>
@@ -521,8 +603,8 @@ export function ControlPanel({
                 type="button"
                 className="obs-toggle-chip obs-toggle-chip--fault"
                 onClick={() => onCommand({ type: "INJECT_ALARM", code: 0o1202 })}
-                title="Inject Executive Overflow Alarm 1202 into AGC"
                 data-testid="lab-inject-1202"
+                {...explain("lab-1202", () => buildDskyMacroPopup("INJECT_1202"), "right")}
               >
                 <span className="obs-toggle-dot" aria-hidden="true" />
                 <span>TEST 1202</span>

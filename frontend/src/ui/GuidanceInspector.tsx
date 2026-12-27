@@ -7,6 +7,14 @@ import {
   type VehicleState6Dof,
 } from "../contracts";
 import { formatDistance, formatRadAsDeg, formatSigned, safeFinite } from "./format";
+import { useExplain } from "./observatoryPopupContext";
+import {
+  buildDapFlagPopup,
+  buildKlumppPopup,
+  buildPhasePlanePopup,
+  buildRadarBeamPopup,
+  buildSensorPopup,
+} from "./popupContentInspectors";
 
 export interface GuidanceInspectorProps {
   dap: DapPhasePlaneState | null;
@@ -30,6 +38,7 @@ function firingColor(firing: -1 | 0 | 1): string {
 
 function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
   const uid = useId();
+  const explain = useExplain();
   const deadband = Math.max(0.05, Math.abs(safeFinite(plane.deadbandDeg, 0.3)));
   const rateLimit = Math.max(0.5, Math.abs(safeFinite(plane.rateLimitDegPerSec, 5)));
   const alpha = Math.max(0.2, Math.abs(safeFinite(plane.switchParabolaAccelDegPerSec2, 5)));
@@ -102,7 +111,11 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
   const clipId = `dap-clip-${plane.axis.toLowerCase()}-${uid}`;
 
   return (
-    <div className="obs-pp-card" data-testid={`dap-phase-${plane.axis.toLowerCase()}`}>
+    <div
+      className="obs-pp-card"
+      data-testid={`dap-phase-${plane.axis.toLowerCase()}`}
+      {...explain(`pp-${plane.axis}`, () => buildPhasePlanePopup(plane), "left")}
+    >
       <div className="obs-pp-header">
         <span className="obs-pp-axis">{plane.axis}</span>
         <span
@@ -224,6 +237,7 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
 }
 
 export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorProps) {
+  const explain = useExplain();
   if (!dap || !klumpp || !vehicle) {
     return (
       <div className="obs-empty-state">
@@ -250,10 +264,16 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
         <header className="obs-subpanel-header">
           <span className="obs-subhead">DAP PHASE-PLANE PORTRAITS</span>
           <div className="obs-flag-strip">
-            <span className={`obs-flag ${dap.wideDeadband ? "is-on obs-flag--amber" : ""}`}>
+            <span
+              className={`obs-flag ${dap.wideDeadband ? "is-on obs-flag--amber" : ""}`}
+              {...explain("dap-db", () => buildDapFlagPopup("DEADBAND", dap), "left")}
+            >
               {dap.wideDeadband ? "WIDE DB" : "TIGHT DB"}
             </span>
-            <span className={`obs-flag ${dap.minImpulseMode ? "is-on obs-flag--violet" : ""}`}>
+            <span
+              className={`obs-flag ${dap.minImpulseMode ? "is-on obs-flag--violet" : ""}`}
+              {...explain("dap-minimp", () => buildDapFlagPopup("MIN_IMP", dap), "left")}
+            >
               MIN IMP
             </span>
           </div>
@@ -268,7 +288,10 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
 
       {/* Klumpp Powered Descent Guidance */}
       <section className="obs-subpanel" aria-label="Klumpp Powered Descent Guidance">
-        <header className="obs-subpanel-header">
+        <header
+          className="obs-subpanel-header"
+          {...explain("klumpp-prog", () => buildKlumppPopup("PROGRAM", klumpp, vehicle), "left")}
+        >
           <span className="obs-subhead">KLUMPP GUIDANCE</span>
           <div className="obs-panel-meta">
             <span className="obs-badge obs-badge--cyan">P{klumpp.program}</span>
@@ -277,7 +300,14 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
         </header>
 
         {/* Throttle Cmd vs Actual */}
-        <div className="obs-dual-bar-block">
+        <div
+          className="obs-dual-bar-block"
+          {...explain(
+            "klumpp-throttle",
+            () => buildKlumppPopup("THROTTLE", klumpp, vehicle),
+            "left"
+          )}
+        >
           <div className="obs-kv-inline">
             <span className="obs-micro-label">DPS THROTTLE CMD / ACT</span>
             <span className="obs-mono-val">
@@ -306,6 +336,7 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
         <table
           className="obs-table obs-table--compact obs-table--klumpp"
           aria-label="Klumpp Target vs Actual"
+          {...explain("klumpp-state", () => buildKlumppPopup("STATE", klumpp, vehicle), "left")}
         >
           <colgroup>
             <col style={{ width: "18%" }} />
@@ -344,7 +375,10 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
         </table>
 
         {/* LPD Angle Gauge & Redesignation */}
-        <div className="obs-lpd-gauge">
+        <div
+          className="obs-lpd-gauge"
+          {...explain("klumpp-lpd", () => buildKlumppPopup("LPD", klumpp, vehicle), "left")}
+        >
           <div className="obs-kv-inline">
             <span className="obs-micro-label">LPD LOOK ANGLE (0°–45°)</span>
             <span className="obs-mono-val obs-txt-cyan">{lpdAngle.toFixed(1)}°</span>
@@ -379,7 +413,10 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
         </header>
 
         <div className="obs-sensor-split">
-          <div className="obs-kv-group">
+          <div
+            className="obs-kv-group"
+            {...explain("sensor-gimbals", () => buildSensorPopup("IMU_GIMBALS", vehicle), "left")}
+          >
             <span className="obs-micro-label">IMU CDU GIMBALS</span>
             <div className="obs-kv">
               <span>OUTER X</span>
@@ -403,7 +440,10 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
             </div>
           </div>
 
-          <div className="obs-kv-group">
+          <div
+            className="obs-kv-group"
+            {...explain("sensor-pipa", () => buildSensorPopup("PIPA", vehicle), "left")}
+          >
             <span className="obs-micro-label">PIPA PULSES (CUM)</span>
             <div className="obs-kv">
               <span>PIPA X</span>
@@ -422,7 +462,10 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
 
         {/* Landing Radar Telemetry & 4 Beams */}
         <div className="obs-radar-block">
-          <div className="obs-radar-flags">
+          <div
+            className="obs-radar-flags"
+            {...explain("sensor-radar", () => buildSensorPopup("RADAR_STATUS", vehicle), "left")}
+          >
             <span className={`obs-flag ${radar.powered ? "is-on obs-flag--cyan" : ""}`}>
               PWR {radar.powered ? "ON" : "OFF"}
             </span>
@@ -435,7 +478,14 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
             </span>
           </div>
 
-          <div className="obs-radar-metrics">
+          <div
+            className="obs-radar-metrics"
+            {...explain(
+              "sensor-radar-metrics",
+              () => buildSensorPopup("RADAR_STATUS", vehicle),
+              "left"
+            )}
+          >
             <div className="obs-kv">
               <span>LR ALT</span>
               <span className="obs-val obs-txt-emerald">
@@ -458,7 +508,14 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
             </div>
           </div>
 
-          <div className="obs-exec-bar-row">
+          <div
+            className="obs-exec-bar-row"
+            {...explain(
+              "sensor-radar-sig",
+              () => buildSensorPopup("RADAR_SIGNAL", vehicle),
+              "left"
+            )}
+          >
             <span className="obs-micro-label">LR SIG</span>
             <div className="obs-meter">
               <div
@@ -471,7 +528,11 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
 
           <div className="obs-beam-grid">
             {radar.beams.map((beam) => (
-              <div key={beam.id} className={`obs-beam-chip ${beam.locked ? "is-locked" : ""}`}>
+              <div
+                key={beam.id}
+                className={`obs-beam-chip ${beam.locked ? "is-locked" : ""}`}
+                {...explain(`beam-${beam.id}`, () => buildRadarBeamPopup(beam), "left")}
+              >
                 <span className="obs-beam-name">
                   B{beam.id} {beam.kind === "range" ? "RNG" : "VEL"}
                 </span>

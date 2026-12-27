@@ -1,0 +1,1123 @@
+import {
+  AgcChannelIds,
+  RAD_TO_DEG,
+  type AgcSnapshot,
+  type DapAxisPhasePlane,
+  type DapPhasePlaneState,
+  type KlumppState,
+  type LandingLegState,
+  type LandingRadarBeam,
+  type RcsJetState,
+  type VehicleState6Dof,
+} from "../contracts";
+import {
+  agc15ToSigned,
+  decodeAgc16,
+  formatDistance,
+  formatOctal,
+  formatRadAsDeg,
+  formatSigned,
+  formatSpeed,
+  safeFinite,
+} from "./format";
+import type { PopupContent, PopupTone } from "./observatoryPopupContext";
+
+/* ============================================================================
+ * AGC Core Inspector Popups
+ * ============================================================================ */
+
+export function buildAgcFlagPopup(
+  flag: "EXTEND" | "INHINT" | "INRUPT",
+  active: boolean
+): PopupContent {
+  const docs: Record<
+    "EXTEND" | "INHINT" | "INRUPT",
+    { title: string; what: string; read: string; on: string; off: string; tone: PopupTone }
+  > = {
+    EXTEND: {
+      title: "EXTEND OPCODE PREFIX",
+      what: "1-bit CPU latch set by the EXTEND (0o00006) instruction so the very next word decodes from the alternate extracode instruction table (like READ/WRITE I/O, MP, DV).",
+      read: "Automatically clears after executing one extracode instruction.",
+      on: "Next instruction will execute from the extended (extracode) ISA table.",
+      off: "CPU is decoding standard basic Block II opcodes.",
+      tone: "cyan",
+    },
+    INHINT: {
+      title: "INHINT (INTERRUPT INHIBIT)",
+      what: "Masks all hardware interrupts (TIME3–6, KEYRUPT, HANDRUPT) while critical multi-word erasable updates complete atomically.",
+      read: "Set by INHINT and cleared by RELINT; brief assertion prevents ISR race conditions.",
+      on: "Hardware interrupts are temporarily masked during an atomic critical section.",
+      off: "Hardware interrupts are enabled and serviced normally.",
+      tone: "amber",
+    },
+    INRUPT: {
+      title: "INRUPT (IN INTERRUPT SERVICE)",
+      what: "Indicates the Block II CPU is currently executing inside a hardware Interrupt Service Routine (ISR) with main registers saved in ARUPT/LRUPT/QRUPT/ZRUPT.",
+      read: "Clears when the ISR executes RESUME to restore the interrupted user job.",
+      on: "CPU is actively servicing a real-time hardware interrupt.",
+      off: "CPU is running normal foreground Executive jobs.",
+      tone: "violet",
+    },
+  };
+  const d = docs[flag];
+  return {
+    category: "AGC CORE",
+    title: d.title,
+    badge: { label: active ? "HIGH" : "LOW", tone: active ? d.tone : "muted" },
+    what: d.what,
+    howToRead: d.read,
+    now: active ? `${flag} = 1 (SET)` : `${flag} = 0 (CLEAR)`,
+    means: active ? d.on : d.off,
+    tone: active ? d.tone : "muted",
+  };
+}
+
+export function buildAgcRegisterPopup(
+  name: string,
+  agc: AgcSnapshot,
+  agcCyclesPerStep: number
+): PopupContent {
+  const r = agc.registers;
+  const aInfo = decodeAgc16(r.a);
+  const qInfo = decodeAgc16(r.q);
+  const lSigned = agc15ToSigned(r.l);
+
+  switch (name) {
+    case "A":
+      return {
+        category: "AGC CORE",
+        title: "REGISTER A (16-BIT ACCUMULATOR)",
+        badge: {
+          label: aInfo.overflow !== 0 ? "OVERFLOW" : "16-BIT",
+          tone: aInfo.overflow !== 0 ? "amber" : "cyan",
+        },
+        what: "Primary 16-bit 1's-complement arithmetic accumulator (14 magnitude bits + 2 sign bits for hardware overflow detection).",
+        howToRead:
+          "Shown as 6 octal digits. When the top two sign bits disagree, the register is in positive (+1) or negative (−1) overflow.",
+        now: `${formatOctal(r.a, 6)}  (signed ${aInfo.signed}${aInfo.overflow !== 0 ? `, OVF ${aInfo.overflow > 0 ? "+" : "−"}` : ""})`,
+        means:
+          aInfo.overflow !== 0
+            ? "Accumulator holds a 16-bit overflow result ready for TS overflow correction."
+            : "Accumulator holds a normal 15-bit range 1's-complement operand.",
+        tone: aInfo.overflow !== 0 ? "amber" : "cyan",
+      };
+    case "L":
+      return {
+        category: "AGC CORE",
+        title: "REGISTER L (LOWER ACCUMULATOR)",
+        badge: { label: "15-BIT", tone: "cyan" },
+        what: "15-bit lower half of double-precision arithmetic (MP product low word, DV remainder, and 28-bit double-precision math).",
+        howToRead:
+          "Pairs with A to form 28-bit double-precision numbers used in NAVINT position and velocity integration.",
+        now: `${formatOctal(r.l, 5)}  (signed ${lSigned})`,
+        means:
+          "Holding low-order word for double-precision multiply/divide or 28-bit navigation math.",
+        tone: "cyan",
+      };
+    case "Q":
+      return {
+        category: "AGC CORE",
+        title: "REGISTER Q (RETURN ADDRESS)",
+        badge: {
+          label: qInfo.overflow !== 0 ? "OVERFLOW" : "16-BIT",
+          tone: qInfo.overflow !== 0 ? "amber" : "cyan",
+        },
+        what: "16-bit subroutine return-address register automatically loaded by TC (Transfer Control) calls.",
+        howToRead:
+          "Subroutines return to their caller via TC Q (or RETURN). Also usable as a temporary 16-bit scratch register.",
+        now: `${formatOctal(r.q, 6)}  (signed ${qInfo.signed})`,
+        means: `Points to return address ${formatOctal(r.q & 0o7777, 4)} (or active scratch value).`,
+        tone: qInfo.overflow !== 0 ? "amber" : "cyan",
+      };
+    case "Z":
+      return {
+        category: "AGC CORE",
+        title: "REGISTER Z (PROGRAM COUNTER)",
+        badge: { label: agc.currentRoutine, tone: "cyan" },
+        what: "12-bit Program Counter holding the address of the next Block II instruction to fetch from Erasable or Fixed rope memory.",
+        howToRead:
+          "Addresses 0o2000–0o3777 fetch from the active Fixed Bank (FB); 0o4000–0o7777 fetch from fixed-fixed banks 2 & 3.",
+        now: `0o${formatOctal(r.z, 4)}  (dec ${r.z})`,
+        means: `Currently executing inside routine ${agc.currentRoutine}.`,
+        tone: "cyan",
+      };
+    case "EB": {
+      const bank = (r.eb >> 8) & 0o7;
+      return {
+        category: "AGC CORE",
+        title: "REGISTER EB (ERASABLE BANK)",
+        badge: { label: `BANK E${bank}`, tone: "cyan" },
+        what: "Selects which of the eight 256-word erasable core-memory banks (E0–E7) is mapped into the switched window 0o1400–0o1777.",
+        howToRead: "Bits 11–9 encode the active erasable bank number (0–7).",
+        now: `${formatOctal(r.eb, 5)}  (Erasable Bank ${bank})`,
+        means: `Switched erasable addresses 0o1400–0o1777 currently point to RAM Bank E${bank}.`,
+        tone: "cyan",
+      };
+    }
+    case "FB": {
+      const fbank = (r.fb >> 10) & 0o37;
+      return {
+        category: "AGC CORE",
+        title: "REGISTER FB (FIXED ROPE BANK)",
+        badge: { label: `FB ${formatOctal(fbank, 2)}`, tone: "cyan" },
+        what: "Selects which 1,024-word Fixed core-rope ROM bank is mapped into the switched program window 0o2000–0o3777.",
+        howToRead:
+          "Top 5 bits encode fixed bank 0o00–0o37 (extended up to 0o43 via Superbank CH07).",
+        now: `${formatOctal(r.fb, 5)}  (Fixed Bank ${formatOctal(fbank, 2)})`,
+        means: `Switched ROM window 0o2000–0o3777 currently maps rope bank ${formatOctal(fbank, 2)}.`,
+        tone: "cyan",
+      };
+    }
+    case "BB": {
+      const fbank = (r.bb >> 10) & 0o37;
+      const ebank = r.bb & 0o7;
+      return {
+        category: "AGC CORE",
+        title: "REGISTER BB (BOTH BANKS)",
+        badge: { label: `FB ${formatOctal(fbank, 2)} / EB ${ebank}`, tone: "cyan" },
+        what: "Combined bank register mirroring FB (bits 15–11) and EB (bits 3–1) so a single instruction can switch both ROM and RAM banks.",
+        howToRead: "Used by 2CADR / BBRUPT during cross-bank calls and interrupt context switches.",
+        now: `${formatOctal(r.bb, 5)}  (FB ${formatOctal(fbank, 2)} / EB ${ebank})`,
+        means: `Active combined bank context is Fixed Bank ${formatOctal(fbank, 2)} and Erasable Bank ${ebank}.`,
+        tone: "cyan",
+      };
+    }
+    case "SBNK":
+      return {
+        category: "AGC CORE",
+        title: "SUPERBANK (CHANNEL 0o07)",
+        badge: { label: formatOctal(r.superbank, 5), tone: "cyan" },
+        what: "Hardware superbank bits extending Fixed Bank addressing beyond 32K words to access banks 0o40–0o43 in the 36,864-word rope ROM.",
+        howToRead: "Only affects fixed banks 0o30–0o37 when superbank bit 7 is set.",
+        now: `CH07 = ${formatOctal(r.superbank, 5)}`,
+        means:
+          (r.superbank & 0o100) !== 0
+            ? "Upper superbank active (banks 0o40–0o43 addressable)."
+            : "Standard lower rope bank range active.",
+        tone: "cyan",
+      };
+    case "CYC":
+      return {
+        category: "AGC CORE",
+        title: "TOTAL AGC CYCLES (MCT)",
+        badge: { label: "85.3 kHz", tone: "cyan" },
+        what: "Cumulative count of 11.7-microsecond Memory Cycle Times executed by the Block II CPU since scenario start.",
+        howToRead:
+          "1 second of mission time equals ~85,470 MCTs (~42,000 instructions per second on the real 1969 Block II AGC).",
+        now: `${r.cycles.toLocaleString()} MCT`,
+        means: `Equivalent to ~${(r.cycles * 11.7e-6).toFixed(2)} s of authentic Block II CPU execution.`,
+        tone: "cyan",
+      };
+    default:
+      return {
+        category: "AGC CORE",
+        title: "MCT PER PHYSICS STEP",
+        badge: { label: `${agcCyclesPerStep} MCT`, tone: "cyan" },
+        what: "Number of Block II Memory Cycle Times executed per deterministic closed-loop physics step.",
+        howToRead:
+          "At 40 Hz deterministic stepping (25 ms), each step executes ~2,136 MCTs so hardware timers and physics stay locked.",
+        now: `${agcCyclesPerStep} MCT / step`,
+        means: "CPU and 6-DOF vehicle physics are executing in deterministic cycle-exact lockstep.",
+        tone: "cyan",
+      };
+  }
+}
+
+export function buildAgcExecPopup(
+  kind: "LOAD" | "CORESETS" | "VACS" | "RESTARTS" | "LAST_ALARM" | "WAITLIST",
+  agc: AgcSnapshot
+): PopupContent {
+  const load = safeFinite(agc.execLoadPct, 0);
+  if (kind === "LOAD") {
+    const tone: PopupTone = load >= 85 ? "crimson" : load >= 65 ? "amber" : "emerald";
+    return {
+      category: "AGC CORE",
+      title: "EXECUTIVE CPU LOAD",
+      badge: { label: `${load.toFixed(0)}%`, tone },
+      what: "Percentage of available 85.3 kHz AGC CPU cycles consumed by active guidance jobs, DAP interrupts, and Rendezvous Radar cycle stealing.",
+      howToRead:
+        "Under 65% = emerald healthy; 65–85% = amber heavy load; >85% risks saturating Core Sets (1202 Executive Overflow).",
+      now: `${load.toFixed(0)}% CPU UTILIZATION`,
+      means:
+        load >= 85
+          ? "Near CPU saturation — Executive Overflow (1202/1201) imminent or active!"
+          : load >= 65
+            ? "Elevated Executive load — RR SLEW or heavy guidance computation active."
+            : "Comfortable cycle headroom for SERVICER, Klumpp guidance, and DAP.",
+      tone,
+    };
+  }
+  if (kind === "CORESETS") {
+    const full = agc.coreSetsUsed >= agc.coreSetsMax;
+    const tone: PopupTone = full
+      ? "crimson"
+      : agc.coreSetsUsed >= agc.coreSetsMax - 1
+        ? "amber"
+        : "cyan";
+    return {
+      category: "AGC CORE",
+      title: "EXECUTIVE CORE SETS",
+      badge: { label: `${agc.coreSetsUsed}/${agc.coreSetsMax}`, tone },
+      what: "Fixed pool of 8 priority job control blocks in erasable RAM used by Luminary's cooperative multitasking Executive.",
+      howToRead:
+        "If all 8 Core Sets fill up when a new job is requested, the AGC raises Program Alarm 1202 and executes a BAILOUT warm restart.",
+      now: `${agc.coreSetsUsed} of ${agc.coreSetsMax} Core Sets occupied`,
+      means: full
+        ? "Core Set table saturated — Alarm 1202 Executive Overflow condition!"
+        : `${agc.coreSetsMax - agc.coreSetsUsed} vacant Core Set slot(s) remaining for incoming jobs.`,
+      tone,
+    };
+  }
+  if (kind === "VACS") {
+    const full = agc.vacUsed >= agc.vacMax;
+    const tone: PopupTone = full ? "crimson" : "cyan";
+    return {
+      category: "AGC CORE",
+      title: "VECTOR ACCUMULATOR (VAC) AREAS",
+      badge: { label: `${agc.vacUsed}/${agc.vacMax}`, tone },
+      what: "Pool of 5 dedicated 44-word vector math workspaces allocated to jobs running Apollo's 3D vector/matrix Interpreter.",
+      howToRead:
+        "Exhausting all 5 VAC areas triggers Program Alarm 1201 (the second Apollo 11 alarm during P64 approach).",
+      now: `${agc.vacUsed} of ${agc.vacMax} VAC workspaces active`,
+      means: full
+        ? "VAC pool exhausted — Alarm 1201 condition!"
+        : `${agc.vacMax - agc.vacUsed} VAC workspace(s) free for vector guidance jobs.`,
+      tone,
+    };
+  }
+  if (kind === "RESTARTS") {
+    const tone: PopupTone = agc.restartCount > 0 ? "amber" : "emerald";
+    return {
+      category: "AGC CORE",
+      title: "BAILOUT WARM RESTARTS",
+      badge: { label: String(agc.restartCount), tone },
+      what: "Count of automatic Luminary restart recoveries executed since scenario start.",
+      howToRead:
+        "Apollo's restart architecture preserves guidance state vectors and timer cadence, resuming critical flight control in milliseconds.",
+      now: `${agc.restartCount} restart(s) recorded`,
+      means:
+        agc.restartCount > 0
+          ? "AGC survived executive overload via warm restart with zero loss of navigation or attitude control."
+          : "Zero restarts so far — uninterrupted Executive execution.",
+      tone,
+    };
+  }
+  if (kind === "LAST_ALARM") {
+    const has = agc.lastAlarmCode !== null;
+    const oct = has ? formatOctal(agc.lastAlarmCode!, 4) : "NONE";
+    return {
+      category: "AGC CORE",
+      title: "LAST RECORDED PROGRAM ALARM",
+      badge: { label: oct, tone: has ? "crimson" : "emerald" },
+      what: "Most recent 4-digit octal fault code latched into Luminary's FAILREG alarm register.",
+      howToRead: "0o1202 = Core Set overflow; 0o1201 = VAC overflow; NONE = clean run.",
+      now: oct,
+      means: has
+        ? `Last latched alarm was ${oct}; flight software executed restart protection.`
+        : "No program alarms have occurred during this run.",
+      tone: has ? "crimson" : "emerald",
+    };
+  }
+  return {
+    category: "AGC CORE",
+    title: "WAITLIST REAL-TIME SCHEDULER",
+    badge: { label: `${agc.waitlist.length} QUEUED`, tone: "cyan" },
+    what: "Time-ordered queue of short high-priority tasks scheduled off hardware timer TIME3 (10 ms ticks) — such as SERVICER, DAP, and radar reads.",
+    howToRead:
+      "Green dot marks the actively running task; TICKS shows 10 ms countdown until next execution; PRI shows task priority.",
+    now:
+      agc.waitlist.length > 0
+        ? agc.waitlist.map((w) => `${w.routine}(${w.ticksRemaining})`).join(" · ")
+        : "QUEUE IDLE",
+    means:
+      agc.waitlist.length > 0
+        ? `${agc.waitlist.length} timed real-time routine(s) scheduled on TIME3.`
+        : "No deferred real-time tasks pending.",
+    tone: "cyan",
+  };
+}
+
+export function buildAgcTracePopup(
+  kind: "COMMENT" | "FOLLOW",
+  agc: AgcSnapshot,
+  autoScroll: boolean
+): PopupContent {
+  if (kind === "FOLLOW") {
+    return {
+      category: "AGC CORE",
+      title: "TRACE AUTO-FOLLOW",
+      badge: { label: autoScroll ? "FOLLOWING" : "LOCKED", tone: autoScroll ? "cyan" : "muted" },
+      what: "Automatically scrolls the live opcode trace table to keep the newest executed Block II instruction in view.",
+      howToRead:
+        "Turn off FOLLOW to scroll up and inspect earlier instructions without jumping back to the bottom.",
+      now: autoScroll ? "AUTO-SCROLL ON" : "MANUAL SCROLL",
+      means: autoScroll
+        ? "Opcode trace follows the live Program Counter."
+        : "Scroll position frozen so you can read past opcodes.",
+      tone: autoScroll ? "cyan" : "muted",
+    };
+  }
+  const loc = agc.currentLocation;
+  const full = loc
+    ? `${formatOctal(loc.bank, 2)}:${formatOctal(loc.offset, 4)}${loc.label ? ` ${loc.label}` : ""} ; ${loc.comment}`
+    : "No source comment mapped for current address.";
+  return {
+    category: "AGC CORE",
+    title: "LIVE SOURCE-MAPPED INSTRUCTION",
+    badge: { label: agc.currentRoutine, tone: "cyan" },
+    what: "Maps the Block II CPU's current Bank:Offset address directly back to the original `.agc` assembly label and engineering comment.",
+    howToRead:
+      "Use STEP 1 CYC (.) in the top bar to walk line-by-line through Luminary's assembly logic.",
+    now: loc
+      ? `${formatOctal(loc.bank, 2)}:${formatOctal(loc.offset, 4)} ${loc.label || ""}`.trim()
+      : "UNMAPPED",
+    means: full,
+    tone: "cyan",
+  };
+}
+
+const CHANNEL_DOCS: Record<
+  number,
+  { title: string; what: string; read: string; decode: (v: number) => string }
+> = {
+  [AgcChannelIds.CHAN_PYJETS]: {
+    title: "CH05 — PITCH & YAW RCS JETS",
+    what: "8-bit output channel firing the descent/ascent pitch and yaw Reaction Control System thrusters directly from the DAP.",
+    read: "Each lit amber LED corresponds to an active 445 N RCS thruster valve currently held open.",
+    decode: (v) => {
+      const count = v.toString(2).split("1").length - 1;
+      return count > 0
+        ? `${count} pitch/yaw RCS jet valve(s) actively firing right now.`
+        : "All pitch/yaw RCS jets closed (coasting).";
+    },
+  },
+  [AgcChannelIds.CHAN_ROLLJETS]: {
+    title: "CH06 — ROLL RCS JETS",
+    what: "Output channel controlling the roll-axis Reaction Control System thruster pairs.",
+    read: "Lit amber LEDs indicate active roll torque pulses fired by the Digital Autopilot.",
+    decode: (v) => {
+      const count = v.toString(2).split("1").length - 1;
+      return count > 0
+        ? `${count} roll RCS jet valve(s) firing.`
+        : "All roll RCS jets closed (coasting).";
+    },
+  },
+  [AgcChannelIds.CHAN_DSKY_OUT]: {
+    title: "CH10 — DSKY RELAY DISPLAY BUS",
+    what: "15-bit multiplexed output channel driving every digit, sign, and relay matrix row on the cockpit DSKY.",
+    read: "Bits 15–12 select the relay row; bits 10–1 encode two 5-bit seven-segment digit codes.",
+    decode: (v) =>
+      `Last relay latch word 0o${formatOctal(v, 5)} sent to DSKY electroluminescent digits.`,
+  },
+  [AgcChannelIds.CHAN_DSALMOUT]: {
+    title: "CH11 — DSKY CAUTION & LAMP BUS",
+    what: "Discrete hardware lamp channel controlling COMP ACTY, UPLINK, NO ATT, STBY, KEY REL, OPR ERR, and VN FLASH.",
+    read: "Lit emerald bits directly illuminate corresponding lamps on the left Flight Deck DSKY.",
+    decode: (v) =>
+      v !== 0
+        ? `Active DSKY indicator bitmask 0o${formatOctal(v, 5)}.`
+        : "All CH11 discrete lamps dark.",
+  },
+  [AgcChannelIds.CHAN_GIMBAL_CMD]: {
+    title: "CH12 — DPS TRIM GIMBAL DRIVE",
+    what: "Discrete drive bits slewing the Descent Engine's slow ±6° pitch/roll trim actuators to track Eagle's shifting CG.",
+    read: "Lit violet bits indicate positive or negative trim gimbal actuator drive pulses.",
+    decode: (v) =>
+      v !== 0
+        ? `Actively driving DPS trim gimbal motors (mask 0o${formatOctal(v, 5)}).`
+        : "DPS trim gimbal holding steady.",
+  },
+  [AgcChannelIds.CHAN_RADAR_CTRL]: {
+    title: "CH13 — LANDING RADAR CONTROL",
+    what: "Command channel requesting Landing Radar range/velocity reads and antenna position shifts.",
+    read: "Cyan bits pulse whenever SERVICER interrogates the 4-beam Landing Radar.",
+    decode: (v) =>
+      v !== 0 ? `Radar control word 0o${formatOctal(v, 5)} active.` : "Radar control bus idle.",
+  },
+  [AgcChannelIds.CHAN_DPS_THROTTLE]: {
+    title: "CH14 — DPS ENGINE THROTTLE CMD",
+    what: "Numeric/pulse output channel commanding the Descent Engine's throttle valve from 0% cutoff to 100% full thrust.",
+    read: "Higher octal word commands deeper DPS thrust; read directly by the 6-DOF propulsion model.",
+    decode: (v) =>
+      v > 0
+        ? `Commanding active DPS thrust word 0o${formatOctal(v, 5)}.`
+        : "Commanding DPS throttle cutoff (0).",
+  },
+  [AgcChannelIds.CHAN_MODE_FLAGS]: {
+    title: "CH30 — SPACECRAFT MODE FLAGS",
+    what: "Input status channel reporting flight switches, contact-light state, and PGNS/manual authority discretes to the AGC.",
+    read: "Read by the AGC to detect contact light, engine arm, and manual override switches.",
+    decode: (v) => `Spacecraft discrete input flags 0o${formatOctal(v, 5)}.`,
+  },
+  [AgcChannelIds.CHAN_HAND_CTRL]: {
+    title: "CH31 — ACA HAND CONTROLLER INPUT",
+    what: "Input channel carrying rotational stick deflections (Pitch/Roll/Yaw) and ROD ±1 clicks from the cockpit to the AGC.",
+    read: "Zero in AUTO mode; lights violet whenever manual stick/keyboard flight inputs are commanded.",
+    decode: (v) =>
+      v !== 0
+        ? `Manual hand-controller input active (0o${formatOctal(v, 5)}).`
+        : "Hand controller centered (neutral).",
+  },
+  [AgcChannelIds.CHAN_PROCEED]: {
+    title: "CH32 — DSKY PROCEED DISCRETE",
+    what: "Dedicated hardware input channel wired to the DSKY PRO key and crew discrete flags.",
+    read: "Bits toggle when PRO is pressed or crew confirmation flags assert.",
+    decode: (v) => `Discrete input word 0o${formatOctal(v, 5)}.`,
+  },
+  [AgcChannelIds.CHAN_RADAR_DATA]: {
+    title: "CH33 — LANDING RADAR DATA GOOD",
+    what: "Input status channel reporting Landing Radar power, range lock, velocity lock, and antenna position.",
+    read: "When Data Good bits assert, SERVICER blends Landing Radar altitude & velocity into AGC navigation.",
+    decode: (v) =>
+      v !== 0
+        ? `Radar status discretes 0o${formatOctal(v, 5)} active.`
+        : "Radar data discretes clear.",
+  },
+};
+
+export function buildAgcChannelPopup(
+  id: number,
+  tag: string,
+  label: string,
+  val: number
+): PopupContent {
+  const doc = CHANNEL_DOCS[id];
+  return {
+    category: "AGC CORE",
+    title: doc?.title ?? `${tag} — ${label}`,
+    badge: { label: `0o${formatOctal(val, 5)}`, tone: val !== 0 ? "cyan" : "muted" },
+    what:
+      doc?.what ??
+      "15-bit Block II AGC hardware I/O channel crossing the strict computer-to-spacecraft boundary.",
+    howToRead: doc?.read ?? "15 LEDs ordered MSB (bit 15, left) to LSB (bit 1, right).",
+    now: `${tag} ${label} = 0o${formatOctal(val, 5)} (bin ${val.toString(2).padStart(15, "0")})`,
+    means: doc ? doc.decode(val) : "Live 15-bit hardware channel state.",
+    tone: val !== 0 ? "cyan" : "muted",
+  };
+}
+
+const COUNTER_DOCS: Record<string, { what: string; read: string }> = {
+  TIME1: {
+    what: "Low 15-bit master mission elapsed timer (10 ms/LSB, overflows every 163.84 s into TIME2).",
+    read: "Increments continuously at 100 Hz.",
+  },
+  TIME2: {
+    what: "High 15-bit master mission elapsed timer incremented on each TIME1 overflow.",
+    read: "Combined with TIME1 gives a ~74-day mission clock.",
+  },
+  TIME3: {
+    what: "10 ms countdown timer triggering T3RUPT to wake the WAITLIST real-time task scheduler.",
+    read: "Overflows at 0o40000 to fire the next WAITLIST task.",
+  },
+  TIME4: {
+    what: "10 ms hardware timer driving T4RUPT for DSKY display refresh and status polling.",
+    read: "Periodic interrupt keeping the DSKY responsive.",
+  },
+  TIME5: {
+    what: "10 ms Digital Autopilot timer firing T5RUPT to compute the 3-axis phase-plane law.",
+    read: "Runs at ~10 Hz to decide RCS jet firings.",
+  },
+  TIME6: {
+    what: "Fine 0.625 ms RCS thruster pulse-duration timer firing T6RUPT to shut off jets precisely.",
+    read: "Enables minimum-impulse 14 ms thruster firings.",
+  },
+  CDUX: {
+    what: "Coupling Data Unit X — 15-bit digital encoder for the IMU Outer Gimbal angle.",
+    read: "Updated automatically by hardware counter pulses as Eagle rotates.",
+  },
+  CDUY: {
+    what: "Coupling Data Unit Y — 15-bit digital encoder for the IMU Inner Gimbal angle.",
+    read: "Tracks inertial attitude angle around the Y gimbal.",
+  },
+  CDUZ: {
+    what: "Coupling Data Unit Z — 15-bit digital encoder for the IMU Middle Gimbal angle.",
+    read: "Values near ±70° trigger GIMBAL LOCK warning.",
+  },
+  PIPAX: {
+    what: "Pulsed Integrating Pendulous Accelerometer X counter — accumulates ΔV pulses along inertial X.",
+    read: "Read and zeroed by SERVICER every cycle to integrate velocity.",
+  },
+  PIPAY: {
+    what: "PIPA Y accelerometer counter — accumulates ΔV pulses along inertial Y.",
+    read: "Directly measures non-gravitational thrust acceleration.",
+  },
+  PIPAZ: {
+    what: "PIPA Z accelerometer counter — accumulates ΔV pulses along inertial Z.",
+    read: "Integrated with lunar gravity in NAVINT to track altitude & velocity.",
+  },
+  RNRAD: {
+    what: "Landing Radar slant-range counter register loaded directly from the radar altimeter.",
+    read: "Provides terrain-relative range updates once LR locks.",
+  },
+  RNVEL: {
+    what: "Landing Radar Doppler velocity counter register loaded from the 3 velocity beams.",
+    read: "Used by SERVICER to damp inertial velocity drift.",
+  },
+};
+
+export function buildAgcCounterPopup(name: string, val: number): PopupContent {
+  const doc = COUNTER_DOCS[name] ?? {
+    what: "Block II AGC hardware counter incremented autonomously by cycle-stealing pulses.",
+    read: "Displayed as 15-bit octal word.",
+  };
+  return {
+    category: "AGC CORE",
+    title: `HARDWARE COUNTER ${name}`,
+    badge: { label: `0o${formatOctal(val, 5)}`, tone: "cyan" },
+    what: doc.what,
+    howToRead: doc.read,
+    now: `${name} = 0o${formatOctal(val, 5)} (signed ${agc15ToSigned(val)})`,
+    means:
+      "Live memory-mapped hardware counter shared between the spacecraft interface and AGC CPU.",
+    tone: "cyan",
+  };
+}
+
+export function buildErasableWordPopup(addr: number, word: number, changed: boolean): PopupContent {
+  return {
+    category: "AGC CORE",
+    title: `ERASABLE CORE RAM 0o${formatOctal(addr, 4)}`,
+    badge: { label: changed ? "MODIFIED" : "CORE RAM", tone: changed ? "cyan" : "muted" },
+    what: "Live 15-bit magnetic ferrite core memory cell inside the AGC's 2,048-word erasable RAM.",
+    howToRead:
+      "Cells flash bright cyan whenever their octal word changed on the most recent telemetry snapshot.",
+    now: `Addr 0o${formatOctal(addr, 4)} = 0o${formatOctal(word, 5)}  (signed ${agc15ToSigned(word)})`,
+    means: changed
+      ? "This RAM address was actively written by the AGC on the latest update."
+      : "Holding steady state variable or register value in magnetic core memory.",
+    tone: changed ? "cyan" : "muted",
+  };
+}
+
+/* ============================================================================
+ * DAP & Guidance Inspector Popups
+ * ============================================================================ */
+
+export function buildDapFlagPopup(
+  kind: "DEADBAND" | "MIN_IMP",
+  dap: DapPhasePlaneState
+): PopupContent {
+  if (kind === "DEADBAND") {
+    return {
+      category: "GUIDANCE",
+      title: "DAP ATTITUDE DEADBAND",
+      badge: {
+        label: dap.wideDeadband ? "WIDE DB" : "TIGHT DB",
+        tone: dap.wideDeadband ? "amber" : "cyan",
+      },
+      what: "Sets how far Eagle's attitude error (e) may drift before the Digital Autopilot fires RCS thrusters to correct it.",
+      howToRead:
+        "TIGHT DB (~0.3°–1°) gives crisp powered-descent steering; WIDE DB (~5°) saves RCS propellant during coasting.",
+      now: dap.wideDeadband ? "WIDE DEADBAND" : "TIGHT DEADBAND",
+      means: dap.wideDeadband
+        ? "Conserving RCS propellant with a wider free-drift corridor."
+        : "Holding tight attitude precision for powered descent thrust vectoring.",
+      tone: dap.wideDeadband ? "amber" : "cyan",
+    };
+  }
+  return {
+    category: "GUIDANCE",
+    title: "MINIMUM-IMPULSE RCS MODE",
+    badge: {
+      label: dap.minImpulseMode ? "ACTIVE" : "NORMAL",
+      tone: dap.minImpulseMode ? "violet" : "muted",
+    },
+    what: "Fires ultra-short 14 ms RCS thruster bursts timed by TIME6 to make tiny attitude nudges without overshooting.",
+    howToRead: "Prevents limit-cycle chatter and conserves hypergolic RCS propellant.",
+    now: dap.minImpulseMode ? "MIN-IMPULSE ACTIVE" : "PROPORTIONAL PULSE",
+    means: dap.minImpulseMode
+      ? "DAP is using minimum-impulse pulses for precision attitude trim."
+      : "DAP is computing full-duration phase-plane burn times.",
+    tone: dap.minImpulseMode ? "violet" : "muted",
+  };
+}
+
+export function buildPhasePlanePopup(plane: DapAxisPhasePlane): PopupContent {
+  const e = safeFinite(plane.current.angleErrorDeg, 0);
+  const edot = safeFinite(plane.current.rateErrorDegPerSec, 0);
+  const fire = plane.current.firing;
+  const jetLabel = fire === 1 ? "+JET FIRING" : fire === -1 ? "−JET FIRING" : "COASTING";
+  const tone: PopupTone = fire === 1 ? "amber" : fire === -1 ? "cyan" : "emerald";
+  return {
+    category: "GUIDANCE",
+    title: `DAP ${plane.axis} PHASE-PLANE PORTRAIT`,
+    badge: { label: jetLabel, tone },
+    what: `Apollo's famous 2D bang-bang control law plotting ${plane.axis} angle error (e, horizontal) against angular rate error (ė, vertical).`,
+    howToRead:
+      "Dashed vertical lines mark the ±deadband; violet/cyan parabolas are braking curves. Outside the curves, RCS jets fire to drive the dot back inside to coast.",
+    now: `e = ${formatSigned(e, 2)}° · ė = ${formatSigned(edot, 2)}°/s · DB ±${plane.deadbandDeg.toFixed(1)}°`,
+    means:
+      fire !== 0
+        ? `Operating point crossed the switching parabola — firing ${fire > 0 ? "positive" : "negative"} RCS jets to arrest error.`
+        : "Operating point sits safely inside the deadband corridor — coasting with zero RCS fuel burn.",
+    tone,
+  };
+}
+
+export function buildKlumppPopup(
+  kind: "PROGRAM" | "THROTTLE" | "STATE" | "LPD",
+  klumpp: KlumppState,
+  vehicle: VehicleState6Dof
+): PopupContent {
+  if (kind === "PROGRAM") {
+    return {
+      category: "GUIDANCE",
+      title: "KLUMPP POLYNOMIAL GUIDANCE",
+      badge: {
+        label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+        tone: "cyan",
+      },
+      what: "Allan Klumpp's quartic powered-descent guidance law computing the exact 3D acceleration vector needed to reach the next gate at Time-To-Go (TGO).",
+      howToRead:
+        "As TGO counts down toward zero, Eagle smoothly transitions from P63 Braking → P64 Approach → P65/P66 Touchdown.",
+      now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s`,
+      means:
+        klumpp.tgoSec > 10
+          ? `Guiding along a continuous polynomial arc with ${klumpp.tgoSec.toFixed(0)} s left in this phase.`
+          : "Approaching phase gate boundary — preparing smooth transition to the next landing program.",
+      tone: "cyan",
+    };
+  }
+  if (kind === "THROTTLE") {
+    const cmd = safeFinite(klumpp.commandedThrottle, 0) * 100;
+    const act = safeFinite(vehicle.dps.throttleActual, 0) * 100;
+    const diff = Math.abs(cmd - act);
+    return {
+      category: "GUIDANCE",
+      title: "DPS THROTTLE CMD vs ACTUAL",
+      badge: { label: `${act.toFixed(0)}% ACT`, tone: "amber" },
+      what: "Compares Klumpp's commanded throttle (cyan bar) against physical engine response (amber bar) including valve slew lag.",
+      howToRead:
+        "Small transient gaps appear when throttle steps rapidly; steady alignment means propulsion is tracking guidance.",
+      now: `CMD ${cmd.toFixed(1)}% · ACTUAL ${act.toFixed(1)}%`,
+      means:
+        diff < 2.5
+          ? "Physical DPS engine thrust closely matches AGC throttle command."
+          : "Engine throttle actuator is actively slewing to meet the new AGC command.",
+      tone: "amber",
+    };
+  }
+  if (kind === "STATE") {
+    const eErr = vehicle.positionEnuM[0] - klumpp.targetPosEnuM[0];
+    const nErr = vehicle.positionEnuM[1] - klumpp.targetPosEnuM[1];
+    const horizErr = Math.hypot(eErr, nErr);
+    return {
+      category: "GUIDANCE",
+      title: "KLUMPP TARGET vs ACTUAL STATE",
+      badge: { label: `Δ ${formatDistance(horizErr)}`, tone: "cyan" },
+      what: "Side-by-side East/North/Up position and velocity comparing Eagle's current state against the active gate target and commanded acceleration (CMD ACC).",
+      howToRead:
+        "CMD ACC (violet) shows the 3D acceleration vector Klumpp needs; Eagle pitches its thrust bell to point along this vector.",
+      now: `Horiz offset ${formatDistance(horizErr)} · Vz ${formatSigned(vehicle.velocityEnuMps[2], 1)} vs tgt ${formatSigned(klumpp.targetVelEnuMps[2], 1)} m/s`,
+      means:
+        "Klumpp updates CMD ACC every SERVICER cycle to close position and velocity errors simultaneously.",
+      tone: "cyan",
+    };
+  }
+  const lpd = safeFinite(klumpp.lpdAngleDeg, 0);
+  return {
+    category: "GUIDANCE",
+    title: "LPD LOOK ANGLE & REDESIGNATION",
+    badge: { label: `${lpd.toFixed(1)}°`, tone: "cyan" },
+    what: "Angle down the Commander's triangular window glass where the AGC's targeted landing spot appears (0° = straight ahead, 45° = steep downward).",
+    howToRead:
+      "During P64 Approach, the crew sights along this exact degree mark on the window reticle to inspect boulders at the aim point.",
+    now: `LPD ${lpd.toFixed(1)}° · Offset ${formatSigned(klumpp.redesignationOffsetEnuM[0], 1)}E, ${formatSigned(klumpp.redesignationOffsetEnuM[1], 1)}N m`,
+    means:
+      lpd >= 5 && lpd <= 42
+        ? "Target landing site is inside the Commander's visible LPD window viewing cone."
+        : "Target site is currently outside the nominal 5°–42° LPD window sightline.",
+    tone: "cyan",
+  };
+}
+
+export function buildSensorPopup(
+  kind: "IMU_GIMBALS" | "PIPA" | "RADAR_STATUS" | "RADAR_SIGNAL",
+  vehicle: VehicleState6Dof
+): PopupContent {
+  const { imu, radar } = vehicle;
+  if (kind === "IMU_GIMBALS") {
+    const midDeg = Math.abs(safeFinite(imu.gimbalAnglesRad[2], 0) * RAD_TO_DEG);
+    const lock = imu.gimbalLockWarning || midDeg >= 70;
+    return {
+      category: "SENSOR",
+      title: "IMU CDU GIMBAL ANGLES",
+      badge: { label: lock ? "LOCK RISK" : "NOMINAL", tone: lock ? "crimson" : "cyan" },
+      what: "Outer (X), Inner (Y), and Middle (Z) gimbal angles measured by Coupling Data Units on Apollo's 3-axis Inertial Measurement Unit.",
+      howToRead:
+        "Keep Middle Gimbal Z strictly below ±70° (turns crimson at ≥70°) to avoid mechanical gimbal lock.",
+      now: `X ${formatRadAsDeg(imu.gimbalAnglesRad[0])} · Y ${formatRadAsDeg(imu.gimbalAnglesRad[1])} · Z ${formatRadAsDeg(imu.gimbalAnglesRad[2])}`,
+      means: lock
+        ? "WARNING: Middle gimbal is in the ≥70° gimbal-lock danger zone!"
+        : "All three IMU gimbals are well clear of mechanical lock.",
+      tone: lock ? "crimson" : "cyan",
+    };
+  }
+  if (kind === "PIPA") {
+    return {
+      category: "SENSOR",
+      title: "PIPA ACCELEROMETER PULSES",
+      badge: { label: "INERTIAL ΔV", tone: "cyan" },
+      what: "Cumulative quantized ΔV pulses counted by the three orthogonal Pulsed Integrating Pendulous Accelerometers inside the IMU.",
+      howToRead:
+        "Every thrust acceleration adds pulses; SERVICER reads these counters and combines them with computed lunar gravity to navigate.",
+      now: `X ${Math.trunc(imu.pipaPulsesTotal[0])} · Y ${Math.trunc(imu.pipaPulsesTotal[1])} · Z ${Math.trunc(imu.pipaPulsesTotal[2])}`,
+      means: "Continuously measuring non-gravitational thrust ΔV across all three inertial axes.",
+      tone: "cyan",
+    };
+  }
+  if (kind === "RADAR_STATUS") {
+    const good = radar.dataGood;
+    return {
+      category: "SENSOR",
+      title: "4-BEAM LANDING RADAR TELEMETRY",
+      badge: { label: good ? "DATA GOOD" : "SEARCHING", tone: good ? "emerald" : "amber" },
+      what: "Continuous-wave Doppler radar mounted on the descent stage providing direct lunar altitude (1 range beam) and 3-axis velocity (3 Doppler beams).",
+      howToRead:
+        "ANT POS 1 tilts aft for P63 braking; ANT POS 2 tilts down for upright P64–P66 landing. RNG + VEL LOCK assert DATA GOOD.",
+      now: `POS ${radar.antennaPosition} · ALT ${radar.altitudeM !== null ? formatDistance(radar.altitudeM) : "UNLOCKED"} · RNG ${radar.slantRangeM !== null ? formatDistance(radar.slantRangeM) : "—"}`,
+      means: good
+        ? "Landing Radar is locked onto lunar terrain and actively correcting AGC inertial navigation drift."
+        : "Waiting for altitude and antenna tilt to bring lunar surface echoes within radar lock limits.",
+      tone: good ? "emerald" : "amber",
+    };
+  }
+  const sig = Math.round(safeFinite(radar.signalStrength, 0) * 100);
+  const tone: PopupTone = sig > 40 ? "emerald" : sig > 0 ? "amber" : "muted";
+  return {
+    category: "SENSOR",
+    title: "LANDING RADAR RETURN SIGNAL",
+    badge: { label: `${sig}%`, tone },
+    what: "RF echo return strength reflected off the lunar regolith across the Landing Radar beams.",
+    howToRead: "Strengthens as Eagle descends lower and pitches upright toward the surface.",
+    now: `${sig}% RF RETURN`,
+    means:
+      sig > 40
+        ? "Strong terrain return supporting reliable range and Doppler lock."
+        : sig > 0
+          ? "Weak grazing-angle return — intermittent or pending lock."
+          : "No usable lunar echo yet (too high or off-angle).",
+    tone,
+  };
+}
+
+export function buildRadarBeamPopup(beam: LandingRadarBeam): PopupContent {
+  const isRange = beam.kind === "range";
+  const val = beam.locked
+    ? isRange && beam.slantRangeM !== null
+      ? formatDistance(beam.slantRangeM)
+      : beam.dopplerVelMps !== null
+        ? `${formatSigned(beam.dopplerVelMps, 1)} m/s`
+        : "LOCKED"
+    : "NO LOCK";
+  return {
+    category: "SENSOR",
+    title: `LANDING RADAR BEAM ${beam.id} (${isRange ? "RANGE" : "DOPPLER VEL"})`,
+    badge: { label: beam.locked ? "LOCKED" : "NO LOCK", tone: beam.locked ? "emerald" : "muted" },
+    what: isRange
+      ? "FM-CW slant-range beam measuring direct distance from Eagle's descent stage to the lunar surface."
+      : "One of three angled CW Doppler beams whose frequency shifts combine into Eagle's 3-axis body velocity vector.",
+    howToRead:
+      "Emerald highlight indicates a valid lunar surface intersection within slant-range and incidence-angle limits.",
+    now: `B${beam.id} = ${val}`,
+    means: beam.locked
+      ? `Beam ${beam.id} is actively intersecting the lunar surface and feeding valid ${isRange ? "range" : "Doppler velocity"} data.`
+      : `Beam ${beam.id} is currently above max slant range or grazing off-angle.`,
+    tone: beam.locked ? "emerald" : "muted",
+  };
+}
+
+/* ============================================================================
+ * Vehicle & 6-DOF Inspector Popups
+ * ============================================================================ */
+
+export function buildProfileTilePopup(
+  tile: "ALT" | "VV" | "VH" | "SLANT" | "DOWN" | "CROSS" | "TD_SUMMARY",
+  vehicle: VehicleState6Dof
+): PopupContent {
+  if (tile === "ALT") {
+    return {
+      category: "VEHICLE",
+      title: "TRUE ALTITUDE AGL",
+      badge: { label: formatDistance(vehicle.altitudeM), tone: "cyan" },
+      what: "Exact 6-DOF physics altitude of Eagle's footpads above the sculpted lunar surface directly underneath.",
+      howToRead: "Reaches 0.0 m at footpad contact (contact probes touch earlier at 1.7 m).",
+      now: formatDistance(vehicle.altitudeM),
+      means:
+        vehicle.altitudeM <= 0.1
+          ? "Footpads are on the lunar surface."
+          : vehicle.altitudeM < 50
+            ? "Final terminal descent just meters above Tranquility Base."
+            : "Airborne in powered descent above lunar terrain.",
+      tone: "cyan",
+    };
+  }
+  if (tile === "VV") {
+    const vv = vehicle.verticalSpeedMps;
+    const tone: PopupTone = vv < -3 ? "amber" : vv < -0.1 ? "cyan" : "emerald";
+    return {
+      category: "VEHICLE",
+      title: "VERTICAL VELOCITY",
+      badge: { label: formatSpeed(vv, true), tone },
+      what: "Up/down rate of climb or sink relative to local lunar vertical (negative = descending).",
+      howToRead:
+        "Touchdown structural limit is −3.0 m/s; nominal Apollo touchdown is around −0.5 to −1.2 m/s.",
+      now: formatSpeed(vv, true),
+      means:
+        vv < -3
+          ? "Descending faster than touchdown strut limit — safe while high, must slow before ground contact."
+          : "Gentle vertical velocity safe for landing gear contact.",
+      tone,
+    };
+  }
+  if (tile === "VH") {
+    const vh = vehicle.horizontalSpeedMps;
+    return {
+      category: "VEHICLE",
+      title: "HORIZONTAL GROUND SPEED",
+      badge: {
+        label: formatSpeed(vh),
+        tone: vh > 1.2 && vehicle.altitudeM < 20 ? "amber" : "cyan",
+      },
+      what: "Lateral speed skimming across the lunar surface (East/North magnitude).",
+      howToRead:
+        "Must be nulled below ~1.2 m/s before touchdown so footpads don't catch and tip the lander.",
+      now: formatSpeed(vh),
+      means:
+        vh < 1.2
+          ? "Horizontal drift cleanly nulled — safe for touchdown."
+          : "Translating horizontally across the lunar surface toward the landing zone.",
+      tone: "cyan",
+    };
+  }
+  if (tile === "SLANT") {
+    return {
+      category: "VEHICLE",
+      title: "SLANT RANGE TO TARGET",
+      badge: { label: formatDistance(vehicle.slantRangeToTargetM), tone: "cyan" },
+      what: "Straight-line 3D distance from Eagle to the Tranquility Base target beacon (combines altitude, downrange, and crossrange).",
+      howToRead: "Shrinks monotonically toward 0 m as Eagle flies down the glide slope.",
+      now: formatDistance(vehicle.slantRangeToTargetM),
+      means: "3D straight-line separation between Eagle and Tranquility Base.",
+      tone: "cyan",
+    };
+  }
+  if (tile === "DOWN") {
+    return {
+      category: "VEHICLE",
+      title: "DOWNRANGE DISTANCE",
+      badge: { label: formatDistance(vehicle.downrangeToTargetM), tone: "cyan" },
+      what: "Along-track East-West distance remaining from Eagle to Tranquility Base.",
+      howToRead: "Starts ~480 km uprange at PDI and nulls to near 0 m at landing.",
+      now: formatDistance(vehicle.downrangeToTargetM),
+      means: "Remaining along-track ground distance to the landing site.",
+      tone: "cyan",
+    };
+  }
+  if (tile === "CROSS") {
+    return {
+      category: "VEHICLE",
+      title: "CROSSRANGE OFFSET",
+      badge: { label: formatDistance(vehicle.crossrangeToTargetM), tone: "cyan" },
+      what: "North-South lateral offset perpendicular to the East-West approach ground track.",
+      howToRead: "Kept near zero by Klumpp out-of-plane steering throughout descent.",
+      now: formatDistance(vehicle.crossrangeToTargetM),
+      means:
+        Math.abs(vehicle.crossrangeToTargetM) < 30
+          ? "Tightly aligned on the Tranquility Base approach centerline."
+          : "Klumpp guidance is trimming lateral crossrange error.",
+      tone: "cyan",
+    };
+  }
+  const hasTd = vehicle.touchdownVerticalSpeedMps !== null;
+  return {
+    category: "VEHICLE",
+    title: "RECORDED TOUCHDOWN METRICS",
+    badge: { label: hasTd ? "RECORDED" : "PENDING", tone: hasTd ? "emerald" : "muted" },
+    what: "Latched impact speeds (Vv vertical, Vh horizontal) and lander resting tilt recorded at first footpad touchdown.",
+    howToRead: "Nominal limits: |Vv| ≤ 3.0 m/s, Vh ≤ 1.2 m/s, tilt ≤ 12°.",
+    now: hasTd
+      ? `Vv ${formatSpeed(vehicle.touchdownVerticalSpeedMps!, true)} · Vh ${formatSpeed(vehicle.touchdownHorizontalSpeedMps ?? 0)} · Tilt ${(vehicle.touchdownTiltDeg ?? 0).toFixed(1)}°`
+      : "NOT YET LANDED",
+    means: hasTd
+      ? "Snapshot of exact spacecraft dynamics at the moment of lunar contact."
+      : "Will latch automatically when Eagle's landing pads touch the Moon.",
+    tone: hasTd ? "emerald" : "muted",
+  };
+}
+
+export function buildMassPropPopup(
+  kind: "DPS_PROP" | "RCS_PROP" | "MASS_CG" | "SLOSH",
+  vehicle: VehicleState6Dof
+): PopupContent {
+  const { mass, propellant } = vehicle;
+  if (kind === "DPS_PROP") {
+    const pct = safeFinite(propellant.dpsPropellantPct, 0);
+    const tone: PopupTone = propellant.lowLevelLight ? "crimson" : pct < 20 ? "amber" : "emerald";
+    return {
+      category: "VEHICLE",
+      title: "DESCENT STAGE PROPELLANT",
+      badge: { label: `${pct.toFixed(1)}%`, tone },
+      what: "Hypergolic Aerozine-50 fuel + N₂O₄ oxidizer feeding the main Descent Propulsion System (8,248 kg full at PDI).",
+      howToRead:
+        "Hover time estimates seconds of 1-lunar-g hover remaining; low-level light trips below ~5–10%.",
+      now: `${propellant.dpsPropellantTotalKg.toFixed(1)} kg (${pct.toFixed(1)}%) · Hover ~${safeFinite(propellant.hoverSecondsRemaining, 0).toFixed(0)} s`,
+      means: propellant.lowLevelLight
+        ? "LOW LEVEL caution active — minimal propellant remaining before depletion."
+        : "Descent propellant feeding the DPS cleanly.",
+      tone,
+    };
+  }
+  if (kind === "RCS_PROP") {
+    const pct =
+      propellant.rcsPropellantInitialKg > 0
+        ? (propellant.rcsPropellantKg / propellant.rcsPropellantInitialKg) * 100
+        : 0;
+    return {
+      category: "VEHICLE",
+      title: "RCS ATTITUDE PROPELLANT",
+      badge: { label: `${pct.toFixed(0)}%`, tone: "cyan" },
+      what: "Dedicated hypergolic propellant supply feeding the 16 Ascent Stage Reaction Control System attitude thrusters.",
+      howToRead: "Depletes slowly in tiny pulses whenever the DAP corrects attitude.",
+      now: `${propellant.rcsPropellantKg.toFixed(1)} kg (${pct.toFixed(1)}%)`,
+      means: "Plentiful attitude control propellant remaining for all 4 RCS quads.",
+      tone: "cyan",
+    };
+  }
+  if (kind === "MASS_CG") {
+    return {
+      category: "VEHICLE",
+      title: "MASS, CG & 3×3 INERTIA TENSOR",
+      badge: { label: `${mass.totalMassKg.toFixed(0)} kg`, tone: "cyan" },
+      what: "Component-summed rigid-body mass, Center of Gravity vector in LM Body coords, and full 3×3 moments & products of inertia (Ixx..Iyz).",
+      howToRead:
+        "As heavy descent fuel burns away, total mass drops by >50%, CG shifts upward toward the ascent cabin, and moments of inertia shrink.",
+      now: `Mass ${mass.totalMassKg.toFixed(1)} kg · CG [${formatSigned(mass.cgBodyM[0], 3)}, ${formatSigned(mass.cgBodyM[1], 3)}, ${formatSigned(mass.cgBodyM[2], 3)}] m`,
+      means: "Physics engine uses this exact live inertia tensor and CG shift every 40 Hz step.",
+      tone: "cyan",
+    };
+  }
+  const sx = safeFinite(propellant.sloshAngleRad[0], 0) * RAD_TO_DEG;
+  const sy = safeFinite(propellant.sloshAngleRad[1], 0) * RAD_TO_DEG;
+  const mag = Math.hypot(sx, sy);
+  return {
+    category: "VEHICLE",
+    title: "2-AXIS PROPELLANT SLOSH PENDULUM",
+    badge: { label: `${mag.toFixed(1)}°`, tone: mag > 8 ? "amber" : "cyan" },
+    what: "Models liquid fuel sloshing back and forth inside the 4 spherical-cylindrical descent tanks as an equivalent damped spherical pendulum.",
+    howToRead:
+      "Orange dot deflects up to ±20° during rapid pitchovers or thruster bursts, imparting disturbance torque into the spacecraft.",
+    now: `X ${formatSigned(sx, 1)}° · Y ${formatSigned(sy, 1)}°`,
+    means:
+      mag > 6
+        ? "Noticeable propellant slosh wave active — DAP and baffles are damping the disturbance."
+        : "Propellant tanks are calm with minimal slosh torque.",
+    tone: mag > 8 ? "amber" : "cyan",
+  };
+}
+
+export function buildPropulsionPopup(
+  kind: "DPS_METRICS" | "TRIM_GIMBAL" | "RCS_JET",
+  vehicle: VehicleState6Dof,
+  jet?: RcsJetState
+): PopupContent {
+  const { dps } = vehicle;
+  if (kind === "DPS_METRICS") {
+    return {
+      category: "VEHICLE",
+      title: "DESCENT PROPULSION SYSTEM (DPS)",
+      badge: {
+        label: dps.ignited ? `${(dps.thrustN / 1000).toFixed(1)} kN` : "CUTOFF",
+        tone: dps.ignited ? "amber" : "muted",
+      },
+      what: "TRW LMDE deep-throttling hypergolic rocket engine (max ~45.0 kN, vacuum Isp ~311 s) powering the entire lunar descent.",
+      howToRead:
+        "Check Thrust (kN), Mass Flow (kg/s), Chamber Temperature (K), and slow ±6° Trim Gimbal pitch/roll deflection.",
+      now: `${(dps.thrustN / 1000).toFixed(2)} kN · ${dps.massFlowKgPerSec.toFixed(2)} kg/s · ${dps.chamberTempK.toFixed(0)} K`,
+      means: dps.ignited
+        ? "Main descent rocket engine is burning smoothly under AGC CH14 throttle control."
+        : "Descent engine is shut down (cold chamber / zero propellant flow).",
+      tone: dps.ignited ? "amber" : "muted",
+    };
+  }
+  if (kind === "TRIM_GIMBAL") {
+    const pDeg = safeFinite(dps.gimbalPitchRad, 0) * RAD_TO_DEG;
+    const rDeg = safeFinite(dps.gimbalRollRad, 0) * RAD_TO_DEG;
+    const pCmd = safeFinite(dps.gimbalPitchCmdRad, 0) * RAD_TO_DEG;
+    const rCmd = safeFinite(dps.gimbalRollCmdRad, 0) * RAD_TO_DEG;
+    return {
+      category: "VEHICLE",
+      title: "DPS SLOW TRIM GIMBAL (±6°)",
+      badge: { label: `${formatSigned(pDeg, 2)}° / ${formatSigned(rDeg, 2)}°`, tone: "violet" },
+      what: "Electric screw-jack actuators tilting the main engine bell up to ±6° at 0.2°/s so thrust stays pointed right through Eagle's shifting Center of Gravity.",
+      howToRead:
+        "Cyan square = AGC commanded gimbal angle (CH12); amber dot = physical nozzle position.",
+      now: `ACT P ${formatSigned(pDeg, 2)}° R ${formatSigned(rDeg, 2)}° · CMD P ${formatSigned(pCmd, 2)}° R ${formatSigned(rCmd, 2)}°`,
+      means:
+        "Trimming engine alignment to eliminate parasitic pitch/roll torque and save RCS propellant.",
+      tone: "violet",
+    };
+  }
+  if (jet) {
+    return {
+      category: "VEHICLE",
+      title: `RCS THRUSTER ${jet.id} (QUAD ${jet.quad})`,
+      badge: { label: jet.firing ? "FIRING" : "IDLE", tone: jet.firing ? "amber" : "muted" },
+      what: "One of 16 Ascent Stage 445 N (100 lbf) Reaction Control System thrusters arranged in four 4-jet quads around the LM hull.",
+      howToRead:
+        "Lights amber whenever AGC channels CH05/CH06 open its valve; bottom number tracks cumulative firing pulses.",
+      now: `${jet.firing ? "VALVE OPEN" : "CLOSED"} · ${jet.thrustN.toFixed(0)} N · Duty ${(jet.dutyCycle * 100).toFixed(0)}% · ${jet.pulseCount} pulses`,
+      means: jet.firing
+        ? `Actively firing ${jet.thrustN.toFixed(0)} N pulse under DAP command.`
+        : `Thruster idle (${jet.pulseCount} pulses fired so far this mission).`,
+      tone: jet.firing ? "amber" : "muted",
+    };
+  }
+  return {
+    category: "VEHICLE",
+    title: "16-JET RCS SYSTEM",
+    badge: { label: "4 QUADS", tone: "cyan" },
+    what: "Four thruster quads providing 3-axis rotational torque and fine attitude control.",
+    howToRead: "Amber jets are actively firing.",
+    now: "16 JETS READY",
+    means: "Controlled directly by AGC channels CH05 and CH06.",
+    tone: "cyan",
+  };
+}
+
+export function buildLandingLegPopup(leg: LandingLegState): PopupContent {
+  const strokeCm = safeFinite(leg.strutCompressionM, 0) * 100;
+  const forceKn = safeFinite(leg.normalForceN, 0) / 1000;
+  const tone: PopupTone = leg.footpadContact ? "emerald" : leg.probeContact ? "cyan" : "muted";
+  return {
+    category: "VEHICLE",
+    title: `LANDING GEAR LEG ${leg.label}`,
+    badge: { label: leg.footpadContact ? "PAD LOAD" : leg.probeContact ? "PROBE" : "CLEAR", tone },
+    what: "Primary LM landing leg equipped with an aluminum-honeycomb crushable energy absorber (81 cm max stroke) and a 1.7 m surface contact probe.",
+    howToRead:
+      "PRB lights cyan on probe touch; PAD lights emerald on footpad load; bar shows honeycomb crush compression (amber → crimson >70%).",
+    now: `CLR ${formatDistance(leg.groundClearanceM)} · STRK ${strokeCm.toFixed(1)} cm · ${forceKn.toFixed(1)} kN`,
+    means: leg.footpadContact
+      ? `Footpad bearing ${forceKn.toFixed(1)} kN of Eagle's lunar weight with ${strokeCm.toFixed(1)} cm honeycomb compression.`
+      : leg.probeContact
+        ? "1.7 m contact probe touching regolith — footpad about to make contact."
+        : `Footpad is ${formatDistance(leg.groundClearanceM)} above local terrain.`,
+    tone,
+  };
+}
+
+export function buildEventLogPopup(count: number): PopupContent {
+  return {
+    category: "MISSION",
+    title: "CHRONOLOGICAL MISSION EVENT LOG",
+    badge: { label: `${count} EVENTS`, tone: "cyan" },
+    what: "Timestamped audit trail of major milestones, AGC phase shifts, radar locks, program alarms, and touchdown events.",
+    howToRead: "Newest events appear at the top with MET timestamp and severity color coding.",
+    now: `${count} event(s) logged`,
+    means:
+      count > 0
+        ? "Scroll inside the log to review every milestone and alarm from PDI onward."
+        : "Events will populate automatically as the mission progresses.",
+    tone: "cyan",
+  };
+}

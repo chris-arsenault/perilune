@@ -14,6 +14,24 @@ import {
   formatPresetLabel,
   formatTouchdownStatus,
 } from "./format";
+import { useExplain } from "./observatoryPopupContext";
+import {
+  buildAudioPopup,
+  buildCameraPopup,
+  buildClockPopup,
+  buildContactLightPopup,
+  buildDockTogglePopup,
+  buildLayersButtonPopup,
+  buildOperationModePopup,
+  buildOverlayItemPopup,
+  buildPerfPopup,
+  buildPhasePopup,
+  buildPresetPopup,
+  buildRomBadgePopup,
+  buildTimeScalePopup,
+  buildTouchdownStatusPopup,
+  buildTransportPopup,
+} from "./popupContentTopBar";
 
 export type OperationMode = "AUTO" | "MANUAL";
 
@@ -110,6 +128,7 @@ export function TopBar({
 }: TopBarProps) {
   const [overlayOpen, setOverlayOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const explain = useExplain();
 
   useEffect(() => {
     if (!overlayOpen) {
@@ -173,23 +192,25 @@ export function TopBar({
             type="button"
             className={`obs-btn obs-btn--dock ${leftDockOpen ? "is-active" : ""}`}
             onClick={onToggleLeftDock}
-            title="Toggle Left Flight Deck ([)"
             aria-pressed={leftDockOpen}
+            {...explain("dock-left", () => buildDockTogglePopup("left", leftDockOpen), "bottom")}
           >
             DECK
           </button>
 
-          <div className="obs-brand">
+          <div
+            className="obs-brand"
+            {...explain("rom-badge", () => buildRomBadgePopup(romName, romVersion), "bottom")}
+          >
             <span className="obs-brand-mark">PERILUNE // LM-5 EAGLE</span>
-            <span
-              className="obs-rom-badge"
-              title={romVersion ? `Version ${romVersion}` : undefined}
-            >
-              {romName ?? "AGC ROM INIT"}
-            </span>
+            <span className="obs-rom-badge">{romName ?? "AGC ROM INIT"}</span>
           </div>
 
-          <span className={`obs-pill obs-pill--${phaseTone}`} data-testid="phase-pill">
+          <span
+            className={`obs-pill obs-pill--${phaseTone}`}
+            data-testid="phase-pill"
+            {...explain("phase-pill", () => buildPhasePopup(phase), "bottom")}
+          >
             {formatPhaseLabel(phase)}
           </span>
 
@@ -203,8 +224,12 @@ export function TopBar({
               className={`obs-btn obs-btn--seg ${operationMode === "AUTO" ? "is-active-auto" : ""}`}
               onClick={() => onOperationModeChange("AUTO")}
               aria-pressed={operationMode === "AUTO"}
-              title="Automated AGC Run — watch onboard computer & crew tape fly"
               data-testid="mode-toggle-auto"
+              {...explain(
+                "mode-auto",
+                () => buildOperationModePopup("AUTO", operationMode),
+                "bottom"
+              )}
             >
               AUTO
             </button>
@@ -213,8 +238,12 @@ export function TopBar({
               className={`obs-btn obs-btn--seg ${operationMode === "MANUAL" ? "is-active-manual" : ""}`}
               onClick={() => onOperationModeChange("MANUAL")}
               aria-pressed={operationMode === "MANUAL"}
-              title="Manual Pilot Override — drag vector stick, click DSKY, or use W/S/A/D/Q/E"
               data-testid="mode-toggle-manual"
+              {...explain(
+                "mode-manual",
+                () => buildOperationModePopup("MANUAL", operationMode),
+                "bottom"
+              )}
             >
               MANUAL
             </button>
@@ -222,13 +251,19 @@ export function TopBar({
         </div>
 
         <div className="obs-topbar-group obs-topbar-group--clocks">
-          <div className="obs-clock">
+          <div
+            className="obs-clock"
+            {...explain("clock-get", () => buildClockPopup("GET", snapshot), "bottom")}
+          >
             <span className="obs-clock-label">GET</span>
             <span className="obs-clock-val" data-testid="clock-get">
               {snapshot ? formatGet(snapshot.vehicle.getSec) : "---:--:--"}
             </span>
           </div>
-          <div className="obs-clock">
+          <div
+            className="obs-clock"
+            {...explain("clock-met", () => buildClockPopup("MET", snapshot), "bottom")}
+          >
             <span className="obs-clock-label">MET</span>
             <span className="obs-clock-val" data-testid="clock-met">
               {snapshot ? formatMet(snapshot.vehicle.missionTimeSec) : "T+--:--.-"}
@@ -239,11 +274,24 @@ export function TopBar({
             className={`obs-annunciator obs-annunciator--contact ${contactLight ? "is-lit" : ""}`}
             data-testid="contact-light"
             aria-live="polite"
+            {...explain(
+              "contact-light",
+              () => buildContactLightPopup(contactLight, touchdownStatus),
+              "bottom"
+            )}
           >
             CONTACT LIGHT
           </span>
 
-          <span className={`obs-pill obs-pill--${touchdownTone}`} data-testid="touchdown-status">
+          <span
+            className={`obs-pill obs-pill--${touchdownTone}`}
+            data-testid="touchdown-status"
+            {...explain(
+              "touchdown-status",
+              () => buildTouchdownStatusPopup(touchdownStatus, snapshot?.vehicle ?? null),
+              "bottom"
+            )}
+          >
             {formatTouchdownStatus(touchdownStatus)}
           </span>
         </div>
@@ -256,8 +304,8 @@ export function TopBar({
                 type="button"
                 className={`obs-btn obs-btn--seg ${cameraMode === cam.mode ? "is-active" : ""}`}
                 onClick={() => onCameraModeChange(cam.mode)}
-                title={`Camera: ${cam.label} (${cam.keyHint})`}
                 aria-pressed={cameraMode === cam.mode}
+                {...explain(`cam-${cam.mode}`, () => buildCameraPopup(cam, cameraMode), "bottom")}
               >
                 {cam.label}
               </button>
@@ -271,6 +319,11 @@ export function TopBar({
               onClick={() => setOverlayOpen((prev) => !prev)}
               aria-expanded={overlayOpen}
               aria-haspopup="dialog"
+              {...explain(
+                "layers-btn",
+                () => buildLayersButtonPopup(activeOverlayCount, OVERLAY_ITEMS.length, overlayOpen),
+                "bottom"
+              )}
             >
               LAYERS {activeOverlayCount}/{OVERLAY_ITEMS.length}
             </button>
@@ -281,7 +334,15 @@ export function TopBar({
                   {OVERLAY_ITEMS.map((item) => {
                     const enabled = overlays[item.key];
                     return (
-                      <label key={item.key} className="obs-check-row">
+                      <label
+                        key={item.key}
+                        className="obs-check-row"
+                        {...explain(
+                          `overlay-${item.key}`,
+                          () => buildOverlayItemPopup(item.key, item.label, enabled),
+                          "left"
+                        )}
+                      >
                         <input
                           type="checkbox"
                           checked={enabled}
@@ -301,8 +362,8 @@ export function TopBar({
             type="button"
             className={`obs-btn obs-btn--dock ${rightDockOpen ? "is-active" : ""}`}
             onClick={onToggleRightDock}
-            title="Toggle Right Deep Inspector (])"
             aria-pressed={rightDockOpen}
+            {...explain("dock-right", () => buildDockTogglePopup("right", rightDockOpen), "bottom")}
           >
             CORE
           </button>
@@ -321,6 +382,11 @@ export function TopBar({
                 className={`obs-btn obs-btn--seg ${activePreset === preset ? "is-active" : ""}`}
                 onClick={() => onSelectPreset(preset)}
                 aria-pressed={activePreset === preset}
+                {...explain(
+                  `preset-${preset}`,
+                  () => buildPresetPopup(preset, activePreset),
+                  "bottom"
+                )}
               >
                 {formatPresetLabel(preset)}
               </button>
@@ -333,8 +399,12 @@ export function TopBar({
             type="button"
             className={`obs-btn ${paused ? "obs-btn--emerald" : "obs-btn--amber"}`}
             onClick={() => onCommand({ type: "SET_PAUSED", paused: !paused })}
-            title="Play / Pause (Space)"
             data-testid="btn-play-pause"
+            {...explain(
+              "btn-play-pause",
+              () => buildTransportPopup("PLAY_PAUSE", snapshot),
+              "bottom"
+            )}
           >
             {paused ? "▶ PLAY" : "❚❚ PAUSE"}
           </button>
@@ -343,8 +413,12 @@ export function TopBar({
             type="button"
             className="obs-btn"
             onClick={() => onCommand({ type: "STEP_SINGLE_CYCLE" })}
-            title="Execute Single Block II AGC Opcode (.)"
             data-testid="btn-step-cycle"
+            {...explain(
+              "btn-step-cycle",
+              () => buildTransportPopup("STEP_CYCLE", snapshot),
+              "bottom"
+            )}
           >
             STEP 1 CYC
           </button>
@@ -353,8 +427,12 @@ export function TopBar({
             type="button"
             className="obs-btn"
             onClick={() => onCommand({ type: "STEP_FRAME", dtSec: 1 / 60 })}
-            title="Advance 1 Frame (16.7 ms)"
             data-testid="btn-step-frame"
+            {...explain(
+              "btn-step-frame",
+              () => buildTransportPopup("STEP_FRAME", snapshot),
+              "bottom"
+            )}
           >
             STEP FRM
           </button>
@@ -365,8 +443,12 @@ export function TopBar({
               className={`obs-btn obs-btn--seg obs-btn--auto-warp ${autoTimeScale ? "is-active-auto" : ""}`}
               onClick={() => onCommand({ type: "SET_AUTO_TIME_SCALE", enabled: true })}
               aria-pressed={autoTimeScale}
-              title="Adaptive AUTO Time Warp — cruises fast during P63 and slows near alarms, gate transitions, and touchdown"
               data-testid="btn-time-scale-auto"
+              {...explain(
+                "btn-auto-warp",
+                () => buildTransportPopup("AUTO_WARP", snapshot),
+                "bottom"
+              )}
             >
               {autoTimeScale ? `AUTO ${formatAutoScale(timeScale)}` : "AUTO"}
             </button>
@@ -382,6 +464,11 @@ export function TopBar({
                   onClick={() => onCommand({ type: "SET_TIME_SCALE", timeScale: scale })}
                   aria-pressed={manualActive}
                   data-testid={`btn-time-scale-${scale}`}
+                  {...explain(
+                    `scale-${scale}`,
+                    () => buildTimeScalePopup(scale, timeScale, autoTimeScale),
+                    "bottom"
+                  )}
                 >
                   {scale}×
                 </button>
@@ -393,8 +480,8 @@ export function TopBar({
             type="button"
             className="obs-btn obs-btn--crimson-outline"
             onClick={() => onSelectPreset(activePreset)}
-            title="Reset Active Scenario"
             data-testid="btn-reset"
+            {...explain("btn-reset", () => buildTransportPopup("RESET", snapshot), "bottom")}
           >
             RESET
           </button>
@@ -405,14 +492,8 @@ export function TopBar({
             type="button"
             className={`obs-btn obs-btn--xs ${!soundState.muted && soundState.unlocked ? "is-active" : ""}`}
             onClick={onToggleMute}
-            title={
-              soundState.muted
-                ? "Unmute Observatory Audio"
-                : soundState.unlocked
-                  ? `Now Playing: ${soundState.activeTrackTitle} (Click to mute)`
-                  : "Click to enable Web Audio SFX & Voltaflora Soundtrack"
-            }
             data-testid="btn-audio-mute"
+            {...explain("audio-master", () => buildAudioPopup("MASTER", soundState), "bottom")}
           >
             {soundState.muted
               ? "✕ MUTED"
@@ -425,8 +506,8 @@ export function TopBar({
             className={`obs-btn obs-btn--xxs ${soundState.musicEnabled && !soundState.muted ? "is-active" : ""}`}
             onClick={onToggleMusic}
             aria-pressed={soundState.musicEnabled}
-            title="Toggle Voltaflora Stage Soundtrack"
             data-testid="btn-audio-music"
+            {...explain("audio-bgm", () => buildAudioPopup("BGM", soundState), "bottom")}
           >
             BGM
           </button>
@@ -435,15 +516,18 @@ export function TopBar({
             className={`obs-btn obs-btn--xxs ${soundState.sfxEnabled && !soundState.muted ? "is-active" : ""}`}
             onClick={onToggleSfx}
             aria-pressed={soundState.sfxEnabled}
-            title="Toggle Boops, Beeps & Engine Shudders"
             data-testid="btn-audio-sfx"
+            {...explain("audio-sfx", () => buildAudioPopup("SFX", soundState), "bottom")}
           >
             SFX
           </button>
         </div>
 
         {snapshot && (
-          <div className="obs-topbar-group obs-topbar-perf">
+          <div
+            className="obs-topbar-group obs-topbar-perf"
+            {...explain("topbar-perf", () => buildPerfPopup(snapshot), "bottom")}
+          >
             <span className="obs-micro-label">STEP</span>
             <span className="obs-mono-val">{snapshot.perf.stepMs.toFixed(1)} ms</span>
             <span className="obs-micro-label">MCT</span>

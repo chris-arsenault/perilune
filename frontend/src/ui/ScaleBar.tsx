@@ -1,12 +1,23 @@
 import type { CameraState } from "../contracts";
-import { computeScaleBar, formatCameraDistance, formatCameraModeCaption } from "./scaleBarMath";
+import { useExplain } from "./observatoryPopupContext";
+import { buildScaleBarPopup } from "./popupContentTopBar";
+import {
+  computeProjectedSurfaceSpanM,
+  computeScaleBar,
+  formatCameraDistance,
+  formatCameraModeCaption,
+  formatScaleReferencePlane,
+} from "./scaleBarMath";
 
 export interface ScaleBarProps {
   cameraState: CameraState | null;
   viewportHeightPx: number;
+  /** Vehicle altitude above local lunar terrain (m) for projected lunar-surface scale. */
+  altitudeM?: number | null;
 }
 
-export function ScaleBar({ cameraState, viewportHeightPx }: ScaleBarProps) {
+export function ScaleBar({ cameraState, viewportHeightPx, altitudeM = null }: ScaleBarProps) {
+  const explain = useExplain();
   if (!cameraState) {
     return null;
   }
@@ -15,13 +26,33 @@ export function ScaleBar({ cameraState, viewportHeightPx }: ScaleBarProps) {
   const barWidthPx = Math.round(metrics.widthPx);
   const halfX = Math.round(barWidthPx / 2) + 0.5;
   const showMidLabel = barWidthPx >= 96;
+  const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM);
+  const surfaceSpanM =
+    cameraState.mode === "COCKPIT_LPD"
+      ? null
+      : computeProjectedSurfaceSpanM(
+          cameraState.positionEnuM,
+          cameraState.targetEnuM,
+          cameraState.distanceM,
+          metrics.stepMeters,
+          altitudeM
+        );
 
   return (
     <aside
       className="obs-scale-bar"
-      aria-label={`Viewport scale bar ${metrics.label}`}
+      aria-label={`Viewport scale bar ${metrics.label} ${refPlane}`}
       data-testid="scale-bar"
+      {...explain(
+        "scale-bar",
+        () => buildScaleBarPopup(cameraState, metrics, refPlane, surfaceSpanM),
+        "top"
+      )}
     >
+      <div className="obs-scale-bar-plane" data-testid="scale-bar-plane">
+        <span className="obs-scale-bar-plane-tag">SCALE · {refPlane}</span>
+      </div>
+
       <div className="obs-scale-bar-top" style={{ width: `${barWidthPx}px` }}>
         <span className="obs-scale-bar-zero">0</span>
         {showMidLabel && <span className="obs-scale-bar-mid">{metrics.halfLabel}</span>}
@@ -52,8 +83,18 @@ export function ScaleBar({ cameraState, viewportHeightPx }: ScaleBarProps) {
           ·
         </span>
         <span className="obs-scale-bar-dist">
-          DIST {formatCameraDistance(cameraState.distanceM)}
+          CAM {formatCameraDistance(cameraState.distanceM)}
         </span>
+        {surfaceSpanM !== null && (
+          <>
+            <span className="obs-scale-bar-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="obs-scale-bar-surf" data-testid="scale-bar-surf">
+              SURF ≈{formatCameraDistance(surfaceSpanM)}
+            </span>
+          </>
+        )}
       </div>
     </aside>
   );

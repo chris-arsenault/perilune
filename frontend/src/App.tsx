@@ -23,14 +23,17 @@ import {
   FdaiBall,
   FlightStatsBar,
   GuidanceInspector,
+  ObservatoryPopupProvider,
   ScaleBar,
   TopBar,
   VehicleInspector,
   ViewportCanvas,
   createWorkerSimClient,
+  useExplain,
   type OperationMode,
   type SimClient,
 } from "./ui";
+import { buildInspectorTabPopup } from "./ui/popupContentTopBar";
 
 export interface AppProps {
   /** Optional injected SimClient for headless / unit testing. */
@@ -68,6 +71,53 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 const HUD_THROTTLE_MS = 80; // ~12.5 Hz React DOM telemetry updates (WebGL2 runs unthrottled)
+
+function InspectorTabBar({
+  inspectorTab,
+  onSelect,
+}: {
+  inspectorTab: InspectorTab;
+  onSelect: (tab: InspectorTab) => void;
+}) {
+  const explain = useExplain();
+  return (
+    <nav className="obs-tab-bar" role="tablist" aria-label="Inspector Tabs">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={inspectorTab === "AGC"}
+        className={`obs-tab ${inspectorTab === "AGC" ? "is-active" : ""}`}
+        onClick={() => onSelect("AGC")}
+        data-testid="tab-agc"
+        {...explain("tab-agc", () => buildInspectorTabPopup("AGC", inspectorTab), "left")}
+      >
+        AGC CORE
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={inspectorTab === "GUIDANCE"}
+        className={`obs-tab ${inspectorTab === "GUIDANCE" ? "is-active" : ""}`}
+        onClick={() => onSelect("GUIDANCE")}
+        data-testid="tab-guidance"
+        {...explain("tab-guidance", () => buildInspectorTabPopup("GUIDANCE", inspectorTab), "left")}
+      >
+        DAP &amp; GUIDANCE
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={inspectorTab === "VEHICLE"}
+        className={`obs-tab ${inspectorTab === "VEHICLE" ? "is-active" : ""}`}
+        onClick={() => onSelect("VEHICLE")}
+        data-testid="tab-vehicle"
+        {...explain("tab-vehicle", () => buildInspectorTabPopup("VEHICLE", inspectorTab), "left")}
+      >
+        VEHICLE &amp; 6-DOF
+      </button>
+    </nav>
+  );
+}
 
 export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [romName, setRomName] = useState<string | null>(null);
@@ -421,162 +471,134 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const controlMode = snapshot?.controlMode ?? "PGNS_AUTO";
 
   return (
-    <div className="obs-root" data-testid="perilune-observatory">
-      {/* Full-Viewport Super-HD WebGL2 Wireframe Background */}
-      <ViewportCanvas
-        snapshot={snapshot}
-        terrainMeta={terrainMeta}
-        cameraMode={cameraMode}
-        overlays={overlays}
-        rendererFactory={rendererFactory}
-        onRendererReady={handleRendererReady}
-        onCameraChange={handleCameraChange}
-      />
-
-      {/* Floating Observatory HUD Chrome */}
-      <div className="obs-hud-layer">
-        <TopBar
-          romName={romName}
-          romVersion={romVersion}
+    <ObservatoryPopupProvider liveRevision={snapshot}>
+      <div className="obs-root" data-testid="perilune-observatory">
+        {/* Full-Viewport Super-HD WebGL2 Wireframe Background */}
+        <ViewportCanvas
           snapshot={snapshot}
-          activePreset={activePreset}
-          operationMode={operationMode}
-          soundState={soundState}
+          terrainMeta={terrainMeta}
           cameraMode={cameraMode}
           overlays={overlays}
-          leftDockOpen={leftDockOpen}
-          rightDockOpen={rightDockOpen}
-          onCommand={sendCommand}
-          onSelectPreset={handleSelectPreset}
-          onOperationModeChange={handleOperationModeChange}
-          onToggleMute={handleToggleMute}
-          onToggleMusic={handleToggleMusic}
-          onToggleSfx={handleToggleSfx}
-          onCameraModeChange={setCameraMode}
-          onToggleOverlay={handleToggleOverlay}
-          onToggleLeftDock={() => setLeftDockOpen((prev) => !prev)}
-          onToggleRightDock={() => setRightDockOpen((prev) => !prev)}
+          rendererFactory={rendererFactory}
+          onRendererReady={handleRendererReady}
+          onCameraChange={handleCameraChange}
         />
 
-        {workerError && (
-          <div className="obs-error-banner" role="alert" data-testid="worker-error">
-            <span className="obs-error-tag">SIM LINK</span>
-            <span className="obs-error-msg">{workerError}</span>
-            <button
-              type="button"
-              className="obs-btn obs-btn--xxs"
-              onClick={() => setWorkerError(null)}
-            >
-              DISMISS
-            </button>
-          </div>
-        )}
+        {/* Floating Observatory HUD Chrome */}
+        <div className="obs-hud-layer">
+          <TopBar
+            romName={romName}
+            romVersion={romVersion}
+            snapshot={snapshot}
+            activePreset={activePreset}
+            operationMode={operationMode}
+            soundState={soundState}
+            cameraMode={cameraMode}
+            overlays={overlays}
+            leftDockOpen={leftDockOpen}
+            rightDockOpen={rightDockOpen}
+            onCommand={sendCommand}
+            onSelectPreset={handleSelectPreset}
+            onOperationModeChange={handleOperationModeChange}
+            onToggleMute={handleToggleMute}
+            onToggleMusic={handleToggleMusic}
+            onToggleSfx={handleToggleSfx}
+            onCameraModeChange={setCameraMode}
+            onToggleOverlay={handleToggleOverlay}
+            onToggleLeftDock={() => setLeftDockOpen((prev) => !prev)}
+            onToggleRightDock={() => setRightDockOpen((prev) => !prev)}
+          />
 
-        <main className="obs-stage">
-          {/* Left Dock: Flight Deck Console */}
-          {leftDockOpen && (
-            <aside className="obs-dock obs-dock--left" aria-label="Left Flight Deck Console">
-              <DskyPanel
-                dsky={snapshot?.agc.dsky ?? null}
-                operationMode={operationMode}
-                highlightedKey={highlightedDskyKey}
-                onCommand={sendCommand}
-              />
-              <FdaiBall
-                attitude={snapshot?.vehicle.attitude ?? null}
-                eulerAnglesRad={snapshot?.vehicle.eulerAnglesRad ?? null}
-                imu={snapshot?.vehicle.imu ?? null}
-                attitudeErrorDeg={snapshot?.klumpp.attitudeErrorDeg ?? null}
-              />
-              <ControlPanel
-                operationMode={operationMode}
-                controlMode={controlMode}
-                perturbations={perturbations}
-                dap={snapshot?.dap ?? null}
-                dps={snapshot?.vehicle.dps ?? null}
-                klumpp={snapshot?.klumpp ?? null}
-                onCommand={sendCommand}
-              />
-            </aside>
+          {workerError && (
+            <div className="obs-error-banner" role="alert" data-testid="worker-error">
+              <span className="obs-error-tag">SIM LINK</span>
+              <span className="obs-error-msg">{workerError}</span>
+              <button
+                type="button"
+                className="obs-btn obs-btn--xxs"
+                onClick={() => setWorkerError(null)}
+              >
+                DISMISS
+              </button>
+            </div>
           )}
 
-          {/* Central Open 3D Viewport HUD Overlay (pointer-events: none passes all drag/zoom through) */}
-          <div className="obs-center-clear">
-            <FlightStatsBar
-              vehicle={snapshot?.vehicle ?? null}
-              targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
-            />
-            <ScaleBar
-              cameraState={cameraHud?.state ?? null}
-              viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
-            />
-          </div>
+          <main className="obs-stage">
+            {/* Left Dock: Flight Deck Console */}
+            {leftDockOpen && (
+              <aside className="obs-dock obs-dock--left" aria-label="Left Flight Deck Console">
+                <DskyPanel
+                  dsky={snapshot?.agc.dsky ?? null}
+                  operationMode={operationMode}
+                  highlightedKey={highlightedDskyKey}
+                  onCommand={sendCommand}
+                />
+                <FdaiBall
+                  attitude={snapshot?.vehicle.attitude ?? null}
+                  eulerAnglesRad={snapshot?.vehicle.eulerAnglesRad ?? null}
+                  imu={snapshot?.vehicle.imu ?? null}
+                  attitudeErrorDeg={snapshot?.klumpp.attitudeErrorDeg ?? null}
+                />
+                <ControlPanel
+                  operationMode={operationMode}
+                  controlMode={controlMode}
+                  perturbations={perturbations}
+                  dap={snapshot?.dap ?? null}
+                  dps={snapshot?.vehicle.dps ?? null}
+                  klumpp={snapshot?.klumpp ?? null}
+                  onCommand={sendCommand}
+                />
+              </aside>
+            )}
 
-          {/* Right Dock: Deep Process Inspectors */}
-          {rightDockOpen && (
-            <aside className="obs-dock obs-dock--right" aria-label="Right Deep Process Inspector">
-              <div className="obs-panel obs-inspector-shell">
-                <nav className="obs-tab-bar" role="tablist" aria-label="Inspector Tabs">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={inspectorTab === "AGC"}
-                    className={`obs-tab ${inspectorTab === "AGC" ? "is-active" : ""}`}
-                    onClick={() => setInspectorTab("AGC")}
-                    data-testid="tab-agc"
-                  >
-                    AGC CORE
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={inspectorTab === "GUIDANCE"}
-                    className={`obs-tab ${inspectorTab === "GUIDANCE" ? "is-active" : ""}`}
-                    onClick={() => setInspectorTab("GUIDANCE")}
-                    data-testid="tab-guidance"
-                  >
-                    DAP &amp; GUIDANCE
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={inspectorTab === "VEHICLE"}
-                    className={`obs-tab ${inspectorTab === "VEHICLE" ? "is-active" : ""}`}
-                    onClick={() => setInspectorTab("VEHICLE")}
-                    data-testid="tab-vehicle"
-                  >
-                    VEHICLE &amp; 6-DOF
-                  </button>
-                </nav>
+            {/* Central Open 3D Viewport HUD Overlay (pointer-events: none passes all drag/zoom through) */}
+            <div className="obs-center-clear">
+              <FlightStatsBar
+                vehicle={snapshot?.vehicle ?? null}
+                targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
+              />
+              <ScaleBar
+                cameraState={cameraHud?.state ?? null}
+                viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
+                altitudeM={snapshot?.vehicle.altitudeM ?? null}
+              />
+            </div>
 
-                <div className="obs-inspector-scroll" role="tabpanel">
-                  {inspectorTab === "AGC" && (
-                    <AgcInspector
-                      agc={snapshot?.agc ?? null}
-                      agcCyclesPerStep={snapshot?.perf.agcCyclesPerStep ?? 0}
-                    />
-                  )}
-                  {inspectorTab === "GUIDANCE" && (
-                    <GuidanceInspector
-                      dap={snapshot?.dap ?? null}
-                      klumpp={snapshot?.klumpp ?? null}
-                      vehicle={snapshot?.vehicle ?? null}
-                    />
-                  )}
-                  {inspectorTab === "VEHICLE" && (
-                    <VehicleInspector
-                      vehicle={snapshot?.vehicle ?? null}
-                      events={snapshot?.events ?? []}
-                    />
-                  )}
+            {/* Right Dock: Deep Process Inspectors */}
+            {rightDockOpen && (
+              <aside className="obs-dock obs-dock--right" aria-label="Right Deep Process Inspector">
+                <div className="obs-panel obs-inspector-shell">
+                  <InspectorTabBar inspectorTab={inspectorTab} onSelect={setInspectorTab} />
+
+                  <div className="obs-inspector-scroll" role="tabpanel">
+                    {inspectorTab === "AGC" && (
+                      <AgcInspector
+                        agc={snapshot?.agc ?? null}
+                        agcCyclesPerStep={snapshot?.perf.agcCyclesPerStep ?? 0}
+                      />
+                    )}
+                    {inspectorTab === "GUIDANCE" && (
+                      <GuidanceInspector
+                        dap={snapshot?.dap ?? null}
+                        klumpp={snapshot?.klumpp ?? null}
+                        vehicle={snapshot?.vehicle ?? null}
+                      />
+                    )}
+                    {inspectorTab === "VEHICLE" && (
+                      <VehicleInspector
+                        vehicle={snapshot?.vehicle ?? null}
+                        events={snapshot?.events ?? []}
+                      />
+                    )}
+                  </div>
                 </div>
-              </div>
-            </aside>
-          )}
-        </main>
+              </aside>
+            )}
+          </main>
 
-        <CrewBanner callout={snapshot?.activeCrewCallout ?? null} />
+          <CrewBanner callout={snapshot?.activeCrewCallout ?? null} />
+        </div>
       </div>
-    </div>
+    </ObservatoryPopupProvider>
   );
 }

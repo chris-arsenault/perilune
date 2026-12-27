@@ -21,6 +21,17 @@ export {
   safeFinite,
 } from "./format";
 export { GuidanceInspector, type GuidanceInspectorProps } from "./GuidanceInspector";
+export { ObservatoryPopupProvider, type ObservatoryPopupProviderProps } from "./ObservatoryPopup";
+export {
+  useExplain,
+  type ExplainBinder,
+  type ExplainBindProps,
+  type PopupCategory,
+  type PopupContent,
+  type PopupContentGetter,
+  type PopupPlacement,
+  type PopupTone,
+} from "./observatoryPopupContext";
 export {
   bearingToCardinal,
   computeOrbitalFlightStats,
@@ -32,9 +43,11 @@ export {
 } from "./orbitalStats";
 export { ScaleBar, type ScaleBarProps } from "./ScaleBar";
 export {
+  computeProjectedSurfaceSpanM,
   computeScaleBar,
   formatCameraDistance,
   formatCameraModeCaption,
+  formatScaleReferencePlane,
   formatScaleStep,
   SCALE_STEPS_M,
   type ScaleBarMetrics,

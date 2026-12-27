@@ -7,6 +7,14 @@ import {
   formatTouchdownStatus,
   safeFinite,
 } from "./format";
+import { useExplain } from "./observatoryPopupContext";
+import {
+  buildEventLogPopup,
+  buildLandingLegPopup,
+  buildMassPropPopup,
+  buildProfileTilePopup,
+  buildPropulsionPopup,
+} from "./popupContentInspectors";
 
 export interface VehicleInspectorProps {
   vehicle: VehicleState6Dof | null;
@@ -18,6 +26,7 @@ const GIMBAL_MAX_DEG = 6;
 const SLOSH_MAX_DEG = 20;
 
 export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
+  const explain = useExplain();
   if (!vehicle) {
     return (
       <div className="obs-empty-state">
@@ -67,11 +76,17 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
         </header>
 
         <div className="obs-profile-grid">
-          <div className="obs-metric-tile">
+          <div
+            className="obs-metric-tile"
+            {...explain("prof-alt", () => buildProfileTilePopup("ALT", vehicle), "left")}
+          >
             <span>ALTITUDE AGL</span>
             <strong className="obs-txt-cyan">{formatDistance(vehicle.altitudeM)}</strong>
           </div>
-          <div className="obs-metric-tile">
+          <div
+            className="obs-metric-tile"
+            {...explain("prof-vv", () => buildProfileTilePopup("VV", vehicle), "left")}
+          >
             <span>VERT SPEED</span>
             <strong
               className={
@@ -85,19 +100,31 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
               {formatSpeed(vehicle.verticalSpeedMps, true)}
             </strong>
           </div>
-          <div className="obs-metric-tile">
+          <div
+            className="obs-metric-tile"
+            {...explain("prof-vh", () => buildProfileTilePopup("VH", vehicle), "left")}
+          >
             <span>HORIZ SPEED</span>
             <strong>{formatSpeed(vehicle.horizontalSpeedMps)}</strong>
           </div>
-          <div className="obs-metric-tile">
+          <div
+            className="obs-metric-tile"
+            {...explain("prof-slant", () => buildProfileTilePopup("SLANT", vehicle), "left")}
+          >
             <span>SLANT RANGE</span>
             <strong>{formatDistance(vehicle.slantRangeToTargetM)}</strong>
           </div>
-          <div className="obs-metric-tile">
+          <div
+            className="obs-metric-tile"
+            {...explain("prof-down", () => buildProfileTilePopup("DOWN", vehicle), "left")}
+          >
             <span>DOWNRANGE</span>
             <strong>{formatDistance(vehicle.downrangeToTargetM)}</strong>
           </div>
-          <div className="obs-metric-tile">
+          <div
+            className="obs-metric-tile"
+            {...explain("prof-cross", () => buildProfileTilePopup("CROSS", vehicle), "left")}
+          >
             <span>CROSSRANGE</span>
             <strong>{formatDistance(vehicle.crossrangeToTargetM)}</strong>
           </div>
@@ -112,6 +139,7 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
               : "is-pending"
           }`}
           aria-label="Touchdown Metrics"
+          {...explain("prof-td", () => buildProfileTilePopup("TD_SUMMARY", vehicle), "left")}
         >
           <span className="obs-micro-label">TOUCHDOWN</span>
           <span>
@@ -152,7 +180,10 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
           )}
         </header>
 
-        <div className="obs-exec-bar-row">
+        <div
+          className="obs-exec-bar-row"
+          {...explain("mass-dps-prop", () => buildMassPropPopup("DPS_PROP", vehicle), "left")}
+        >
           <span className="obs-micro-label">DPS PROP</span>
           <div className="obs-meter">
             <div
@@ -169,7 +200,10 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
           <span className="obs-mono-val">{dpsPct.toFixed(1)}%</span>
         </div>
 
-        <div className="obs-exec-bar-row">
+        <div
+          className="obs-exec-bar-row"
+          {...explain("mass-rcs-prop", () => buildMassPropPopup("RCS_PROP", vehicle), "left")}
+        >
           <span className="obs-micro-label">RCS PROP</span>
           <div className="obs-meter">
             <div
@@ -181,7 +215,10 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
         </div>
 
         <div className="obs-mass-split">
-          <div className="obs-kv-group">
+          <div
+            className="obs-kv-group"
+            {...explain("mass-cg", () => buildMassPropPopup("MASS_CG", vehicle), "left")}
+          >
             <div className="obs-kv">
               <span>TOTAL MASS</span>
               <span className="obs-val">{mass.totalMassKg.toFixed(1)} kg</span>
@@ -219,7 +256,10 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
           </div>
 
           {/* Live 2-Axis Propellant Slosh Indicator */}
-          <div className="obs-reticle-box" title="2-Axis Propellant Slosh Pendulum Deflection">
+          <div
+            className="obs-reticle-box"
+            {...explain("mass-slosh", () => buildMassPropPopup("SLOSH", vehicle), "left")}
+          >
             <span className="obs-micro-label">SLOSH</span>
             <svg
               viewBox="0 0 72 72"
@@ -261,7 +301,10 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
         </header>
 
         <div className="obs-mass-split">
-          <div className="obs-kv-group">
+          <div
+            className="obs-kv-group"
+            {...explain("dps-metrics", () => buildPropulsionPopup("DPS_METRICS", vehicle), "left")}
+          >
             <div className="obs-kv">
               <span>THRUST</span>
               <span className="obs-val obs-txt-amber">{(dps.thrustN / 1000).toFixed(2)} kN</span>
@@ -289,7 +332,7 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
           {/* 2D DPS Trim Gimbal Crosshair (+/-6 deg) */}
           <div
             className="obs-reticle-box"
-            title="DPS Slow Trim Gimbal (+/-6 deg): Cyan=Cmd, Amber=Actual"
+            {...explain("dps-gimbal", () => buildPropulsionPopup("TRIM_GIMBAL", vehicle), "left")}
           >
             <span className="obs-micro-label">TRIM ±6°</span>
             <svg
@@ -338,7 +381,11 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
                     <div
                       key={jet.id}
                       className={`obs-rcs-jet ${jet.firing ? "is-firing" : ""}`}
-                      title={`${jet.id}: ${jet.thrustN.toFixed(0)} N · Duty ${(jet.dutyCycle * 100).toFixed(0)}% · ${jet.pulseCount} pulses`}
+                      {...explain(
+                        `jet-${jet.id}`,
+                        () => buildPropulsionPopup("RCS_JET", vehicle, jet),
+                        "left"
+                      )}
                     >
                       <span className="obs-rcs-jet-id">{jet.id.replace(/^Q\d-/, "")}</span>
                       <span className="obs-rcs-jet-pulses">{jet.pulseCount}</span>
@@ -368,6 +415,7 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
               <div
                 key={leg.id}
                 className={`obs-leg-card ${leg.footpadContact ? "is-pad" : leg.probeContact ? "is-probe" : ""}`}
+                {...explain(`leg-${leg.id}`, () => buildLandingLegPopup(leg), "left")}
               >
                 <div className="obs-leg-head">
                   <strong>{leg.label}</strong>
@@ -403,7 +451,10 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
 
       {/* Mission Event Log */}
       <section className="obs-subpanel" aria-label="Mission Event Log">
-        <header className="obs-subpanel-header">
+        <header
+          className="obs-subpanel-header"
+          {...explain("event-log-hdr", () => buildEventLogPopup(events.length), "left")}
+        >
           <span className="obs-subhead">MISSION EVENT LOG</span>
           <span className="obs-micro-tag">{events.length} EVT</span>
         </header>

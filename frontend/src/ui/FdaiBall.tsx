@@ -8,6 +8,8 @@ import {
   type Vec3,
 } from "../contracts";
 import { formatRadAsDeg, formatSigned, safeFinite } from "./format";
+import { useExplain } from "./observatoryPopupContext";
+import { buildFdaiMetricsPopup, buildFdaiSpherePopup } from "./popupContentFlightDeck";
 
 export interface FdaiBallProps {
   attitude: Quat | null;
@@ -142,6 +144,7 @@ function clampUnit(val: number): number {
 
 export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: FdaiBallProps) {
   const clipId = `fdai-sphere-clip-${useId()}`;
+  const explain = useExplain();
   const q: Quat = attitude ?? IDENTITY_QUAT;
   const gimbal = imu?.gimbalAnglesRad ?? [0, 0, 0];
   const bodyRates = imu?.bodyRatesRadPerSec ?? [0, 0, 0];
@@ -202,6 +205,11 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
           viewBox="0 0 180 180"
           role="img"
           aria-label="Flight Director Attitude Indicator wireframe sphere"
+          {...explain(
+            "fdai-sphere",
+            () => buildFdaiSpherePopup(euler, errDeg, imu, gimbalLock),
+            "right"
+          )}
         >
           <defs>
             <clipPath id={clipId}>
@@ -357,7 +365,14 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
         </svg>
 
         <div className="obs-fdai-metrics">
-          <div className="obs-kv-group">
+          <div
+            className="obs-kv-group"
+            {...explain(
+              "fdai-euler",
+              () => buildFdaiMetricsPopup("EULER", euler, errDeg, imu),
+              "right"
+            )}
+          >
             <span className="obs-subhead">EULER (ENU)</span>
             <div className="obs-kv">
               <span>ROLL</span>
@@ -373,7 +388,14 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
             </div>
           </div>
 
-          <div className="obs-kv-group">
+          <div
+            className="obs-kv-group"
+            {...explain(
+              "fdai-err-rate",
+              () => buildFdaiMetricsPopup("ERR_RATE", euler, errDeg, imu),
+              "right"
+            )}
+          >
             <span className="obs-subhead">ERR / RATE</span>
             <div className="obs-kv">
               <span className="obs-txt-amber">ΔR / P</span>

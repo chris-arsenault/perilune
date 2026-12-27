@@ -1,11 +1,13 @@
 import { useMemo } from "react";
 import { ZERO_VEC3, type Vec3, type VehicleState6Dof } from "../contracts";
+import { useExplain } from "./observatoryPopupContext";
 import {
   computeOrbitalFlightStats,
   formatApsisLabel,
   formatHudDistance,
   formatHudSpeed,
 } from "./orbitalStats";
+import { buildFlightStatPopup } from "./popupContentTopBar";
 
 export interface FlightStatsBarProps {
   vehicle: VehicleState6Dof | null;
@@ -13,6 +15,7 @@ export interface FlightStatsBarProps {
 }
 
 export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightStatsBarProps) {
+  const explain = useExplain();
   const stats = useMemo(
     () => (vehicle ? computeOrbitalFlightStats(vehicle, targetSiteEnuM) : null),
     [vehicle, targetSiteEnuM]
@@ -88,7 +91,11 @@ export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightSt
       data-testid="flight-stats-bar"
     >
       {/* VELOCITY */}
-      <div className="obs-fs-cell obs-fs-cell--vel" data-testid="fs-velocity">
+      <div
+        className="obs-fs-cell obs-fs-cell--vel"
+        data-testid="fs-velocity"
+        {...explain("fs-vel", () => buildFlightStatPopup("VEL", stats, vehicle), "bottom")}
+      >
         <div className="obs-fs-row">
           <span className="obs-fs-label">VEL</span>
           <span className="obs-fs-val obs-fs-val--cyan">
@@ -107,7 +114,11 @@ export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightSt
       </div>
 
       {/* ALTITUDE */}
-      <div className="obs-fs-cell obs-fs-cell--alt" data-testid="fs-altitude">
+      <div
+        className="obs-fs-cell obs-fs-cell--alt"
+        data-testid="fs-altitude"
+        {...explain("fs-alt", () => buildFlightStatPopup("ALT", stats, vehicle), "bottom")}
+      >
         <div className="obs-fs-row">
           <span className="obs-fs-label">ALT</span>
           <span className="obs-fs-val">{formatHudDistance(stats.altitudeM)}</span>
@@ -121,7 +132,11 @@ export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightSt
       </div>
 
       {/* TARGET */}
-      <div className="obs-fs-cell obs-fs-cell--tgt" data-testid="fs-target">
+      <div
+        className="obs-fs-cell obs-fs-cell--tgt"
+        data-testid="fs-target"
+        {...explain("fs-tgt", () => buildFlightStatPopup("TGT", stats, vehicle), "bottom")}
+      >
         <div className="obs-fs-row">
           <span className="obs-fs-label">TGT</span>
           <span className="obs-fs-val obs-fs-val--cyan">
@@ -136,7 +151,11 @@ export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightSt
       </div>
 
       {/* THRUST / TWR */}
-      <div className="obs-fs-cell obs-fs-cell--thrust" data-testid="fs-thrust">
+      <div
+        className="obs-fs-cell obs-fs-cell--thrust"
+        data-testid="fs-thrust"
+        {...explain("fs-thr", () => buildFlightStatPopup("THR", stats, vehicle), "bottom")}
+      >
         <div className="obs-fs-row">
           <span className="obs-fs-label">THR</span>
           <span
@@ -156,7 +175,11 @@ export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightSt
       </div>
 
       {/* FUEL / DELTA-V */}
-      <div className="obs-fs-cell obs-fs-cell--fuel" data-testid="fs-fuel">
+      <div
+        className="obs-fs-cell obs-fs-cell--fuel"
+        data-testid="fs-fuel"
+        {...explain("fs-fuel", () => buildFlightStatPopup("FUEL", stats, vehicle), "bottom")}
+      >
         <div className="obs-fs-row">
           <span className="obs-fs-label">FUEL</span>
           <span className={`obs-fs-val ${fuelColorClass}`}>
@@ -173,7 +196,11 @@ export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightSt
       </div>
 
       {/* ORBIT (Ap / Pe / INC) */}
-      <div className="obs-fs-cell obs-fs-cell--orbit" data-testid="fs-orbit">
+      <div
+        className="obs-fs-cell obs-fs-cell--orbit"
+        data-testid="fs-orbit"
+        {...explain("fs-orb", () => buildFlightStatPopup("ORB", stats, vehicle), "bottom")}
+      >
         {stats.isSurface ? (
           <>
             <div className="obs-fs-row">

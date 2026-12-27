@@ -1,6 +1,14 @@
 import { useEffect, useRef } from "react";
 import type { DskyKey, DskyLamps, DskyState, SimCommand } from "../contracts";
 import { formatOctal } from "./format";
+import { useExplain } from "./observatoryPopupContext";
+import {
+  buildDskyAlarmBadgePopup,
+  buildDskyDisplayPopup,
+  buildDskyKeyPopup,
+  buildDskyLampPopup,
+  buildDskyMacroPopup,
+} from "./popupContentFlightDeck";
 
 import type { OperationMode } from "./TopBar";
 
@@ -80,6 +88,7 @@ export function DskyPanel({
 }: DskyPanelProps) {
   const state = dsky ?? EMPTY_DSKY;
   const isAuto = operationMode === "AUTO";
+  const explain = useExplain();
   const macroTimersRef = useRef<number[]>([]);
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
@@ -128,15 +137,11 @@ export function DskyPanel({
     <section className="obs-panel obs-dsky" aria-label="Block II DSKY Interface">
       <header className="obs-panel-header">
         <span className="obs-panel-title">BLOCK II DSKY</span>
-        <div className="obs-panel-meta">
-          {isAuto && (
-            <span
-              className="obs-micro-tag obs-micro-tag--cyan"
-              title="Watching live AGC & automated crew DSKY activity"
-            >
-              AUTO
-            </span>
-          )}
+        <div
+          className="obs-panel-meta"
+          {...explain("dsky-alarm-meta", () => buildDskyAlarmBadgePopup(state), "right")}
+        >
+          {isAuto && <span className="obs-micro-tag obs-micro-tag--cyan">AUTO</span>}
           {state.alarmCode !== null ? (
             <span className="obs-alarm-badge" data-testid="dsky-alarm-badge">
               ALARM {formatOctal(state.alarmCode, 4)}
@@ -145,9 +150,7 @@ export function DskyPanel({
             <span className="obs-micro-tag">NOMINAL</span>
           )}
           {state.alarmCount > 0 && (
-            <span className="obs-micro-tag obs-micro-tag--amber" title="Cumulative Program Alarms">
-              #{state.alarmCount}
-            </span>
+            <span className="obs-micro-tag obs-micro-tag--amber">#{state.alarmCount}</span>
           )}
         </div>
       </header>
@@ -164,6 +167,7 @@ export function DskyPanel({
                   className={`obs-lamp obs-lamp--${lamp.tone} ${lit ? "is-lit" : ""}`}
                   data-testid={`dsky-lamp-${lamp.key}`}
                   data-lit={lit ? "true" : "false"}
+                  {...explain(`lamp-${lamp.key}`, () => buildDskyLampPopup(lamp.key, lit), "right")}
                 >
                   {lamp.label}
                 </div>
@@ -179,6 +183,7 @@ export function DskyPanel({
                   className={`obs-lamp obs-lamp--${lamp.tone} ${lit ? "is-lit" : ""}`}
                   data-testid={`dsky-lamp-${lamp.key}`}
                   data-lit={lit ? "true" : "false"}
+                  {...explain(`lamp-${lamp.key}`, () => buildDskyLampPopup(lamp.key, lit), "right")}
                 >
                   {lamp.label}
                 </div>
@@ -193,11 +198,19 @@ export function DskyPanel({
               className={`obs-dsky-comp-acty ${state.lamps.compActy ? "is-lit" : ""}`}
               data-testid="dsky-lamp-compActy"
               data-lit={state.lamps.compActy ? "true" : "false"}
+              {...explain(
+                "lamp-compActy",
+                () => buildDskyLampPopup("compActy", state.lamps.compActy),
+                "right"
+              )}
             >
               <span>COMP</span>
               <span>ACTY</span>
             </div>
-            <div className="obs-dsky-pair">
+            <div
+              className="obs-dsky-pair"
+              {...explain("dsky-prog", () => buildDskyDisplayPopup("PROG", state), "right")}
+            >
               <span className="obs-dsky-pair-label">PROG</span>
               <span className="obs-dsky-digits obs-dsky-digits--2" data-testid="dsky-prog">
                 {renderTwoDigit(state.prog)}
@@ -210,13 +223,19 @@ export function DskyPanel({
             data-testid="dsky-vn-row"
             data-flashing={state.verbNounFlash ? "true" : "false"}
           >
-            <div className="obs-dsky-pair">
+            <div
+              className="obs-dsky-pair"
+              {...explain("dsky-verb", () => buildDskyDisplayPopup("VERB", state), "right")}
+            >
               <span className="obs-dsky-pair-label">VERB</span>
               <span className="obs-dsky-digits obs-dsky-digits--2" data-testid="dsky-verb">
                 {renderTwoDigit(state.verb)}
               </span>
             </div>
-            <div className="obs-dsky-pair">
+            <div
+              className="obs-dsky-pair"
+              {...explain("dsky-noun", () => buildDskyDisplayPopup("NOUN", state), "right")}
+            >
               <span className="obs-dsky-pair-label">NOUN</span>
               <span className="obs-dsky-digits obs-dsky-digits--2" data-testid="dsky-noun">
                 {renderTwoDigit(state.noun)}
@@ -232,7 +251,11 @@ export function DskyPanel({
                 { id: "r3", reg: state.r3, label: "R3" },
               ] as const
             ).map(({ id, reg, label }) => (
-              <div key={id} className="obs-dsky-reg-row">
+              <div
+                key={id}
+                className="obs-dsky-reg-row"
+                {...explain(`dsky-${id}`, () => buildDskyDisplayPopup(label, state), "right")}
+              >
                 <span className="obs-dsky-reg-tag">{label}</span>
                 <span className="obs-dsky-sign" data-testid={`dsky-${id}-sign`}>
                   {reg.sign}
@@ -258,6 +281,11 @@ export function DskyPanel({
             className={keyClass("VERB", "obs-dsky-key--cmd")}
             onClick={() => pressKey("VERB")}
             data-testid="dsky-key-VERB"
+            {...explain(
+              "key-VERB",
+              () => buildDskyKeyPopup("VERB", operationMode, highlightedKey === "VERB"),
+              "right"
+            )}
           >
             VERB
           </button>
@@ -266,6 +294,11 @@ export function DskyPanel({
             className={keyClass("NOUN", "obs-dsky-key--cmd")}
             onClick={() => pressKey("NOUN")}
             data-testid="dsky-key-NOUN"
+            {...explain(
+              "key-NOUN",
+              () => buildDskyKeyPopup("NOUN", operationMode, highlightedKey === "NOUN"),
+              "right"
+            )}
           >
             NOUN
           </button>
@@ -277,6 +310,11 @@ export function DskyPanel({
             className={keyClass("PLUS")}
             onClick={() => pressKey("PLUS")}
             data-testid="dsky-key-PLUS"
+            {...explain(
+              "key-PLUS",
+              () => buildDskyKeyPopup("PLUS", operationMode, highlightedKey === "PLUS"),
+              "right"
+            )}
           >
             +
           </button>
@@ -285,6 +323,11 @@ export function DskyPanel({
             className={keyClass("MINUS")}
             onClick={() => pressKey("MINUS")}
             data-testid="dsky-key-MINUS"
+            {...explain(
+              "key-MINUS",
+              () => buildDskyKeyPopup("MINUS", operationMode, highlightedKey === "MINUS"),
+              "right"
+            )}
           >
             −
           </button>
@@ -293,6 +336,11 @@ export function DskyPanel({
             className={keyClass("0")}
             onClick={() => pressKey("0")}
             data-testid="dsky-key-0"
+            {...explain(
+              "key-0",
+              () => buildDskyKeyPopup("0", operationMode, highlightedKey === "0"),
+              "right"
+            )}
           >
             0
           </button>
@@ -304,6 +352,11 @@ export function DskyPanel({
             className={keyClass("7")}
             onClick={() => pressKey("7")}
             data-testid="dsky-key-7"
+            {...explain(
+              "key-7",
+              () => buildDskyKeyPopup("7", operationMode, highlightedKey === "7"),
+              "right"
+            )}
           >
             7
           </button>
@@ -312,6 +365,11 @@ export function DskyPanel({
             className={keyClass("4")}
             onClick={() => pressKey("4")}
             data-testid="dsky-key-4"
+            {...explain(
+              "key-4",
+              () => buildDskyKeyPopup("4", operationMode, highlightedKey === "4"),
+              "right"
+            )}
           >
             4
           </button>
@@ -320,6 +378,11 @@ export function DskyPanel({
             className={keyClass("1")}
             onClick={() => pressKey("1")}
             data-testid="dsky-key-1"
+            {...explain(
+              "key-1",
+              () => buildDskyKeyPopup("1", operationMode, highlightedKey === "1"),
+              "right"
+            )}
           >
             1
           </button>
@@ -331,6 +394,11 @@ export function DskyPanel({
             className={keyClass("8")}
             onClick={() => pressKey("8")}
             data-testid="dsky-key-8"
+            {...explain(
+              "key-8",
+              () => buildDskyKeyPopup("8", operationMode, highlightedKey === "8"),
+              "right"
+            )}
           >
             8
           </button>
@@ -339,6 +407,11 @@ export function DskyPanel({
             className={keyClass("5")}
             onClick={() => pressKey("5")}
             data-testid="dsky-key-5"
+            {...explain(
+              "key-5",
+              () => buildDskyKeyPopup("5", operationMode, highlightedKey === "5"),
+              "right"
+            )}
           >
             5
           </button>
@@ -347,6 +420,11 @@ export function DskyPanel({
             className={keyClass("2")}
             onClick={() => pressKey("2")}
             data-testid="dsky-key-2"
+            {...explain(
+              "key-2",
+              () => buildDskyKeyPopup("2", operationMode, highlightedKey === "2"),
+              "right"
+            )}
           >
             2
           </button>
@@ -358,6 +436,11 @@ export function DskyPanel({
             className={keyClass("9")}
             onClick={() => pressKey("9")}
             data-testid="dsky-key-9"
+            {...explain(
+              "key-9",
+              () => buildDskyKeyPopup("9", operationMode, highlightedKey === "9"),
+              "right"
+            )}
           >
             9
           </button>
@@ -366,6 +449,11 @@ export function DskyPanel({
             className={keyClass("6")}
             onClick={() => pressKey("6")}
             data-testid="dsky-key-6"
+            {...explain(
+              "key-6",
+              () => buildDskyKeyPopup("6", operationMode, highlightedKey === "6"),
+              "right"
+            )}
           >
             6
           </button>
@@ -374,6 +462,11 @@ export function DskyPanel({
             className={keyClass("3")}
             onClick={() => pressKey("3")}
             data-testid="dsky-key-3"
+            {...explain(
+              "key-3",
+              () => buildDskyKeyPopup("3", operationMode, highlightedKey === "3"),
+              "right"
+            )}
           >
             3
           </button>
@@ -385,6 +478,11 @@ export function DskyPanel({
             className={keyClass("CLR", "obs-dsky-key--cmd")}
             onClick={() => pressKey("CLR")}
             data-testid="dsky-key-CLR"
+            {...explain(
+              "key-CLR",
+              () => buildDskyKeyPopup("CLR", operationMode, highlightedKey === "CLR"),
+              "right"
+            )}
           >
             CLR
           </button>
@@ -393,6 +491,11 @@ export function DskyPanel({
             className={keyClass("PRO", "obs-dsky-key--cmd")}
             onClick={() => pressKey("PRO")}
             data-testid="dsky-key-PRO"
+            {...explain(
+              "key-PRO",
+              () => buildDskyKeyPopup("PRO", operationMode, highlightedKey === "PRO"),
+              "right"
+            )}
           >
             PRO
           </button>
@@ -401,6 +504,11 @@ export function DskyPanel({
             className={keyClass("KEY_REL", "obs-dsky-key--cmd")}
             onClick={() => pressKey("KEY_REL")}
             data-testid="dsky-key-KEY_REL"
+            {...explain(
+              "key-KEY_REL",
+              () => buildDskyKeyPopup("KEY_REL", operationMode, highlightedKey === "KEY_REL"),
+              "right"
+            )}
           >
             KEY REL
           </button>
@@ -412,6 +520,11 @@ export function DskyPanel({
             className={keyClass("ENTR", "obs-dsky-key--entr")}
             onClick={() => pressKey("ENTR")}
             data-testid="dsky-key-ENTR"
+            {...explain(
+              "key-ENTR",
+              () => buildDskyKeyPopup("ENTR", operationMode, highlightedKey === "ENTR"),
+              "right"
+            )}
           >
             ENTR
           </button>
@@ -420,6 +533,11 @@ export function DskyPanel({
             className={keyClass("RSET", "obs-dsky-key--cmd")}
             onClick={() => pressKey("RSET")}
             data-testid="dsky-key-RSET"
+            {...explain(
+              "key-RSET",
+              () => buildDskyKeyPopup("RSET", operationMode, highlightedKey === "RSET"),
+              "right"
+            )}
           >
             RSET
           </button>
@@ -433,8 +551,8 @@ export function DskyPanel({
             type="button"
             className="obs-btn obs-btn--xs"
             onClick={runV37E66E}
-            title="Key VERB 37 ENTR 66 ENTR (Switch to P66 Manual ROD)"
             data-testid="dsky-macro-v37e66e"
+            {...explain("macro-v37", () => buildDskyMacroPopup("V37E66E"), "right")}
           >
             V37E 66E
           </button>
@@ -442,7 +560,7 @@ export function DskyPanel({
             type="button"
             className="obs-btn obs-btn--xs"
             onClick={() => pressKey("KEY_REL")}
-            title="Release DSKY keyboard lock"
+            {...explain("macro-keyrel", () => buildDskyMacroPopup("KEY_REL"), "right")}
           >
             KEY REL
           </button>
@@ -450,8 +568,8 @@ export function DskyPanel({
             type="button"
             className="obs-btn obs-btn--xs obs-btn--crimson-outline"
             onClick={() => onCommand({ type: "INJECT_ALARM", code: 0o1202 })}
-            title="Inject Executive Overflow Alarm 1202"
             data-testid="dsky-macro-1202"
+            {...explain("macro-1202", () => buildDskyMacroPopup("INJECT_1202"), "right")}
           >
             INJECT 1202
           </button>

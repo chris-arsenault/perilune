@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { AgcChannelIds, type AgcSnapshot, type AgcWord } from "../contracts";
-import { agc15ToSigned, decodeAgc16, formatOctal, safeFinite } from "./format";
+import { decodeAgc16, formatOctal, safeFinite } from "./format";
+import { useExplain } from "./observatoryPopupContext";
+import {
+  buildAgcChannelPopup,
+  buildAgcCounterPopup,
+  buildAgcExecPopup,
+  buildAgcFlagPopup,
+  buildAgcRegisterPopup,
+  buildAgcTracePopup,
+  buildErasableWordPopup,
+} from "./popupContentInspectors";
 
 export interface AgcInspectorProps {
   agc: AgcSnapshot | null;
@@ -57,6 +67,7 @@ interface ErasableDiffState {
 export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
   const [autoScroll, setAutoScroll] = useState(true);
   const traceScrollRef = useRef<HTMLDivElement | null>(null);
+  const explain = useExplain();
   const [diffState, setDiffState] = useState<ErasableDiffState>({
     sample: undefined,
     changed: new Set<number>(),
@@ -102,7 +113,6 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
       : trace;
   const aInfo = decodeAgc16(registers.a);
   const qInfo = decodeAgc16(registers.q);
-  const lSigned = agc15ToSigned(registers.l);
   const execLoadPct = Math.max(0, safeFinite(agc.execLoadPct, 0));
   const execBarTone = execLoadPct >= 85 ? "crimson" : execLoadPct >= 65 ? "amber" : "emerald";
 
@@ -110,55 +120,45 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
     {
       name: "A",
       octal: formatOctal(registers.a, 6),
-      title: `Signed: ${aInfo.signed}${aInfo.overflow !== 0 ? ` (OVF ${aInfo.overflow > 0 ? "+" : "-"})` : ""}`,
       highlight: aInfo.overflow !== 0 ? "amber" : undefined,
     },
     {
       name: "L",
       octal: formatOctal(registers.l, 5),
-      title: `Signed: ${lSigned}`,
     },
     {
       name: "Q",
       octal: formatOctal(registers.q, 6),
-      title: `Return Addr / Signed: ${qInfo.signed}${qInfo.overflow !== 0 ? ` (OVF ${qInfo.overflow > 0 ? "+" : "-"})` : ""}`,
       highlight: qInfo.overflow !== 0 ? "amber" : undefined,
     },
     {
       name: "Z",
       octal: formatOctal(registers.z, 4),
-      title: `Program Counter (12-bit): ${registers.z}`,
       highlight: "cyan",
     },
     {
       name: "EB",
       octal: formatOctal(registers.eb, 5),
-      title: `Erasable Bank ${(registers.eb >> 8) & 0o7}`,
     },
     {
       name: "FB",
       octal: formatOctal(registers.fb, 5),
-      title: `Fixed Bank ${formatOctal((registers.fb >> 10) & 0o37, 2)}`,
     },
     {
       name: "BB",
       octal: formatOctal(registers.bb, 5),
-      title: `FB ${formatOctal((registers.bb >> 10) & 0o37, 2)} / EB ${registers.bb & 0o7}`,
     },
     {
       name: "SBNK",
       octal: formatOctal(registers.superbank, 5),
-      title: `Superbank CH07 (${registers.superbank})`,
     },
     {
       name: "CYC",
       octal: String(registers.cycles),
-      title: `Total MCTs executed (${registers.cycles})`,
     },
     {
       name: "MCT/S",
       octal: String(agcCyclesPerStep),
-      title: `AGC Memory Cycle Times per physics tick`,
     },
   ];
 
@@ -186,13 +186,30 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
         <header className="obs-subpanel-header">
           <span className="obs-subhead">CPU REGISTERS</span>
           <div className="obs-flag-strip">
-            <span className={`obs-flag ${registers.extr ? "is-on obs-flag--cyan" : ""}`}>
+            <span
+              className={`obs-flag ${registers.extr ? "is-on obs-flag--cyan" : ""}`}
+              {...explain("flag-extr", () => buildAgcFlagPopup("EXTEND", registers.extr), "left")}
+            >
               EXTEND
             </span>
-            <span className={`obs-flag ${registers.inhint ? "is-on obs-flag--amber" : ""}`}>
+            <span
+              className={`obs-flag ${registers.inhint ? "is-on obs-flag--amber" : ""}`}
+              {...explain(
+                "flag-inhint",
+                () => buildAgcFlagPopup("INHINT", registers.inhint),
+                "left"
+              )}
+            >
               INHINT
             </span>
-            <span className={`obs-flag ${registers.inrupt ? "is-on obs-flag--violet" : ""}`}>
+            <span
+              className={`obs-flag ${registers.inrupt ? "is-on obs-flag--violet" : ""}`}
+              {...explain(
+                "flag-inrupt",
+                () => buildAgcFlagPopup("INRUPT", registers.inrupt),
+                "left"
+              )}
+            >
               INRUPT
             </span>
           </div>
@@ -203,8 +220,12 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
             <div
               key={cell.name}
               className={`obs-reg-cell ${cell.highlight ? `obs-reg-cell--${cell.highlight}` : ""}`}
-              title={cell.title}
               data-testid={`agc-reg-${cell.name}`}
+              {...explain(
+                `reg-${cell.name}`,
+                () => buildAgcRegisterPopup(cell.name, agc, agcCyclesPerStep),
+                "left"
+              )}
             >
               <span className="obs-reg-name">{cell.name}</span>
               <span className="obs-reg-val">{cell.octal}</span>
@@ -222,7 +243,10 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
           </span>
         </header>
 
-        <div className="obs-exec-bar-row">
+        <div
+          className="obs-exec-bar-row"
+          {...explain("exec-load", () => buildAgcExecPopup("LOAD", agc), "left")}
+        >
           <span className="obs-micro-label">EXEC LOAD</span>
           <div className="obs-meter">
             <div
@@ -234,25 +258,37 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
         </div>
 
         <div className="obs-exec-stats">
-          <div className="obs-stat-mini">
+          <div
+            className="obs-stat-mini"
+            {...explain("exec-coresets", () => buildAgcExecPopup("CORESETS", agc), "left")}
+          >
             <span>CORE SETS</span>
             <strong>
               {agc.coreSetsUsed}/{agc.coreSetsMax}
             </strong>
           </div>
-          <div className="obs-stat-mini">
+          <div
+            className="obs-stat-mini"
+            {...explain("exec-vacs", () => buildAgcExecPopup("VACS", agc), "left")}
+          >
             <span>VACS</span>
             <strong>
               {agc.vacUsed}/{agc.vacMax}
             </strong>
           </div>
-          <div className="obs-stat-mini">
+          <div
+            className="obs-stat-mini"
+            {...explain("exec-restarts", () => buildAgcExecPopup("RESTARTS", agc), "left")}
+          >
             <span>RESTARTS</span>
             <strong className={agc.restartCount > 0 ? "obs-txt-amber" : undefined}>
               {agc.restartCount}
             </strong>
           </div>
-          <div className="obs-stat-mini">
+          <div
+            className="obs-stat-mini"
+            {...explain("exec-alarm", () => buildAgcExecPopup("LAST_ALARM", agc), "left")}
+          >
             <span>LAST ALARM</span>
             <strong className={agc.lastAlarmCode !== null ? "obs-txt-crimson" : undefined}>
               {agc.lastAlarmCode !== null ? formatOctal(agc.lastAlarmCode, 4) : "NONE"}
@@ -260,7 +296,11 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
           </div>
         </div>
 
-        <div className="obs-table-wrap obs-table-wrap--short" data-testid="agc-waitlist-wrap">
+        <div
+          className="obs-table-wrap obs-table-wrap--short"
+          data-testid="agc-waitlist-wrap"
+          {...explain("exec-waitlist", () => buildAgcExecPopup("WAITLIST", agc), "left")}
+        >
           <table className="obs-table obs-table--waitlist" aria-label="WAITLIST Queue">
             <colgroup>
               <col style={{ width: "46%" }} />
@@ -314,6 +354,11 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
             className={`obs-btn obs-btn--xxs ${autoScroll ? "is-active" : ""}`}
             onClick={() => setAutoScroll((prev) => !prev)}
             aria-pressed={autoScroll}
+            {...explain(
+              "trace-follow",
+              () => buildAgcTracePopup("FOLLOW", agc, autoScroll),
+              "left"
+            )}
           >
             FOLLOW
           </button>
@@ -322,11 +367,11 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
         <div
           className={`obs-src-comment ${agc.currentLocation ? "" : "is-empty"}`}
           data-testid="agc-current-comment"
-          title={
-            agc.currentLocation
-              ? `${formatOctal(agc.currentLocation.bank, 2)}:${formatOctal(agc.currentLocation.offset, 4)}${agc.currentLocation.label ? ` ${agc.currentLocation.label}` : ""} ; ${agc.currentLocation.comment}`
-              : undefined
-          }
+          {...explain(
+            "trace-comment",
+            () => buildAgcTracePopup("COMMENT", agc, autoScroll),
+            "left"
+          )}
         >
           {agc.currentLocation ? (
             <>
@@ -419,7 +464,11 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
                 key={ch.id}
                 className="obs-chan-row"
                 data-testid={`agc-chan-${ch.tag}`}
-                title={`${ch.tag} ${ch.label}: octal ${formatOctal(val, 5)}`}
+                {...explain(
+                  `chan-${ch.tag}`,
+                  () => buildAgcChannelPopup(ch.id, ch.tag, ch.label, val),
+                  "left"
+                )}
               >
                 <span className="obs-chan-id">{ch.tag}</span>
                 <span className="obs-chan-label">{ch.label}</span>
@@ -472,7 +521,11 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
 
         <div className="obs-counter-grid">
           {hwCounters.map((c) => (
-            <div key={c.name} className="obs-counter-cell">
+            <div
+              key={c.name}
+              className="obs-counter-cell"
+              {...explain(`cnt-${c.name}`, () => buildAgcCounterPopup(c.name, c.val), "left")}
+            >
               <span>{c.name}</span>
               <strong>{formatOctal(c.val, 5)}</strong>
             </div>
@@ -487,7 +540,11 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
                 <span
                   key={idx}
                   className={`obs-core-word ${changed ? "is-changed" : ""}`}
-                  title={`Addr ${formatOctal(idx, 4)} = ${formatOctal(word, 5)} (${agc15ToSigned(word)})`}
+                  {...explain(
+                    `core-${idx}`,
+                    () => buildErasableWordPopup(idx, word, changed),
+                    "left"
+                  )}
                 >
                   {formatOctal(word, 5)}
                 </span>

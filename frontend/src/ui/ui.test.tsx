@@ -31,6 +31,7 @@ import { DskyPanel } from "./DskyPanel";
 import { FdaiBall } from "./FdaiBall";
 import { FlightStatsBar } from "./FlightStatsBar";
 import { GuidanceInspector } from "./GuidanceInspector";
+import { ObservatoryPopupProvider } from "./ObservatoryPopup";
 import { ScaleBar } from "./ScaleBar";
 import { SCALE_STEPS_M, computeScaleBar } from "./scaleBarMath";
 import { ViewportCanvas } from "./ViewportCanvas";
@@ -1022,16 +1023,29 @@ describe("Perilune Observatory UI Components", () => {
   it("AgcInspector highlights changed erasable words, orders 15-bit LEDs MSB->LSB, and formats 6-octal A", () => {
     const agc1 = makeMockAgc();
     act(() => {
-      root.render(<AgcInspector agc={agc1} agcCyclesPerStep={1422} />);
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <AgcInspector agc={agc1} agcCyclesPerStep={1422} />
+        </ObservatoryPopupProvider>
+      );
     });
 
     // Verify 6-digit A register formatting in trace row (0o00101 -> "000101")
     const firstTraceRow = container.querySelector('[data-testid="agc-trace-row"]');
     expect(firstTraceRow?.textContent).toContain("000101/77770");
 
-    // Verify BB tooltip decodes FB / EB (0o34001 >> 10 = 0o16, low 3 bits = 1)
-    const bbCell = container.querySelector('[data-testid="agc-reg-BB"]');
-    expect(bbCell?.getAttribute("title")).toContain("FB 16 / EB 1");
+    // Verify BB custom Observatory popup decodes FB / EB (0o34001 >> 10 = 0o16, low 3 bits = 1)
+    const bbCell = container.querySelector('[data-testid="agc-reg-BB"]') as HTMLElement;
+    expect(bbCell.getAttribute("title")).toBeNull();
+    act(() => {
+      bbCell.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const bbPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(bbPopup?.textContent).toContain("FB 16 / EB 1");
+    expect(bbPopup?.textContent).toContain("WHAT");
+    expect(bbPopup?.textContent).toContain("READ");
+    expect(bbPopup?.textContent).toContain("NOW");
+    expect(bbPopup?.textContent).toContain("MEANS");
 
     // Verify CH05 15-bit LED strip orders MSB (bit 15) -> LSB (bit 1)
     const ch05Bits = Array.from(
@@ -1050,7 +1064,11 @@ describe("Perilune Observatory UI Components", () => {
       erasableSample: agc1.erasableSample.map((w, i) => (i === 2 ? 0o54321 : w)),
     };
     act(() => {
-      root.render(<AgcInspector agc={agc2} agcCyclesPerStep={1422} />);
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <AgcInspector agc={agc2} agcCyclesPerStep={1422} />
+        </ObservatoryPopupProvider>
+      );
     });
 
     const words = Array.from(
@@ -1250,7 +1268,11 @@ describe("Perilune Observatory UI Components", () => {
     };
 
     act(() => {
-      root.render(<AgcInspector agc={agcNullLoc} agcCyclesPerStep={1422} />);
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <AgcInspector agc={agcNullLoc} agcCyclesPerStep={1422} />
+        </ObservatoryPopupProvider>
+      );
     });
 
     const commentBox = container.querySelector('[data-testid="agc-current-comment"]');
@@ -1289,15 +1311,24 @@ describe("Perilune Observatory UI Components", () => {
     };
 
     act(() => {
-      root.render(<AgcInspector agc={agcFourWaitlist} agcCyclesPerStep={1422} />);
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <AgcInspector agc={agcFourWaitlist} agcCyclesPerStep={1422} />
+        </ObservatoryPopupProvider>
+      );
     });
 
-    const commentBoxPopulated = container.querySelector('[data-testid="agc-current-comment"]');
+    const commentBoxPopulated = container.querySelector(
+      '[data-testid="agc-current-comment"]'
+    ) as HTMLElement;
     expect(commentBoxPopulated).toBe(commentBox);
     expect(commentBoxPopulated?.classList.contains("is-empty")).toBe(false);
-    expect(commentBoxPopulated?.getAttribute("title")).toContain(
-      "Fire pitch/yaw RCS jets from phase-plane law"
-    );
+    expect(commentBoxPopulated.getAttribute("title")).toBeNull();
+    act(() => {
+      commentBoxPopulated.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const commentPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(commentPopup?.textContent).toContain("Fire pitch/yaw RCS jets from phase-plane law");
     expect(container.querySelector('[data-testid="agc-waitlist-wrap"]')).toBe(waitlistWrap);
     expect(container.querySelectorAll('[data-testid="agc-waitlist-row"]').length).toBe(4);
   });
@@ -1340,7 +1371,10 @@ describe("Perilune Observatory UI Components", () => {
       /^\d+(\.\d+)?\s(m|km)$/
     );
     expect(container.querySelector('[data-testid="scale-bar-caption"]')?.textContent).toContain(
-      "DIST 35.0 m"
+      "CAM 35.0 m"
+    );
+    expect(container.querySelector('[data-testid="scale-bar-surf"]')?.textContent).toContain(
+      "SURF ≈"
     );
   });
 
@@ -1663,18 +1697,251 @@ describe("computeScaleBar (1-2-5 zoom-aware metric scale bar)", () => {
 
       expect(div.querySelector('[data-testid="fs-orbit-regime"]')?.textContent).toBe("SURFACE");
       expect(div.querySelector('[data-testid="scale-bar-label"]')?.textContent).toBe("1 km");
+      expect(div.querySelector('[data-testid="scale-bar-plane"]')?.textContent).toContain(
+        "AT FOCUS"
+      );
       expect(div.querySelector('[data-testid="scale-bar-caption"]')?.textContent).toContain(
         "ORBIT"
       );
       expect(div.querySelector('[data-testid="scale-bar-caption"]')?.textContent).toContain(
-        "DIST 12.4 km"
+        "CAM 12.4 km"
       );
       expect(div.querySelector('[data-testid="scale-bar-svg"] path')).not.toBeNull();
+
+      // Airborne CHASE camera at 1,930 m altitude shows AT LM plane AND projected lunar surface span
+      const chaseCam: CameraState = {
+        mode: "CHASE_ORBIT",
+        azimuthRad: -0.72,
+        elevationRad: 0.34,
+        distanceM: 371,
+        fovDeg: 46,
+        targetEnuM: [0, 0, 1930],
+        positionEnuM: [260, -230, 2054],
+      };
+      act(() => {
+        r.render(<ScaleBar cameraState={chaseCam} viewportHeightPx={900} altitudeM={1930} />);
+      });
+      expect(div.querySelector('[data-testid="scale-bar-plane"]')?.textContent).toContain("AT LM");
+      expect(div.querySelector('[data-testid="scale-bar-caption"]')?.textContent).toContain(
+        "CAM 371 m"
+      );
+      expect(div.querySelector('[data-testid="scale-bar-surf"]')?.textContent).toContain("SURF ≈");
     } finally {
       act(() => {
         r.unmount();
       });
       div.remove();
     }
+  });
+});
+
+describe("Custom Observatory Explanatory Popups", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("renders structured WHAT/READ/NOW/MEANS popup on hover and updates live as telemetry changes", () => {
+    const v1 = {
+      ...makeMockVehicle(),
+      altitudeM: 4200,
+      velocityEnuMps: [-850, 0, -28] as const,
+      horizontalSpeedMps: 850,
+      verticalSpeedMps: -28,
+    };
+    const v2 = {
+      ...makeMockVehicle(),
+      altitudeM: 0,
+      touchdownStatus: "LANDED_NOMINAL" as const,
+      velocityEnuMps: [0, 0, 0] as const,
+      horizontalSpeedMps: 0,
+      verticalSpeedMps: 0,
+    };
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider liveRevision={v1} openDelayMs={0}>
+          <FlightStatsBar vehicle={v1} targetSiteEnuM={[0, 0, 0]} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    const velCell = container.querySelector('[data-testid="fs-velocity"]') as HTMLElement;
+    expect(velCell.getAttribute("data-explain")).toBe("true");
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')).toBeNull();
+
+    act(() => {
+      velCell.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+
+    const popup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(popup).not.toBeNull();
+    expect(popup?.getAttribute("role")).toBe("tooltip");
+    expect(popup?.textContent).toContain("SURFACE VELOCITY");
+    expect(popup?.textContent).toContain("WHAT");
+    expect(popup?.textContent).toContain("READ");
+    expect(popup?.textContent).toContain("NOW");
+    expect(popup?.textContent).toContain("MEANS");
+    expect(
+      document.body.querySelector('[data-testid="observatory-popup-means"]')?.textContent
+    ).toContain("High braking velocity");
+
+    // Telemetry ticks while still hovering: NOW & MEANS update live without re-hovering
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider liveRevision={v2} openDelayMs={0}>
+          <FlightStatsBar vehicle={v2} targetSiteEnuM={[0, 0, 0]} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    expect(
+      document.body.querySelector('[data-testid="observatory-popup-means"]')?.textContent
+    ).toContain("stationary on the lunar surface");
+
+    // Escape dismisses popup cleanly
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')).toBeNull();
+  });
+
+  it("explains DSKY lamps, registers, and DAP phase planes without native browser title tooltips", () => {
+    const dsky = makeMockDsky();
+    const vehicle = makeMockVehicle();
+    const dap: DapPhasePlaneState = {
+      wideDeadband: false,
+      minImpulseMode: true,
+      pitch: {
+        axis: "PITCH",
+        deadbandDeg: 0.5,
+        rateLimitDegPerSec: 4,
+        switchParabolaAccelDegPerSec2: 5,
+        current: { angleErrorDeg: 1.4, rateErrorDegPerSec: 0.8, firing: 1 },
+        trail: [],
+      },
+      roll: {
+        axis: "ROLL",
+        deadbandDeg: 0.5,
+        rateLimitDegPerSec: 4,
+        switchParabolaAccelDegPerSec2: 5,
+        current: { angleErrorDeg: 0.1, rateErrorDegPerSec: 0.0, firing: 0 },
+        trail: [],
+      },
+      yaw: {
+        axis: "YAW",
+        deadbandDeg: 0.5,
+        rateLimitDegPerSec: 4,
+        switchParabolaAccelDegPerSec2: 5,
+        current: { angleErrorDeg: -0.9, rateErrorDegPerSec: -0.4, firing: -1 },
+        trail: [],
+      },
+    };
+    const klumpp: KlumppState = {
+      program: 64,
+      tgoSec: 42.5,
+      commandedThrottle: 0.45,
+      commandedAccelEnuMps2: [0.5, 0, 2.2],
+      commandedThrustEnuN: [4000, 0, 18000],
+      commandedAttitude: IDENTITY_QUAT,
+      targetPosEnuM: [0, 0, 0],
+      targetVelEnuMps: [0, 0, -2.5],
+      targetAccelEnuMps2: [0, 0, 1.62],
+      attitudeErrorDeg: [0.2, 1.1, -0.4],
+      lpdAngleDeg: 28.5,
+      lpdTargetEnuM: [0, 0, 0],
+      redesignationOffsetEnuM: [0, 0],
+    };
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <DskyPanel dsky={dsky} operationMode="AUTO" onCommand={() => {}} />
+          <GuidanceInspector dap={dap} klumpp={klumpp} vehicle={vehicle} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    // Hover PROG caution lamp
+    const progLamp = container.querySelector('[data-testid="dsky-lamp-prog"]') as HTMLElement;
+    expect(progLamp.getAttribute("title")).toBeNull();
+    act(() => {
+      progLamp.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')?.textContent).toContain(
+      "PROGRAM ALARM"
+    );
+
+    // Move directly to DAP Pitch Phase Plane (warm instant switch)
+    const pitchPlane = container.querySelector('[data-testid="dap-phase-pitch"]') as HTMLElement;
+    act(() => {
+      pitchPlane.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const ppPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(ppPopup?.textContent).toContain("DAP PITCH PHASE-PLANE PORTRAIT");
+    expect(ppPopup?.textContent).toContain("+JET FIRING");
+
+    // Pointer down dismisses popup so it never obstructs clicks or stick drags
+    act(() => {
+      window.dispatchEvent(new Event("pointerdown"));
+    });
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')).toBeNull();
+  });
+
+  it("keeps popup coordinates locked while COMP ACTY flickers illuminated vs dark", () => {
+    const dskyLit = makeMockDsky({ lamps: { ...makeMockDsky().lamps, compActy: true } });
+    const dskyDark = makeMockDsky({ lamps: { ...makeMockDsky().lamps, compActy: false } });
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider liveRevision={1} openDelayMs={0}>
+          <DskyPanel dsky={dskyLit} operationMode="AUTO" onCommand={() => {}} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    const compActy = container.querySelector('[data-testid="dsky-lamp-compActy"]') as HTMLElement;
+    act(() => {
+      compActy.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+
+    const popupBefore = document.body.querySelector(
+      '[data-testid="observatory-popup"]'
+    ) as HTMLElement;
+    expect(popupBefore).not.toBeNull();
+    const leftBefore = popupBefore.style.left;
+    const topBefore = popupBefore.style.top;
+    expect(
+      document.body.querySelector('[data-testid="observatory-popup-now"]')?.textContent
+    ).toContain("ILLUMINATED");
+
+    // Flicker COMP ACTY off — NOW/MEANS update live, while top/left coordinates stay locked
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider liveRevision={2} openDelayMs={0}>
+          <DskyPanel dsky={dskyDark} operationMode="AUTO" onCommand={() => {}} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    const popupAfter = document.body.querySelector(
+      '[data-testid="observatory-popup"]'
+    ) as HTMLElement;
+    expect(popupAfter.style.left).toBe(leftBefore);
+    expect(popupAfter.style.top).toBe(topBefore);
+    expect(
+      document.body.querySelector('[data-testid="observatory-popup-now"]')?.textContent
+    ).toContain("OFF");
   });
 });

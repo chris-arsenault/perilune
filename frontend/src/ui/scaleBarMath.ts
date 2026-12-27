@@ -83,6 +83,55 @@ export function formatCameraModeCaption(mode: CameraMode): string {
 }
 
 /**
+ * Human-readable reference plane label explaining *where* in 3D space the scale
+ * bar's metric span is measured (`AT LM`, `LUNAR SURF`, or `AT FOCUS`).
+ */
+export function formatScaleReferencePlane(mode: CameraMode, altitudeM?: number | null): string {
+  const alt = altitudeM !== undefined && altitudeM !== null ? safeFinite(altitudeM, 0) : null;
+  if (mode === "COCKPIT_LPD") {
+    return "LUNAR SURF";
+  }
+  if (alt !== null && alt <= 30) {
+    return "LUNAR SURF";
+  }
+  if (mode === "FREE_ORBIT") {
+    return "AT FOCUS";
+  }
+  return "AT LM";
+}
+
+/**
+ * Project the exact same rendered bracket width down onto the lunar terrain directly
+ * beneath the focus target (when Eagle is airborne above the Moon), returning the
+ * equivalent lunar-surface span in meters — or `null` when already at surface plane.
+ */
+export function computeProjectedSurfaceSpanM(
+  cameraPosEnuM: readonly [number, number, number],
+  targetEnuM: readonly [number, number, number],
+  focusDistanceM: number,
+  stepMeters: number,
+  altitudeM?: number | null
+): number | null {
+  if (altitudeM === undefined || altitudeM === null || !Number.isFinite(altitudeM)) {
+    return null;
+  }
+  const safeAlt = Math.max(0, altitudeM);
+  if (safeAlt <= 30) {
+    return null;
+  }
+  const safeFocus = Math.max(0.01, safeFinite(focusDistanceM, 1));
+  const groundZ = safeFinite(targetEnuM[2], 0) - safeAlt;
+  const dx = safeFinite(cameraPosEnuM[0], 0) - safeFinite(targetEnuM[0], 0);
+  const dy = safeFinite(cameraPosEnuM[1], 0) - safeFinite(targetEnuM[1], 0);
+  const dz = safeFinite(cameraPosEnuM[2], 0) - groundZ;
+  const camToGroundM = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(camToGroundM) || camToGroundM <= safeFocus * 1.15) {
+    return null;
+  }
+  return stepMeters * (camToGroundM / safeFocus);
+}
+
+/**
  * Compute live ground-plane scale bar step and pixel width from active perspective
  * camera distance `distanceM` (m), vertical field of view `fovDeg` (deg), and
  * viewport container CSS height `viewportHeightPx` (px).

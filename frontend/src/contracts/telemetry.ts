@@ -123,6 +123,8 @@ export interface ObservatorySnapshot {
   paused: boolean;
   /** Simulation time multiplier (e.g., `0.25`, `0.5`, `1`, `2`, `4`, `8`). */
   timeScale: number;
+  /** True when adaptive AUTO time warp is active (cruises fast, slows near mission events). */
+  autoTimeScale?: boolean;
   phase: GuidancePhase;
   controlMode: ControlMode;
   perturbations: PerturbationConfig;
@@ -150,6 +152,7 @@ export type SimCommand =
   | { type: "STEP_SINGLE_CYCLE" }
   | { type: "STEP_FRAME"; dtSec: number }
   | { type: "SET_TIME_SCALE"; timeScale: number }
+  | { type: "SET_AUTO_TIME_SCALE"; enabled: boolean }
   | { type: "LOAD_PRESET"; preset: SimScenarioPreset }
   | { type: "DSKY_KEY"; key: DskyKey }
   | { type: "SET_CONTROL_MODE"; mode: ControlMode }

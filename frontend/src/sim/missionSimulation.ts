@@ -289,6 +289,9 @@ export class MissionSimulation {
         this.timeScale = clamp(cmd.timeScale, 0.1, 16);
         return this.getSnapshot();
 
+      case "SET_AUTO_TIME_SCALE":
+        return this.getSnapshot();
+
       case "LOAD_PRESET":
         return this.loadPreset(cmd.preset);
 

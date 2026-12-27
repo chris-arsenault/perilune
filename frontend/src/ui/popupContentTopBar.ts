@@ -816,7 +816,7 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, engine shudders) and a 4-stage adaptive Voltaflora soundtrack.",
+      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2 & DPS engine shudders) and a 7-track stage-adaptive Voltaflora soundtrack.",
       howToRead:
         "Music crossfades automatically across P63 Braking, P64 Approach, P65/P66 Terminal, and P68 Tranquility Base.",
       now: soundState.muted
@@ -838,7 +838,7 @@ export function buildAudioPopup(
       category: "TRANSPORT",
       title: "STAGE-REACTIVE SOUNDTRACK",
       badge: { label: soundState.musicEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-      what: "Toggles the soothing 4-track ambient mission soundtrack that adapts intensity to each powered descent phase.",
+      what: "Toggles the 7-track Voltaflora mission soundtrack (3 Saturn V Launch cues + 4 Lunar Powered Descent cues) that crossfades smoothly across flight phases.",
       howToRead:
         "Independent from cockpit SFX — mute music while keeping DSKY beeps and thruster audio.",
       now: soundState.musicEnabled ? `ON (${soundState.activeTrackTitle})` : "OFF",

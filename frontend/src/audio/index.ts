@@ -5,4 +5,5 @@ export {
   type SoundEngineState,
   type SoundtrackMeta,
   type SoundtrackStageId,
+  type SoundtrackTrackId,
 } from "./soundEngine";

@@ -71,17 +71,23 @@ function makeLaunchAudioState(activeStage: 1 | 2 | 3 | 4): LaunchVehicleTelemetr
 }
 
 describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
-  it("maps every Powered Descent phase to an appropriate Voltaflora soundtrack stage", () => {
-    expect(phaseToSoundtrackStage("PRE_PDI")).toBe("p63-braking");
-    expect(phaseToSoundtrackStage("P63_BRAKING")).toBe("p63-braking");
-    expect(phaseToSoundtrackStage("P64_APPROACH")).toBe("p64-approach");
-    expect(phaseToSoundtrackStage("P65_AUTO_LAND")).toBe("p65-terminal");
-    expect(phaseToSoundtrackStage("P66_TERMINAL")).toBe("p65-terminal");
-    expect(phaseToSoundtrackStage("P68_LANDED")).toBe("p68-tranquility");
+  it("maps every Powered Descent phase to an appropriate tagged Voltaflora track", () => {
+    expect(phaseToSoundtrackStage("PRE_PDI")).toBe("descent-braking");
+    expect(phaseToSoundtrackStage("P63_BRAKING")).toBe("descent-braking");
+    expect(phaseToSoundtrackStage("P64_APPROACH")).toBe("descent-approach");
+    expect(phaseToSoundtrackStage("P65_AUTO_LAND")).toBe("descent-terminal");
+    expect(phaseToSoundtrackStage("P66_TERMINAL")).toBe("descent-terminal");
+    expect(phaseToSoundtrackStage("ABORT")).toBe("descent-terminal");
+    expect(phaseToSoundtrackStage("P68_LANDED")).toBe("descent-tranquility");
 
-    for (const track of Object.values(SOUNDTRACK_TRACKS)) {
+    const tracks = Object.values(SOUNDTRACK_TRACKS);
+    expect(tracks).toHaveLength(7);
+    for (const track of tracks) {
       expect(track.url.startsWith("./audio/")).toBe(true);
       expect(track.url.endsWith(".mp3")).toBe(true);
+      expect(track.sourceDoc.endsWith(".vf.txt")).toBe(true);
+      expect(track.phases.length).toBeGreaterThan(0);
+      expect(track.bpm).toBeGreaterThanOrEqual(60);
     }
   });
 
@@ -113,12 +119,15 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(seen).toContain(true);
   });
 
-  it("maps Saturn V launch phases, triggers stage-sep on continuous staging, and suppresses spurious SFX on preset jumps or stage switches", () => {
-    expect(phaseToSoundtrackStage("PRE_LAUNCH")).toBe("p63-braking");
-    expect(phaseToSoundtrackStage("S1C_BOOST")).toBe("p63-braking");
-    expect(phaseToSoundtrackStage("S2_BOOST")).toBe("p64-approach");
-    expect(phaseToSoundtrackStage("S4B_BOOST")).toBe("p65-terminal");
-    expect(phaseToSoundtrackStage("EARTH_ORBIT")).toBe("p68-tranquility");
+  it("maps Saturn V launch phases to dedicated launch tracks, triggers stage-sep on continuous staging, and suppresses spurious SFX on preset jumps or stage switches", () => {
+    expect(phaseToSoundtrackStage("PRE_LAUNCH")).toBe("launch-ascent");
+    expect(phaseToSoundtrackStage("S1C_BOOST")).toBe("launch-ascent");
+    expect(phaseToSoundtrackStage("S2_BOOST")).toBe("launch-climb");
+    expect(phaseToSoundtrackStage("S4B_BOOST")).toBe("launch-climb");
+    expect(phaseToSoundtrackStage("EARTH_ORBIT")).toBe("launch-orbit");
+    expect(SOUNDTRACK_TRACKS["launch-ascent"].primaryStage).toBe("LAUNCH_TLI");
+    expect(SOUNDTRACK_TRACKS["launch-climb"].primaryStage).toBe("LAUNCH_TLI");
+    expect(SOUNDTRACK_TRACKS["launch-orbit"].primaryStage).toBe("LAUNCH_TLI");
 
     const engine = new PeriluneSoundEngine();
     const stageSepSpy = vi.spyOn(engine, "playStageSeparation");

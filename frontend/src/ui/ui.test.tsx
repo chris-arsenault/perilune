@@ -14,6 +14,7 @@ import {
   MOON_MU,
   MOON_OMEGA,
   MOON_RADIUS,
+  POWERED_DESCENT_STAGE,
   STANDARD_G0,
   TRANQUILITY_LAT_DEG,
   type AgcSnapshot,
@@ -700,10 +701,14 @@ describe("Perilune Observatory UI Components", () => {
       root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
     });
 
-    // Initial INIT command sent on mount
-    expect(mock.sent[0]).toEqual({ type: "INIT", preset: "PDI_FULL" });
+    // Initial INIT command sent on mount defaults to Saturn V Launch
+    expect(mock.sent[0]).toEqual({
+      type: "INIT",
+      stageId: "LAUNCH_TLI",
+      preset: "LAUNCH_FULL",
+    });
 
-    // Emit READY + SNAPSHOT from mock worker
+    // Emit READY + SNAPSHOT from mock worker (switching to Powered Descent stage)
     const snapshot = makeMockSnapshot();
     act(() => {
       mock.emit({
@@ -711,6 +716,7 @@ describe("Perilune Observatory UI Components", () => {
         romName: "LUMINARY-099-PERILUNE",
         romVersion: "0.99",
         terrainMeta: makeMockTerrainMeta(),
+        stage: POWERED_DESCENT_STAGE,
       });
       mock.emit({ type: "SNAPSHOT", snapshot });
     });
@@ -2054,7 +2060,7 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     container.remove();
   });
 
-  it("clicking stage-toggle-LAUNCH_TLI dispatches LOAD_STAGE and swaps TopBar presets & launch badges", () => {
+  it("boots into LAUNCH_TLI by default and switches cleanly between LAUNCH and DESCENT stages", () => {
     const mock = createMockSimClient();
     const mockRenderer = createMockRenderer();
 
@@ -2062,29 +2068,12 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
     });
 
-    // Starts in Powered Descent with LM-5 Eagle branding
-    expect(container.querySelector('[data-testid="brand-mark"]')?.textContent).toBe(
-      "PERILUNE // LM-5 EAGLE"
-    );
-    expect(container.querySelector('[data-testid="contact-light"]')).not.toBeNull();
-
-    // Click LAUNCH stage switcher button
-    const launchBtn = container.querySelector(
-      '[data-testid="stage-toggle-LAUNCH_TLI"]'
-    ) as HTMLButtonElement;
-    expect(launchBtn).not.toBeNull();
-
-    act(() => {
-      launchBtn.click();
-    });
-
-    expect(mock.sent).toContainEqual({
-      type: "LOAD_STAGE",
+    // Boots into Saturn V Launch by default
+    expect(mock.sent[0]).toEqual({
+      type: "INIT",
       stageId: "LAUNCH_TLI",
       preset: "LAUNCH_FULL",
     });
-
-    // TopBar brand & presets swap cleanly to Saturn V Launch
     expect(container.querySelector('[data-testid="brand-mark"]')?.textContent).toBe(
       "PERILUNE // SA-506 SATURN V"
     );
@@ -2127,7 +2116,7 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       "2.4 G"
     );
 
-    // Switching back to DESCENT sends LOAD_STAGE for POWERED_DESCENT and clears stale launch HUD immediately
+    // Switching to DESCENT sends LOAD_STAGE for POWERED_DESCENT and clears stale launch HUD immediately
     const descentBtn = container.querySelector(
       '[data-testid="stage-toggle-POWERED_DESCENT"]'
     ) as HTMLButtonElement;
@@ -2145,7 +2134,18 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     expect(container.querySelector('[data-testid="launch-stage-badge"]')).toBeNull();
     expect(container.querySelector('[data-testid="contact-light"]')).not.toBeNull();
 
-    // Emitting READY with LAUNCH_TLI_STAGE reconciles activePreset to LAUNCH_FULL
+    // Clicking LAUNCH switches back cleanly and reconciles activePreset to LAUNCH_FULL on READY
+    const launchBtn = container.querySelector(
+      '[data-testid="stage-toggle-LAUNCH_TLI"]'
+    ) as HTMLButtonElement;
+    act(() => {
+      launchBtn.click();
+    });
+    expect(mock.sent).toContainEqual({
+      type: "LOAD_STAGE",
+      stageId: "LAUNCH_TLI",
+      preset: "LAUNCH_FULL",
+    });
     act(() => {
       mock.emit({
         type: "READY",

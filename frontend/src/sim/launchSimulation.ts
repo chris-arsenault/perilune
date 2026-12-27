@@ -26,6 +26,7 @@ import {
   type DskyKey,
   type GuidancePhase,
   type LaunchScenarioPreset,
+  type LaunchVehicleTelemetry,
   type MissionEvent,
   type MissionStageDescriptor,
   type ObservatorySnapshot,
@@ -44,6 +45,7 @@ import {
   clamp,
   computeEarthGravityEnu,
   getEarthAltitudeM,
+  quatRotateVec,
   SaturnVPhysicsEngine,
   vecDistance,
   type SaturnVStepResult,
@@ -55,7 +57,7 @@ import { computeLaunchAutoTimeScale } from "./timeWarp";
 
 const MAX_HISTORY_POINTS = 400;
 const MAX_MISSION_EVENTS = 80;
-const PREDICTED_ARC_POINTS = 32;
+const PREDICTED_ARC_POINTS = 64;
 
 const VALID_LAUNCH_PRESETS: ReadonlySet<string> = new Set<LaunchScenarioPreset>([
   "LAUNCH_FULL",
@@ -89,10 +91,18 @@ const LAUNCH_CONTROL_MODE_FOR: Record<OperationMode, ControlMode> = {
   MANUAL: "MANUAL_DIRECT",
 };
 
-/** Project forward ballistic/Keplerian arc in rotating `EARTH_KSC_ENU` for 3D trajectory preview. */
+/**
+ * Project forward ascent/orbital trajectory in rotating `EARTH_KSC_ENU` for 3D preview.
+ *
+ * - During active powered boost (`activeStage < 4` with engines burning), integrates a smooth
+ *   64-step powered ascent curve along the thrust/gravity-turn vector (avoiding ugly zero-thrust
+ *   hairpin fallback spikes right off LC-39A).
+ * - In Earth Parking Orbit (`activeStage === 4`) or unpowered coast, integrates an exact
+ *   64-step rotating-frame RK4 Keplerian arc over 900 s.
+ */
 function predictLaunchOrbitalArc(
   vehicle: VehicleState6Dof,
-  activeStage: SaturnVStageIndex,
+  launch: LaunchVehicleTelemetry,
   perturbations: PerturbationConfig
 ): Vec3[] {
   const points: Vec3[] = [vehicle.positionEnuM];
@@ -103,18 +113,79 @@ function predictLaunchOrbitalArc(
   let vy = vehicle.velocityEnuMps[1];
   let vz = vehicle.velocityEnuMps[2];
 
-  if (Math.hypot(vx, vy, vz) < 10) {
+  if (!launch.holdDownReleased) {
     return points;
   }
 
-  const horizonSec = activeStage === 4 ? 900 : activeStage === 3 ? 480 : 240;
+  const poweredBoost =
+    launch.activeStage < 4 &&
+    launch.enginesActive > 0 &&
+    launch.engineThrustN > 1_000 &&
+    vehicle.mass.totalMassKg > 1_000;
+
+  if (!poweredBoost && Math.hypot(vx, vy, vz) < 10) {
+    return points;
+  }
+
+  const horizonSec = poweredBoost
+    ? launch.activeStage === 1
+      ? 45
+      : launch.activeStage === 2
+        ? 90
+        : 120
+    : launch.activeStage === 4
+      ? 900
+      : 180;
   const h = horizonSec / PREDICTED_ARC_POINTS;
   const halfH = 0.5 * h;
   const w6 = h / 6;
 
+  // Initial body +Z thrust direction in ENU and constant propellant burn rate for powered preview
+  const bodyZEnu = quatRotateVec(vehicle.attitude, [0, 0, 1]);
+  const bMag = Math.hypot(bodyZEnu[0], bodyZEnu[1], bodyZEnu[2]);
+  const thrustDir0: Vec3 =
+    bMag > 1e-6 ? [bodyZEnu[0] / bMag, bodyZEnu[1] / bMag, bodyZEnu[2] / bMag] : [0, 0, 1];
+  const m0 = Math.max(1_000, vehicle.mass.totalMassKg);
+  const dryFloor = Math.max(1_000, m0 - Math.max(0, launch.stagePropellantKg));
+  const mdot =
+    poweredBoost && launch.engineIspSec > 10
+      ? launch.engineThrustN / (launch.engineIspSec * 9.80665)
+      : 0;
+
+  const evalAccel = (p: Vec3, v: Vec3, tElapsed: number): Vec3 => {
+    const g = computeEarthGravityEnu(p, v, perturbations);
+    if (!poweredBoost) {
+      return g;
+    }
+    const mNow = Math.max(dryFloor, m0 - mdot * tElapsed);
+    if (mNow <= dryFloor + 1) {
+      return g;
+    }
+    const aThrust = launch.engineThrustN / mNow;
+    // Blend gently from current body thrust axis toward prograde flight-path vector
+    // so early S-IC vertical boost curves gracefully along the gravity turn.
+    const vMag = Math.hypot(v[0], v[1], v[2]);
+    let dx = thrustDir0[0];
+    let dy = thrustDir0[1];
+    let dz = thrustDir0[2];
+    if (vMag > 25) {
+      const blend = clamp(tElapsed / horizonSec, 0, 1) * (launch.activeStage === 1 ? 0.55 : 0.35);
+      dx = dx * (1 - blend) + (v[0] / vMag) * blend;
+      dy = dy * (1 - blend) + (v[1] / vMag) * blend;
+      dz = dz * (1 - blend) + (v[2] / vMag) * blend;
+      const dMag = Math.hypot(dx, dy, dz);
+      if (dMag > 1e-6) {
+        dx /= dMag;
+        dy /= dMag;
+        dz /= dMag;
+      }
+    }
+    return [g[0] + dx * aThrust, g[1] + dy * aThrust, g[2] + dz * aThrust];
+  };
+
   for (let i = 0; i < PREDICTED_ARC_POINTS; i++) {
-    // 4th-order Runge-Kutta in EARTH_KSC_ENU matching SaturnVPhysicsEngine gravity + J2 + Coriolis/centrifugal
-    const a1 = computeEarthGravityEnu([px, py, pz], [vx, vy, vz], perturbations);
+    const t0 = i * h;
+    const a1 = evalAccel([px, py, pz], [vx, vy, vz], t0);
 
     const p2x = px + halfH * vx;
     const p2y = py + halfH * vy;
@@ -122,7 +193,7 @@ function predictLaunchOrbitalArc(
     const v2x = vx + halfH * a1[0];
     const v2y = vy + halfH * a1[1];
     const v2z = vz + halfH * a1[2];
-    const a2 = computeEarthGravityEnu([p2x, p2y, p2z], [v2x, v2y, v2z], perturbations);
+    const a2 = evalAccel([p2x, p2y, p2z], [v2x, v2y, v2z], t0 + halfH);
 
     const p3x = px + halfH * v2x;
     const p3y = py + halfH * v2y;
@@ -130,7 +201,7 @@ function predictLaunchOrbitalArc(
     const v3x = vx + halfH * a2[0];
     const v3y = vy + halfH * a2[1];
     const v3z = vz + halfH * a2[2];
-    const a3 = computeEarthGravityEnu([p3x, p3y, p3z], [v3x, v3y, v3z], perturbations);
+    const a3 = evalAccel([p3x, p3y, p3z], [v3x, v3y, v3z], t0 + halfH);
 
     const p4x = px + h * v3x;
     const p4y = py + h * v3y;
@@ -138,7 +209,7 @@ function predictLaunchOrbitalArc(
     const v4x = vx + h * a3[0];
     const v4y = vy + h * a3[1];
     const v4z = vz + h * a3[2];
-    const a4 = computeEarthGravityEnu([p4x, p4y, p4z], [v4x, v4y, v4z], perturbations);
+    const a4 = evalAccel([p4x, p4y, p4z], [v4x, v4y, v4z], t0 + h);
 
     px += w6 * (vx + 2 * v2x + 2 * v3x + v4x);
     py += w6 * (vy + 2 * v2y + 2 * v3y + v4y);
@@ -426,7 +497,7 @@ export class LaunchSimulation implements MissionStageController {
       trajectoryHistoryEnuM: [...this.trajectoryHistoryEnuM],
       predictedTrajectoryEnuM: predictLaunchOrbitalArc(
         vehicle,
-        launch.activeStage,
+        launch,
         this.physics.getPerturbations()
       ),
       perf: { ...this.perf },

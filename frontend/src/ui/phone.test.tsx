@@ -111,8 +111,8 @@ describe("Phone layout", () => {
   it("loads a preset from the menu and returns to the view", () => {
     act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
     act(() => get("phone-menu").click());
-    act(() => get("phone-preset-ALARM_1202").click());
-    expect(sent).toContainEqual({ type: "LOAD_PRESET", preset: "ALARM_1202" });
+    act(() => get("phone-preset-MAX_Q").click());
+    expect(sent).toContainEqual({ type: "LOAD_PRESET", preset: "MAX_Q" });
     expect(find("phone-sheet")).toBeNull();
   });
 

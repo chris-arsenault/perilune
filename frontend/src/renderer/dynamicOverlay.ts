@@ -205,8 +205,11 @@ function buildLaunchDynamicOverlays(
     const predRel: Vec3[] = snapshot.predictedTrajectoryEnuM.map((p) =>
       worldToCameraRelative(p, cameraPosEnuM)
     );
-    const totalSpan = vec3Length(vec3Sub(predRel[predRel.length - 1], predRel[0]));
-    const dashLen = clamp(totalSpan * 0.022, 12, 12_000);
+    let totalArcLen = 0;
+    for (let i = 1; i < predRel.length; i++) {
+      totalArcLen += vec3Length(vec3Sub(predRel[i], predRel[i - 1]));
+    }
+    const dashLen = clamp(totalArcLen * 0.018, 12, 12_000);
     batch.pushDashedPolyline(predRel, PALETTE.trajPredicted, 1.65, 0.52, dashLen, dashLen * 0.6);
   }
 

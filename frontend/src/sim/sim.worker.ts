@@ -94,8 +94,9 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
   const cmd = event.data;
   try {
     if (cmd.type === "INIT") {
-      const stageId = cmd.stageId ?? "POWERED_DESCENT";
-      const nextSim = createStageController(stageId, cmd.preset, cmd.perturbations);
+      const stageId = cmd.stageId ?? "LAUNCH_TLI";
+      const preset = cmd.preset ?? (stageId === "LAUNCH_TLI" ? "LAUNCH_FULL" : "PDI_FULL");
+      const nextSim = createStageController(stageId, preset, cmd.perturbations);
       stopLoop();
       sim = nextSim;
       postMsg({
@@ -127,7 +128,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
     }
 
     if (!sim) {
-      sim = createStageController("POWERED_DESCENT", "PDI_FULL");
+      sim = createStageController("LAUNCH_TLI", "LAUNCH_FULL");
       postMsg({
         type: "READY",
         romName: sim.rom.name,

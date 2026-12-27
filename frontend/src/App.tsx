@@ -120,8 +120,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [snapshot, setSnapshot] = useState<ObservatorySnapshot | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
 
-  const [activeStage, setActiveStage] = useState<MissionStageId>("POWERED_DESCENT");
-  const [activePreset, setActivePreset] = useState<SimScenarioPreset>("PDI_FULL");
+  const [activeStage, setActiveStage] = useState<MissionStageId>("LAUNCH_TLI");
+  const [activePreset, setActivePreset] = useState<SimScenarioPreset>("LAUNCH_FULL");
   const [operationMode, setOperationMode] = useState<OperationMode>("AUTO");
   const [highlightedDskyKey, setHighlightedDskyKey] = useState<DskyKey | null>(null);
   const [soundState, setSoundState] = useState<SoundEngineState>({
@@ -129,8 +129,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     unlocked: false,
     musicEnabled: true,
     sfxEnabled: true,
-    activeStage: "p63-braking",
-    activeTrackTitle: "Perilune Horizon",
+    activeStage: "launch-ascent",
+    activeTrackTitle: "Cape Ignition",
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>("CHASE_ORBIT");
   const [cameraHud, setCameraHud] = useState<{
@@ -263,7 +263,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       }
     });
 
-    client.send({ type: "INIT", preset: "PDI_FULL" });
+    client.send({ type: "INIT", stageId: "LAUNCH_TLI", preset: "LAUNCH_FULL" });
 
     return () => {
       if (hudFlushTimerRef.current !== null) {

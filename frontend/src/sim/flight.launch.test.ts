@@ -86,6 +86,7 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     let sawLesJett = false;
     let sawCeco = false;
     let sawS2Sep = false;
+    let checkedEarlyAscentArc = false;
     let secoSnap: ObservatorySnapshot | null = null;
 
     // Fly up to T+800 s in 1.0 s caller steps (40 closed-loop 25 ms ticks per call)
@@ -96,6 +97,20 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
 
       if (Math.abs(t - 15) < 0.6) {
         altAtT15 = snap.vehicle.altitudeM;
+      }
+
+      if (!checkedEarlyAscentArc && t >= 19.5 && t <= 21.0) {
+        checkedEarlyAscentArc = true;
+        expect(snap.predictedTrajectoryEnuM.length).toBe(65);
+        const startAlt = getEarthAltitudeM(snap.predictedTrajectoryEnuM[0]);
+        const endAlt = getEarthAltitudeM(
+          snap.predictedTrajectoryEnuM[snap.predictedTrajectoryEnuM.length - 1]
+        );
+        expect(endAlt).toBeGreaterThan(startAlt + 500);
+        // No zero-thrust hairpin fallback dipping below current altitude
+        for (const pt of snap.predictedTrajectoryEnuM) {
+          expect(getEarthAltitudeM(pt)).toBeGreaterThanOrEqual(startAlt - 1);
+        }
       }
 
       if (l.aero.dynamicPressurePa > maxQPa) {
@@ -158,13 +173,14 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     expect(orbit.inclinationDeg).toBeLessThanOrEqual(36);
     expect(lFinal.stagePropellantKg).toBeGreaterThan(40_000);
 
-    // 5. DSKY displays PROG 11 / V06 N62 & zero alarms
+    // 5. DSKY displays PROG 11 / V06 N62 & zero alarms; early ascent arc climbed smoothly
+    expect(checkedEarlyAscentArc).toBe(true);
     expect(secoSnap!.agc.dsky.prog).toBe("11");
     expect(secoSnap!.agc.dsky.verb).toBe("06");
     expect(secoSnap!.agc.dsky.noun).toBe("62");
     expect(secoSnap!.agc.restartCount).toBe(0);
     expect(secoSnap!.trajectoryHistoryEnuM.length).toBeGreaterThan(10);
-    expect(secoSnap!.predictedTrajectoryEnuM.length).toBe(33);
+    expect(secoSnap!.predictedTrajectoryEnuM.length).toBe(65);
     for (const pt of secoSnap!.predictedTrajectoryEnuM) {
       expect(getEarthAltitudeM(pt)).toBeGreaterThanOrEqual(150_000);
     }
@@ -237,7 +253,7 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     expect(orbit.inclinationDeg).toBeGreaterThanOrEqual(29);
     expect(orbit.inclinationDeg).toBeLessThanOrEqual(36);
     expect(snap.launch!.stagePropellantKg).toBeGreaterThan(40_000);
-    expect(snap.predictedTrajectoryEnuM.length).toBe(33);
+    expect(snap.predictedTrajectoryEnuM.length).toBe(65);
     for (const pt of snap.predictedTrajectoryEnuM) {
       expect(getEarthAltitudeM(pt)).toBeGreaterThanOrEqual(150_000);
     }

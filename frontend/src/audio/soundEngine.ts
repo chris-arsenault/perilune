@@ -1,69 +1,154 @@
 /**
  * Perilune Procedural Web Audio SFX & Stage-Reactive Voltaflora Soundtrack Engine.
  *
- * - Plays 4 stage-reactive soothing ambient soundtrack loops rendered via Voltaflora MCP
- *   (`./audio/p63-braking.mp3`, `./audio/p64-approach.mp3`, `./audio/p65-terminal.mp3`,
- *    `./audio/p68-tranquility.mp3`) with smooth equal-power crossfades across mission stages.
+ * - Plays 7 stage-tagged, soothing-to-exciting Voltaflora soundtrack loops with smooth
+ *   equal-power crossfades across mission stages and flight phases:
+ *   - Saturn V Launch (`LAUNCH_TLI`):
+ *     - `./audio/launch-ascent.mp3` ("Cape Ignition" — LC-39A liftoff & Max-Q)
+ *     - `./audio/launch-climb.mp3` ("Upper Atmosphere" — S-II & S-IVB vacuum ascent)
+ *     - `./audio/launch-orbit.mp3` ("Earth Horizon" — 185 km Earth Parking Orbit)
+ *   - Lunar Powered Descent (`POWERED_DESCENT`):
+ *     - `./audio/descent-braking.mp3` ("Perilune Horizon" — P63 Braking)
+ *     - `./audio/descent-approach.mp3` ("High Gate Descent" — P64 Approach)
+ *     - `./audio/descent-terminal.mp3` ("Low Gate Hover" — P65/P66 Terminal & shared ABORT cue)
+ *     - `./audio/descent-tranquility.mp3` ("Statio Tranquillitatis" — P68 Touchdown)
  * - Synthesizes authentic boops & beeps (DSKY keypad tones, radar lock chirp, phase chimes,
- *   1202/1201 caution warble, Contact Light chime) and physical shudders (continuous DPS
- *   sub-bass & low-pass rumble modulated by throttle/slosh, rising-edge RCS cold-gas puffs,
+ *   1202/1201 caution warble, Contact Light chime, staging clunks, SECO chime) and physical
+ *   shudders (F-1/J-2 launch rumble, Max-Q aerodynamic buffet, DPS sub-bass, RCS puffs,
  *   and damped honeycomb-strut touchdown thud).
  * - Gracefully handles browser autoplay restrictions by unlocking `AudioContext` on the
  *   first user pointer/keyboard gesture.
  */
 
-import type { DskyKey, GuidancePhase, ObservatorySnapshot } from "../contracts";
+import type { DskyKey, GuidancePhase, MissionStageId, ObservatorySnapshot } from "../contracts";
 
-export type SoundtrackStageId = "p63-braking" | "p64-approach" | "p65-terminal" | "p68-tranquility";
+export type SoundtrackTrackId =
+  | "launch-ascent"
+  | "launch-climb"
+  | "launch-orbit"
+  | "descent-braking"
+  | "descent-approach"
+  | "descent-terminal"
+  | "descent-tranquility";
+
+/** Alias preserved for UI/state consumers. */
+export type SoundtrackStageId = SoundtrackTrackId;
 
 export interface SoundtrackMeta {
-  readonly id: SoundtrackStageId;
+  readonly id: SoundtrackTrackId;
   readonly title: string;
   readonly url: string;
+  /** Corresponding Voltaflora authoring source in `src/audio/tracks/`. */
+  readonly sourceDoc: string;
+  /** Primary mission stage this track was composed for. */
+  readonly primaryStage: MissionStageId;
+  /** Guidance phases that cue this track. */
+  readonly phases: readonly GuidancePhase[];
+  /** Additional mission stages where this cue can be reused (e.g. orbit/coast or abort). */
+  readonly reusableFor?: readonly string[];
+  readonly mood: string;
+  readonly bpm: number;
 }
 
-export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackStageId, SoundtrackMeta>> = {
-  "p63-braking": {
-    id: "p63-braking",
+export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMeta>> = {
+  "launch-ascent": {
+    id: "launch-ascent",
+    title: "Cape Ignition",
+    url: "./audio/launch-ascent.mp3",
+    sourceDoc: "launch-ascent.vf.txt",
+    primaryStage: "LAUNCH_TLI",
+    phases: ["PRE_LAUNCH", "S1C_BOOST"],
+    mood: "Heroic warm analog pulse — LC-39A liftoff & Max-Q",
+    bpm: 96,
+  },
+  "launch-climb": {
+    id: "launch-climb",
+    title: "Upper Atmosphere",
+    url: "./audio/launch-climb.mp3",
+    sourceDoc: "launch-climb.vf.txt",
+    primaryStage: "LAUNCH_TLI",
+    phases: ["S2_BOOST", "S4B_BOOST"],
+    reusableFor: ["TLI", "LUNAR_ASCENT"],
+    mood: "Soaring high-altitude shimmer — S-II & S-IVB vacuum climb",
+    bpm: 86,
+  },
+  "launch-orbit": {
+    id: "launch-orbit",
+    title: "Earth Horizon",
+    url: "./audio/launch-orbit.mp3",
+    sourceDoc: "launch-orbit.vf.txt",
+    primaryStage: "LAUNCH_TLI",
+    phases: ["EARTH_ORBIT"],
+    reusableFor: ["TRANSLUNAR_COAST", "RENDEZVOUS_DOCKING"],
+    mood: "Luminous weightless ambient — 185 km Earth Parking Orbit",
+    bpm: 68,
+  },
+  "descent-braking": {
+    id: "descent-braking",
     title: "Perilune Horizon",
-    url: "./audio/p63-braking.mp3",
+    url: "./audio/descent-braking.mp3",
+    sourceDoc: "descent-braking.vf.txt",
+    primaryStage: "POWERED_DESCENT",
+    phases: ["PRE_PDI", "P63_BRAKING"],
+    reusableFor: ["LOI", "TEI"],
+    mood: "Soothing deep-space braking drift — P63 Powered Descent",
+    bpm: 74,
   },
-  "p64-approach": {
-    id: "p64-approach",
+  "descent-approach": {
+    id: "descent-approach",
     title: "High Gate Descent",
-    url: "./audio/p64-approach.mp3",
+    url: "./audio/descent-approach.mp3",
+    sourceDoc: "descent-approach.vf.txt",
+    primaryStage: "POWERED_DESCENT",
+    phases: ["P64_APPROACH"],
+    mood: "Steady focused pulse — P64 pitchover & visual approach",
+    bpm: 84,
   },
-  "p65-terminal": {
-    id: "p65-terminal",
+  "descent-terminal": {
+    id: "descent-terminal",
     title: "Low Gate Hover",
-    url: "./audio/p65-terminal.mp3",
+    url: "./audio/descent-terminal.mp3",
+    sourceDoc: "descent-terminal.vf.txt",
+    primaryStage: "POWERED_DESCENT",
+    phases: ["P65_AUTO_LAND", "P66_TERMINAL", "ABORT"],
+    reusableFor: ["LAUNCH_TLI:ABORT", "ENTRY_SPLASHDOWN"],
+    mood: "Focused tactile tension — P65/P66 final hover & cross-stage abort cue",
+    bpm: 94,
   },
-  "p68-tranquility": {
-    id: "p68-tranquility",
+  "descent-tranquility": {
+    id: "descent-tranquility",
     title: "Statio Tranquillitatis",
-    url: "./audio/p68-tranquility.mp3",
+    url: "./audio/descent-tranquility.mp3",
+    sourceDoc: "descent-tranquility.vf.txt",
+    primaryStage: "POWERED_DESCENT",
+    phases: ["P68_LANDED"],
+    mood: "Serene luminous stillness — Sea of Tranquility touchdown",
+    bpm: 64,
   },
 };
 
-/** Map Apollo 11 flight phase (Launch or Powered Descent) to its cohesive Voltaflora soundtrack stage. */
-export function phaseToSoundtrackStage(phase: GuidancePhase): SoundtrackStageId {
+/** Map Apollo 11 flight phase (Launch or Powered Descent) to its stage-tagged Voltaflora track. */
+export function phaseToSoundtrackStage(phase: GuidancePhase): SoundtrackTrackId {
   switch (phase) {
-    case "PRE_PDI":
-    case "P63_BRAKING":
     case "PRE_LAUNCH":
     case "S1C_BOOST":
-      return "p63-braking";
-    case "P64_APPROACH":
+      return "launch-ascent";
     case "S2_BOOST":
-      return "p64-approach";
+    case "S4B_BOOST":
+      return "launch-climb";
+    case "EARTH_ORBIT":
+      return "launch-orbit";
+    case "PRE_PDI":
+    case "P63_BRAKING":
+      return "descent-braking";
+    case "P64_APPROACH":
+      return "descent-approach";
     case "P65_AUTO_LAND":
     case "P66_TERMINAL":
-    case "S4B_BOOST":
     case "ABORT":
-      return "p65-terminal";
+      return "descent-terminal";
     case "P68_LANDED":
-    case "EARTH_ORBIT":
-      return "p68-tranquility";
+      return "descent-tranquility";
   }
 }
 
@@ -145,7 +230,7 @@ export class PeriluneSoundEngine {
   private whiteNoiseBuf: AudioBuffer | null = null;
 
   private decks = new Map<SoundtrackStageId, TrackDeck>();
-  private activeStage: SoundtrackStageId = "p63-braking";
+  private activeStage: SoundtrackStageId = "launch-ascent";
   private muted = false;
   private musicEnabled = true;
   private sfxEnabled = true;

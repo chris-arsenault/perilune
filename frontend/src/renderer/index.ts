@@ -3,7 +3,25 @@
  */
 
 export { CameraController } from "./camera";
-export { buildDynamicOverlays, createDefaultOverlayFlags } from "./dynamicOverlay";
+export {
+  buildDynamicOverlays,
+  createDefaultOverlayFlags,
+  isLaunchStageSnapshot,
+} from "./dynamicOverlay";
+export {
+  KSC_GROUND_LEVEL_Z_M,
+  appendEarthAtmosphericHorizonAndBands,
+  buildEarthOrbitalShell,
+  buildKscPadGeometry,
+  computeEarthOrbitalShellKey,
+  earthCurvatureDropM,
+  earthOrbitalShellKeysEqual,
+  evaluateEarthAltitudeM,
+  evaluateEarthLocalUpEnu,
+  type EarthOrbitalShell,
+  type EarthOrbitalShellKey,
+  type KscPadGeometry,
+} from "./geometry/kscPadGeometry";
 export {
   LM_GEOMETRY_CONSTANTS,
   applyDpsGimbalRotation,
@@ -14,6 +32,25 @@ export {
   createDefaultLmGeometryState,
   type LmGeometryState,
 } from "./geometry/lmGeometry";
+export {
+  SATURN_V_RENDER_CONSTANTS,
+  SATURN_V_SUB_ASSEMBLIES,
+  applySaturnVGimbalRotation,
+  buildDetachedSubAssemblyGeometry,
+  buildSaturnVOccluderMesh,
+  buildSaturnVSubAssemblyOccluder,
+  buildSaturnVSubAssemblyWireframe,
+  buildSaturnVWireframe,
+  classifyCompanionSubAssembly,
+  createDefaultSaturnVGeometryState,
+  getAttachedSaturnVSubAssemblies,
+  getSubAssemblyCenterZM,
+  pushSaturnVPlumes,
+  saturnVAttachmentKey,
+  saturnVStateFromLaunchTelemetry,
+  type SaturnVGeometryState,
+  type SaturnVSubAssemblyId,
+} from "./geometry/saturnVGeometry";
 export {
   appendCurvedLunarCorridorGrid,
   appendLunarHorizonLimb,

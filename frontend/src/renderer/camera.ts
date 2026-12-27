@@ -13,6 +13,7 @@
 
 import {
   DEG_TO_RAD,
+  EARTH_RADIUS,
   IDENTITY_QUAT,
   TRANQUILITY_TERRAIN_META,
   type CameraMode,
@@ -22,7 +23,14 @@ import {
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
+import { isLaunchStageSnapshot } from "./dynamicOverlay";
+import {
+  KSC_GROUND_LEVEL_Z_M,
+  earthCurvatureDropM,
+  evaluateEarthLocalUpEnu,
+} from "./geometry/kscPadGeometry";
 import { LM_GEOMETRY_CONSTANTS } from "./geometry/lmGeometry";
+import { SATURN_V_RENDER_CONSTANTS } from "./geometry/saturnVGeometry";
 import { evaluatePlanetaryElevationM, evaluateTerrainElevationM } from "./geometry/terrainGeometry";
 import {
   bodyPointToWorldEnu,
@@ -30,6 +38,7 @@ import {
   lmStructuralOriginEnu,
   quatRotateVec3,
   vec3Add,
+  vec3Cross,
   vec3Length,
   vec3Lerp,
   vec3Normalize,
@@ -49,7 +58,7 @@ interface ModeOrbitParams {
   maxElRad: number;
 }
 
-function createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
+function createInitialLunarModeParams(): Record<CameraMode, ModeOrbitParams> {
   return {
     CHASE_ORBIT: {
       azimuthRad: -0.72,
@@ -106,13 +115,112 @@ function createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
   };
 }
 
+function createInitialLaunchModeParams(): Record<CameraMode, ModeOrbitParams> {
+  return {
+    CHASE_ORBIT: {
+      azimuthRad: -0.78,
+      elevationRad: 0.22,
+      distanceM: 165,
+      fovDeg: 46,
+      minDistM: 28,
+      maxDistM: 450_000,
+      minElRad: -1.42,
+      maxElRad: 1.48,
+    },
+    COCKPIT_LPD: {
+      // Subtle crew head-look offsets looking out the Apollo Command Module window
+      azimuthRad: 0,
+      elevationRad: 0,
+      distanceM: 500,
+      fovDeg: 58,
+      minDistM: 50,
+      maxDistM: 10_000,
+      minElRad: -0.45,
+      maxElRad: 0.45,
+    },
+    SURFACE_TRACK: {
+      // Press / viewing stand ~340 m SW of LC-39A tracking the climbing Saturn V
+      azimuthRad: -2.35,
+      elevationRad: 0.04,
+      distanceM: 340,
+      fovDeg: 42,
+      minDistM: 90,
+      maxDistM: 2_500,
+      minElRad: 0.01,
+      maxElRad: 0.75,
+    },
+    RADAR_BEAM: {
+      // Oblique ascent corridor framing Saturn V stack + plumes + Earth horizon
+      azimuthRad: -1.08,
+      elevationRad: 0.24,
+      distanceM: 260,
+      fovDeg: 48,
+      minDistM: 45,
+      maxDistM: 120_000,
+      minElRad: -0.6,
+      maxElRad: 1.35,
+    },
+    FREE_ORBIT: {
+      // Wide orbital overview of LC-39A, Florida coastline, curved Earth & 185 km arc
+      azimuthRad: -1.15,
+      elevationRad: 0.36,
+      distanceM: 1_800,
+      fovDeg: 52,
+      minDistM: 60,
+      maxDistM: 2_200_000,
+      minElRad: 0.04,
+      maxElRad: 1.5,
+    },
+  };
+}
+
+/** Compute an orbit offset around `localUp` in Earth's local tangent frame. */
+function computeLocalTangentOrbitOffset(
+  azimuthRad: number,
+  elevationRad: number,
+  distanceM: number,
+  localUp: Vec3
+): Vec3Mut {
+  // Build local East / North tangent axes aligned smoothly with global ENU at KSC
+  const localEast = vec3Normalize(vec3Cross([0, 1, 0], localUp), [1, 0, 0]);
+  const localNorth = vec3Cross(localUp, localEast);
+  const cosEl = Math.cos(elevationRad);
+  const eComp = Math.cos(azimuthRad) * cosEl * distanceM;
+  const nComp = Math.sin(azimuthRad) * cosEl * distanceM;
+  const uComp = Math.sin(elevationRad) * distanceM;
+  return [
+    localEast[0] * eComp + localNorth[0] * nComp + localUp[0] * uComp,
+    localEast[1] * eComp + localNorth[1] * nComp + localUp[1] * uComp,
+    localEast[2] * eComp + localNorth[2] * nComp + localUp[2] * uComp,
+  ];
+}
+
+/** Clamp a world position strictly above Earth's spherical surface by `minClearanceM`. */
+function clampAboveEarthSurface(posEnuM: Vec3Mut, minClearanceM: number): Vec3Mut {
+  const rx = posEnuM[0];
+  const ry = posEnuM[1];
+  const rz = posEnuM[2] + EARTH_RADIUS;
+  const r = Math.hypot(rx, ry, rz);
+  const minR = EARTH_RADIUS + KSC_GROUND_LEVEL_Z_M + minClearanceM;
+  if (r < minR && r > 1) {
+    const scale = minR / r;
+    return [rx * scale, ry * scale, rz * scale - EARTH_RADIUS];
+  }
+  return posEnuM;
+}
+
 /**
  * Pure-TS camera controller computing exact float64 ENU camera state, up vector,
- * and adaptive depth clip planes across all 5 observatory modes.
+ * and adaptive depth clip planes across all 5 observatory modes for both
+ * Lunar Powered Descent (LM-5 Eagle) and Earth Saturn V Launch (LC-39A -> 185 km orbit).
  */
 export class CameraController {
   private mode: CameraMode = "CHASE_ORBIT";
-  private readonly modeParams: Record<CameraMode, ModeOrbitParams> = createInitialModeParams();
+  private stageKind: "LUNAR" | "LAUNCH" = "LUNAR";
+  private readonly lunarModeParams: Record<CameraMode, ModeOrbitParams> =
+    createInitialLunarModeParams();
+  private readonly launchModeParams: Record<CameraMode, ModeOrbitParams> =
+    createInitialLaunchModeParams();
   private terrainMeta: TerrainPatchMeta = TRANQUILITY_TERRAIN_META;
 
   private positionEnuM: Vec3Mut = [12, -12, 16];
@@ -122,6 +230,10 @@ export class CameraController {
   private activeDistanceM = 18.5;
   private activeFovDeg = 46;
   private hasInitializedPosition = false;
+
+  private get activeParams(): Record<CameraMode, ModeOrbitParams> {
+    return this.stageKind === "LAUNCH" ? this.launchModeParams : this.lunarModeParams;
+  }
 
   /** Update terrain metadata (used for Tranquility Base observer placement). */
   setTerrainMeta(meta: TerrainPatchMeta): void {
@@ -144,7 +256,7 @@ export class CameraController {
 
   /** Interactive orbital drag (rad). */
   orbit(deltaAzimuthRad: number, deltaElevationRad: number): void {
-    const p = this.modeParams[this.mode];
+    const p = this.activeParams[this.mode];
     if (this.mode === "COCKPIT_LPD") {
       p.azimuthRad = clamp(p.azimuthRad + deltaAzimuthRad, -0.65, 0.65);
       p.elevationRad = clamp(p.elevationRad + deltaElevationRad, p.minElRad, p.maxElRad);
@@ -165,7 +277,7 @@ export class CameraController {
     if (!Number.isFinite(factor) || factor <= 0) {
       return;
     }
-    const p = this.modeParams[this.mode];
+    const p = this.activeParams[this.mode];
     if (this.mode === "COCKPIT_LPD") {
       p.fovDeg = clamp(p.fovDeg * factor, 28, 78);
       return;
@@ -178,9 +290,21 @@ export class CameraController {
    * snapshot and frame delta time `dtSec`.
    */
   update(snapshot: ObservatorySnapshot | null, dtSec = 1 / 60): void {
+    const nextStageKind: "LUNAR" | "LAUNCH" = isLaunchStageSnapshot(snapshot) ? "LAUNCH" : "LUNAR";
+    if (nextStageKind !== this.stageKind) {
+      this.stageKind = nextStageKind;
+      // Snap cleanly when switching between Saturn V (110.6 m) and LM-5 Eagle (7 m)
+      this.hasInitializedPosition = false;
+    }
+
+    if (this.stageKind === "LAUNCH") {
+      this.updateLaunch(snapshot, dtSec);
+      return;
+    }
+
     const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 12];
     const attitude: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
-    const p = this.modeParams[this.mode];
+    const p = this.lunarModeParams[this.mode];
 
     let desiredPos: Vec3Mut;
     let desiredTarget: Vec3Mut;
@@ -364,6 +488,129 @@ export class CameraController {
     this.activeDistanceM = Math.max(0.1, vec3Length(vec3Sub(this.targetEnuM, this.positionEnuM)));
   }
 
+  /** Launch-stage camera framing scaled for the 110.6 m Saturn V stack & curved Earth orbit. */
+  private updateLaunch(snapshot: ObservatorySnapshot | null, dtSec: number): void {
+    const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 42];
+    const attitude: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
+    const p = this.launchModeParams[this.mode];
+    const localUp = evaluateEarthLocalUpEnu(vehiclePos);
+
+    let desiredPos: Vec3Mut;
+    let desiredTarget: Vec3Mut;
+    let desiredUp: Vec3Mut = localUp;
+    let desiredFovDeg = p.fovDeg;
+
+    switch (this.mode) {
+      case "CHASE_ORBIT": {
+        desiredTarget = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
+        const offset = computeLocalTangentOrbitOffset(
+          p.azimuthRad,
+          p.elevationRad,
+          p.distanceM,
+          localUp
+        );
+        desiredPos = clampAboveEarthSurface(vec3Add(desiredTarget, offset), 3.0);
+        break;
+      }
+
+      case "COCKPIT_LPD": {
+        // Apollo Command Module window looking outward/downrange
+        const eyeBody = SATURN_V_RENDER_CONSTANTS.cmWindowEyeBodyM;
+        const structOrigin: Vec3 = snapshot
+          ? lmStructuralOriginEnu(vehiclePos, attitude, snapshot.vehicle.mass.cgBodyM)
+          : [vehiclePos[0], vehiclePos[1], vehiclePos[2] - 42];
+        desiredPos = bodyPointToWorldEnu(eyeBody, structOrigin, attitude);
+
+        // Base CM window view looks forward-up (+X/+Z) with crew head-look offsets
+        const basePitchRad = 0.58 + p.elevationRad;
+        const lookYawRad = 0.16 + p.azimuthRad;
+        const dirBody: Vec3 = [
+          Math.cos(basePitchRad) * Math.cos(lookYawRad),
+          Math.cos(basePitchRad) * Math.sin(lookYawRad),
+          Math.sin(basePitchRad),
+        ];
+        const dirEnu = vec3Normalize(quatRotateVec3(attitude, dirBody));
+        desiredTarget = vec3Add(desiredPos, vec3Scale(dirEnu, 2_000));
+        // Align CM cockpit up with Saturn V centerline (+Z) so roll program rotates horizon
+        desiredUp = vec3Normalize(quatRotateVec3(attitude, [0, 0, 1]));
+        desiredFovDeg = p.fovDeg;
+        break;
+      }
+
+      case "SURFACE_TRACK": {
+        // LC-39A press / viewing stand ~340 m away tracking the climbing Saturn V
+        const obsX = Math.cos(p.azimuthRad) * p.distanceM;
+        const obsY = Math.sin(p.azimuthRad) * p.distanceM;
+        const groundZ = earthCurvatureDropM(obsX, obsY) + KSC_GROUND_LEVEL_Z_M;
+        const eyeHeight = 6.0 + Math.sin(p.elevationRad) * p.distanceM * 0.35;
+        desiredPos = [obsX, obsY, groundZ + eyeHeight];
+        desiredTarget = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
+        desiredUp = [0, 0, 1];
+
+        const slantDist = vec3Length(vec3Sub(desiredTarget, desiredPos));
+        const teleT = clamp((slantDist - 350) / 18_000, 0, 1);
+        desiredFovDeg = clamp(44 - teleT * 26, 16, 46);
+        break;
+      }
+
+      case "RADAR_BEAM": {
+        // Oblique ascent corridor view framing Saturn V + full exhaust plume + Earth horizon
+        desiredTarget = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
+        const offset = computeLocalTangentOrbitOffset(
+          p.azimuthRad,
+          p.elevationRad,
+          p.distanceM,
+          localUp
+        );
+        desiredPos = clampAboveEarthSurface(vec3Add(desiredTarget, offset), 4.0);
+        break;
+      }
+
+      case "FREE_ORBIT": {
+        // Wide orbital overview smoothly framing Saturn V, Florida coastline, curved Earth & arc
+        desiredTarget = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
+        const offset = computeLocalTangentOrbitOffset(
+          p.azimuthRad,
+          p.elevationRad,
+          p.distanceM,
+          localUp
+        );
+        desiredPos = clampAboveEarthSurface(vec3Add(desiredTarget, offset), 8.0);
+        break;
+      }
+    }
+
+    const desiredOffset = vec3Sub(desiredPos, desiredTarget);
+    const shouldSnap = !this.hasInitializedPosition || this.mode === "COCKPIT_LPD";
+    if (shouldSnap) {
+      this.targetEnuM = desiredTarget;
+      this.offsetEnuM = desiredOffset;
+      this.positionEnuM = desiredPos;
+      this.upEnu = desiredUp;
+      this.activeFovDeg = desiredFovDeg;
+      this.hasInitializedPosition = true;
+    } else {
+      const safeDt = clamp(dtSec, 0.001, 0.1);
+      const alpha = 1 - Math.exp(-10 * safeDt);
+      this.targetEnuM = desiredTarget;
+      if (this.mode === "SURFACE_TRACK") {
+        this.positionEnuM = vec3Lerp(this.positionEnuM, desiredPos, alpha);
+        this.offsetEnuM = vec3Sub(this.positionEnuM, this.targetEnuM);
+      } else {
+        this.offsetEnuM = vec3Lerp(this.offsetEnuM, desiredOffset, alpha);
+        const floorPad = this.mode === "FREE_ORBIT" ? 8.0 : 3.0;
+        this.positionEnuM = clampAboveEarthSurface(
+          vec3Add(this.targetEnuM, this.offsetEnuM),
+          floorPad
+        );
+      }
+      this.upEnu = vec3Normalize(vec3Lerp(this.upEnu, desiredUp, alpha));
+      this.activeFovDeg = this.activeFovDeg + (desiredFovDeg - this.activeFovDeg) * alpha;
+    }
+
+    this.activeDistanceM = Math.max(0.1, vec3Length(vec3Sub(this.targetEnuM, this.positionEnuM)));
+  }
+
   /** Current camera up vector in Local ENU frame. */
   getViewUpEnu(): Vec3 {
     return [this.upEnu[0], this.upEnu[1], this.upEnu[2]];
@@ -371,10 +618,18 @@ export class CameraController {
 
   /**
    * Compute optimal perspective `[near, far]` clip planes (meters) for maximum
-   * depth-buffer precision in the active mode without clipping either the LM
-   * window frame or the curved lunar horizon.
+   * depth-buffer precision in the active mode without clipping either the vehicle
+   * window frame or the curved lunar / Earth horizon.
    */
   computeNearFar(): [number, number] {
+    if (this.stageKind === "LAUNCH") {
+      if (this.mode === "COCKPIT_LPD") {
+        return [0.25, 4_500_000];
+      }
+      const near = clamp(this.activeDistanceM * 0.015, 1.0, 1_500);
+      const far = Math.max(4_500_000, this.activeDistanceM * 25);
+      return [near, far];
+    }
     if (this.mode === "COCKPIT_LPD") {
       return [0.18, 450_000];
     }
@@ -385,7 +640,7 @@ export class CameraController {
 
   /** Return immutable `CameraState` snapshot matching `src/contracts/renderer.ts`. */
   getCameraState(): CameraState {
-    const p = this.modeParams[this.mode];
+    const p = this.activeParams[this.mode];
     return {
       mode: this.mode,
       azimuthRad: p.azimuthRad,

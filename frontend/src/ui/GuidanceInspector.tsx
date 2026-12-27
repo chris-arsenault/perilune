@@ -1,0 +1,466 @@
+import {
+  RAD_TO_DEG,
+  type DapAxisPhasePlane,
+  type DapPhasePlaneState,
+  type KlumppState,
+  type VehicleState6Dof,
+} from "../contracts";
+import { formatDistance, formatRadAsDeg, formatSigned, safeFinite } from "./format";
+
+export interface GuidanceInspectorProps {
+  dap: DapPhasePlaneState | null;
+  klumpp: KlumppState | null;
+  vehicle: VehicleState6Dof | null;
+}
+
+const PP_W = 120;
+const PP_H = 112;
+const PP_PAD = 10;
+
+function firingColor(firing: -1 | 0 | 1): string {
+  if (firing === -1) {
+    return "#38e8ff";
+  }
+  if (firing === 1) {
+    return "#ff9e2c";
+  }
+  return "#eef4ff";
+}
+
+function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
+  const deadband = Math.max(0.05, Math.abs(safeFinite(plane.deadbandDeg, 0.3)));
+  const rateLimit = Math.max(0.5, Math.abs(safeFinite(plane.rateLimitDegPerSec, 5)));
+  const alpha = Math.max(0.2, Math.abs(safeFinite(plane.switchParabolaAccelDegPerSec2, 5)));
+
+  const curE = safeFinite(plane.current.angleErrorDeg, 0);
+  const curEdot = safeFinite(plane.current.rateErrorDegPerSec, 0);
+
+  let maxAbsE = Math.max(deadband * 4, Math.abs(curE) * 1.35, 2.0);
+  let maxAbsEdot = Math.max(rateLimit * 1.35, Math.abs(curEdot) * 1.35, 3.0);
+
+  for (const pt of plane.trail) {
+    maxAbsE = Math.max(maxAbsE, Math.abs(safeFinite(pt.angleErrorDeg, 0)) * 1.15);
+    maxAbsEdot = Math.max(maxAbsEdot, Math.abs(safeFinite(pt.rateErrorDegPerSec, 0)) * 1.15);
+  }
+
+  const eMax = Math.min(45, Math.max(2, maxAbsE));
+  const edotMax = Math.min(45, Math.max(3, maxAbsEdot));
+
+  const plotW = PP_W - PP_PAD * 2;
+  const plotH = PP_H - PP_PAD * 2;
+
+  const toX = (e: number): number => {
+    const clamped = Math.max(-eMax, Math.min(eMax, safeFinite(e, 0)));
+    return PP_PAD + ((clamped + eMax) / (2 * eMax)) * plotW;
+  };
+
+  const toY = (edot: number): number => {
+    const clamped = Math.max(-edotMax, Math.min(edotMax, safeFinite(edot, 0)));
+    return PP_PAD + (1 - (clamped + edotMax) / (2 * edotMax)) * plotH;
+  };
+
+  const buildParabolaPath = (signDb: 1 | -1): string => {
+    const steps = 24;
+    const cmds: string[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const edot = -edotMax + (i / steps) * (2 * edotMax);
+      const eVal = signDb * deadband - (edot * Math.abs(edot)) / (2 * alpha);
+      const x = toX(eVal);
+      const y = toY(edot);
+      cmds.push(`${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`);
+    }
+    return cmds.join(" ");
+  };
+
+  const upperCurve = buildParabolaPath(1);
+  const lowerCurve = buildParabolaPath(-1);
+
+  const trailPoints = plane.trail
+    .map((pt) => `${toX(pt.angleErrorDeg).toFixed(1)},${toY(pt.rateErrorDegPerSec).toFixed(1)}`)
+    .join(" ");
+
+  const curX = toX(curE);
+  const curY = toY(curEdot);
+  const dotColor = firingColor(plane.current.firing);
+  const clipId = `dap-clip-${plane.axis.toLowerCase()}`;
+
+  return (
+    <div className="obs-pp-card" data-testid={`dap-phase-${plane.axis.toLowerCase()}`}>
+      <div className="obs-pp-header">
+        <span className="obs-pp-axis">{plane.axis}</span>
+        <span
+          className={`obs-pp-jet ${
+            plane.current.firing === 1
+              ? "obs-txt-amber"
+              : plane.current.firing === -1
+                ? "obs-txt-cyan"
+                : "obs-txt-muted"
+          }`}
+        >
+          {plane.current.firing === 1 ? "+JET" : plane.current.firing === -1 ? "−JET" : "COAST"}
+        </span>
+      </div>
+
+      <svg
+        className="obs-pp-svg"
+        viewBox={`0 0 ${PP_W} ${PP_H}`}
+        role="img"
+        aria-label={`${plane.axis} DAP phase-plane portrait`}
+      >
+        <defs>
+          <clipPath id={clipId}>
+            <rect x={PP_PAD} y={PP_PAD} width={plotW} height={plotH} />
+          </clipPath>
+        </defs>
+
+        {/* Plot Frame */}
+        <rect
+          x={PP_PAD}
+          y={PP_PAD}
+          width={plotW}
+          height={plotH}
+          fill="#04070d"
+          stroke="#1e2d45"
+          strokeWidth="0.9"
+        />
+
+        {/* Coordinate Axes */}
+        <line
+          x1={PP_PAD}
+          y1={toY(0).toFixed(1)}
+          x2={PP_W - PP_PAD}
+          y2={toY(0).toFixed(1)}
+          stroke="#263854"
+          strokeWidth="0.8"
+        />
+        <line
+          x1={toX(0).toFixed(1)}
+          y1={PP_PAD}
+          x2={toX(0).toFixed(1)}
+          y2={PP_H - PP_PAD}
+          stroke="#263854"
+          strokeWidth="0.8"
+        />
+
+        <g clipPath={`url(#${clipId})`}>
+          {/* Dashed Deadband Corridor */}
+          <line
+            x1={toX(-deadband).toFixed(1)}
+            y1={PP_PAD}
+            x2={toX(-deadband).toFixed(1)}
+            y2={PP_H - PP_PAD}
+            stroke="#5c6f8c"
+            strokeWidth="0.8"
+            strokeDasharray="2.5 2"
+          />
+          <line
+            x1={toX(deadband).toFixed(1)}
+            y1={PP_PAD}
+            x2={toX(deadband).toFixed(1)}
+            y2={PP_H - PP_PAD}
+            stroke="#5c6f8c"
+            strokeWidth="0.8"
+            strokeDasharray="2.5 2"
+          />
+
+          {/* Parabolic Switching Curves */}
+          <path d={upperCurve} fill="none" stroke="#a78bfa" strokeWidth="1" strokeOpacity="0.72" />
+          <path d={lowerCurve} fill="none" stroke="#38e8ff" strokeWidth="1" strokeOpacity="0.72" />
+
+          {/* Fading Trail Polyline */}
+          {trailPoints && (
+            <polyline
+              points={trailPoints}
+              fill="none"
+              stroke="#eef4ff"
+              strokeWidth="1"
+              strokeOpacity="0.45"
+            />
+          )}
+
+          {/* Live Operating Point */}
+          <circle
+            cx={curX.toFixed(1)}
+            cy={curY.toFixed(1)}
+            r="5.5"
+            fill={dotColor}
+            fillOpacity="0.22"
+          />
+          <circle cx={curX.toFixed(1)} cy={curY.toFixed(1)} r="2.6" fill={dotColor} />
+        </g>
+
+        {/* Micro Axis Labels */}
+        <text x={PP_W - PP_PAD - 1} y={PP_H - 2} textAnchor="end" fill="#5c6f8c" fontSize="6.5">
+          e (±{eMax.toFixed(0)}°)
+        </text>
+        <text x={PP_PAD + 1} y={8} fill="#5c6f8c" fontSize="6.5">
+          ė (±{edotMax.toFixed(0)}°/s)
+        </text>
+      </svg>
+
+      <div className="obs-pp-footer">
+        <span>e {formatSigned(curE, 2)}°</span>
+        <span>ė {formatSigned(curEdot, 2)}°/s</span>
+      </div>
+    </div>
+  );
+}
+
+export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorProps) {
+  if (!dap || !klumpp || !vehicle) {
+    return (
+      <div className="obs-empty-state">
+        <span>AWAITING DAP &amp; KLUMPP GUIDANCE TELEMETRY...</span>
+      </div>
+    );
+  }
+
+  const cmdThrottlePct = Math.max(0, Math.min(100, safeFinite(klumpp.commandedThrottle, 0) * 100));
+  const actThrottlePct = Math.max(
+    0,
+    Math.min(100, safeFinite(vehicle.dps.throttleActual, 0) * 100)
+  );
+  const lpdAngle = Math.max(0, Math.min(45, safeFinite(klumpp.lpdAngleDeg, 0)));
+  const lpdPct = (lpdAngle / 45) * 100;
+
+  const { imu, radar } = vehicle;
+  const sigPct = Math.max(0, Math.min(100, safeFinite(radar.signalStrength, 0) * 100));
+
+  return (
+    <div className="obs-inspector-stack" data-testid="guidance-inspector">
+      {/* 3-Axis DAP Phase-Plane Portraits */}
+      <section className="obs-subpanel" aria-label="3-Axis Digital Autopilot Phase Planes">
+        <header className="obs-subpanel-header">
+          <span className="obs-subhead">DAP PHASE-PLANE PORTRAITS</span>
+          <div className="obs-flag-strip">
+            <span className={`obs-flag ${dap.wideDeadband ? "is-on obs-flag--amber" : ""}`}>
+              {dap.wideDeadband ? "WIDE DB" : "TIGHT DB"}
+            </span>
+            <span className={`obs-flag ${dap.minImpulseMode ? "is-on obs-flag--violet" : ""}`}>
+              MIN IMP
+            </span>
+          </div>
+        </header>
+
+        <div className="obs-pp-grid">
+          <PhasePlaneChart plane={dap.pitch} />
+          <PhasePlaneChart plane={dap.roll} />
+          <PhasePlaneChart plane={dap.yaw} />
+        </div>
+      </section>
+
+      {/* Klumpp Powered Descent Guidance */}
+      <section className="obs-subpanel" aria-label="Klumpp Powered Descent Guidance">
+        <header className="obs-subpanel-header">
+          <span className="obs-subhead">KLUMPP GUIDANCE</span>
+          <div className="obs-panel-meta">
+            <span className="obs-badge obs-badge--cyan">P{klumpp.program}</span>
+            <span className="obs-micro-tag">TGO {safeFinite(klumpp.tgoSec, 0).toFixed(1)}s</span>
+          </div>
+        </header>
+
+        {/* Throttle Cmd vs Actual */}
+        <div className="obs-dual-bar-block">
+          <div className="obs-kv-inline">
+            <span className="obs-micro-label">DPS THROTTLE CMD / ACT</span>
+            <span className="obs-mono-val">
+              <span className="obs-txt-cyan">{cmdThrottlePct.toFixed(1)}%</span>
+              {" / "}
+              <span className="obs-txt-amber">{actThrottlePct.toFixed(1)}%</span>
+            </span>
+          </div>
+          <div className="obs-dual-meter">
+            <div className="obs-meter obs-meter--thin">
+              <div
+                className="obs-meter-fill obs-meter-fill--cyan"
+                style={{ width: `${cmdThrottlePct.toFixed(1)}%` }}
+              />
+            </div>
+            <div className="obs-meter obs-meter--thin">
+              <div
+                className="obs-meter-fill obs-meter-fill--amber"
+                style={{ width: `${actThrottlePct.toFixed(1)}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Target vs Actual State Vector Table */}
+        <table className="obs-table obs-table--compact" aria-label="Klumpp Target vs Actual">
+          <thead>
+            <tr>
+              <th>AXIS</th>
+              <th>ACTUAL</th>
+              <th>TARGET</th>
+              <th>CMD ACC</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(["E", "N", "U"] as const).map((axis, i) => (
+              <tr key={axis}>
+                <td className="obs-txt-cyan">{axis} POS</td>
+                <td>{formatDistance(vehicle.positionEnuM[i])}</td>
+                <td className="obs-txt-dim">{formatDistance(klumpp.targetPosEnuM[i])}</td>
+                <td className="obs-txt-violet">
+                  {formatSigned(klumpp.commandedAccelEnuMps2[i], 2)} m/s²
+                </td>
+              </tr>
+            ))}
+            {(["Vx", "Vy", "Vz"] as const).map((axis, i) => (
+              <tr key={axis}>
+                <td className="obs-txt-amber">{axis}</td>
+                <td>{formatSigned(vehicle.velocityEnuMps[i], 2)}</td>
+                <td className="obs-txt-dim">{formatSigned(klumpp.targetVelEnuMps[i], 2)}</td>
+                <td className="obs-txt-muted">T {formatSigned(klumpp.targetAccelEnuMps2[i], 2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        {/* LPD Angle Gauge & Redesignation */}
+        <div className="obs-lpd-gauge">
+          <div className="obs-kv-inline">
+            <span className="obs-micro-label">LPD LOOK ANGLE (0°–45°)</span>
+            <span className="obs-mono-val obs-txt-cyan">{lpdAngle.toFixed(1)}°</span>
+          </div>
+          <div className="obs-gauge-track">
+            <div className="obs-gauge-fill" style={{ width: `${lpdPct.toFixed(1)}%` }} />
+            <div className="obs-gauge-tick" style={{ left: "33.3%" }} />
+            <div className="obs-gauge-tick" style={{ left: "66.6%" }} />
+          </div>
+          <div className="obs-kv-inline obs-kv-inline--dim">
+            <span>REDESIGNATION OFFSET</span>
+            <span>
+              E {formatSigned(klumpp.redesignationOffsetEnuM[0], 1)}m · N{" "}
+              {formatSigned(klumpp.redesignationOffsetEnuM[1], 1)}m
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Sensor Signal Monitor: IMU + 4-Beam Landing Radar */}
+      <section className="obs-subpanel" aria-label="IMU and Landing Radar Sensors">
+        <header className="obs-subpanel-header">
+          <span className="obs-subhead">IMU &amp; LANDING RADAR</span>
+          <div className="obs-flag-strip">
+            <span className={`obs-flag ${imu.gimbalLockWarning ? "is-on obs-flag--crimson" : ""}`}>
+              GIMBAL LOCK
+            </span>
+            <span className={`obs-flag ${radar.dataGood ? "is-on obs-flag--emerald" : ""}`}>
+              LR DATA GOOD
+            </span>
+          </div>
+        </header>
+
+        <div className="obs-sensor-split">
+          <div className="obs-kv-group">
+            <span className="obs-micro-label">IMU CDU GIMBALS</span>
+            <div className="obs-kv">
+              <span>OUTER X</span>
+              <span className="obs-val">{formatRadAsDeg(imu.gimbalAnglesRad[0])}</span>
+            </div>
+            <div className="obs-kv">
+              <span>INNER Y</span>
+              <span className="obs-val">{formatRadAsDeg(imu.gimbalAnglesRad[1])}</span>
+            </div>
+            <div className="obs-kv">
+              <span>MID Z</span>
+              <span
+                className={`obs-val ${
+                  Math.abs(imu.gimbalAnglesRad[2] * RAD_TO_DEG) > 70 ? "obs-txt-crimson" : ""
+                }`}
+              >
+                {formatRadAsDeg(imu.gimbalAnglesRad[2])}
+              </span>
+            </div>
+          </div>
+
+          <div className="obs-kv-group">
+            <span className="obs-micro-label">PIPA PULSES (CUM)</span>
+            <div className="obs-kv">
+              <span>PIPA X</span>
+              <span className="obs-val">{Math.trunc(safeFinite(imu.pipaPulsesTotal[0], 0))}</span>
+            </div>
+            <div className="obs-kv">
+              <span>PIPA Y</span>
+              <span className="obs-val">{Math.trunc(safeFinite(imu.pipaPulsesTotal[1], 0))}</span>
+            </div>
+            <div className="obs-kv">
+              <span>PIPA Z</span>
+              <span className="obs-val">{Math.trunc(safeFinite(imu.pipaPulsesTotal[2], 0))}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Landing Radar Telemetry & 4 Beams */}
+        <div className="obs-radar-block">
+          <div className="obs-radar-flags">
+            <span className={`obs-flag ${radar.powered ? "is-on obs-flag--cyan" : ""}`}>
+              PWR {radar.powered ? "ON" : "OFF"}
+            </span>
+            <span className="obs-flag is-on">ANT POS {radar.antennaPosition}</span>
+            <span className={`obs-flag ${radar.rangeLock ? "is-on obs-flag--emerald" : ""}`}>
+              RNG LOCK
+            </span>
+            <span className={`obs-flag ${radar.velocityLock ? "is-on obs-flag--emerald" : ""}`}>
+              VEL LOCK
+            </span>
+          </div>
+
+          <div className="obs-radar-metrics">
+            <div className="obs-kv">
+              <span>LR ALT</span>
+              <span className="obs-val obs-txt-emerald">
+                {radar.altitudeM !== null ? formatDistance(radar.altitudeM) : "UNLOCKED"}
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>SLANT RNG</span>
+              <span className="obs-val">
+                {radar.slantRangeM !== null ? formatDistance(radar.slantRangeM) : "—"}
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>LR VEL (B)</span>
+              <span className="obs-val">
+                {radar.velocityBodyMps
+                  ? `${formatSigned(radar.velocityBodyMps[0], 1)}, ${formatSigned(radar.velocityBodyMps[1], 1)}, ${formatSigned(radar.velocityBodyMps[2], 1)}`
+                  : "—"}
+              </span>
+            </div>
+          </div>
+
+          <div className="obs-exec-bar-row">
+            <span className="obs-micro-label">LR SIG</span>
+            <div className="obs-meter">
+              <div
+                className={`obs-meter-fill ${sigPct > 40 ? "obs-meter-fill--emerald" : "obs-meter-fill--amber"}`}
+                style={{ width: `${sigPct.toFixed(0)}%` }}
+              />
+            </div>
+            <span className="obs-mono-val">{sigPct.toFixed(0)}%</span>
+          </div>
+
+          <div className="obs-beam-grid">
+            {radar.beams.map((beam) => (
+              <div key={beam.id} className={`obs-beam-chip ${beam.locked ? "is-locked" : ""}`}>
+                <span className="obs-beam-name">
+                  B{beam.id} {beam.kind === "range" ? "RNG" : "VEL"}
+                </span>
+                <span className="obs-beam-val">
+                  {beam.locked
+                    ? beam.kind === "range" && beam.slantRangeM !== null
+                      ? formatDistance(beam.slantRangeM)
+                      : beam.dopplerVelMps !== null
+                        ? `${formatSigned(beam.dopplerVelMps, 1)} m/s`
+                        : "LOCK"
+                    : "NO LOCK"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -260,6 +260,10 @@ export interface MpResult {
 /**
  * Block II signed 15-bit × 15-bit ones'-complement multiply (`MP`).
  * Produces a 28-bit magnitude + sign double-precision product in `(A, L)`.
+ *
+ * Authentic Block II zero-product sign rule:
+ * - Returns `(-0, -0)` only when `A` is `±0` and `mem[K]` is nonzero of opposite sign;
+ *   all other zero products return `(+0, +0)`.
  */
 export function mpMul(a16: number, mem15: AgcWord): MpResult {
   const a15 = overflowCorrect16To15(a16);
@@ -272,6 +276,19 @@ export function mpMul(a16: number, mem15: AgcWord): MpResult {
   const aMag = aNeg ? a15 ^ AGC_MASK_15 : a15;
   const mMag = mNeg ? m15 ^ AGC_MASK_15 : m15;
   const prodMag = aMag * mMag;
+
+  if (prodMag === 0) {
+    if (aMag === 0 && mMag !== 0 && prodNeg) {
+      return {
+        a16: AGC_NEG_ZERO_16,
+        l15: AGC_NEG_ZERO_15,
+      };
+    }
+    return {
+      a16: AGC_POS_ZERO_16,
+      l15: AGC_POS_ZERO_15,
+    };
+  }
 
   const hiMag = Math.floor(prodMag / AGC_DP_RADIX);
   const loMag = prodMag % AGC_DP_RADIX;

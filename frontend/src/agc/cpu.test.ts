@@ -528,13 +528,189 @@ describe("Block II AGC CPU emulator (AgcCpu)", () => {
     expect(fromAgcDP(cpu.memory.read15(0o106), cpu.memory.read15(0o107))).toBe(-52768); // DDOUBL
     expect(fromAgc15(cpu.memory.read15(0o110))).toBe(13); // SUB_OUT (10 + 3)
 
-    // Verify BAILOUT / restart preserves erasable core and latches 1202 alarm
+    // Verify BAILOUT / restart preserves erasable core, latches 1202 alarm, and lights RESTART lamp
     cpu.triggerRestart(0o1202);
     const snap = cpu.snapshot();
     expect(snap.registers.z).toBe(0o4000);
     expect(snap.restartCount).toBe(1);
     expect(snap.lastAlarmCode).toBe(0o1202);
     expect(snap.dsky.lamps.prog).toBe(true);
+    expect(snap.dsky.lamps.restart).toBe(true);
     expect(fromAgc15(cpu.memory.read15(0o110))).toBe(13); // erasable preserved across restart!
+
+    // Verify reset() clears restartCount back to 0 and turns off RESTART lamp
+    cpu.reset();
+    const afterReset = cpu.snapshot();
+    expect(afterReset.restartCount).toBe(0);
+    expect(afterReset.dsky.lamps.restart).toBe(false);
+  });
+
+  it("executes DXCH L (0o52002) 3-way rotation with 16-bit Q overflow, plus DTCB and DTCF", () => {
+    const rom = assembleAgc(`
+      SETLOC 0100
+      OUT_DTCF ERASE 1
+      OUT_DTCB ERASE 1
+
+      SETLOC 4000
+      ENTRY START
+      START:
+        # 1. DXCH L rotation: A <- Q (16-bit!), L <- overflowCorrect(A), Q <- signExtend(L)
+        DXCH  L
+      AFTER_DXCHL:
+        # 2. DTCF (DXCH FB = 0o52005): switches FB and Z using (A=newFB, L=newZ)
+        DCA   DTCF_TARGET
+        DTCF
+      AFTER_DTCF:
+        # 3. DTCB (DXCH Z = 0o52006): switches Z and BB using (A=newZ, L=newBB)
+        DCA   DTCB_TARGET
+        DTCB
+      HALT:
+        TCF   HALT
+
+      DTCF_TARGET OCT 014000       # FB = bank 0o06 (6 << 10 = 0o14000)
+                  GENADR B6_ENTRY  # Z = 0o2000 (bank 0o06 offset 0)
+
+      EBANK= 3
+      DTCB_TARGET 2CADR B7_ENTRY
+      RET_DTCF    OCT 004000       # FB = bank 0o02
+                  GENADR AFTER_DTCF
+      RET_DTCB    2CADR HALT
+
+      BANK 06
+      B6_ENTRY:
+        CA    B6_MAGIC
+        TS    OUT_DTCF
+        DCA   RET_DTCF
+        DTCF
+      B6_MAGIC    DEC 606
+
+      BANK 07
+      B7_ENTRY:
+        CA    B7_MAGIC
+        TS    OUT_DTCB
+        DCA   RET_DTCB
+        DTCB
+      B7_MAGIC    DEC 707
+    `);
+
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+
+    // Preload A with positive overflow (0o040005 -> overflow-corrected 0o00005),
+    // L with negative word (-7 = 0o77770), and Q with 16-bit negative overflow (0o137772)!
+    cpu.memory.a = 0o040005;
+    cpu.memory.l = 0o77770;
+    cpu.memory.q = 0o137772;
+
+    const dxchEntry = cpu.stepInstruction();
+    expect(dxchEntry.word).toBe(0o52002);
+    expect(cpu.memory.a).toBe(0o137772); // full 16-bit Q moved into A!
+    expect(cpu.memory.l).toBe(0o00005); // overflow-corrected A moved into L!
+    expect(cpu.memory.q).toBe(0o177770); // sign-extended L moved into Q!
+
+    // Run remainder through DTCF (Bank 06) and DTCB (Bank 07)
+    for (let i = 0; i < 30; i++) cpu.stepInstruction();
+
+    expect(fromAgc15(cpu.memory.read15(0o100))).toBe(606); // OUT_DTCF
+    expect(fromAgc15(cpu.memory.read15(0o101))).toBe(707); // OUT_DTCB
+  });
+
+  it("supports full 16-bit bitwise channel I/O on CHAN_Q (0o02), CHAN_L (0o01), and CHAN_SUPERBNK (0o07)", () => {
+    const rom = assembleAgc(`
+      SETLOC 0100
+      L_AFTER  ERASE 1
+
+      SETLOC 4000
+      ENTRY START
+      START:
+        # Test CHAN_L (0o01): WRITE, WOR, WAND, READ, RXOR
+        CA    M_0055
+        WRITE CHAN1
+        CA    M_0022
+        WOR   CHAN1          # L = 0o00077
+        CA    M_0017
+        WAND  CHAN1          # L = 0o00017
+        READ  CHAN1
+        TS    L_AFTER
+
+        # Test CHAN_Q (0o02) with full 16-bit operations (preserving bit 16!)
+        # Seed A = 0o040000 (+16383 + +1, bit16=0, bit15=1) and Q = 0o100005 (bit16=1)
+        CA    BIGPOS
+        AD    ONE            # A = 0o040000 (bit15=1, bit16=0)
+        WOR   CHAN2          # Q = 0o100005 | 0o040000 = 0o140005, A = 0o140005
+        RAND  CHAN2          # A = 0o140005 & 0o140005 = 0o140005
+        WAND  CHAN2          # Q = 0o140005
+        RXOR  CHAN2          # A = 0o140005 ^ 0o140005 = 0o000000
+        ROR   CHAN2          # A = 0o000000 | 0o140005 = 0o140005
+      HALT:
+        TCF   HALT
+
+      M_0055  OCT   00055
+      M_0022  OCT   00022
+      M_0017  OCT   00017
+      BIGPOS  DEC   16383
+      ONE     DEC   1
+    `);
+
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    cpu.memory.q = 0o100005; // 16-bit Q with bit 16 = 1
+
+    for (let i = 0; i < 30; i++) cpu.stepInstruction();
+
+    expect(cpu.memory.read15(0o100)).toBe(0o00017); // L_AFTER
+    expect(cpu.memory.l).toBe(0o00017);
+    expect(cpu.memory.q).toBe(0o140005); // 16-bit bit 16 preserved on WOR/WAND CHAN2!
+    expect(cpu.memory.a).toBe(0o140005); // 16-bit bit 16 preserved on ROR CHAN2!
+
+    // Verify getChannel(CHAN_SUPERBNK) reflects memory.superbank directly
+    cpu.memory.setSuperbank(0o100);
+    expect(cpu.getChannel(AgcChannelIds.CHAN_SUPERBNK)).toBe(0o100);
+  });
+
+  it("charges 1 MCT for XXALQ/XLQ and 2 MCTs hardware RUPT cost on interrupt entry", () => {
+    const rom = assembleAgc(`
+      SETLOC 4014
+        NOOP
+        RESUME
+
+      SETLOC 4100
+      ENTRY START
+      START:
+        XLQ
+        XXALQ
+        NOOP
+      HALT:
+        TCF   HALT
+    `);
+
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    // Load NOOP (0o30000) into A and L so XLQ and XXALQ execute cleanly and return via Q
+    cpu.memory.a = 0o30000;
+    cpu.memory.l = 0o30000;
+
+    const xlqStep = cpu.stepInstruction();
+    expect(xlqStep.mnemonic).toBe("XLQ");
+    expect(xlqStep.mctCost).toBe(1);
+    // Execute L (NOOP, 2 MCTs) and Q (TC 0o4101, 1 MCT)
+    cpu.stepInstruction();
+    cpu.stepInstruction();
+
+    const xxalqStep = cpu.stepInstruction();
+    expect(xxalqStep.mnemonic).toBe("XXALQ");
+    expect(xxalqStep.mctCost).toBe(1);
+    // Execute A (NOOP), L (NOOP), Q (TC 0o4102)
+    cpu.stepInstruction();
+    cpu.stepInstruction();
+    cpu.stepInstruction();
+
+    // Now request T3RUPT and check 2-MCT RUPT hardware entry cost before ISR NOOP (2 MCTs)
+    const cyclesBeforeIrq = cpu.getRegisters().cycles;
+    cpu.requestInterrupt("T3RUPT");
+    const isrStep = cpu.stepInstruction();
+    expect(isrStep.address).toBe(AGC_INTERRUPT_VECTORS.T3RUPT);
+    expect(isrStep.cycle).toBe(cyclesBeforeIrq + 2); // 2-MCT RUPT entry elapsed before fetch
+    expect(cpu.getRegisters().cycles).toBe(cyclesBeforeIrq + 2 + isrStep.mctCost);
   });
 });

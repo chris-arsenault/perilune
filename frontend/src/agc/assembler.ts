@@ -25,7 +25,18 @@ import {
   type AgcWord,
 } from "../contracts";
 import { AgcAddr, bankOffsetToCpuAddress } from "./memory";
-import { AGC_MASK_15, toAgc15, toAgc15Frac, toAgcDP, toAgcDPFrac } from "./onesComplement";
+import {
+  AGC_MASK_15,
+  AGC_MAX_DP_INT,
+  AGC_MAX_INT_15,
+  AGC_MIN_DP_INT,
+  AGC_MIN_INT_15,
+  AGC_NEG_ZERO_15,
+  toAgc15,
+  toAgc15Frac,
+  toAgcDP,
+  toAgcDPFrac,
+} from "./onesComplement";
 
 /** Options for `assembleAgc()`. */
 export interface AssembleOptions {
@@ -385,12 +396,12 @@ function evalExpression(
   return result;
 }
 
-/** Parse a `DEC` / `2DEC` numeric literal (integer or fractional float). */
+/** Parse a `DEC` / `2DEC` numeric literal (integer or fractional float), preserving `-0`. */
 function parseDecimalLiteral(
   operand: string,
   lineNo: number,
   rawLine: string
-): { value: number; isFraction: boolean } {
+): { value: number; isFraction: boolean; isNegZero: boolean } {
   const cleaned = operand.trim();
   if (cleaned.length === 0) {
     throw new AgcAssemblerError(lineNo, "DEC/2DEC requires a numeric operand", rawLine);
@@ -399,8 +410,25 @@ function parseDecimalLiteral(
   if (!Number.isFinite(num)) {
     throw new AgcAssemblerError(lineNo, `Invalid decimal number "${cleaned}"`, rawLine);
   }
+  const isNegZero = Object.is(num, -0) || (num === 0 && cleaned.startsWith("-"));
   const isFraction = cleaned.includes(".") && Math.abs(num) < 1;
-  return { value: num, isFraction };
+  return { value: num, isFraction, isNegZero };
+}
+
+/**
+ * Encode a physical fixed-memory bank (`0o00`..`0o43`) into the 5-bit `FB` field (`0o00`..`0o37`)
+ * used in `BBCON` and `2CADR`. Superbanks `0o40`..`0o43` map to `FB = 0o30`..`0o33` (paired with
+ * Channel `0o07` `SUPERBNK = 0o100`).
+ */
+function encodeFbBankBits(bank: number, lineNo: number, rawLine: string): number {
+  if (bank < 0 || bank >= AGC_FIXED_BANKS) {
+    throw new AgcAssemblerError(
+      lineNo,
+      `Fixed bank 0o${bank.toString(8)} out of range (0o00..0o43)`,
+      rawLine
+    );
+  }
+  return bank >= 0o40 ? (bank - 0o10) & 0o37 : bank & 0o37;
 }
 
 /** Location counter state shared across Pass 1 and Pass 2. */
@@ -716,6 +744,7 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
     }
 
     // Count emitted words in Pass 1 (must match Pass 2 identically!)
+    const extActive1 = loc1.pendingExtend || loc1.afterExtendedIndex;
     if (op === "OCT" || op === "DEC" || op === "BBCON" || op === "GENADR") {
       advanceFixedWords(loc1, 1, lineNo, raw);
       loc1.pendingExtend = false;
@@ -725,12 +754,15 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
       loc1.pendingExtend = false;
       loc1.afterExtendedIndex = false;
     } else if (op === "EXTEND") {
+      if (extActive1) {
+        throw new AgcAssemblerError(lineNo, "Duplicate EXTEND (EXTEND is already active)", raw);
+      }
       advanceFixedWords(loc1, 1, lineNo, raw);
       loc1.pendingExtend = true;
       loc1.afterExtendedIndex = false;
     } else if (op === "INDEX") {
       advanceFixedWords(loc1, 1, lineNo, raw);
-      if (loc1.pendingExtend) {
+      if (extActive1) {
         loc1.pendingExtend = false;
         loc1.afterExtendedIndex = true;
       } else {
@@ -740,10 +772,10 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
     } else if (op in NO_OPERAND_PSEUDOS) {
       const pseudo = NO_OPERAND_PSEUDOS[op];
       if (pseudo.extended) {
-        const wordsNeeded = loc1.pendingExtend || loc1.afterExtendedIndex ? 1 : 2;
+        const wordsNeeded = extActive1 ? 1 : 2;
         advanceFixedWords(loc1, wordsNeeded, lineNo, raw);
       } else {
-        if (loc1.pendingExtend) {
+        if (extActive1) {
           throw new AgcAssemblerError(
             lineNo,
             `EXTEND cannot precede basic instruction "${op}"`,
@@ -755,14 +787,14 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
       loc1.pendingExtend = false;
       loc1.afterExtendedIndex = false;
     } else if (op in BASIC_INSTRUCTIONS) {
-      if (loc1.pendingExtend) {
+      if (extActive1) {
         throw new AgcAssemblerError(lineNo, `EXTEND cannot precede basic instruction "${op}"`, raw);
       }
       advanceFixedWords(loc1, 1, lineNo, raw);
       loc1.pendingExtend = false;
       loc1.afterExtendedIndex = false;
     } else if (op in EXTRACODE_INSTRUCTIONS) {
-      const wordsNeeded = loc1.pendingExtend || loc1.afterExtendedIndex ? 1 : 2;
+      const wordsNeeded = extActive1 ? 1 : 2;
       advanceFixedWords(loc1, wordsNeeded, lineNo, raw);
       loc1.pendingExtend = false;
       loc1.afterExtendedIndex = false;
@@ -896,8 +928,22 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
     }
 
     if (op === "DEC") {
-      const { value, isFraction } = parseDecimalLiteral(operand, lineNo, raw);
-      const word = isFraction ? toAgc15Frac(value) : toAgc15(value);
+      const { value, isFraction, isNegZero } = parseDecimalLiteral(operand, lineNo, raw);
+      let word: AgcWord;
+      if (isNegZero) {
+        word = AGC_NEG_ZERO_15;
+      } else if (isFraction) {
+        word = toAgc15Frac(value);
+      } else {
+        if (!Number.isInteger(value) || value < AGC_MIN_INT_15 || value > AGC_MAX_INT_15) {
+          throw new AgcAssemblerError(
+            lineNo,
+            `DEC value ${value} out of 15-bit signed range (${AGC_MIN_INT_15}..${AGC_MAX_INT_15})`,
+            raw
+          );
+        }
+        word = toAgc15(value);
+      }
       emitWord(word, "DEC", operand, comment, label, lineNo, raw);
       loc2.pendingExtend = false;
       loc2.afterExtendedIndex = false;
@@ -905,8 +951,24 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
     }
 
     if (op === "2DEC") {
-      const { value, isFraction } = parseDecimalLiteral(operand, lineNo, raw);
-      const [hi, lo] = isFraction ? toAgcDPFrac(value) : toAgcDP(value);
+      const { value, isFraction, isNegZero } = parseDecimalLiteral(operand, lineNo, raw);
+      let hi: AgcWord;
+      let lo: AgcWord;
+      if (isNegZero) {
+        hi = AGC_NEG_ZERO_15;
+        lo = AGC_NEG_ZERO_15;
+      } else if (isFraction) {
+        [hi, lo] = toAgcDPFrac(value);
+      } else {
+        if (!Number.isInteger(value) || value < AGC_MIN_DP_INT || value > AGC_MAX_DP_INT) {
+          throw new AgcAssemblerError(
+            lineNo,
+            `2DEC value ${value} out of 28-bit signed range (${AGC_MIN_DP_INT}..${AGC_MAX_DP_INT})`,
+            raw
+          );
+        }
+        [hi, lo] = toAgcDP(value);
+      }
       emitWord(hi, "2DEC", operand, comment, label, lineNo, raw);
       emitWord(lo, "2DEC", `${operand} (LO)`, comment, null, lineNo, raw);
       loc2.pendingExtend = false;
@@ -927,12 +989,11 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
 
     if (op === "BBCON") {
       const sym = symbols.get(operand) ?? symbols.get(operand.toUpperCase());
-      let fbBank: number;
-      if (sym && sym.kind === "fixed" && sym.bank !== undefined) {
-        fbBank = sym.bank & 0o37;
-      } else {
-        fbBank = evalExpression(operand, symbols, lineNo, raw) & 0o37;
-      }
+      const rawBank =
+        sym && sym.kind === "fixed" && sym.bank !== undefined
+          ? sym.bank
+          : evalExpression(operand, symbols, lineNo, raw);
+      const fbBank = encodeFbBankBits(rawBank, lineNo, raw);
       const bbWord = ((fbBank << 10) | (loc2.ebank & 0o7)) & AGC_MASK_15;
       emitWord(bbWord, "BBCON", operand, comment, label, lineNo, raw);
       loc2.pendingExtend = false;
@@ -949,7 +1010,8 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
           raw
         );
       }
-      const bbWord = (((sym.bank & 0o37) << 10) | (loc2.ebank & 0o7)) & AGC_MASK_15;
+      const fbBank = encodeFbBankBits(sym.bank, lineNo, raw);
+      const bbWord = ((fbBank << 10) | (loc2.ebank & 0o7)) & AGC_MASK_15;
       emitWord(sym.value & 0o7777, "2CADR", operand, comment, label, lineNo, raw);
       emitWord(bbWord, "2CADR", `${operand} (BB)`, comment, null, lineNo, raw);
       loc2.pendingExtend = false;
@@ -957,7 +1019,12 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
       continue;
     }
 
+    const extActive2 = loc2.pendingExtend || loc2.afterExtendedIndex;
+
     if (op === "EXTEND") {
+      if (extActive2) {
+        throw new AgcAssemblerError(lineNo, "Duplicate EXTEND (EXTEND is already active)", raw);
+      }
       emitWord(0o00006, "EXTEND", "", comment, label, lineNo, raw);
       loc2.pendingExtend = true;
       loc2.afterExtendedIndex = false;
@@ -966,7 +1033,7 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
 
     if (op === "INDEX") {
       const val = evalExpression(operand, symbols, lineNo, raw);
-      if (loc2.pendingExtend) {
+      if (extActive2) {
         if (val < 0 || val > 0o7777) {
           throw new AgcAssemblerError(
             lineNo,
@@ -995,14 +1062,20 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
     if (op in NO_OPERAND_PSEUDOS) {
       const pseudo = NO_OPERAND_PSEUDOS[op];
       if (pseudo.extended) {
-        const needsAutoExtend = !loc2.pendingExtend && !loc2.afterExtendedIndex;
-        if (needsAutoExtend) {
+        if (!extActive2) {
           emitWord(0o00006, "EXTEND", "", comment, label, lineNo, raw);
           emitWord(pseudo.word, op, "", comment, null, lineNo, raw);
         } else {
           emitWord(pseudo.word, op, "", comment, label, lineNo, raw);
         }
       } else {
+        if (extActive2) {
+          throw new AgcAssemblerError(
+            lineNo,
+            `EXTEND cannot precede basic instruction "${op}"`,
+            raw
+          );
+        }
         emitWord(pseudo.word, op, "", comment, label, lineNo, raw);
       }
       loc2.pendingExtend = false;
@@ -1011,6 +1084,9 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
     }
 
     if (op in BASIC_INSTRUCTIONS) {
+      if (extActive2) {
+        throw new AgcAssemblerError(lineNo, `EXTEND cannot precede basic instruction "${op}"`, raw);
+      }
       const spec = BASIC_INSTRUCTIONS[op];
       const val = evalExpression(operand, symbols, lineNo, raw);
       const word = encodeOperandWord(spec, val, op, lineNo, raw);
@@ -1024,8 +1100,7 @@ export function assembleAgc(source: string, options: AssembleOptions = {}): AgcR
       const spec = EXTRACODE_INSTRUCTIONS[op];
       const val = evalExpression(operand, symbols, lineNo, raw);
       const word = encodeOperandWord(spec, val, op, lineNo, raw);
-      const needsAutoExtend = !loc2.pendingExtend && !loc2.afterExtendedIndex;
-      if (needsAutoExtend) {
+      if (!extActive2) {
         emitWord(0o00006, "EXTEND", "", comment, label, lineNo, raw);
         emitWord(word, op, operand, comment, null, lineNo, raw);
       } else {

@@ -80,12 +80,11 @@ export const DSKY_KEYCODES: Readonly<Record<Exclude<DskyKey, "PRO">, number>> = 
 export const DSKY_PROCEED_BIT = 0o20000;
 
 /**
- * Channel `0o11` (`CHAN_DSALMOUT`) lamp & annunciator bit masks.
- * Bits 2..7 match Luminary 099 Block II hardware exactly; remaining lamps occupy bits 1 & 8..14
- * without collision so flight software can drive every DSKY lamp directly via Channel `0o11`.
+ * Channel `0o11` (`CHAN_DSALMOUT`) status & flash lamp bit masks.
+ * Owns the authentic Block II `DSALMOUT` indicators without clobbering
+ * Channel `0o10` Relay 12 caution lamps or hardware-latched `PROG`/`RESTART` indicators.
  */
 export const DSALMOUT_BITS = {
-  VEL: 0o00001, // Bit 1
   COMP_ACTY: 0o00002, // Bit 2 (authentic Block II DSALMOUT)
   UPLINK_ACTY: 0o00004, // Bit 3 (authentic Block II DSALMOUT)
   TEMP: 0o00010, // Bit 4 (authentic Block II DSALMOUT)
@@ -94,15 +93,12 @@ export const DSALMOUT_BITS = {
   OPR_ERR: 0o00100, // Bit 7 (authentic Block II DSALMOUT)
   RESTART: 0o00200, // Bit 8
   STBY: 0o00400, // Bit 9
-  NO_ATT: 0o01000, // Bit 10
-  GIMBAL_LOCK: 0o02000, // Bit 11
-  PROG: 0o04000, // Bit 12
-  TRACKER: 0o10000, // Bit 13
-  ALT: 0o20000, // Bit 14
 } as const;
 
 /**
  * Channel `0o10` Relay 12 (`0o14`) caution/indicator panel bit masks (bits 11..1).
+ * Owns the caution/warning indicator panel lamps (`VEL`, `ALT`, `NO_ATT`, `GIMBAL_LOCK`,
+ * `PROG`, `TRACKER`, plus Relay 12 `UPLINK_ACTY`, `STBY`, `TEMP`, `RESTART`).
  */
 export const DSKY_RELAY12_BITS = {
   VEL: 0o00001, // Bit 1
@@ -110,12 +106,11 @@ export const DSKY_RELAY12_BITS = {
   UPLINK_ACTY: 0o00004, // Bit 3
   NO_ATT: 0o00010, // Bit 4
   STBY: 0o00020, // Bit 5
-  KEY_REL: 0o00040, // Bit 6
-  OPR_ERR: 0o00100, // Bit 7
-  TEMP: 0o00200, // Bit 8
-  GIMBAL_LOCK: 0o00400, // Bit 9
-  PROG: 0o01000, // Bit 10
-  RESTART: 0o02000, // Bit 11 (sign bit slot on relay 12)
+  TRACKER: 0o00040, // Bit 6
+  TEMP: 0o00100, // Bit 7
+  GIMBAL_LOCK: 0o00200, // Bit 8
+  PROG: 0o00400, // Bit 9
+  RESTART: 0o01000, // Bit 10
 } as const;
 
 /** Decode a 5-bit DSKY relay code into its single display character (`" "` or `"0"`..`"9"`). */
@@ -168,21 +163,34 @@ export class DskyHardware {
   private r3Minus = false;
 
   private verbNounFlash = false;
-  private lamps: DskyLamps = {
+
+  /** Lamps driven by Channel `0o11` (`CHAN_DSALMOUT`). */
+  private dsalmoutLamps = {
     compActy: false,
+    uplinkActy: false,
+    temp: false,
+    keyRel: false,
+    oprErr: false,
+    stby: false,
+    restart: false,
+  };
+
+  /** Caution/warning panel lamps driven by Channel `0o10` Relay 12 (`0o14`). */
+  private relay12Lamps = {
+    vel: false,
+    alt: false,
     uplinkActy: false,
     noAtt: false,
     stby: false,
-    keyRel: false,
-    oprErr: false,
+    tracker: false,
     temp: false,
     gimbalLock: false,
     prog: false,
     restart: false,
-    tracker: false,
-    alt: false,
-    vel: false,
   };
+
+  /** Hardware-latched RESTART indicator (illuminated on GOJAM / BAILOUT restart). */
+  private hardwareRestartLamp = false;
 
   private alarmCode: number | null = null;
   private alarmCount = 0;
@@ -202,21 +210,28 @@ export class DskyHardware {
     this.r3Plus = false;
     this.r3Minus = false;
     this.verbNounFlash = false;
-    this.lamps = {
+    this.dsalmoutLamps = {
       compActy: false,
+      uplinkActy: false,
+      temp: false,
+      keyRel: false,
+      oprErr: false,
+      stby: false,
+      restart: false,
+    };
+    this.relay12Lamps = {
+      vel: false,
+      alt: false,
       uplinkActy: false,
       noAtt: false,
       stby: false,
-      keyRel: false,
-      oprErr: false,
+      tracker: false,
       temp: false,
       gimbalLock: false,
       prog: false,
       restart: false,
-      tracker: false,
-      alt: false,
-      vel: false,
     };
+    this.hardwareRestartLamp = false;
     this.alarmCode = null;
     this.alarmCount = 0;
   }
@@ -288,41 +303,38 @@ export class DskyHardware {
         this.progChars[0] = leftChar;
         this.progChars[1] = rightChar;
         break;
-      case 12: // Indicator panel lamps relay
-        this.lamps.vel = (w & DSKY_RELAY12_BITS.VEL) !== 0;
-        this.lamps.alt = (w & DSKY_RELAY12_BITS.ALT) !== 0;
-        this.lamps.uplinkActy = (w & DSKY_RELAY12_BITS.UPLINK_ACTY) !== 0;
-        this.lamps.noAtt = (w & DSKY_RELAY12_BITS.NO_ATT) !== 0;
-        this.lamps.stby = (w & DSKY_RELAY12_BITS.STBY) !== 0;
-        this.lamps.keyRel = (w & DSKY_RELAY12_BITS.KEY_REL) !== 0;
-        this.lamps.oprErr = (w & DSKY_RELAY12_BITS.OPR_ERR) !== 0;
-        this.lamps.temp = (w & DSKY_RELAY12_BITS.TEMP) !== 0;
-        this.lamps.gimbalLock = (w & DSKY_RELAY12_BITS.GIMBAL_LOCK) !== 0;
-        this.lamps.prog = (w & DSKY_RELAY12_BITS.PROG) !== 0;
-        this.lamps.restart = (w & DSKY_RELAY12_BITS.RESTART) !== 0;
+      case 12: // Indicator panel lamps relay (Channel 0o10 Relay 12)
+        this.relay12Lamps.vel = (w & DSKY_RELAY12_BITS.VEL) !== 0;
+        this.relay12Lamps.alt = (w & DSKY_RELAY12_BITS.ALT) !== 0;
+        this.relay12Lamps.uplinkActy = (w & DSKY_RELAY12_BITS.UPLINK_ACTY) !== 0;
+        this.relay12Lamps.noAtt = (w & DSKY_RELAY12_BITS.NO_ATT) !== 0;
+        this.relay12Lamps.stby = (w & DSKY_RELAY12_BITS.STBY) !== 0;
+        this.relay12Lamps.tracker = (w & DSKY_RELAY12_BITS.TRACKER) !== 0;
+        this.relay12Lamps.temp = (w & DSKY_RELAY12_BITS.TEMP) !== 0;
+        this.relay12Lamps.gimbalLock = (w & DSKY_RELAY12_BITS.GIMBAL_LOCK) !== 0;
+        this.relay12Lamps.prog = (w & DSKY_RELAY12_BITS.PROG) !== 0;
+        this.relay12Lamps.restart = (w & DSKY_RELAY12_BITS.RESTART) !== 0;
         break;
       default:
         break;
     }
   }
 
-  /** Decode a 15-bit Channel `0o11` (`DSALMOUT`) caution & status lamp word. */
+  /**
+   * Decode a 15-bit Channel `0o11` (`DSALMOUT`) status & flash lamp word.
+   * Updates only `DSALMOUT`-owned indicators without clobbering Relay 12 caution lamps
+   * or hardware-latched `PROG` / `RESTART` indicators.
+   */
   public decodeChannel11(word: AgcWord): void {
     const w = word & 0o77777;
-    this.lamps.vel = (w & DSALMOUT_BITS.VEL) !== 0;
-    this.lamps.compActy = (w & DSALMOUT_BITS.COMP_ACTY) !== 0;
-    this.lamps.uplinkActy = (w & DSALMOUT_BITS.UPLINK_ACTY) !== 0;
-    this.lamps.temp = (w & DSALMOUT_BITS.TEMP) !== 0;
-    this.lamps.keyRel = (w & DSALMOUT_BITS.KEY_REL) !== 0;
+    this.dsalmoutLamps.compActy = (w & DSALMOUT_BITS.COMP_ACTY) !== 0;
+    this.dsalmoutLamps.uplinkActy = (w & DSALMOUT_BITS.UPLINK_ACTY) !== 0;
+    this.dsalmoutLamps.temp = (w & DSALMOUT_BITS.TEMP) !== 0;
+    this.dsalmoutLamps.keyRel = (w & DSALMOUT_BITS.KEY_REL) !== 0;
     this.verbNounFlash = (w & DSALMOUT_BITS.VN_FLASH) !== 0;
-    this.lamps.oprErr = (w & DSALMOUT_BITS.OPR_ERR) !== 0;
-    this.lamps.restart = (w & DSALMOUT_BITS.RESTART) !== 0;
-    this.lamps.stby = (w & DSALMOUT_BITS.STBY) !== 0;
-    this.lamps.noAtt = (w & DSALMOUT_BITS.NO_ATT) !== 0;
-    this.lamps.gimbalLock = (w & DSALMOUT_BITS.GIMBAL_LOCK) !== 0;
-    this.lamps.prog = (w & DSALMOUT_BITS.PROG) !== 0;
-    this.lamps.tracker = (w & DSALMOUT_BITS.TRACKER) !== 0;
-    this.lamps.alt = (w & DSALMOUT_BITS.ALT) !== 0;
+    this.dsalmoutLamps.oprErr = (w & DSALMOUT_BITS.OPR_ERR) !== 0;
+    this.dsalmoutLamps.restart = (w & DSALMOUT_BITS.RESTART) !== 0;
+    this.dsalmoutLamps.stby = (w & DSALMOUT_BITS.STBY) !== 0;
   }
 
   /**
@@ -348,17 +360,20 @@ export class DskyHardware {
     bus.setExternalChannel(AgcChannelIds.CHAN_PROCEED, (cur | DSKY_PROCEED_BIT) & 0o77777);
   }
 
+  /** Control the hardware-latched RESTART caution lamp (asserted by GOJAM / BAILOUT restart). */
+  public setRestartLamp(active: boolean): void {
+    this.hardwareRestartLamp = active;
+  }
+
   /** Latch an octal program alarm code (e.g. `0o1202`) on the DSKY state. */
   public latchAlarm(code: number): void {
     this.alarmCode = code & 0o77777;
     this.alarmCount += 1;
-    this.lamps.prog = true;
   }
 
   /** Clear the currently latched program alarm code. */
   public clearAlarm(): void {
     this.alarmCode = null;
-    this.lamps.prog = false;
   }
 
   /** Produce an immutable `DskyState` snapshot for telemetry. */
@@ -372,6 +387,22 @@ export class DskyHardware {
       digits: digits.join(""),
     });
 
+    const lamps: DskyLamps = {
+      compActy: this.dsalmoutLamps.compActy,
+      uplinkActy: this.dsalmoutLamps.uplinkActy || this.relay12Lamps.uplinkActy,
+      noAtt: this.relay12Lamps.noAtt,
+      stby: this.dsalmoutLamps.stby || this.relay12Lamps.stby,
+      keyRel: this.dsalmoutLamps.keyRel,
+      oprErr: this.dsalmoutLamps.oprErr,
+      temp: this.dsalmoutLamps.temp || this.relay12Lamps.temp,
+      gimbalLock: this.relay12Lamps.gimbalLock,
+      prog: this.relay12Lamps.prog || this.alarmCode !== null,
+      restart: this.hardwareRestartLamp || this.dsalmoutLamps.restart || this.relay12Lamps.restart,
+      tracker: this.relay12Lamps.tracker,
+      alt: this.relay12Lamps.alt,
+      vel: this.relay12Lamps.vel,
+    };
+
     return {
       prog: this.progChars.join(""),
       verb: this.verbChars.join(""),
@@ -380,7 +411,7 @@ export class DskyHardware {
       r2: formatReg(this.r2Plus, this.r2Minus, this.r2Digits),
       r3: formatReg(this.r3Plus, this.r3Minus, this.r3Digits),
       verbNounFlash: this.verbNounFlash,
-      lamps: { ...this.lamps },
+      lamps,
       alarmCode: this.alarmCode,
       alarmCount: this.alarmCount,
     };

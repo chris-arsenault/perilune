@@ -415,6 +415,9 @@ export class AgcMemory {
       if (cur === 0o37777) {
         next = 0o40000;
         positiveOverflow = true;
+      } else if (cur === 0o77776) {
+        next = AGC_POS_ZERO_15;
+        zeroCrossing = true;
       } else if (cur === AGC_NEG_ZERO_15) {
         next = 0o00001;
       } else {

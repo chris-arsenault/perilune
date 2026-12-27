@@ -145,10 +145,36 @@ describe("Block II AGC ones'-complement arithmetic", () => {
     const p2 = mpMul(signExtend15To16(0o40000), 0o37777);
     expect(fromAgcDP(overflowCorrect16To15(p2.a16), p2.l15)).toBe(-268_402_689);
 
-    // Opposite-sign zero produces (-0, -0)
-    const pZero = mpMul(AGC_POS_ZERO_16, toAgc15(-42));
-    expect(pZero.a16).toBe(AGC_NEG_ZERO_16);
-    expect(pZero.l15).toBe(AGC_NEG_ZERO_15);
+    // Authentic Block II zero-product sign rule:
+    // (-0, -0) ONLY when A is ±0 and mem[K] is nonzero of opposite sign; otherwise (+0, +0).
+    expect(mpMul(AGC_POS_ZERO_16, toAgc15(-42))).toEqual({
+      a16: AGC_NEG_ZERO_16,
+      l15: AGC_NEG_ZERO_15,
+    });
+    expect(mpMul(AGC_NEG_ZERO_16, toAgc15(42))).toEqual({
+      a16: AGC_NEG_ZERO_16,
+      l15: AGC_NEG_ZERO_15,
+    });
+    expect(mpMul(AGC_POS_ZERO_16, toAgc15(42))).toEqual({
+      a16: AGC_POS_ZERO_16,
+      l15: AGC_POS_ZERO_15,
+    });
+    expect(mpMul(AGC_NEG_ZERO_16, toAgc15(-42))).toEqual({
+      a16: AGC_POS_ZERO_16,
+      l15: AGC_POS_ZERO_15,
+    });
+    expect(mpMul(signExtend15To16(toAgc15(42)), AGC_NEG_ZERO_15)).toEqual({
+      a16: AGC_POS_ZERO_16,
+      l15: AGC_POS_ZERO_15,
+    });
+    expect(mpMul(signExtend15To16(toAgc15(-42)), AGC_POS_ZERO_15)).toEqual({
+      a16: AGC_POS_ZERO_16,
+      l15: AGC_POS_ZERO_15,
+    });
+    expect(mpMul(AGC_POS_ZERO_16, AGC_NEG_ZERO_15)).toEqual({
+      a16: AGC_POS_ZERO_16,
+      l15: AGC_POS_ZERO_15,
+    });
 
     // DV: (-1 * 16384 + -3) / -4 => quotient +4096, remainder -3
     const d1 = dvDiv(signExtend15To16(toAgc15(-1)), toAgc15(-3), toAgc15(-4));

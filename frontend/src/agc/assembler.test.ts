@@ -237,5 +237,164 @@ describe("Block II .agc clean-room two-pass assembler", () => {
         FOOBAR 0100
       `)
     ).toThrowError(/Unknown mnemonic/);
+
+    // Duplicate EXTEND & basic instruction/pseudo following EXTEND or EXTEND+INDEX
+    expect(() =>
+      assembleAgc(`
+        SETLOC 4000
+        EXTEND
+        EXTEND
+      `)
+    ).toThrowError(/Duplicate EXTEND/);
+
+    expect(() =>
+      assembleAgc(`
+        SETLOC 4000
+        EXTEND
+        INDEX 0100
+        EXTEND
+      `)
+    ).toThrowError(/Duplicate EXTEND/);
+
+    expect(() =>
+      assembleAgc(`
+        SETLOC 4000
+        EXTEND
+        INDEX 0100
+        CA 0100
+      `)
+    ).toThrowError(/EXTEND cannot precede basic instruction/);
+
+    expect(() =>
+      assembleAgc(`
+        SETLOC 4000
+        EXTEND
+        NOOP
+      `)
+    ).toThrowError(/EXTEND cannot precede basic instruction/);
+
+    // Out-of-range integer DEC
+    expect(() =>
+      assembleAgc(`
+        SETLOC 4000
+        DEC 20000
+      `)
+    ).toThrowError(/out of 15-bit signed range/);
+
+    expect(() =>
+      assembleAgc(`
+        SETLOC 4000
+        DEC -20000
+      `)
+    ).toThrowError(/out of 15-bit signed range/);
+  });
+
+  it("encodes superbank 0o40..0o43 in BBCON & 2CADR and executes BANK 40..43 routines via CHAN7 + DTCB", () => {
+    const rom = assembleAgc(`
+      SETLOC 0100
+      OUT_B40  ERASE 1
+      OUT_B43  ERASE 1
+
+      SETLOC 4000
+      ROUTINE SUPER_CALLER
+      ENTRY START
+      START:
+        # Select superbank 4 (0o100 on Channel 0o07 -> banks 0o40..0o43)
+        CA    SUPER4
+        WRITE CHAN7
+
+        # Call routine in BANK 40 via 2CADR + DTCB
+        DCA   B40_CADR
+        DTCB
+      AFTER_B40:
+        # Call routine in BANK 43 via 2CADR + DTCB
+        DCA   B43_CADR
+        DTCB
+      HALT:
+        TCF   HALT
+
+      SUPER4    OCT   00100
+      B40_CADR  2CADR SUB_B40
+      B43_CADR  2CADR SUB_B43
+      B40_BB    BBCON SUB_B40
+      B43_BB    BBCON SUB_B43
+      RET_B40   2CADR AFTER_B40
+      RET_B43   2CADR HALT
+
+      BANK 40
+      ROUTINE SUPER_B40
+      SUB_B40:
+        CA    VAL_B40
+        TS    OUT_B40
+        DCA   RET_B40
+        DTCB
+      VAL_B40   DEC   4040
+
+      BANK 43
+      ROUTINE SUPER_B43
+      SUB_B43:
+        CA    VAL_B43
+        TS    OUT_B43
+        DCA   RET_B43
+        DTCB
+      VAL_B43   DEC   4343
+    `);
+
+    // Verify FB bits in BBCON encode 0o40 -> 0o30 (0o60000) and 0o43 -> 0o33 (0o66000)
+    expect(rom.words[rom.sourceMap.byLabel["B40_BB"]]).toBe(0o30 << 10);
+    expect(rom.words[rom.sourceMap.byLabel["B43_BB"]]).toBe(0o33 << 10);
+
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    for (let i = 0; i < 40; i++) cpu.stepInstruction();
+
+    expect(fromAgc15(cpu.memory.read15(0o100))).toBe(4040); // OUT_B40
+    expect(fromAgc15(cpu.memory.read15(0o101))).toBe(4343); // OUT_B43
+  });
+
+  it("supports chained EXTEND + INDEX + INDEX + extracode and preserves DEC/2DEC -0", () => {
+    const rom = assembleAgc(`
+      SETLOC 0100
+      PROD_H  ERASE 1
+      PROD_L  ERASE 1
+
+      SETLOC 4000
+      ENTRY START
+      START:
+        # Chained extended INDEX:
+        # INDEX K1_FIXED (reads +1 -> modifies next INDEX K2_BASE into INDEX K2_BASE+1 which holds +2)
+        # Next instruction MP TABLE gets indexed by +2 -> MP TABLE+2 (= 15)!
+        # With A = 4: 4 * 15 = 60!
+        CA    FOUR
+        EXTEND
+        INDEX K1_FIXED
+        INDEX K2_BASE
+        MP    TABLE
+        DXCH  PROD_H
+      HALT:
+        TCF   HALT
+
+      FOUR      DEC   4
+      K1_FIXED  DEC   1
+      K2_BASE   DEC   0
+                DEC   2
+      TABLE     DEC   5
+                DEC   10
+                DEC   15
+      NEG_Z1    DEC   -0
+      NEG_Z2    2DEC  -0
+    `);
+
+    // Verify DEC -0 and 2DEC -0 preserve 0o77777
+    expect(rom.words[rom.sourceMap.byLabel["NEG_Z1"]]).toBe(0o77777);
+    const nz2Addr = rom.sourceMap.byLabel["NEG_Z2"];
+    expect(rom.words[nz2Addr]).toBe(0o77777);
+    expect(rom.words[nz2Addr + 1]).toBe(0o77777);
+
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    for (let i = 0; i < 20; i++) cpu.stepInstruction();
+
+    expect(fromAgcDP(cpu.memory.read15(0o100), cpu.memory.read15(0o101))).toBe(60);
   });
 });

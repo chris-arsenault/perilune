@@ -427,12 +427,14 @@ export class AgcCpu implements DskyCpuBus {
     this.time10msSubTicks = 0;
     this.pendingStolenMcts = 0;
     this.totalStolenMcts = 0;
+    this.restartCount = 0;
     this.dsky.reset();
   }
 
   /**
    * Perform a hardware GOJAM / BAILOUT software restart: jumps to `entryAddress`,
-   * clears interrupt/EXTEND/INDEX latches, preserves erasable core (just like Apollo 11 1202!).
+   * clears interrupt/EXTEND/INDEX latches, preserves erasable core (just like Apollo 11 1202!),
+   * and illuminates the DSKY RESTART lamp.
    */
   public triggerRestart(alarmCode?: number): void {
     this.restartCount += 1;
@@ -445,6 +447,7 @@ export class AgcCpu implements DskyCpuBus {
     this.hasPendingBrupt = false;
     this.pendingInterrupts.clear();
     this.memory.syncRegisterMirrors();
+    this.dsky.setRestartLamp(true);
     if (alarmCode !== undefined) {
       this.dsky.latchAlarm(alarmCode);
     }
@@ -506,6 +509,9 @@ export class AgcCpu implements DskyCpuBus {
     }
     if (ch === AgcChannelIds.CHAN_Q) {
       return overflowCorrect16To15(this.memory.q);
+    }
+    if (ch === AgcChannelIds.CHAN_SUPERBNK) {
+      return this.memory.superbank & 0o160;
     }
     return this.channels[ch] & AGC_MASK_15;
   }
@@ -658,8 +664,9 @@ export class AgcCpu implements DskyCpuBus {
     }
 
     while (spent < mctBudget) {
-      const entry = this.stepInstruction();
-      spent += entry.mctCost;
+      const cyclesBefore = this.cycles;
+      this.stepInstruction();
+      spent += this.cycles - cyclesBefore;
       executedInstructions += 1;
     }
 
@@ -748,6 +755,8 @@ export class AgcCpu implements DskyCpuBus {
     this.inrupt = true;
     this.memory.z = AGC_INTERRUPT_VECTORS[selected];
     this.memory.syncRegisterMirrors();
+    // Authentic Block II hardware RUPT sequence consumes 2 MCTs on interrupt entry.
+    this.advanceHardwareClock(2);
     return true;
   }
 
@@ -985,14 +994,14 @@ export class AgcCpu implements DskyCpuBus {
 
   private execTc(k12: number): number {
     switch (k12) {
-      case 0o0000: // XXALQ: execute A, L, then return via Q
+      case 0o0000: // XXALQ: execute A, L, then return via Q (1 MCT)
         this.memory.q = this.memory.z & 0o7777;
         this.memory.z = AgcAddr.A;
-        return 2;
-      case 0o0001: // XLQ: execute L, then return via Q
+        return 1;
+      case 0o0001: // XLQ: execute L, then return via Q (1 MCT)
         this.memory.q = this.memory.z & 0o7777;
         this.memory.z = AgcAddr.L;
-        return 2;
+        return 1;
       case 0o0002: // RETURN: jump to return address in Q
         this.memory.z = this.memory.q & 0o7777;
         return 2;
@@ -1110,6 +1119,21 @@ export class AgcCpu implements DskyCpuBus {
 
   private execDxch(k10: number): number {
     const hiAddr = (k10 - 1) & 0o1777;
+    const flatHi = this.memory.resolveErasableAddress(hiAddr);
+    const flatLo = this.memory.resolveErasableAddress(k10);
+
+    // Special Block II overlapping register rotation: `DXCH L` (`0o52002`, hi=L, lo=Q).
+    // Rotates (A, L, Q): full 16-bit Q -> A, overflow-corrected A -> L, sign-extended L -> Q.
+    if (flatHi === AgcAddr.L && flatLo === AgcAddr.Q) {
+      const oldA = this.memory.a & AGC_MASK_16;
+      const oldL = this.memory.l & AGC_MASK_15;
+      const oldQ = this.memory.q & AGC_MASK_16;
+      this.memory.a = oldQ;
+      this.memory.l = overflowCorrect16To15(oldA);
+      this.memory.q = signExtend15To16(oldL);
+      return 3;
+    }
+
     const oldA = this.memory.a;
     const oldL = this.memory.l & AGC_MASK_15;
     const oldHi = this.memory.read16(hiAddr);
@@ -1202,21 +1226,51 @@ export class AgcCpu implements DskyCpuBus {
 
   private execIoChannel(pc: number, kc: number): number {
     const ch = kc & 0o77;
+
+    // Channel 0o02 (`CHAN_Q`) mirrors the full 16-bit Q register for all channel operations.
+    if (ch === AgcChannelIds.CHAN_Q) {
+      switch (pc) {
+        case 0: // READ Q
+          this.memory.a = this.memory.q & AGC_MASK_16;
+          return 2;
+        case 1: // WRITE Q
+          this.memory.q = this.memory.a & AGC_MASK_16;
+          return 2;
+        case 2: // RAND Q
+          this.memory.a = this.memory.a & this.memory.q & AGC_MASK_16;
+          return 2;
+        case 3: {
+          // WAND Q
+          const res = this.memory.a & this.memory.q & AGC_MASK_16;
+          this.memory.q = res;
+          this.memory.a = res;
+          return 2;
+        }
+        case 4: // ROR Q
+          this.memory.a = (this.memory.a | this.memory.q) & AGC_MASK_16;
+          return 2;
+        case 5: {
+          // WOR Q
+          const res = (this.memory.a | this.memory.q) & AGC_MASK_16;
+          this.memory.q = res;
+          this.memory.a = res;
+          return 2;
+        }
+        case 6: // RXOR Q
+          this.memory.a = (this.memory.a ^ this.memory.q) & AGC_MASK_16;
+          return 2;
+        default:
+          return 3;
+      }
+    }
+
     switch (pc) {
       case 0: // READ KC
-        if (ch === AgcChannelIds.CHAN_Q) {
-          this.memory.a = this.memory.q & AGC_MASK_16;
-        } else {
-          this.memory.a = signExtend15To16(this.getChannel(ch));
-        }
+        this.memory.a = signExtend15To16(this.getChannel(ch));
         return 2;
 
       case 1: // WRITE KC
-        if (ch === AgcChannelIds.CHAN_Q) {
-          this.memory.q = this.memory.a & AGC_MASK_16;
-        } else {
-          this.writeChannelFromCpu(ch, overflowCorrect16To15(this.memory.a));
-        }
+        this.writeChannelFromCpu(ch, overflowCorrect16To15(this.memory.a));
         return 2;
 
       case 2: {
@@ -1270,6 +1324,10 @@ export class AgcCpu implements DskyCpuBus {
     const masked = value & AGC_MASK_15;
     if (ch === AgcChannelIds.CHAN_L) {
       this.memory.l = masked;
+      return;
+    }
+    if (ch === AgcChannelIds.CHAN_Q) {
+      this.memory.q = signExtend15To16(masked);
       return;
     }
     if (ch === AgcChannelIds.CHAN_HISCALAR || ch === AgcChannelIds.CHAN_LOSCALAR) {

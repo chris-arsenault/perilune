@@ -104,10 +104,16 @@ describe("Block II AGC banked memory & hardware counters", () => {
   it("implements PINC, MINC, and DINC hardware counter stepping with overflow flags", () => {
     const mem = new AgcMemory();
 
-    // TIME3 positive overflow 0o37777 -> 0o40000
+    // TIME3 positive overflow 0o37777 -> 0o40000 and -1 -> +0 zero crossing
     mem.write15(AgcAddr.TIME3, 0o37776);
     expect(mem.pinc(AgcAddr.TIME3)).toMatchObject({ value: 0o37777, positiveOverflow: false });
     expect(mem.pinc(AgcAddr.TIME3)).toMatchObject({ value: 0o40000, positiveOverflow: true });
+    mem.write15(AgcAddr.TIME3, 0o77776); // -1 -> +0 (skipping -0)
+    expect(mem.pinc(AgcAddr.TIME3)).toMatchObject({
+      value: 0o00000,
+      positiveOverflow: false,
+      zeroCrossing: true,
+    });
 
     // TIME1 positive overflow 0o37777 -> 0o00000
     mem.write15(AgcAddr.TIME1, 0o37777);

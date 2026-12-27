@@ -5,6 +5,7 @@ import {
   DSALMOUT_BITS,
   DSKY_KEYCODES,
   DSKY_PROCEED_BIT,
+  DSKY_RELAY12_BITS,
   DskyHardware,
   encodeDskyRelayWord,
 } from "./dsky";
@@ -39,27 +40,38 @@ describe("Block II DSKY hardware decoder & keypad encoder", () => {
     expect(state.r3).toEqual({ sign: "+", digits: "00420" });
   });
 
-  it("decodes Channel 0o11 (DSALMOUT) caution/status lamps and verb/noun flash", () => {
+  it("decodes Channel 0o11 (DSALMOUT) and Channel 0o10 Relay 12 lamps independently without clobbering", () => {
     const dsky = new DskyHardware();
-    const word =
-      DSALMOUT_BITS.COMP_ACTY |
-      DSALMOUT_BITS.VN_FLASH |
-      DSALMOUT_BITS.PROG |
-      DSALMOUT_BITS.ALT |
-      DSALMOUT_BITS.VEL |
-      DSALMOUT_BITS.KEY_REL;
 
-    dsky.handleChannelWrite(AgcChannelIds.CHAN_DSALMOUT, word);
+    // Illuminate Relay 12 caution lamps (ALT, VEL, TRACKER, NO_ATT, GIMBAL_LOCK) + latch PROG alarm
+    const relay12Word =
+      (12 << 11) |
+      DSKY_RELAY12_BITS.ALT |
+      DSKY_RELAY12_BITS.VEL |
+      DSKY_RELAY12_BITS.TRACKER |
+      DSKY_RELAY12_BITS.NO_ATT;
+    dsky.handleChannelWrite(AgcChannelIds.CHAN_DSKY_OUT, relay12Word);
+    dsky.latchAlarm(0o1202);
+    dsky.setRestartLamp(true);
+
+    // Now update Channel 0o11 (DSALMOUT) status/flash lamps — must NOT wipe Relay 12 lamps, PROG alarm, or RESTART!
+    const dsalmoutWord = DSALMOUT_BITS.COMP_ACTY | DSALMOUT_BITS.VN_FLASH | DSALMOUT_BITS.KEY_REL;
+    dsky.handleChannelWrite(AgcChannelIds.CHAN_DSALMOUT, dsalmoutWord);
+
     const state = dsky.getState();
-
     expect(state.verbNounFlash).toBe(true);
     expect(state.lamps.compActy).toBe(true);
-    expect(state.lamps.prog).toBe(true);
-    expect(state.lamps.alt).toBe(true);
-    expect(state.lamps.vel).toBe(true);
     expect(state.lamps.keyRel).toBe(true);
     expect(state.lamps.oprErr).toBe(false);
+    // Relay 12 + hardware-latched indicators remain intact!
+    expect(state.lamps.alt).toBe(true);
+    expect(state.lamps.vel).toBe(true);
+    expect(state.lamps.tracker).toBe(true);
+    expect(state.lamps.noAtt).toBe(true);
+    expect(state.lamps.prog).toBe(true);
+    expect(state.lamps.restart).toBe(true);
     expect(state.lamps.gimbalLock).toBe(false);
+    expect(state.alarmCode).toBe(0o1202);
   });
 
   it("encodes keypad presses onto Channel 0o15 + KEYRUPT1, and PRO active-low on Channel 0o32 bit 14", () => {

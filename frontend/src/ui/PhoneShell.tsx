@@ -22,6 +22,7 @@ import {
   camerasForStage,
   formatAutoScale,
   guidancePhaseTone,
+  lvdcAuthorityBadge,
   overlaysForStage,
   presetsForStage,
   timeScalesForStage,
@@ -32,6 +33,7 @@ import {
   buildCislunarSoiBadgePopup,
   buildClockPopup,
   buildLaunchStageBadgePopup,
+  buildLvdcAuthorityPopup,
   buildOperationModePopup,
   buildPhasePopup,
   buildPresetPopup,
@@ -381,6 +383,13 @@ function MenuPanel({
 }: PhoneShellProps) {
   const explain = useExplain();
   const stageMeta = getStageUiMeta(activeStage);
+  const cislunar = stageMeta.capabilities.hasCislunar ? (snapshot?.cislunar ?? null) : null;
+  const lvdc =
+    (stageMeta.capabilities.hasAero || stageMeta.capabilities.hasCislunar) &&
+    snapshot?.stage.id === activeStage
+      ? (snapshot.lvdc ?? null)
+      : null;
+  const lvdcBadge = lvdc ? lvdcAuthorityBadge(lvdc.authority) : null;
   const stagePresets = presetsForStage(activeStage);
   const stageOverlays = overlaysForStage(activeStage);
   const startPreset = (preset: SimScenarioPreset) => {
@@ -414,6 +423,26 @@ function MenuPanel({
           </button>
         ))}
       </div>
+
+      {lvdc && lvdcBadge && (
+        <>
+          <h2 className="obs-subhead">FLIGHT COMPUTER</h2>
+          <div className="obs-phone-choices">
+            <span
+              className={`obs-pill obs-pill--${lvdcBadge.tone}`}
+              data-testid="lvdc-authority-badge"
+              aria-live="polite"
+              {...explain(
+                "lvdc-authority",
+                () => buildLvdcAuthorityPopup(lvdc, activeStage, cislunar),
+                "top"
+              )}
+            >
+              {lvdcBadge.label}
+            </span>
+          </div>
+        </>
+      )}
 
       <h2 className="obs-subhead">START FROM</h2>
       <div className="obs-phone-choices">

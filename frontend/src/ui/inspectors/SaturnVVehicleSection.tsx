@@ -3,6 +3,7 @@ import {
   RAD_TO_DEG,
   SATURN_V_STAGES,
   type LaunchVehicleTelemetry,
+  type LvdcSnapshot,
   type MissionEvent,
   type SaturnVStageIndex,
   type VehicleState6Dof,
@@ -23,12 +24,14 @@ import {
   buildSaturnStagingPopup,
   buildSaturnTvcPopup,
 } from "../popupContentInspectors";
+import { buildLvdcAuthorityPopup } from "../popupContentTopBar";
 import { GimbalCrosshairSvg } from "./GimbalCrosshairSvg";
 import { MissionEventLog } from "./MissionEventLog";
 
 export interface SaturnVVehicleSectionProps {
   vehicle: VehicleState6Dof;
   launch: LaunchVehicleTelemetry;
+  lvdc?: LvdcSnapshot | null;
   events: readonly MissionEvent[];
 }
 
@@ -43,8 +46,16 @@ const SATURN_STAGE_STEPS: readonly {
   { index: 4, name: "ORBIT", engines: "SECO-1" },
 ];
 
-export function SaturnVVehicleSection({ vehicle, launch, events }: SaturnVVehicleSectionProps) {
+export function SaturnVVehicleSection({
+  vehicle,
+  launch,
+  lvdc = null,
+  events,
+}: SaturnVVehicleSectionProps) {
   const explain = useExplain();
+  const isCmcBackup = lvdc?.authority === "CMC_BACKUP";
+  const flightComputerLabel = isCmcBackup ? "CMC BACKUP" : "LVDC PRIMARY";
+  const flightComputerTone = isCmcBackup ? "amber" : "cyan";
   const { mass } = vehicle;
   const { aero } = launch;
   const propulsion = resolveActivePropulsion(vehicle, launch, EARTH_BODY.surfaceGravityMps2);
@@ -87,6 +98,25 @@ export function SaturnVVehicleSection({ vehicle, launch, events }: SaturnVVehicl
             {launch.stageName} · {launch.enginesActive}/{launch.enginesTotal}
           </span>
         </header>
+
+        <div
+          className="obs-kv-group"
+          {...explain(
+            "saturn-flight-computer",
+            () => buildLvdcAuthorityPopup(lvdc, "LAUNCH_TLI"),
+            "left"
+          )}
+        >
+          <div className="obs-kv">
+            <span>FLIGHT COMPUTER</span>
+            <span
+              className={`obs-pill obs-pill--${flightComputerTone}`}
+              data-testid="saturn-flight-computer-pill"
+            >
+              {flightComputerLabel}
+            </span>
+          </div>
+        </div>
 
         <div
           className="obs-saturn-stage-strip"

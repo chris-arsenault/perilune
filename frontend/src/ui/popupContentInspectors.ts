@@ -12,6 +12,7 @@ import {
   type LandingLegState,
   type LandingRadarBeam,
   type LaunchVehicleTelemetry,
+  type LvdcSnapshot,
   type MissionStageId,
   type RcsJetState,
   type VehicleState6Dof,
@@ -663,68 +664,157 @@ export function buildPhasePlanePopup(plane: DapAxisPhasePlane): PopupContent {
   };
 }
 
+/* ============================================================================
+ * IBM Saturn V LVDC & ST-124M Guidance Popups
+ * ============================================================================ */
+
+export function buildLvdcPopup(
+  kind: "OVERVIEW" | "STEERING" | "DISCRETES",
+  lvdc: LvdcSnapshot,
+  stageId: MissionStageId = "LAUNCH_TLI"
+): PopupContent {
+  const isTli = stageId === "CISLUNAR_LOI" || lvdc.mode === "TLI_IGM";
+  const isPrimary = lvdc.authority === "LVDC_PRIMARY";
+
+  if (kind === "OVERVIEW") {
+    const tone: PopupTone = isPrimary ? "cyan" : "amber";
+    return {
+      category: "GUIDANCE",
+      title: "IBM SATURN V LVDC & ST-124M PLATFORM",
+      badge: { label: isPrimary ? "LVDC PRIMARY" : "CMC BACKUP", tone },
+      what: "Triple-modular-redundant IBM Launch Vehicle Digital Computer inside the Saturn V Instrument Unit ring, driven by its own Bendix ST-124M stabilized inertial platform (completely independent of the Apollo CMC IMU).",
+      howToRead:
+        "Inspect live LVDC major mode, compute cycle count, ST-124M inertial speed & altitude, and active authority (LVDC PRIMARY in AUTO vs CMC BACKUP in MANUAL).",
+      now: `${lvdc.majorModeLabel} · CYC ${Math.trunc(safeFinite(lvdc.cycleCount, 0)).toLocaleString()} · ST-124M ${formatSpeed(lvdc.navSpeedMps)} / ${formatDistance(lvdc.navAltitudeM)}`,
+      means: isPrimary
+        ? isTli
+          ? "IBM LVDC holds primary steering & SECO-2 cutoff command for the S-IVB J-2 TLI burn while Block II CMC monitors in P15."
+          : "IBM LVDC holds primary steering & staging command across the Saturn V booster while Block II CMC monitors in P11."
+        : "Pilot manual override active — Block II CMC BACKUP is steering the engine gimbals while IBM LVDC tracks in standby.",
+      tone,
+    };
+  }
+
+  if (kind === "STEERING") {
+    const vg = safeFinite(lvdc.velocityToGoMps, 0);
+    const tgo = safeFinite(lvdc.timeToCutoffSec, 0);
+    const tone: PopupTone = isPrimary ? "cyan" : "amber";
+    return {
+      category: "GUIDANCE",
+      title: "LVDC IGM STEERING & TVC GIMBAL COMMAND",
+      badge: { label: `VG ${Math.round(vg)} m/s`, tone },
+      what: isTli
+        ? "Saturn V Instrument Unit Iterative Guidance Mode (IGM) steering the S-IVB J-2 engine along the translunar injection vector (target VG = 3,158.6 m/s) to SECO-2."
+        : "Saturn V tilt-arrest pitch program (S-IC) and closed-loop Iterative Guidance Mode (S-II / S-IVB) computing attitude commands, Velocity-to-Go (VG), Time-to-Cutoff (TGO), and hydraulic TVC gimbal deflections.",
+      howToRead:
+        "Watch VG and TGO count down toward 0 at SECO-1 (185.2 km parking orbit) or SECO-2 (TLI cutoff); TVC pitch/yaw commands deflect the outboard F-1 / J-2 nozzles.",
+      now: `IGM P/Y/R ${formatSigned(lvdc.igmPitchCmdDeg, 1)}° / ${formatSigned(lvdc.igmYawCmdDeg, 1)}° / ${formatSigned(lvdc.igmRollCmdDeg, 1)}° · TVC ${formatRadAsDeg(lvdc.gimbalPitchCmdRad, 2)} / ${formatRadAsDeg(lvdc.gimbalYawCmdRad, 2)} · TGO ${tgo.toFixed(1)} s`,
+      means:
+        vg > 5
+          ? `${isPrimary ? "LVDC PRIMARY" : "LVDC STANDBY"} computing IGM steering with ${Math.round(vg)} m/s VG and ${tgo.toFixed(1)} s remaining to cutoff.`
+          : "Velocity-to-go nulled — engine cutoff criteria satisfied.",
+      tone,
+    };
+  }
+
+  const f = lvdc.discreteFlags;
+  const asserted: string[] = [];
+  if (f.holdDownRelease) asserted.push("HOLD-DOWN");
+  if (f.centerEngineCutoff) asserted.push("IECO/CECO");
+  if (f.stageSepArm) asserted.push("STAGE SEP");
+  if (f.interstageJettison) asserted.push("INTERSTAGE");
+  if (f.lesJettison) asserted.push("LES");
+  if (f.engineCutoff) asserted.push("SECO");
+  const tone: PopupTone = asserted.length > 0 ? "amber" : "muted";
+  return {
+    category: "GUIDANCE",
+    title: "LVDC SWITCH SELECTOR IU DISCRETES",
+    badge: { label: asserted.length > 0 ? `${asserted.length} ACTIVE` : "STANDBY", tone },
+    what: "Hardware discrete relay outputs issued by the Saturn V Instrument Unit Switch Selector to release pad hold-down arms, cut off inboard center engines (IECO/CECO), arm stage separation, jettison the interstage & LES, and command SECO.",
+    howToRead:
+      "Illuminated chips show discrete commands currently asserted or latched by the IBM LVDC during powered flight.",
+    now: asserted.length > 0 ? asserted.join(" · ") : "ALL IU DISCRETES CLEAR",
+    means:
+      asserted.length > 0
+        ? `IU Switch Selector has asserted: ${asserted.join(", ")}.`
+        : "No staging or cutoff discretes currently asserted — steady powered flight.",
+    tone,
+  };
+}
+
 export function buildKlumppPopup(
   kind: "PROGRAM" | "THROTTLE" | "STATE" | "LPD",
   klumpp: KlumppState,
   vehicle: VehicleState6Dof,
-  stageId: MissionStageId = "POWERED_DESCENT"
+  stageId: MissionStageId = "POWERED_DESCENT",
+  lvdc: LvdcSnapshot | null = null
 ): PopupContent {
   const { capabilities } = getStageUiMeta(stageId);
   const isCislunar = capabilities.hasCislunar;
   const isAscent = capabilities.hasLaunchStaging;
   if (kind === "PROGRAM") {
+    const tgoSec = safeFinite(klumpp.tgoSec, 0);
     if (isCislunar) {
+      const lvdcActive = lvdc !== null && lvdc.authority !== "DETACHED";
       return {
         category: "GUIDANCE",
-        title: "P15 / P40 CISLUNAR GUIDANCE",
+        title: lvdcActive ? "CMC P15 TLI MONITOR (BACKUP)" : "CMC P20 / P40 PRIMARY GUIDANCE",
         badge: {
-          label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+          label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
           tone: "cyan",
         },
-        what: "Block II CMC Colossus cislunar guidance executing Program 15 (S-IVB Trans-Lunar Injection), Program 23 (Translunar Coast & PTC), Program 40 (SPS MCC / LOI-1 retrograde lunar capture), and Program 20 (Lunar Orbit).",
-        howToRead:
-          "During TLI and LOI-1, Vgo counts down to 0 m/s while TVC gimbals align the thrust vector with the commanded burn axis.",
-        now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s`,
-        means:
-          klumpp.tgoSec > 10
-            ? `CMC Colossus executing Program P${klumpp.program} across Earth–Moon 3-body space.`
-            : "Completing active burn cutoff or phase transition.",
+        what: lvdcActive
+          ? "Block II CMC Colossus (COLOSSUS-249-CISLUNAR) executing Program 15 TLI Monitor on its own IMU while IBM LVDC steers the S-IVB J-2 burn — ready to take over as CMC BACKUP in MANUAL."
+          : "Block II CMC Colossus (COLOSSUS-249-CISLUNAR) holding 100% primary guidance command after LVDC detachment across P20 TD&E docking, P00 Translunar Coast/PTC, and P40 SPS MCC / LOI-1 retrograde capture.",
+        howToRead: lvdcActive
+          ? "Compare CMC P15 Vgo and IMU tracking here against the IBM LVDC / ST-124M panel above; after SECO-2 separation, LVDC detaches and CMC becomes primary."
+          : "During P40 LOI-1, Vgo counts down to 0 m/s while CMC Colossus steers the AJ10-137 SPS gimbal to capture CSM+LM into lunar orbit.",
+        now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s${lvdc?.authority === "DETACHED" ? " · LVDC DETACHED" : ""}`,
+        means: lvdcActive
+          ? lvdc.authority === "CMC_BACKUP"
+            ? "CMC BACKUP override active — Block II CMC Colossus is steering the S-IVB stack directly."
+            : "CMC Colossus P15 monitoring the LVDC-steered S-IVB TLI burn on its own IMU."
+          : tgoSec > 10
+            ? `Block II CMC Colossus executing primary Program P${klumpp.program} across Earth–Moon 3-body space.`
+            : "Completing active CMC burn cutoff or phase transition.",
         tone: "cyan",
       };
     }
     if (isAscent) {
+      const isBackupActive = lvdc?.authority === "CMC_BACKUP";
       return {
         category: "GUIDANCE",
-        title: "P11 / IGM ASCENT GUIDANCE",
+        title: "P11 / IGM ASCENT GUIDANCE (CMC MONITOR)",
         badge: {
-          label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
-          tone: "cyan",
+          label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
+          tone: isBackupActive ? "amber" : "cyan",
         },
-        what: "Saturn V Instrument Unit LVDC pitch program and Iterative Guidance Mode (IGM) monitored by CMC Colossus Program 11 to steer into a 185.2 km Earth parking orbit.",
+        what: "Block II CMC Colossus (COLOSSUS-249-PERILUNE) running Program 11 Earth Orbit Insertion Monitor on its independent Apollo IMU while IBM's Saturn V LVDC steers S-IC tilt and S-II/S-IVB IGM — standing ready to steer as CMC BACKUP in MANUAL.",
         howToRead:
-          "During S-IC, LVDC flies a time-indexed tilt-arrest pitch program through Max-Q; on S-II and S-IVB, closed-loop IGM solves steering to SECO-1.",
-        now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s`,
-        means:
-          klumpp.tgoSec > 10
-            ? `Actively guiding Saturn V ascent with ${klumpp.tgoSec.toFixed(0)} s remaining to the active insertion target.`
-            : "Closing on orbital insertion cutoff (SECO-1) or staging milestone.",
-        tone: "cyan",
+          "Compare CMC P11 state tracking here against the IBM LVDC / ST-124M panel above. Switching to MANUAL transfers Saturn V steering authority from LVDC PRIMARY to CMC BACKUP.",
+        now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s · ${isBackupActive ? "CMC BACKUP ACTIVE" : "MONITORING LVDC"}`,
+        means: isBackupActive
+          ? "Manual override active — Block II CMC Colossus is actively steering Saturn V as CMC BACKUP."
+          : tgoSec > 10
+            ? `CMC P11 monitoring LVDC-steered Saturn V ascent with ${tgoSec.toFixed(0)} s remaining to orbital insertion.`
+            : "Monitoring final LVDC orbital insertion cutoff (SECO-1).",
+        tone: isBackupActive ? "amber" : "cyan",
       };
     }
     return {
       category: "GUIDANCE",
       title: "KLUMPP POLYNOMIAL GUIDANCE",
       badge: {
-        label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+        label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
         tone: "cyan",
       },
       what: "Allan Klumpp's quartic powered-descent guidance law computing the exact 3D acceleration vector needed to reach the next gate at Time-To-Go (TGO).",
       howToRead:
         "As TGO counts down toward zero, Eagle smoothly transitions from P63 Braking → P64 Approach → P65/P66 Touchdown.",
-      now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s`,
+      now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s`,
       means:
-        klumpp.tgoSec > 10
-          ? `Guiding along a continuous polynomial arc with ${klumpp.tgoSec.toFixed(0)} s left in this phase.`
+        tgoSec > 10
+          ? `Guiding along a continuous polynomial arc with ${tgoSec.toFixed(0)} s left in this phase.`
           : "Approaching phase gate boundary — preparing smooth transition to the next landing program.",
       tone: "cyan",
     };
@@ -757,12 +847,12 @@ export function buildKlumppPopup(
         category: "GUIDANCE",
         title: "CMC ECI STATE VECTOR & BURN STEERING",
         badge: { label: `P${klumpp.program}`, tone: "cyan" },
-        what: "Live Earth-Centered Inertial (ECI) position, velocity, and CMC commanded acceleration vector for CSM-107 Columbia during TLI, Coast, and LOI-1.",
+        what: "Live Earth-Centered Inertial (ECI) position, velocity, and guidance acceleration vector tracked by Block II CMC Colossus on its own IMU during S-IVB TLI (P15 Monitor) and primary CSM flight (P20/P00/P40).",
         howToRead:
           "CMD ACC (violet) reflects active J-2 TLI or SPS LOI-1 burn acceleration; zero during ballistic 3-body coast.",
         now: `Pos [${formatDistance(vehicle.positionEnuM[0])}, ${formatDistance(vehicle.positionEnuM[1])}, ${formatDistance(vehicle.positionEnuM[2])}]`,
         means:
-          "CMC Colossus integrates PIPA pulses and 3-body Earth–Moon gravity continuously to steer TLI and LOI-1.",
+          "Block II CMC Colossus integrates its own IMU PIPA pulses continuously — monitoring LVDC during TLI and commanding TD&E, Coast, and LOI-1 directly after SECO-2.",
         tone: "cyan",
       };
     }
@@ -771,12 +861,12 @@ export function buildKlumppPopup(
         category: "GUIDANCE",
         title: "P11 / IGM TARGET vs ACTUAL STATE",
         badge: { label: `Δ ${formatDistance(horizErr)}`, tone: "cyan" },
-        what: "Side-by-side East/North/Up position and velocity comparing Saturn V's live Earth-relative state against the active ascent guidance target and commanded acceleration (CMD ACC).",
+        what: "Side-by-side East/North/Up position and velocity comparing Saturn V's live Earth-relative state against the ascent insertion target tracked by CMC P11 Monitor and IBM LVDC IGM.",
         howToRead:
-          "CMD ACC (violet) shows the net 3D acceleration commanded by LVDC/IGM; TVC gimbals align the active engine cluster along this steering vector.",
+          "CMD ACC (violet) shows the 3D steering acceleration; in AUTO, IBM LVDC commands the TVC gimbals while Block II CMC P11 independently monitors on its own IMU (and takes over in MANUAL).",
         now: `Horiz offset ${formatDistance(horizErr)} · Vz ${formatSigned(vehicle.velocityEnuMps[2], 1)} vs tgt ${formatSigned(klumpp.targetVelEnuMps[2], 1)} m/s`,
         means:
-          "LVDC and Colossus P11 continuously track ascent position, velocity, and steering error through orbit insertion.",
+          "Block II CMC P11 tracks ascent state independently alongside IBM LVDC IGM through SECO-1 orbital insertion.",
         tone: "cyan",
       };
     }
@@ -1359,7 +1449,7 @@ export function buildSaturnTvcPopup(
     now: `PITCH ${formatSigned(pitchDeg, 2)}° · YAW ${formatSigned(yawDeg, 2)}°  (Limit ±${maxGimbalDeg.toFixed(1)}°)`,
     means:
       Math.hypot(pitchDeg, yawDeg) > 0.1
-        ? "Outboard engine nozzles actively gimballing under LVDC closed-loop attitude control."
+        ? "Outboard engine nozzles actively gimballing under IBM LVDC PRIMARY (AUTO) or Block II CMC BACKUP (MANUAL) closed-loop control."
         : "Engine nozzles centered along the Saturn V longitudinal thrust axis.",
     tone: "violet",
   };
@@ -1461,13 +1551,15 @@ export function buildCsmPropulsionPopup(
         tone: "violet",
       },
       what: isSivb
-        ? "S-IVB hydraulic TVC actuator swiveling the J-2 nozzle (±7.0°) to keep thrust aligned through the cislunar stack CG during TLI."
-        : "Electromechanical 2-axis TVC actuators swiveling the Service Propulsion System nozzle (±4.5°) through the docked CSM+LM CG during MCC and LOI-1.",
+        ? "S-IVB hydraulic TVC actuator swiveling the J-2 nozzle (±7.0°) under IBM LVDC PRIMARY (AUTO) or CMC BACKUP (MANUAL) to keep thrust aligned through the cislunar stack CG during TLI."
+        : "Electromechanical 2-axis TVC actuators swiveling the Service Propulsion System nozzle (±4.5°) under Block II CMC Colossus primary command through the docked CSM+LM CG during MCC and LOI-1.",
       howToRead:
         "Crosshair plots instantaneous Pitch and Yaw deflection normalized to the active engine's gimbal limit.",
       now: `PITCH ${formatSigned(pitchDeg, 2)}° · YAW ${formatSigned(yawDeg, 2)}° (Limit ±${maxGimbalDeg.toFixed(1)}°)`,
       means: cislunar.engineIgnited
-        ? "TVC gimbals actively steering thrust through the composite stack CG."
+        ? isSivb
+          ? "S-IVB J-2 gimbal actively steering TLI thrust under IBM LVDC (or CMC BACKUP in MANUAL)."
+          : "SPS gimbal actively steering thrust through the composite CSM+LM CG under CMC Colossus."
         : "Main engine shut down — gimbals parked at trim reference.",
       tone: "violet",
     };
@@ -1496,8 +1588,8 @@ export function buildCsmPropulsionPopup(
       tone: active ? "amber" : "muted",
     },
     what: isSivb
-      ? "Single Rocketdyne J-2 cryogenic engine (1.023 MN, 421 s Isp) reigniting in Earth orbit to impart ~3,160 m/s for Trans-Lunar Injection."
-      : "Aerojet AJ10-137 hypergolic Service Propulsion System (91.2 kN, 314.5 s Isp) executing Midcourse Corrections and the critical ~368 s far-side LOI-1 lunar capture burn.",
+      ? "Single Rocketdyne J-2 cryogenic engine (1.023 MN, 421 s Isp) steered by the Saturn V IBM LVDC to impart ~3,159 m/s ΔV for Trans-Lunar Injection before SECO-2."
+      : "Aerojet AJ10-137 hypergolic Service Propulsion System (91.2 kN, 314.5 s Isp) commanded by Block II CMC Colossus for Midcourse Corrections and the ~368 s far-side LOI-1 lunar capture burn.",
     howToRead:
       "Vgo counts down the velocity remaining in the current maneuver; burn duration tracks elapsed ignition time.",
     now: `${formatThrust(active ? cislunar.engineThrustN : 0)} · Isp ${cislunar.engineIspSec.toFixed(1)} s · Vgo ${Math.round(cislunar.vgoMps)} m/s`,

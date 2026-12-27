@@ -6,15 +6,17 @@ import {
   type DapPhasePlaneState,
   type KlumppState,
   type LaunchVehicleTelemetry,
+  type LvdcSnapshot,
   type MissionStageId,
   type VehicleState6Dof,
 } from "../contracts";
-import { formatDistance, formatRadAsDeg, formatSigned, safeFinite } from "./format";
+import { formatDistance, formatRadAsDeg, formatSigned, formatSpeed, safeFinite } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import { formatHudDistance } from "./orbitalStats";
 import {
   buildDapFlagPopup,
   buildKlumppPopup,
+  buildLvdcPopup,
   buildPhasePlanePopup,
   buildRadarBeamPopup,
   buildSensorPopup,
@@ -28,6 +30,7 @@ export interface GuidanceInspectorProps {
   stageId?: MissionStageId;
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
+  lvdc?: LvdcSnapshot | null;
 }
 
 const PP_W = 120;
@@ -271,6 +274,7 @@ export function GuidanceInspector({
   stageId = "POWERED_DESCENT",
   launch = null,
   cislunar = null,
+  lvdc = null,
 }: GuidanceInspectorProps) {
   const explain = useExplain();
   const { capabilities } = getStageUiMeta(stageId);
@@ -299,6 +303,19 @@ export function GuidanceInspector({
   const { imu, radar } = vehicle;
   const sigPct = Math.max(0, Math.min(100, safeFinite(radar.signalStrength, 0) * 100));
   const attErr = klumpp.attitudeErrorDeg;
+  const showLvdcPanel = lvdc !== null && lvdc.authority !== "DETACHED";
+  const lvdcIsPrimary = lvdc?.authority === "LVDC_PRIMARY";
+  const lvdcDetached = lvdc?.authority === "DETACHED";
+
+  const agcSectionHeading = capabilities.hasLpd
+    ? "KLUMPP GUIDANCE"
+    : capabilities.hasCislunar
+      ? showLvdcPanel
+        ? "CMC P15 TLI MONITOR (BACKUP)"
+        : lvdcDetached
+          ? "CMC P20 / P40 PRIMARY GUIDANCE"
+          : "P15 / P40 CISLUNAR GUIDANCE"
+      : "CMC P11 ASCENT MONITOR (BACKUP)";
 
   return (
     <div className="obs-inspector-stack" data-testid="guidance-inspector">
@@ -335,15 +352,123 @@ export function GuidanceInspector({
         </div>
       </section>
 
-      {/* Guidance Section: Klumpp Powered Descent, P15/P40 Cislunar, or Saturn V P11 / IGM Ascent */}
+      {/* IBM Saturn V LVDC / ST-124M Primary Flight Computer Block (Launch & S-IVB TLI) */}
+      {showLvdcPanel && lvdc && (
+        <section
+          className="obs-subpanel"
+          aria-label="IBM Saturn V LVDC and ST-124M Guidance"
+          data-testid="lvdc-guidance-panel"
+        >
+          <header
+            className="obs-subpanel-header"
+            {...explain("lvdc-overview", () => buildLvdcPopup("OVERVIEW", lvdc, stageId), "left")}
+          >
+            <span className="obs-subhead">IBM SATURN V LVDC / ST-124M</span>
+            <div className="obs-panel-meta">
+              <span
+                className={`obs-badge ${lvdcIsPrimary ? "obs-badge--cyan" : "obs-badge--amber"}`}
+                data-testid="lvdc-authority-status"
+              >
+                {lvdcIsPrimary ? "LVDC PRIMARY" : "CMC BACKUP"}
+              </span>
+            </div>
+          </header>
+
+          <div
+            className="obs-kv-group"
+            {...explain("lvdc-nav", () => buildLvdcPopup("OVERVIEW", lvdc, stageId), "left")}
+          >
+            <div className="obs-kv">
+              <span>MAJOR MODE / CYC</span>
+              <span className="obs-val obs-txt-cyan" data-testid="lvdc-major-mode">
+                {lvdc.majorModeLabel} ·{" "}
+                {Math.trunc(safeFinite(lvdc.cycleCount, 0)).toLocaleString()}
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>ST-124M SPD / ALT</span>
+              <span className="obs-val" data-testid="lvdc-st124m-nav">
+                {formatSpeed(lvdc.navSpeedMps)} · {formatDistance(lvdc.navAltitudeM)}
+              </span>
+            </div>
+          </div>
+
+          <div
+            className="obs-kv-group"
+            {...explain("lvdc-steering", () => buildLvdcPopup("STEERING", lvdc, stageId), "left")}
+          >
+            <div className="obs-kv">
+              <span>IGM P / Y / R CMD</span>
+              <span className="obs-val obs-txt-violet" data-testid="lvdc-igm-cmd">
+                {formatSigned(lvdc.igmPitchCmdDeg, 1)}° / {formatSigned(lvdc.igmYawCmdDeg, 1)}° /{" "}
+                {formatSigned(lvdc.igmRollCmdDeg, 1)}°
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>TVC GIMBAL CMD</span>
+              <span className="obs-val obs-txt-amber" data-testid="lvdc-tvc-cmd">
+                {formatRadAsDeg(lvdc.gimbalPitchCmdRad, 2)} /{" "}
+                {formatRadAsDeg(lvdc.gimbalYawCmdRad, 2)}
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>VG / TGO CUTOFF</span>
+              <span className="obs-val obs-txt-emerald" data-testid="lvdc-vg-tgo">
+                {safeFinite(lvdc.velocityToGoMps, 0).toFixed(1)} m/s ·{" "}
+                {safeFinite(lvdc.timeToCutoffSec, 0).toFixed(1)} s
+              </span>
+            </div>
+          </div>
+
+          <div
+            className="obs-saturn-discrete-strip"
+            aria-label="LVDC IU Discretes"
+            data-testid="lvdc-discretes"
+            {...explain("lvdc-discretes", () => buildLvdcPopup("DISCRETES", lvdc, stageId), "left")}
+          >
+            <span
+              className={`obs-flag ${lvdc.discreteFlags.holdDownRelease ? "is-on obs-flag--emerald" : ""}`}
+            >
+              HOLD-DOWN
+            </span>
+            <span
+              className={`obs-flag ${lvdc.discreteFlags.centerEngineCutoff ? "is-on obs-flag--amber" : ""}`}
+            >
+              IECO/CECO
+            </span>
+            <span
+              className={`obs-flag ${lvdc.discreteFlags.stageSepArm ? "is-on obs-flag--amber" : ""}`}
+            >
+              STAGE SEP
+            </span>
+            <span
+              className={`obs-flag ${lvdc.discreteFlags.interstageJettison ? "is-on obs-flag--cyan" : ""}`}
+            >
+              INTERSTAGE
+            </span>
+            <span
+              className={`obs-flag ${lvdc.discreteFlags.lesJettison ? "is-on obs-flag--cyan" : ""}`}
+            >
+              LES
+            </span>
+            <span
+              className={`obs-flag ${lvdc.discreteFlags.engineCutoff ? "is-on obs-flag--emerald" : ""}`}
+            >
+              SECO
+            </span>
+          </div>
+        </section>
+      )}
+
+      {/* Guidance Section: Klumpp Powered Descent, CMC P15/P20/P40 Cislunar, or CMC P11 Ascent Monitor */}
       <section
         className="obs-subpanel"
         aria-label={
           capabilities.hasLpd
             ? "Klumpp Powered Descent Guidance"
             : capabilities.hasCislunar
-              ? "P15 and P40 Cislunar Guidance"
-              : "Saturn V P11 and IGM Ascent Guidance"
+              ? "CMC Cislunar Guidance"
+              : "CMC P11 Ascent Monitor"
         }
         data-testid={
           capabilities.hasLpd
@@ -358,18 +483,20 @@ export function GuidanceInspector({
           data-testid="guidance-program-header"
           {...explain(
             "klumpp-prog",
-            () => buildKlumppPopup("PROGRAM", klumpp, vehicle, stageId),
+            () => buildKlumppPopup("PROGRAM", klumpp, vehicle, stageId, lvdc),
             "left"
           )}
         >
-          <span className="obs-subhead">
-            {capabilities.hasLpd
-              ? "KLUMPP GUIDANCE"
-              : capabilities.hasCislunar
-                ? "P15 / P40 CISLUNAR GUIDANCE"
-                : "P11 / IGM ASCENT GUIDANCE"}
-          </span>
+          <span className="obs-subhead">{agcSectionHeading}</span>
           <div className="obs-panel-meta">
+            {lvdcDetached && (
+              <span
+                className="obs-micro-tag obs-micro-tag--emerald"
+                data-testid="lvdc-detached-note"
+              >
+                LVDC DETACHED
+              </span>
+            )}
             <span className="obs-badge obs-badge--cyan">P{klumpp.program}</span>
             <span className="obs-micro-tag">TGO {safeFinite(klumpp.tgoSec, 0).toFixed(1)}s</span>
           </div>
@@ -591,18 +718,12 @@ export function GuidanceInspector({
         aria-label={
           capabilities.hasLandingRadar
             ? "IMU and Landing Radar Sensors"
-            : capabilities.hasCislunar
-              ? "CMC Inertial Platform Sensors"
-              : "IU and CMC Inertial Platform Sensors"
+            : "CMC Inertial Platform Sensors"
         }
       >
         <header className="obs-subpanel-header">
           <span className="obs-subhead">
-            {capabilities.hasLandingRadar
-              ? "IMU & LANDING RADAR"
-              : capabilities.hasCislunar
-                ? "CMC INERTIAL PLATFORM (IMU)"
-                : "IU / CMC INERTIAL PLATFORM (IMU)"}
+            {capabilities.hasLandingRadar ? "IMU & LANDING RADAR" : "CMC INERTIAL PLATFORM (IMU)"}
           </span>
           <div className="obs-flag-strip">
             <span className={`obs-flag ${imu.gimbalLockWarning ? "is-on obs-flag--crimson" : ""}`}>

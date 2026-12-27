@@ -30,6 +30,7 @@ import {
   type DskyState,
   type KlumppState,
   type LaunchVehicleTelemetry,
+  type LvdcSnapshot,
   type ObservatorySnapshot,
   type SimCommand,
   type TerrainPatchMeta,
@@ -3310,5 +3311,385 @@ describe("Cislunar & LOI Stage UI, SOI Orbital Math & High-Warp Controls", () =>
     // ScaleBar omits non-physical SURF ≈ projection in deep-space Cislunar mode
     expect(container.querySelector('[data-testid="scale-bar"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="scale-bar-surf"]')).toBeNull();
+  });
+});
+
+function makeMockLvdc(overrides: Partial<LvdcSnapshot> = {}): LvdcSnapshot {
+  return {
+    mode: "S2_IGM",
+    authority: "LVDC_PRIMARY",
+    activeStage: 2,
+    cycleCount: 1420,
+    majorModeLabel: "S-II IGM",
+    igmPitchCmdDeg: 28.4,
+    igmYawCmdDeg: -0.6,
+    igmRollCmdDeg: 72.0,
+    gimbalPitchCmdRad: 0.025,
+    gimbalYawCmdRad: -0.012,
+    targetOrbitAltKm: 185.2,
+    velocityToGoMps: 4_120.5,
+    timeToCutoffSec: 214.3,
+    navSpeedMps: 3_672.1,
+    navAltitudeM: 124_500,
+    discreteFlags: {
+      holdDownRelease: true,
+      centerEngineCutoff: false,
+      stageSepArm: true,
+      interstageJettison: true,
+      lesJettison: true,
+      engineCutoff: false,
+    },
+    ...overrides,
+  };
+}
+
+describe("LVDC vs. AGC Authority UI & Inspectable Telemetry", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    hideIntroPermanently();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("GuidanceInspector renders IBM LVDC / ST-124M panel during Launch and S-IVB TLI, switches to CMC BACKUP, and hides when DETACHED", () => {
+    const dap = makeMockDap();
+    const vehicle = makeMockVehicle();
+    const launch = makeMockLaunch({ activeStage: 2, stageName: "S-II" });
+    const launchLvdc = makeMockLvdc();
+
+    // 1. Saturn V Launch — LVDC PRIMARY
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <GuidanceInspector
+            dap={dap}
+            klumpp={{ ...makeMockKlumpp(), program: 11 }}
+            vehicle={vehicle}
+            stageId="LAUNCH_TLI"
+            launch={launch}
+            lvdc={launchLvdc}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    const lvdcPanel = container.querySelector('[data-testid="lvdc-guidance-panel"]');
+    expect(lvdcPanel).not.toBeNull();
+    expect(container.querySelector('[data-testid="lvdc-authority-status"]')?.textContent).toBe(
+      "LVDC PRIMARY"
+    );
+    expect(container.querySelector('[data-testid="lvdc-major-mode"]')?.textContent).toContain(
+      "S-II IGM"
+    );
+    expect(container.querySelector('[data-testid="lvdc-vg-tgo"]')?.textContent).toContain(
+      "4120.5 m/s"
+    );
+    expect(container.querySelector('[data-testid="lvdc-discretes"]')?.textContent).toContain(
+      "HOLD-DOWN"
+    );
+    expect(container.querySelector('[data-testid="lvdc-discretes"]')?.textContent).toContain(
+      "INTERSTAGE"
+    );
+    expect(
+      container.querySelector('[data-testid="guidance-program-header"]')?.textContent
+    ).toContain("CMC P11 ASCENT MONITOR (BACKUP)");
+
+    // Hover LVDC steering block -> accurate LVDC IGM popup
+    const igmCmd = container.querySelector('[data-testid="lvdc-igm-cmd"]') as HTMLElement;
+    act(() => {
+      igmCmd.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const lvdcPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(lvdcPopup?.textContent).toContain("LVDC IGM STEERING");
+    expect(lvdcPopup?.textContent).toContain("4121 m/s");
+
+    // 2. Saturn V Launch — CMC BACKUP (MANUAL override)
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <GuidanceInspector
+            dap={dap}
+            klumpp={{ ...makeMockKlumpp(), program: 11 }}
+            vehicle={vehicle}
+            stageId="LAUNCH_TLI"
+            launch={launch}
+            lvdc={makeMockLvdc({ authority: "CMC_BACKUP" })}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="lvdc-guidance-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="lvdc-authority-status"]')?.textContent).toBe(
+      "CMC BACKUP"
+    );
+
+    // 3. Cislunar S-IVB TLI — LVDC PRIMARY + CMC P15 TLI MONITOR (BACKUP)
+    const tliCislunar = makeMockCislunar({
+      stackConfig: "SIVB_STACK",
+      activeEngine: "J2_TLI",
+      dominantBody: "EARTH",
+      losBehindMoon: false,
+      vgoMps: 2_450,
+    });
+    const tliLvdc = makeMockLvdc({
+      mode: "TLI_IGM",
+      authority: "LVDC_PRIMARY",
+      activeStage: 3,
+      majorModeLabel: "TLI IGM",
+      velocityToGoMps: 2_450.2,
+      timeToCutoffSec: 185.0,
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <GuidanceInspector
+            dap={dap}
+            klumpp={{ ...makeMockKlumpp(), program: 15, tgoSec: 185 }}
+            vehicle={vehicle}
+            stageId="CISLUNAR_LOI"
+            cislunar={tliCislunar}
+            lvdc={tliLvdc}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="lvdc-guidance-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="lvdc-authority-status"]')?.textContent).toBe(
+      "LVDC PRIMARY"
+    );
+    expect(
+      container.querySelector('[data-testid="guidance-program-header"]')?.textContent
+    ).toContain("CMC P15 TLI MONITOR (BACKUP)");
+
+    // 4. Cislunar LOI-1 — LVDC DETACHED -> hides LVDC panel and shows CMC P20 / P40 PRIMARY GUIDANCE
+    const loiCislunar = makeMockCislunar({
+      stackConfig: "CSM_LM_DOCKED",
+      activeEngine: "SPS",
+      dominantBody: "MOON",
+    });
+    const detachedLvdc = makeMockLvdc({
+      mode: "DETACHED",
+      authority: "DETACHED",
+      majorModeLabel: "DETACHED",
+      velocityToGoMps: 0,
+      timeToCutoffSec: 0,
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <GuidanceInspector
+            dap={dap}
+            klumpp={{ ...makeMockKlumpp(), program: 40, tgoSec: 120 }}
+            vehicle={vehicle}
+            stageId="CISLUNAR_LOI"
+            cislunar={loiCislunar}
+            lvdc={detachedLvdc}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="lvdc-guidance-panel"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="guidance-program-header"]')?.textContent
+    ).toContain("CMC P20 / P40 PRIMARY GUIDANCE");
+    expect(container.querySelector('[data-testid="lvdc-detached-note"]')?.textContent).toBe(
+      "LVDC DETACHED"
+    );
+  });
+
+  it("TopBar displays live LVDC PRI / CMC BKUP / CMC PRI authority badges with honest popups and flushes urgently on authority change", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    const baseLaunchSnap: ObservatorySnapshot = {
+      ...makeMockSnapshot(),
+      stage: LAUNCH_TLI_STAGE,
+      phase: "S2_BOOST",
+      launch: makeMockLaunch({ activeStage: 2, stageName: "S-II" }),
+      lvdc: makeMockLvdc({ authority: "LVDC_PRIMARY" }),
+    };
+
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "COLOSSUS-249-PERILUNE",
+        romVersion: "1.0",
+        terrainMeta: null,
+        stage: LAUNCH_TLI_STAGE,
+      });
+      mock.emit({ type: "SNAPSHOT", snapshot: baseLaunchSnap });
+    });
+
+    const badge = container.querySelector('[data-testid="lvdc-authority-badge"]') as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(badge.textContent).toBe("LVDC PRI");
+
+    // Hover authority badge -> honest LVDC PRIMARY popup
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        badge.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        vi.advanceTimersByTime(450);
+      });
+      const popup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(popup?.textContent).toContain("LVDC PRIMARY");
+      expect(popup?.textContent).toContain("ST-124M");
+
+      // Immediate second snapshot with CMC_BACKUP must flush urgently (bypassing 80ms throttle)
+      act(() => {
+        mock.emit({
+          type: "SNAPSHOT",
+          snapshot: {
+            ...baseLaunchSnap,
+            lvdc: makeMockLvdc({ authority: "CMC_BACKUP" }),
+          },
+        });
+      });
+      expect(container.querySelector('[data-testid="lvdc-authority-badge"]')?.textContent).toBe(
+        "CMC BKUP"
+      );
+
+      // Switch to CISLUNAR_LOI: stale Launch LVDC badge disappears until matching CISLUNAR_LOI snapshot arrives
+      act(() => {
+        (
+          container.querySelector('[data-testid="stage-toggle-CISLUNAR_LOI"]') as HTMLButtonElement
+        ).click();
+      });
+      expect(container.querySelector('[data-testid="lvdc-authority-badge"]')).toBeNull();
+
+      act(() => {
+        mock.emit({
+          type: "SNAPSHOT",
+          snapshot: {
+            ...makeMockSnapshot(),
+            stage: CISLUNAR_LOI_STAGE,
+            phase: "LOI_BURN",
+            cislunar: makeMockCislunar(),
+            lvdc: makeMockLvdc({ mode: "DETACHED", authority: "DETACHED" }),
+          },
+        });
+      });
+      const cmcPriBadge = container.querySelector(
+        '[data-testid="lvdc-authority-badge"]'
+      ) as HTMLElement;
+      expect(cmcPriBadge.textContent).toBe("CMC PRI");
+
+      act(() => {
+        cmcPriBadge.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        vi.advanceTimersByTime(450);
+      });
+      const detachedPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(detachedPopup?.textContent).toContain("CMC PRIMARY");
+      expect(detachedPopup?.textContent).toContain("LVDC DETACHED");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("SaturnVVehicleSection and CsmVehicleSection show live FLIGHT COMPUTER pills with accurate popups", () => {
+    const vehicle = makeMockVehicle();
+    const launch = makeMockLaunch();
+
+    // Saturn V — LVDC PRIMARY
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="SATURN_V"
+            launch={launch}
+            lvdc={makeMockLvdc({ authority: "LVDC_PRIMARY" })}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    const saturnPill = container.querySelector(
+      '[data-testid="saturn-flight-computer-pill"]'
+    ) as HTMLElement;
+    expect(saturnPill.textContent).toBe("LVDC PRIMARY");
+    act(() => {
+      saturnPill.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')?.textContent).toContain(
+      "IBM LVDC"
+    );
+
+    // Saturn V — CMC BACKUP
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="SATURN_V"
+            launch={launch}
+            lvdc={makeMockLvdc({ authority: "CMC_BACKUP" })}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="saturn-flight-computer-pill"]')?.textContent
+    ).toBe("CMC BACKUP");
+
+    // CSM — LVDC (S-IVB TLI)
+    const tliCislunar = makeMockCislunar({ stackConfig: "SIVB_STACK", activeEngine: "J2_TLI" });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="CSM_COLUMBIA"
+            cislunar={tliCislunar}
+            lvdc={makeMockLvdc({ mode: "TLI_IGM", authority: "LVDC_PRIMARY" })}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    const csmTliPill = container.querySelector(
+      '[data-testid="csm-flight-computer-pill"]'
+    ) as HTMLElement;
+    expect(csmTliPill.textContent).toBe("LVDC (S-IVB TLI)");
+    act(() => {
+      csmTliPill.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')?.textContent).toContain(
+      "S-IVB"
+    );
+
+    // CSM — CMC COLOSSUS (after LVDC detachment)
+    const loiCislunar = makeMockCislunar({ stackConfig: "CSM_LM_DOCKED", activeEngine: "SPS" });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="CSM_COLUMBIA"
+            cislunar={loiCislunar}
+            lvdc={makeMockLvdc({ mode: "DETACHED", authority: "DETACHED" })}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="csm-flight-computer-pill"]')?.textContent).toBe(
+      "CMC COLOSSUS"
+    );
   });
 });

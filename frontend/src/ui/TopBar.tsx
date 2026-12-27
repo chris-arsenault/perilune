@@ -24,6 +24,7 @@ import {
   camerasForStage,
   formatAutoScale,
   guidancePhaseTone,
+  lvdcAuthorityBadge,
   overlaysForStage,
   presetsForStage,
   timeScalesForStage,
@@ -42,6 +43,7 @@ import {
   buildLaunchGLoadPopup,
   buildLaunchStageBadgePopup,
   buildLayersButtonPopup,
+  buildLvdcAuthorityPopup,
   buildOperationModePopup,
   buildOverlayItemPopup,
   buildPerfPopup,
@@ -180,6 +182,11 @@ export function TopBar({
   const showCislunarTelemetry = stageMeta.capabilities.hasCislunar;
   const launch = showLaunchTelemetry ? (snapshot?.launch ?? null) : null;
   const cislunar = showCislunarTelemetry ? (snapshot?.cislunar ?? null) : null;
+  const lvdc =
+    (showLaunchTelemetry || showCislunarTelemetry) && snapshot?.stage.id === activeStage
+      ? (snapshot.lvdc ?? null)
+      : null;
+  const lvdcBadge = lvdc ? lvdcAuthorityBadge(lvdc.authority) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const stagePresets = presetsForStage(activeStage);
   const stageCameras = camerasForStage(activeStage);
@@ -237,7 +244,7 @@ export function TopBar({
             className="obs-brand"
             {...explain(
               "rom-badge",
-              () => buildRomBadgePopup(romName, romVersion, activeStage),
+              () => buildRomBadgePopup(romName, romVersion, activeStage, lvdc),
               "bottom"
             )}
           >
@@ -316,6 +323,21 @@ export function TopBar({
               MANUAL
             </button>
           </div>
+
+          {lvdc && lvdcBadge && (
+            <span
+              className={`obs-pill obs-pill--${lvdcBadge.tone}`}
+              data-testid="lvdc-authority-badge"
+              aria-live="polite"
+              {...explain(
+                "lvdc-authority",
+                () => buildLvdcAuthorityPopup(lvdc, activeStage, cislunar),
+                "bottom"
+              )}
+            >
+              {lvdcBadge.label}
+            </span>
+          )}
         </div>
 
         <div className="obs-topbar-group obs-topbar-group--clocks">

@@ -2,6 +2,7 @@
 
 import type {
   GuidancePhase,
+  LvdcAuthority,
   MissionStageId,
   SimScenarioPreset,
   VehicleState6Dof,
@@ -89,6 +90,20 @@ export function touchdownStatusTone(status: VehicleState6Dof["touchdownStatus"])
       return "crimson";
     default:
       return "muted";
+  }
+}
+
+export function lvdcAuthorityBadge(authority: LvdcAuthority): {
+  label: string;
+  tone: StatusTone;
+} {
+  switch (authority) {
+    case "LVDC_PRIMARY":
+      return { label: "LVDC PRI", tone: "cyan" };
+    case "CMC_BACKUP":
+      return { label: "CMC BKUP", tone: "amber" };
+    case "DETACHED":
+      return { label: "CMC PRI", tone: "emerald" };
   }
 }
 

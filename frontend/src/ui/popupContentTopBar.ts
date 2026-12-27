@@ -6,6 +6,8 @@ import type {
   CrewTapeEvent,
   GuidancePhase,
   LaunchVehicleTelemetry,
+  LvdcAuthority,
+  LvdcSnapshot,
   MissionStageId,
   ObservatorySnapshot,
   OperationMode,
@@ -22,6 +24,7 @@ import {
   formatPresetLabel,
   formatThrust,
   formatTouchdownStatus,
+  safeFinite,
 } from "./format";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
 import {
@@ -87,21 +90,120 @@ export function buildHelpButtonPopup(): PopupContent {
 export function buildRomBadgePopup(
   romName: string | null,
   romVersion: string | null,
-  stageId: MissionStageId = "POWERED_DESCENT"
+  stageId: MissionStageId = "POWERED_DESCENT",
+  lvdc: LvdcSnapshot | null = null
 ): PopupContent {
-  const { popupCopy } = getStageUiMeta(stageId);
+  const { popupCopy, capabilities } = getStageUiMeta(stageId);
+  const authoritySuffix = lvdc
+    ? lvdc.authority === "LVDC_PRIMARY"
+      ? " · LVDC PRI"
+      : lvdc.authority === "CMC_BACKUP"
+        ? " · CMC BKUP"
+        : " · CMC PRI"
+    : "";
+  const howToRead = capabilities.hasLaunchStaging
+    ? "IBM LVDC steers Saturn V TVC & staging in AUTO while Block II CMC executes real opcodes over hardware channels in P11 Monitor (taking over as CMC BACKUP in MANUAL)."
+    : capabilities.hasCislunar
+      ? "IBM LVDC steers S-IVB TLI until SECO-2 detachment; Block II CMC Colossus runs real opcodes over hardware channels as P15 Monitor during TLI and 100% primary thereafter."
+      : "Every steering command, DPS throttle setting, and DSKY update comes strictly from this Block II LGC executing real opcodes over hardware channels.";
   return {
     category: "MISSION",
     title: popupCopy.computerTitle,
     badge: { label: romName ? "LOADED" : "BOOTING", tone: romName ? "cyan" : "amber" },
     what: popupCopy.romWhat,
-    howToRead:
-      "Every steering command, throttle/staging event, and DSKY update comes strictly from this flight computer executing over hardware channels.",
-    now: romName ? `${romName}${romVersion ? ` (v${romVersion})` : ""}` : "INITIALIZING",
+    howToRead,
+    now: romName
+      ? `${romName}${romVersion ? ` (v${romVersion})` : ""}${authoritySuffix}`
+      : "INITIALIZING",
     means: romName
       ? popupCopy.romActiveMeans
       : "Assembling rope memory image and booting the Block II CPU.",
     tone: romName ? "cyan" : "amber",
+  };
+}
+
+export function buildLvdcAuthorityPopup(
+  lvdc: LvdcSnapshot | null,
+  stageId: MissionStageId = "LAUNCH_TLI",
+  cislunar: CislunarTelemetry | null = null
+): PopupContent {
+  const isCislunar = getStageUiMeta(stageId).capabilities.hasCislunar;
+  const resolvedAuthority: LvdcAuthority =
+    lvdc?.authority ??
+    (isCislunar && cislunar && cislunar.stackConfig !== "SIVB_STACK" ? "DETACHED" : "LVDC_PRIMARY");
+
+  if (resolvedAuthority === "CMC_BACKUP") {
+    return {
+      category: "CONTROL",
+      title: "FLIGHT COMPUTER AUTHORITY: CMC BACKUP",
+      badge: { label: "CMC BKUP", tone: "amber" },
+      what: isCislunar
+        ? "Manual pilot override transferred S-IVB TLI steering authority from the Saturn V Instrument Unit LVDC to the Block II Command Module Computer (CMC Colossus), mirroring Apollo's real LVDC-to-CMC backup guidance switch."
+        : "Manual pilot override transferred active Saturn V steering authority from the Instrument Unit IBM LVDC to the Block II Command Module Computer (CMC Colossus), mirroring Apollo's real LVDC-to-CMC backup guidance switch.",
+      howToRead:
+        "CMC BKUP (amber) means Block II CMC is steering the engine gimbals from your hand controller/keyboard while IBM LVDC remains powered in standby.",
+      now: lvdc
+        ? `CMC BACKUP · LVDC STANDBY (${lvdc.majorModeLabel} · CYC ${Math.trunc(safeFinite(lvdc.cycleCount, 0)).toLocaleString()})`
+        : "CMC BACKUP OVERRIDE",
+      means:
+        "Block II CMC Colossus is actively steering the engines under your manual override. Switch back to AUTO to restore LVDC PRIMARY.",
+      tone: "amber",
+      hint: "SWITCH TO AUTO FOR LVDC PRIMARY",
+    };
+  }
+
+  if (resolvedAuthority === "DETACHED") {
+    return {
+      category: "CONTROL",
+      title: "FLIGHT COMPUTER AUTHORITY: CMC PRIMARY",
+      badge: { label: "CMC PRI", tone: "emerald" },
+      what: "Following S-IVB SECO-2 and separation, the Saturn V Instrument Unit IBM LVDC is permanently detached. Block II CMC (COLOSSUS-249-CISLUNAR) holds 100% primary command of CSM-107 Columbia.",
+      howToRead:
+        "CMC PRI (emerald) confirms all SM RCS docking maneuvers, Passive Thermal Control (PTC) roll, and AJ10-137 SPS LOI-1 capture burns are commanded solely by Block II CMC Colossus.",
+      now: "CMC PRIMARY · LVDC DETACHED",
+      means:
+        "Block II CMC Colossus has 100% primary command of P20 TD&E docking, P00 Translunar Coast/PTC, and P40 SPS LOI-1 lunar capture.",
+      tone: "emerald",
+    };
+  }
+
+  // LVDC_PRIMARY
+  const vgStr = lvdc ? `VG ${Math.round(safeFinite(lvdc.velocityToGoMps, 0))} m/s` : "ACTIVE";
+  const tgoStr = lvdc ? `TGO ${safeFinite(lvdc.timeToCutoffSec, 0).toFixed(1)} s` : "";
+  const nowStr = lvdc
+    ? `LVDC PRIMARY · ${lvdc.majorModeLabel} · ${vgStr} · ${tgoStr}`
+    : isCislunar
+      ? "LVDC PRIMARY · S-IVB TLI"
+      : "LVDC PRIMARY · SATURN V ASCENT";
+
+  if (isCislunar) {
+    return {
+      category: "CONTROL",
+      title: "FLIGHT COMPUTER AUTHORITY: LVDC (S-IVB TLI)",
+      badge: { label: "LVDC PRI", tone: "cyan" },
+      what: "During S-IVB Trans-Lunar Injection, the Saturn V Instrument Unit IBM LVDC actively steers the J-2 engine (target VG = 3,158.6 m/s) and commands SECO-2 using its ST-124M inertial platform while Block II CMC runs P15 Monitor.",
+      howToRead:
+        "LVDC PRI (cyan) during S-IVB TLI; CMC BKUP (amber) if you switch to MANUAL; switches permanently to CMC PRI (emerald) once S-IVB detaches after SECO-2.",
+      now: nowStr,
+      means:
+        "IBM LVDC is steering the S-IVB J-2 burn toward lunar transfer; Block II CMC Colossus monitors in P15 and assumes 100% primary command after SECO-2.",
+      tone: "cyan",
+      hint: "SWITCH TO MANUAL FOR CMC BACKUP",
+    };
+  }
+
+  return {
+    category: "CONTROL",
+    title: "FLIGHT COMPUTER AUTHORITY: LVDC PRIMARY",
+    badge: { label: "LVDC PRI", tone: "cyan" },
+    what: "IBM's Saturn V Launch Vehicle Digital Computer (LVDC) inside the Instrument Unit holds primary steering and staging authority across all three Saturn V stages using its independent ST-124M inertial platform.",
+    howToRead:
+      "LVDC PRI (cyan) = Instrument Unit steers TVC & staging while Block II CMC runs P11 Monitor on its own IMU. Switch to MANUAL to transfer steering to CMC BKUP (amber).",
+    now: nowStr,
+    means:
+      "IBM LVDC is actively steering the Saturn V F-1 / J-2 engine gimbals and sequencing cutoffs & staging; Block II CMC Colossus monitors in P11 and stands by as backup.",
+    tone: "cyan",
+    hint: "SWITCH TO MANUAL FOR CMC BACKUP",
   };
 }
 
@@ -122,7 +224,7 @@ export function buildStageSwitchPopup(
     },
     what: popupCopy.stageWhat,
     howToRead:
-      "Swaps the 6-DOF physics body (Earth Launch, Earth–Moon 3-Body Cislunar, or Lunar Surface), flight computer ROM (Colossus P11/P15/P40 vs Luminary P63–P68), 3D vehicle wireframe, and scenario presets.",
+      "Swaps the 6-DOF physics body (Earth Launch, Earth–Moon 3-Body Cislunar, or Lunar Surface), flight computers (IBM LVDC + CMC Colossus P11/P15/P20/P40 vs LGC Luminary P63–P68), 3D vehicle wireframe, and scenario presets.",
     now: isActive ? popupCopy.stageActiveNow : popupCopy.stageStandbyNow,
     means: isActive ? popupCopy.stageActiveMeans : popupCopy.stageStandbyMeans,
     tone: activeTone,
@@ -365,63 +467,63 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
       tone: "muted",
     },
     S1C_BOOST: {
-      prog: "P11 S-IC First Stage Boost",
+      prog: "LVDC S-IC Tilt Program · CMC P11 Monitor",
       summary:
-        "Five F-1 engines producing 33.85 MN lift Apollo 11 off LC-39A through roll program, Max-Q, and center engine cutoff.",
+        "IBM LVDC steers five F-1 engines (33.85 MN) through roll program, Max-Q, and center engine cutoff while CMC Colossus monitors in P11.",
       tone: "cyan",
     },
     S2_BOOST: {
-      prog: "P11 S-II Second Stage Boost",
+      prog: "LVDC S-II IGM · CMC P11 Monitor",
       summary:
-        "Five cryogenic J-2 engines drive the stack into near-vacuum after interstage and Launch Escape System jettison.",
+        "IBM LVDC Iterative Guidance Mode steers five cryogenic J-2 engines into near-vacuum after interstage and Launch Escape System jettison.",
       tone: "cyan",
     },
     S4B_BOOST: {
-      prog: "P11 S-IVB Orbit Insertion",
+      prog: "LVDC S-IVB IGM · CMC P11 Monitor",
       summary:
-        "Single J-2 engine completes Earth Orbit Insertion (EOI) toward the 185.2 km circular parking orbit.",
+        "IBM LVDC steers the single S-IVB J-2 engine through Earth Orbit Insertion (EOI) toward the 185.2 km circular parking orbit.",
       tone: "cyan",
     },
     EARTH_ORBIT: {
-      prog: "P11 Earth Parking Orbit (SECO-1)",
+      prog: "Earth Parking Orbit (SECO-1) · CMC P11",
       summary:
-        "S-IVB Burn 1 complete — Apollo 11 is in a 100 nmi Earth parking orbit checking out systems prior to TLI.",
+        "LVDC commanded SECO-1 — Apollo 11 is in a 100 nmi Earth parking orbit checking out systems prior to TLI.",
       tone: "emerald",
     },
     TLI_BURN: {
-      prog: "P15 Trans-Lunar Injection (TLI)",
+      prog: "LVDC TLI IGM · CMC P15 Monitor",
       summary:
-        "S-IVB single J-2 engine reignites for ~3.16 km/s delta-V to boost Apollo 11 out of Earth Parking Orbit toward the Moon.",
+        "IBM LVDC steers the S-IVB J-2 restart (VG = 3,158.6 m/s) and commands SECO-2 while CMC Colossus monitors in P15.",
       tone: "cyan",
     },
     TDE_DOCKING: {
-      prog: "Transposition, Docking & Extraction (TD&E)",
+      prog: "P20 Transposition, Docking & Extraction (CMC Primary)",
       summary:
-        "CSM Columbia separates from the S-IVB, turns 180°, docks with LM Eagle inside the SLA, and extracts it for translunar flight.",
+        "With LVDC detached, CMC Colossus commands CSM Columbia's 180° turnaround, docking with LM Eagle inside the SLA, and extraction.",
       tone: "amber",
     },
     TRANSLUNAR_COAST: {
-      prog: "P23 Translunar Coast & PTC Roll",
+      prog: "P00 Translunar Coast & PTC Roll (CMC Primary)",
       summary:
-        "Docked CSM+LM stack coasts across Earth–Moon 3-body space in slow Passive Thermal Control barbecue roll toward lunar SOI.",
+        "Docked CSM+LM stack coasts across Earth–Moon 3-body space under CMC Colossus Passive Thermal Control barbecue roll toward lunar SOI.",
       tone: "muted",
     },
     MCC_BURN: {
-      prog: "P40 Midcourse Correction (MCC)",
+      prog: "P40 Midcourse Correction (CMC Primary)",
       summary:
-        "Brief SPS burn fine-tunes the translunar corridor to hit the nominal 115 km far-side lunar perilune target.",
+        "CMC Colossus fires a brief SPS burn to fine-tune the translunar corridor onto the nominal 115 km far-side lunar perilune target.",
       tone: "cyan",
     },
     LOI_BURN: {
-      prog: "P40 Lunar Orbit Insertion (LOI-1)",
+      prog: "P40 Lunar Orbit Insertion (LOI-1 · CMC Primary)",
       summary:
-        "SPS fires retrograde behind the Moon during Earth LOS to capture CSM Columbia and LM Eagle into closed lunar orbit.",
+        "CMC Colossus fires the SPS retrograde behind the Moon during Earth LOS to capture CSM Columbia and LM Eagle into closed lunar orbit.",
       tone: "cyan",
     },
     LUNAR_ORBIT: {
-      prog: "P20 Lunar Orbit Achieved",
+      prog: "P20 Lunar Orbit Achieved (CMC Primary)",
       summary:
-        "LOI-1 complete — Apollo 11 is captured in a stable retrograde lunar orbit preparing for descent operations.",
+        "LOI-1 complete — Apollo 11 is captured in a stable retrograde lunar orbit under CMC Colossus preparing for descent operations.",
       tone: "emerald",
     },
   };
@@ -444,10 +546,10 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     title: "ACTIVE MISSION PHASE",
     badge: { label: formatPhaseLabel(phase), tone: info.tone },
     what: isLaunchPhase
-      ? "Displays the active Apollo 11 Saturn V launch phase monitored by CMC Colossus Program 11 (Pre-Launch → S-IC → S-II → S-IVB → Earth Parking Orbit)."
+      ? "Displays the active Apollo 11 Saturn V launch phase flown by IBM LVDC and monitored by Block II CMC Colossus Program 11 (Pre-Launch → S-IC → S-II → S-IVB → Earth Parking Orbit)."
       : isCislunarPhase
-        ? "Displays the active Apollo 11 cislunar phase executed by CMC Colossus (P15 TLI → TD&E Docking → P23 Translunar Coast → P40 MCC/LOI-1 → P20 Lunar Orbit)."
-        : "Displays the current Apollo 11 Powered Descent program executing inside the Block II AGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
+        ? "Displays the active Apollo 11 cislunar phase (LVDC-steered S-IVB TLI with CMC P15 Monitor → CMC Primary P20 TD&E Docking → P00 Coast & PTC → P40 MCC/LOI-1 → P20 Lunar Orbit)."
+        : "Displays the current Apollo 11 Powered Descent program executing inside the Block II LGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
     howToRead: isLaunchPhase
       ? "Muted on pad, cyan during active S-IC/S-II/S-IVB powered ascent, emerald upon SECO-1 Earth Parking Orbit insertion."
       : isCislunarPhase
@@ -476,15 +578,16 @@ export function buildOperationModePopup(
     },
     what: isTargetAuto ? popupCopy.autoWhat : popupCopy.manualWhat,
     howToRead: capabilities.hasRod
-      ? "In AUTO, the ACA stick and DSKY flash live as the computer and crew act. In MANUAL, drag the stick or use W/S/A/D/Q/E and ROD ±1."
-      : "In AUTO, the ACA stick and DSKY flash live as the guidance computer steers. In MANUAL, drag the stick or use W/S/A/D/Q/E for attitude override.",
-    now: activeMode === "AUTO" ? "AUTO (PGNS + Crew)" : "MANUAL (Pilot Override)",
+      ? "In AUTO, LGC Luminary flies and AutomatedCrew keys the DSKY (V16 N68, KEY REL). In MANUAL, AutomatedCrew yields control so you can fly with the stick, W/S/A/D/Q/E, and ROD ±1."
+      : "In AUTO, the primary flight computer steers and AutomatedCrew presses real DSKY keys. In MANUAL, steering transfers to Block II CMC (CMC BACKUP during Saturn V/TLI) and AutomatedCrew yields the stick and DSKY to you.",
+    now:
+      activeMode === "AUTO" ? "AUTO (Flight Computer + AutomatedCrew)" : "MANUAL (Pilot Override)",
     means: isActive
       ? isTargetAuto
         ? popupCopy.autoMeans
         : popupCopy.manualMeans
       : isTargetAuto
-        ? "Click to hand steering back to full autonomous guidance."
+        ? "Click to hand steering back to full autonomous guidance and AutomatedCrew."
         : "Click to take manual pilot control right now.",
     tone: isActive ? (isTargetAuto ? "cyan" : "amber") : "muted",
     hint: isTargetAuto ? "OBSERVATORY MODE — FULL AUTONOMOUS FLIGHT" : popupCopy.manualHint,
@@ -1106,7 +1209,7 @@ export function buildFlightStatPopup(
         badge: { label: statusTag, tone },
         what: "Instantaneous vacuum thrust of the active cislunar engine (S-IVB J-2 at 1.023 MN for TLI or CSM AJ10-137 SPS at 91.2 kN for MCC/LOI-1) and remaining Velocity-to-be-Gained (Vgo).",
         howToRead:
-          "During P15 TLI and P40 LOI-1, Vgo counts down to 0 m/s as the CMC commands precise engine cutoff.",
+          "During S-IVB TLI, IBM LVDC counts VG down to 0 m/s and commands SECO-2 while CMC P15 monitors. During P40 LOI-1, Block II CMC Colossus commands SPS cutoff directly.",
         now: active
           ? `${formatThrust(thrustN)} (${engineLabel} · Isp ${ispSec.toFixed(1)} s) · Vgo ${Math.round(cislunar.vgoMps)} m/s`
           : `0.0 kN (${engineLabel} STANDBY) · Vgo ${Math.round(cislunar.vgoMps)} m/s`,

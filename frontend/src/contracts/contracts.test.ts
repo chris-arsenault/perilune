@@ -11,23 +11,30 @@ import {
   APOLLO11_PARKING_ORBIT_ALT_M,
   APOLLO_STACK_ORBIT_PAYLOAD_MASS_KG,
   APOLLO_STACK_PAYLOAD_MASS_KG,
+  APOLLO_TLI_GET_OFFSET_SEC,
   AgcChannelIds,
+  CISLUNAR_LOI_STAGE,
+  CSM_SPEC,
   DEFAULT_STAGE_ID,
   DEG_TO_RAD,
   EARTH_BODY,
   EARTH_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_KSC_FRAME_DESCRIPTOR,
+  EARTH_MOON_DISTANCE_M,
   EARTH_OMEGA,
   EARTH_RADIUS,
   IDENTITY_MAT3,
   IDENTITY_QUAT,
   KSC_LC39A_FRAME,
   LAUNCH_TLI_STAGE,
+  LM_STACK_MASS_KG,
+  LUNAR_SOI_RADIUS_M,
   MOON_BODY,
   MOON_INERTIAL_FRAME_DESCRIPTOR,
   MOON_J2,
   MOON_MU,
   MOON_OMEGA,
+  MOON_ORBIT_OMEGA_RAD_S,
   MOON_RADIUS,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   POWERED_DESCENT_STAGE,
@@ -37,6 +44,7 @@ import {
   SATURN_V_LES_MASS_KG,
   SATURN_V_LIFTOFF_MASS_KG,
   SATURN_V_STAGES,
+  SIVB_TLI_SPEC,
   STANDARD_G0,
   TRANQUILITY_BASE_FRAME,
   TRANQUILITY_LAT_DEG,
@@ -330,10 +338,45 @@ describe("Perilune shared domain contracts", () => {
 
     expect(DEFAULT_STAGE_ID).toBe("LAUNCH_TLI");
     expect(getStageDescriptor("LAUNCH_TLI")).toBe(LAUNCH_TLI_STAGE);
+    expect(getStageDescriptor("CISLUNAR_LOI")).toBe(CISLUNAR_LOI_STAGE);
     expect(getStageDescriptor("POWERED_DESCENT")).toBe(POWERED_DESCENT_STAGE);
     expect(getDefaultPresetForStage("LAUNCH_TLI")).toBe("LAUNCH_FULL");
+    expect(getDefaultPresetForStage("CISLUNAR_LOI")).toBe("TLI_FULL");
     expect(getDefaultPresetForStage("POWERED_DESCENT")).toBe("PDI_FULL");
-    expect(() => getStageDescriptor("CISLUNAR_LOI")).toThrow(/not defined/i);
+    expect(() => getStageDescriptor("LUNAR_ASCENT_RENDEZVOUS")).toThrow(/not defined/i);
+
+    // Verify CISLUNAR_LOI stage descriptor and physical Apollo 11 cislunar constants
+    expect(CISLUNAR_LOI_STAGE).toEqual({
+      id: "CISLUNAR_LOI",
+      label: "Apollo 11 TLI, Coast & LOI",
+      shortLabel: "CISLUNAR",
+      primaryBody: "EARTH",
+      frame: EARTH_INERTIAL_FRAME_DESCRIPTOR,
+      activeVehicle: "CSM_COLUMBIA",
+      flightComputer: "CMC_COLOSSUS",
+      presets: ["TLI_FULL", "TLI_BURN", "TDE_DOCKING", "TRANSLUNAR_COAST", "LOI_BURN"],
+      maxTimeScale: 4096,
+      defaultControlMode: {
+        AUTO: "PGNS_AUTO",
+        MANUAL: "MANUAL_DIRECT",
+      },
+    });
+    expect(EARTH_MOON_DISTANCE_M).toBe(384_400_000);
+    expect(LUNAR_SOI_RADIUS_M).toBe(66_183_000);
+    expect(APOLLO_TLI_GET_OFFSET_SEC).toBe(9_846);
+    expect(LM_STACK_MASS_KG).toBe(15_103);
+    expect(MOON_ORBIT_OMEGA_RAD_S).toBeCloseTo(2.6653144e-6, 11);
+    expect(CSM_SPEC.dryMassKg).toBe(11_900);
+    expect(CSM_SPEC.cmDryMassKg + CSM_SPEC.smDryMassKg).toBe(CSM_SPEC.dryMassKg);
+    expect(CSM_SPEC.spsPropellantCapacityKg).toBe(18_413);
+    expect(CSM_SPEC.spsThrustVacN).toBe(91_188);
+    expect(CSM_SPEC.spsIspVacSec).toBe(314.5);
+    expect(CSM_SPEC.smRcsJetCount).toBe(16);
+    expect(CSM_SPEC.smRcsJetThrustN).toBe(445);
+    expect(SIVB_TLI_SPEC.dryMassKg).toBe(15_300);
+    expect(SIVB_TLI_SPEC.initialPropellantKg).toBe(69_700);
+    expect(SIVB_TLI_SPEC.thrustVacN).toBe(1_023_000);
+    expect(SIVB_TLI_SPEC.ispVacSec).toBe(421);
 
     expect(EARTH_INERTIAL_FRAME_DESCRIPTOR).toEqual({
       id: "EARTH_INERTIAL",

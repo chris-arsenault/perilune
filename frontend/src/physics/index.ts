@@ -6,6 +6,7 @@
  */
 
 export * from "./atmosphere";
+export * from "./cislunarPhysics";
 export * from "./gravity";
 export * from "./integrator";
 export * from "./landingGear";

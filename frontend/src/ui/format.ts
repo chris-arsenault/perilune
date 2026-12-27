@@ -181,6 +181,18 @@ export function formatPhaseLabel(phase: GuidancePhase): string {
       return "S-IVB BOOST";
     case "EARTH_ORBIT":
       return "EARTH ORBIT";
+    case "TLI_BURN":
+      return "TLI BURN";
+    case "TDE_DOCKING":
+      return "TD&E DOCKING";
+    case "TRANSLUNAR_COAST":
+      return "TRANSLUNAR";
+    case "MCC_BURN":
+      return "MCC BURN";
+    case "LOI_BURN":
+      return "LOI-1 BURN";
+    case "LUNAR_ORBIT":
+      return "LUNAR ORBIT";
   }
 }
 
@@ -225,6 +237,16 @@ export function formatPresetLabel(preset: SimScenarioPreset): string {
       return "S-II BURN";
     case "ORBIT_INSERT":
       return "ORBIT INS";
+    case "TLI_FULL":
+      return "TLI FULL";
+    case "TLI_BURN":
+      return "TLI BURN";
+    case "TDE_DOCKING":
+      return "TD&E";
+    case "TRANSLUNAR_COAST":
+      return "COAST";
+    case "LOI_BURN":
+      return "LOI-1";
   }
 }
 

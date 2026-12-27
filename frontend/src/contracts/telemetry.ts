@@ -4,6 +4,7 @@
  */
 
 import type { AgcSnapshot, DskyKey } from "./agc";
+import type { CislunarPhase, CislunarScenarioPreset, CislunarTelemetry } from "./cislunar";
 import type { CrewTelemetry, OperationMode } from "./crew";
 import type {
   LaunchPhase,
@@ -21,7 +22,7 @@ import type {
 } from "./physics";
 import type { CompanionBodyState, MissionStageDescriptor, MissionStageId } from "./stages";
 
-/** Powered Descent guidance phase (Luminary 099 programs P63–P68, P70/71) or Saturn V Launch phase. */
+/** Powered Descent guidance phase (Luminary 099 programs P63–P68, P70/71), Saturn V Launch, or Cislunar phase. */
 export type GuidancePhase =
   | "PRE_PDI"
   | "P63_BRAKING"
@@ -30,13 +31,15 @@ export type GuidancePhase =
   | "P66_TERMINAL"
   | "P68_LANDED"
   | "ABORT"
-  | LaunchPhase;
+  | LaunchPhase
+  | CislunarPhase;
 
 /** Active flight control authority mode. */
 export type ControlMode = "PGNS_AUTO" | "PGNS_ATT_HOLD" | "P66_ROD" | "MANUAL_DIRECT";
 
 /** Entry-point scenario presets for instant exploration of key Apollo 11 moments. */
-export type SimScenarioPreset = PoweredDescentPreset | LaunchScenarioPreset;
+export type SimScenarioPreset =
+  PoweredDescentPreset | LaunchScenarioPreset | CislunarScenarioPreset;
 
 /** Allan Klumpp quartic/quadratic Powered Descent / Launch guidance telemetry. */
 export interface KlumppState {
@@ -134,6 +137,8 @@ export interface ObservatorySnapshot {
   companionBodies?: readonly CompanionBodyState[];
   /** Saturn V launch-stage propulsion, staging, and atmospheric telemetry (present during launch). */
   launch?: LaunchVehicleTelemetry;
+  /** Cislunar 3-body navigation, propulsion, docking, and LOS telemetry (present during TLI/Coast/LOI). */
+  readonly cislunar?: CislunarTelemetry;
   /** Mission time since PDI (s). */
   simTimeSec: number;
   paused: boolean;

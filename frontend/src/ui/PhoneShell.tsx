@@ -147,8 +147,8 @@ export function PhoneShell(props: PhoneShellProps) {
 
 function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShellProps) {
   const explain = useExplain();
-  const launch = snapshot?.launch ?? null;
-  const isLaunch = activeStage === "LAUNCH_TLI" || launch !== null;
+  const isLaunch = activeStage === "LAUNCH_TLI";
+  const launch = isLaunch ? (snapshot?.launch ?? null) : null;
   const phase = snapshot?.phase ?? (isLaunch ? "PRE_LAUNCH" : "PRE_PDI");
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
@@ -328,7 +328,7 @@ function MenuPanel({
   onToggleOverlay,
 }: PhoneShellProps) {
   const explain = useExplain();
-  const isLaunch = activeStage === "LAUNCH_TLI" || Boolean(snapshot?.launch);
+  const isLaunch = activeStage === "LAUNCH_TLI";
   const stagePresets = presetsForStage(activeStage);
   const startPreset = (preset: SimScenarioPreset) => {
     onSelectPreset(preset);

@@ -1,5 +1,74 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { LaunchVehicleTelemetry, ObservatorySnapshot } from "../contracts";
 import { PeriluneSoundEngine, SOUNDTRACK_TRACKS, phaseToSoundtrackStage } from "./soundEngine";
+
+function makeAudioTestSnapshot(
+  simTimeSec: number,
+  phase: ObservatorySnapshot["phase"],
+  launch?: LaunchVehicleTelemetry
+): ObservatorySnapshot {
+  return {
+    simTimeSec,
+    paused: false,
+    timeScale: 1,
+    phase,
+    launch,
+    controlMode: "PGNS_AUTO",
+    vehicle: {
+      dps: { ignited: false, throttleActual: 0 },
+      propellant: { sloshAngleRad: [0, 0] },
+      rcsJets: [],
+      legs: [],
+      radar: { dataGood: false },
+      contactLight: false,
+      touchdownVerticalSpeedMps: null,
+      verticalSpeedMps: 0,
+    },
+    agc: { dsky: { alarmCount: 0, alarmCode: null } },
+  } as unknown as ObservatorySnapshot;
+}
+
+function makeLaunchAudioState(activeStage: 1 | 2 | 3 | 4): LaunchVehicleTelemetry {
+  return {
+    activeStage,
+    stageName: activeStage === 1 ? "S-IC" : activeStage === 2 ? "S-II" : "S-IVB",
+    enginesActive: activeStage === 4 ? 0 : 5,
+    enginesTotal: 5,
+    centerEngineCutoff: false,
+    interstageAttached: true,
+    lesAttached: true,
+    holdDownReleased: true,
+    towerCleared: true,
+    axialGLoad: 2.0,
+    stagePropellantKg: 500_000,
+    stagePropellantInitialKg: 2_000_000,
+    stagePropellantPct: 25,
+    aero: {
+      machNumber: 1.5,
+      dynamicPressurePa: 20_000,
+      maxQPa: 30_000,
+      angleOfAttackDeg: 0,
+      sideslipDeg: 0,
+      dragN: 100_000,
+      normalForceN: 0,
+      aeroAsymmetryTorqueBodyNm: [0, 0, 0],
+      windSpeedEnuMps: [0, 0, 0],
+    },
+    atmosphere: {
+      altitudeM: 10_000,
+      densityKgM3: 0.4,
+      pressurePa: 26_000,
+      temperatureK: 223,
+      speedOfSoundMps: 299,
+    },
+    launchAzimuthDeg: 72,
+    downrangeM: 10_000,
+    gimbalPitchRad: 0,
+    gimbalYawRad: 0,
+    engineThrustN: 33_850_000,
+    engineIspSec: 280,
+  };
+}
 
 describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
   it("maps every Powered Descent phase to an appropriate Voltaflora soundtrack stage", () => {
@@ -44,7 +113,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(seen).toContain(true);
   });
 
-  it("maps Saturn V launch phases and handles playStageSeparation cleanly in headless Node", () => {
+  it("maps Saturn V launch phases, triggers stage-sep on continuous staging, and suppresses spurious SFX on preset jumps or stage switches", () => {
     expect(phaseToSoundtrackStage("PRE_LAUNCH")).toBe("p63-braking");
     expect(phaseToSoundtrackStage("S1C_BOOST")).toBe("p63-braking");
     expect(phaseToSoundtrackStage("S2_BOOST")).toBe("p64-approach");
@@ -52,9 +121,44 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(phaseToSoundtrackStage("EARTH_ORBIT")).toBe("p68-tranquility");
 
     const engine = new PeriluneSoundEngine();
-    engine.playStageSeparation(2);
-    engine.playStageSeparation(3);
-    engine.playStageSeparation(4);
+    const stageSepSpy = vi.spyOn(engine, "playStageSeparation");
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+
+    // First snapshot establishes baseline (reset -> no SFX)
+    engine.updateFromSnapshot(makeAudioTestSnapshot(10, "S1C_BOOST", makeLaunchAudioState(1)));
+    expect(stageSepSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Forward preset jump (LAUNCH_FULL T+10s -> SII_BURN T+330s) must NOT trigger stage-sep boom
+    engine.updateFromSnapshot(makeAudioTestSnapshot(330, "S2_BOOST", makeLaunchAudioState(2)));
+    expect(stageSepSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Switching Launch -> Descent must NOT trigger spurious chime
+    engine.updateFromSnapshot(makeAudioTestSnapshot(330.5, "P63_BRAKING", undefined));
+    expect(stageSepSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Switching Descent -> Launch must NOT trigger spurious boom/chime
+    engine.updateFromSnapshot(makeAudioTestSnapshot(161.5, "S1C_BOOST", makeLaunchAudioState(1)));
+    expect(stageSepSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Continuous live staging (T+161.5s stage 1 -> T+162.0s stage 2) DOES trigger playStageSeparation(2)
+    engine.updateFromSnapshot(makeAudioTestSnapshot(162.0, "S2_BOOST", makeLaunchAudioState(2)));
+    expect(stageSepSpy).toHaveBeenCalledTimes(1);
+    expect(stageSepSpy).toHaveBeenCalledWith(2);
+
+    // Non-finite thrust / dynamic pressure never throws
+    const badLaunch = makeLaunchAudioState(2);
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(162.5, "S2_BOOST", {
+        ...badLaunch,
+        engineThrustN: Number.NaN,
+        aero: { ...badLaunch.aero, dynamicPressurePa: Number.POSITIVE_INFINITY },
+      })
+    );
+
     engine.dispose();
   });
 });

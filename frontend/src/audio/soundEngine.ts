@@ -761,8 +761,15 @@ export class PeriluneSoundEngine {
   public updateFromSnapshot(snapshot: ObservatorySnapshot): void {
     if (this.disposed) return;
 
-    // Detect scenario reset (simTime jumped backwards) to reset edge trackers cleanly
-    const isReset = this.prevSimTime > snapshot.simTimeSec + 0.5 || this.prevPhase === null;
+    // Detect scenario reset, preset jump, or Launch <-> Descent stage switch to reset edge trackers cleanly
+    const launchStage = snapshot.launch?.activeStage ?? null;
+    const stageModeChanged =
+      this.prevPhase !== null && (launchStage !== null) !== (this.prevLaunchStage !== null);
+    const timeJumped =
+      this.prevPhase !== null &&
+      (this.prevSimTime > snapshot.simTimeSec + 0.5 ||
+        Math.abs(snapshot.simTimeSec - this.prevSimTime) > 5);
+    const isReset = this.prevPhase === null || stageModeChanged || timeJumped;
     this.prevSimTime = snapshot.simTimeSec;
 
     // 1. Update active soundtrack stage
@@ -781,12 +788,17 @@ export class PeriluneSoundEngine {
         if (snapshot.paused) {
           this.dpsGain.gain.setTargetAtTime(0, now, 0.06);
         } else {
+          // Guard telemetry inputs so Web Audio AudioParam targets are always finite
+          const safeThrustN = Number.isFinite(launch.engineThrustN)
+            ? Math.max(0, launch.engineThrustN)
+            : 0;
+          const safeQPa = Number.isFinite(launch.aero.dynamicPressurePa)
+            ? Math.max(0, launch.aero.dynamicPressurePa)
+            : 0;
           // Normalize thrust drive: deep thunderous roar for S-IC 5xF-1 (~34 MN), smoother for J-2
           const thrustFactor =
-            launch.engineThrustN > 500
-              ? Math.min(1, Math.pow(launch.engineThrustN / 34_000_000, 0.42))
-              : 0;
-          const qFactor = Math.max(0, Math.min(1, launch.aero.dynamicPressurePa / 35_000));
+            safeThrustN > 500 ? Math.min(1, Math.pow(safeThrustN / 34_000_000, 0.42)) : 0;
+          const qFactor = Math.max(0, Math.min(1, safeQPa / 35_000));
           const combinedDrive = Math.min(1, thrustFactor * 0.85 + qFactor * 0.25);
 
           const targetGain = combinedDrive > 0.01 ? 0.04 + 0.3 * Math.pow(combinedDrive, 0.85) : 0;
@@ -827,7 +839,6 @@ export class PeriluneSoundEngine {
       }
     }
     const anyFootpad = snapshot.vehicle.legs.some((leg) => leg.footpadContact);
-    const launchStage = snapshot.launch?.activeStage ?? null;
 
     if (!isReset && !snapshot.paused) {
       // Saturn V stage separation shudder + chime

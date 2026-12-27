@@ -145,8 +145,8 @@ export function TopBar({
   const autoTimeScale = snapshot?.autoTimeScale ?? true;
   const contactLight = snapshot?.vehicle.contactLight ?? false;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
-  const launch = snapshot?.launch ?? null;
-  const isLaunch = activeStage === "LAUNCH_TLI" || launch !== null;
+  const isLaunch = activeStage === "LAUNCH_TLI";
+  const launch = isLaunch ? (snapshot?.launch ?? null) : null;
   const phase = snapshot?.phase ?? (isLaunch ? "PRE_LAUNCH" : "PRE_PDI");
   const stagePresets = presetsForStage(activeStage);
   const activeOverlayCount = OVERLAY_ITEMS.reduce(

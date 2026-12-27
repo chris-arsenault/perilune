@@ -103,17 +103,20 @@ export function FlightStatsBar({
       ? "obs-fs-val--amber"
       : "obs-fs-val--emerald";
 
-  const launchStageDeltaV =
-    launch && vehicle && launch.stagePropellantKg > 0 && launch.engineIspSec > 0
-      ? (() => {
-          const mTotal = vehicle.mass.totalMassKg;
-          const mBurnout = Math.max(1, mTotal - launch.stagePropellantKg);
-          return mTotal > mBurnout
-            ? launch.engineIspSec * STANDARD_G0 * Math.log(mTotal / mBurnout)
-            : 0;
-        })()
-      : null;
-  const deltaVText = `${Math.round(launchStageDeltaV ?? stats.remainingDeltaVMps)} m/s`;
+  const remainingDeltaVMps = launch
+    ? (() => {
+        const propKg = Number.isFinite(launch.stagePropellantKg) ? launch.stagePropellantKg : 0;
+        const ispSec = Number.isFinite(launch.engineIspSec) ? launch.engineIspSec : 0;
+        const mTotal =
+          vehicle && Number.isFinite(vehicle.mass.totalMassKg) ? vehicle.mass.totalMassKg : 0;
+        if (propKg <= 0 || ispSec <= 0 || mTotal <= 0) {
+          return 0;
+        }
+        const mBurnout = Math.max(1, mTotal - propKg);
+        return mTotal > mBurnout ? ispSec * STANDARD_G0 * Math.log(mTotal / mBurnout) : 0;
+      })()
+    : stats.remainingDeltaVMps;
+  const deltaVText = `${Math.round(remainingDeltaVMps)} m/s`;
 
   const apText = formatApsisLabel(stats.apoapsisM, "Ap", stats.orbitRegime);
   const peText = formatApsisLabel(stats.periapsisM, "Pe", stats.orbitRegime);

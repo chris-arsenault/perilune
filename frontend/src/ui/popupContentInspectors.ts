@@ -1248,18 +1248,27 @@ export function buildSaturnTvcPopup(
 
   if (kind === "METRICS") {
     const active = thrustKn > 0.5;
+    const isOrbit = launch.activeStage === 4;
+    const isPadIdle = launch.activeStage === 1 && !launch.holdDownReleased;
+    const badgeLabel = active ? thrustText : isOrbit ? "SECO-1" : isPadIdle ? "PAD IDLE" : "COAST";
+    const tone: PopupTone = active ? "amber" : isOrbit ? "emerald" : "muted";
+    const means = active
+      ? `${launch.stageName} engines firing cleanly at ${launch.engineIspSec.toFixed(0)} s Isp.`
+      : isOrbit
+        ? "Main propulsion shut down cleanly after Earth Orbit Insertion (SECO-1)."
+        : isPadIdle
+          ? "Saturn V standing on KSC Launch Complex 39A hold-down arms prior to F-1 ignition."
+          : "Stage engines cut off during interstage separation / ullage coast.";
     return {
       category: "VEHICLE",
       title: `${launch.stageName} PROPULSION & ENGINE METRICS`,
-      badge: { label: active ? thrustText : "SECO-1", tone: active ? "amber" : "emerald" },
+      badge: { label: badgeLabel, tone },
       what: "Live propulsion telemetry for the active Saturn V stage: combined thrust (MN/kN), altitude-compensated Specific Impulse (Isp), burning engine count, and stage propellant reserve.",
       howToRead:
         "F-1 engines climb from 33.85 MN (263 s Isp) at sea level to 38.7 MN (304 s Isp) near vacuum; J-2 cryogenic engines deliver 421 s vacuum Isp.",
       now: `${thrustText} · Isp ${launch.engineIspSec.toFixed(0)} s · ${launch.enginesActive}/${launch.enginesTotal} eng · Prop ${launch.stagePropellantPct.toFixed(1)}%`,
-      means: active
-        ? `${launch.stageName} engines firing cleanly at ${launch.engineIspSec.toFixed(0)} s Isp.`
-        : "Main propulsion shut down cleanly after Earth Orbit Insertion (SECO-1).",
-      tone: active ? "amber" : "emerald",
+      means,
+      tone,
     };
   }
 
@@ -1276,5 +1285,25 @@ export function buildSaturnTvcPopup(
         ? "Outboard engine nozzles actively gimballing under LVDC closed-loop attitude control."
         : "Engine nozzles centered along the Saturn V longitudinal thrust axis.",
     tone: "violet",
+  };
+}
+
+export function buildSaturnMassPopup(
+  vehicle: VehicleState6Dof,
+  launch: LaunchVehicleTelemetry
+): PopupContent {
+  const { mass } = vehicle;
+  const totalT = safeFinite(mass.totalMassKg, 0) / 1000;
+  const dryT = safeFinite(mass.dryMassKg, 0) / 1000;
+  return {
+    category: "VEHICLE",
+    title: "SATURN V STACK MASS, CG & INERTIA",
+    badge: { label: `${totalT.toFixed(1)} t`, tone: "cyan" },
+    what: "Live composite mass, Center of Gravity along the Saturn V body centerline (+Z measured upward from the S-IC engine gimbal plane), and 3×3 rigid-body inertia tensor of the active launch stack.",
+    howToRead:
+      "Total stack mass falls from ~2,948 t at LC-39A liftoff down to ~140 t in Earth parking orbit as S-IC RP-1/LOX, S-II LH₂/LOX, interstage, LES, and S-IVB Burn 1 propellant are expended.",
+    now: `Stack ${totalT.toFixed(1)} t (Dry+Upper ${dryT.toFixed(1)} t) · CG [${formatSigned(mass.cgBodyM[0], 2)}, ${formatSigned(mass.cgBodyM[1], 2)}, ${formatSigned(mass.cgBodyM[2], 2)}] m`,
+    means: `Active ${launch.stageName} configuration updates mass, CG lever arm, and moments of inertia every 40 Hz step for TVC gimbal authority and aerodynamic stability.`,
+    tone: "cyan",
   };
 }

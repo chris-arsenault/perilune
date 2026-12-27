@@ -993,9 +993,11 @@ export function buildFlightStatPopup(
     }
 
     if (cell === "THR") {
-      const thrustN = launch.engineThrustN;
+      const thrustN = Number.isFinite(launch.engineThrustN) ? Math.max(0, launch.engineThrustN) : 0;
       const thrustKn = thrustN / 1000;
       const active = thrustKn > 0.5;
+      const isOrbit = launch.activeStage === 4;
+      const isPadIdle = launch.activeStage === 1 && !launch.holdDownReleased;
       const thrustText =
         thrustKn >= 1_000
           ? `${(thrustKn / 1000).toFixed(thrustKn >= 10_000 ? 1 : 2)} MN`
@@ -1004,29 +1006,43 @@ export function buildFlightStatPopup(
         vehicle.mass.totalMassKg > 0 && stats.localGravityMps2 > 0
           ? thrustN / (vehicle.mass.totalMassKg * stats.localGravityMps2)
           : 0;
-      const tone: PopupTone = active ? "amber" : "muted";
+      const badgeLabel = active
+        ? `TWR ${twr.toFixed(2)}`
+        : isOrbit
+          ? "SECO-1"
+          : isPadIdle
+            ? "PAD IDLE"
+            : "COAST";
+      const tone: PopupTone = active ? "amber" : isOrbit ? "emerald" : "muted";
+      const means = active
+        ? `Active ${launch.stageName} cluster generating ${thrustText} at Isp ${launch.engineIspSec.toFixed(0)} s (Earth TWR ${twr.toFixed(2)}).`
+        : isOrbit
+          ? "All main engines cut off (SECO-1) — spacecraft stack coasting in Earth parking orbit."
+          : isPadIdle
+            ? "Saturn V on KSC LC-39A hold-down arms prior to F-1 ignition (0 kN thrust)."
+            : "Stage engines cut off during interstage separation / ullage coast.";
       return {
         category: "TELEMETRY",
         title: "SATURN V THRUST & EARTH TWR",
-        badge: { label: active ? `TWR ${twr.toFixed(2)}` : "SECO", tone },
+        badge: { label: badgeLabel, tone },
         what: "Combined instantaneous thrust of all burning engines on the active Saturn V stage (MN/kN) and live Earth Thrust-to-Weight Ratio.",
         howToRead:
           "S-IC lifts off at 33.85 MN (TWR ~1.17) rising to ~38.7 MN in vacuum; S-II fires at 5.12 MN; S-IVB fires at 1.00 MN until SECO-1.",
         now: `${thrustText} (${launch.stageName} · ${launch.enginesActive}/${launch.enginesTotal} eng) · Earth TWR ${twr.toFixed(2)}`,
-        means: !active
-          ? "All main engines cut off (SECO-1) — spacecraft stack coasting in Earth orbit."
-          : `Active ${launch.stageName} cluster generating ${thrustText} at Isp ${launch.engineIspSec.toFixed(0)} s (Earth TWR ${twr.toFixed(2)}).`,
+        means,
         tone,
       };
     }
 
     if (cell === "FUEL") {
-      const pct = launch.stagePropellantPct;
-      const mTotal = vehicle.mass.totalMassKg;
-      const mBurnout = Math.max(1, mTotal - launch.stagePropellantKg);
+      const pct = Number.isFinite(launch.stagePropellantPct) ? launch.stagePropellantPct : 0;
+      const propKg = Number.isFinite(launch.stagePropellantKg) ? launch.stagePropellantKg : 0;
+      const ispSec = Number.isFinite(launch.engineIspSec) ? launch.engineIspSec : 0;
+      const mTotal = Number.isFinite(vehicle.mass.totalMassKg) ? vehicle.mass.totalMassKg : 0;
+      const mBurnout = Math.max(1, mTotal - propKg);
       const stageDv =
-        launch.stagePropellantKg > 0 && mTotal > mBurnout && launch.engineIspSec > 0
-          ? launch.engineIspSec * STANDARD_G0 * Math.log(mTotal / mBurnout)
+        propKg > 0 && ispSec > 0 && mTotal > mBurnout
+          ? ispSec * STANDARD_G0 * Math.log(mTotal / mBurnout)
           : 0;
       const low = launch.activeStage < 4 && pct < 15;
       const crit = launch.activeStage < 4 && pct < 5;
@@ -1038,13 +1054,13 @@ export function buildFlightStatPopup(
         what: "Remaining propellant percentage and Tsiolkovsky ΔV budget for the currently active Saturn V propulsion stage.",
         howToRead:
           "Depletes from 100% down to staging cutoff on S-IC (RP-1/LOX) and S-II (LH₂/LOX). S-IVB retains ~60% propellant in orbit for Translunar Injection (TLI).",
-        now: `${launch.stageName}: ${pct.toFixed(1)}% (${(launch.stagePropellantKg / 1000).toFixed(1)} t) · ΔV ${Math.round(stageDv)} m/s`,
+        now: `${launch.stageName}: ${pct.toFixed(1)}% (${(propKg / 1000).toFixed(1)} t) · ΔV ${Math.round(stageDv)} m/s`,
         means:
           launch.activeStage === 4
-            ? `S-IVB parked in Earth orbit with ${(launch.stagePropellantKg / 1000).toFixed(1)} t LH₂/LOX reserved for the TLI burn.`
+            ? `S-IVB parked in Earth orbit with ${(propKg / 1000).toFixed(1)} t LH₂/LOX reserved for the TLI burn.`
             : crit
               ? `Approaching ${launch.stageName} propellant depletion — stage separation imminent.`
-              : `${(launch.stagePropellantKg / 1000).toFixed(1)} tonnes of ${launch.stageName} propellant remaining (~${Math.round(stageDv)} m/s ΔV).`,
+              : `${(propKg / 1000).toFixed(1)} tonnes of ${launch.stageName} propellant remaining (~${Math.round(stageDv)} m/s ΔV).`,
         tone,
       };
     }

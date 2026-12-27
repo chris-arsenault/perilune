@@ -201,8 +201,12 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           setRomName(msg.romName);
           setRomVersion(msg.romVersion);
           setTerrainMeta(msg.terrainMeta);
-          if (msg.stage?.id) {
-            setActiveStage(msg.stage.id);
+          if (msg.stage) {
+            const stage = msg.stage;
+            setActiveStage(stage.id);
+            setActivePreset((prev) =>
+              stage.presets.includes(prev) ? prev : (stage.presets[0] ?? prev)
+            );
           }
           setWorkerError(null);
           break;
@@ -503,13 +507,14 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       onCommand={sendCommand}
     />
   );
-  const isLaunch = activeStage === "LAUNCH_TLI" || Boolean(snapshot?.launch);
+  const isLaunch = activeStage === "LAUNCH_TLI";
+  const activeLaunch = isLaunch ? (snapshot?.launch ?? null) : null;
   const flightStats = (
     <FlightStatsBar
       vehicle={snapshot?.vehicle ?? null}
       targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
       frame={snapshot?.stage?.frame}
-      launch={snapshot?.launch ?? null}
+      launch={activeLaunch}
     />
   );
   const scaleBar = (
@@ -537,7 +542,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     <VehicleInspector
       vehicle={snapshot?.vehicle ?? null}
       events={snapshot?.events ?? []}
-      launch={snapshot?.launch ?? null}
+      launch={activeLaunch}
     />
   );
 

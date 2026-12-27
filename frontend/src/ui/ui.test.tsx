@@ -2127,7 +2127,7 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       "2.4 G"
     );
 
-    // Switching back to DESCENT sends LOAD_STAGE for POWERED_DESCENT
+    // Switching back to DESCENT sends LOAD_STAGE for POWERED_DESCENT and clears stale launch HUD immediately
     const descentBtn = container.querySelector(
       '[data-testid="stage-toggle-POWERED_DESCENT"]'
     ) as HTMLButtonElement;
@@ -2139,6 +2139,25 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       stageId: "POWERED_DESCENT",
       preset: "PDI_FULL",
     });
+    expect(container.querySelector('[data-testid="brand-mark"]')?.textContent).toBe(
+      "PERILUNE // LM-5 EAGLE"
+    );
+    expect(container.querySelector('[data-testid="launch-stage-badge"]')).toBeNull();
+    expect(container.querySelector('[data-testid="contact-light"]')).not.toBeNull();
+
+    // Emitting READY with LAUNCH_TLI_STAGE reconciles activePreset to LAUNCH_FULL
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "COLOSSUS-249-SATURN",
+        romVersion: "2.49",
+        terrainMeta: makeMockTerrainMeta(),
+        stage: LAUNCH_TLI_STAGE,
+      });
+    });
+    expect(
+      container.querySelector('[data-testid="preset-LAUNCH_FULL"]')?.getAttribute("aria-pressed")
+    ).toBe("true");
   });
 
   it("FlightStatsBar formats MN thrust (33.8 MN), Mach/q (M 1.7), VACUUM, and DNR downrange cleanly", () => {
@@ -2211,6 +2230,25 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
 
     expect(container.querySelector('[data-testid="fs-aero-sub"]')?.textContent).toBe("VACUUM");
     expect(container.querySelector('[data-testid="fs-thrust"]')?.textContent).toContain("5.12 MN");
+
+    // Depleted launch stage (stagePropellantKg = 0) reports ΔV 0 m/s and never falls back to lunar LMDE ΔV
+    const depletedLaunch = makeMockLaunch({
+      stagePropellantKg: 0,
+      stagePropellantPct: 0,
+      engineThrustN: 0,
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <FlightStatsBar
+            vehicle={highVehicle}
+            frame={EARTH_KSC_FRAME_DESCRIPTOR}
+            launch={depletedLaunch}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="fs-fuel"]')?.textContent).toContain("0 m/s");
   });
 
   it("VehicleInspector renders Saturn V staging, aerodynamics, Max-Q, AERO ASYM, TVC gimbal, and custom popups", () => {
@@ -2245,6 +2283,21 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     expect(tvcSvg).not.toBeNull();
     expect(tvcSvg?.innerHTML).not.toContain("NaN");
 
+    // ALT / V↓ / V→ row displays all 3 metrics including horizontal speed
+    const altVelRow = container.querySelector('[data-testid="saturn-alt-vel-row"]');
+    expect(altVelRow?.textContent).toContain("13.20 km");
+    expect(altVelRow?.textContent).toContain("-18.50 m/s");
+    expect(altVelRow?.textContent).toContain("48.25 m/s");
+
+    // Hover STACK MASS -> Saturn V-specific mass/CG/inertia popup (not lunar LM copy)
+    const massBox = container.querySelector('[data-testid="saturn-mass-cg"]') as HTMLElement;
+    act(() => {
+      massBox.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const massPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(massPopup?.textContent).toContain("SATURN V STACK MASS, CG & INERTIA");
+    expect(massPopup?.textContent).not.toContain("ascent cabin");
+
     // Hover AERO ASYM TORQUE block -> structured 4-part popup appears
     const asymBox = container.querySelector('[data-testid="saturn-aero-asym"]') as HTMLElement;
     act(() => {
@@ -2257,6 +2310,40 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     expect(popup?.textContent).toContain("READ");
     expect(popup?.textContent).toContain("NOW");
     expect(popup?.textContent).toContain("MEANS");
+
+    // Pre-launch pad idle & staging coast badges do not falsely report SECO-1
+    const padIdleLaunch = makeMockLaunch({
+      activeStage: 1,
+      holdDownReleased: false,
+      towerCleared: false,
+      engineThrustN: 0,
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector vehicle={vehicle} events={[]} launch={padIdleLaunch} />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="saturn-engine-status-flag"]')?.textContent).toBe(
+      "PAD IDLE"
+    );
+
+    const coastLaunch = makeMockLaunch({
+      activeStage: 2,
+      stageName: "S-II",
+      engineThrustN: 0,
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector vehicle={vehicle} events={[]} launch={coastLaunch} />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="saturn-engine-status-flag"]')?.textContent).toBe(
+      "COAST"
+    );
   });
 
   it("ScaleBar labels AT SATURN V / EARTH SURF and DskyPanel popup decodes PROG 11 / NOUN 62", () => {

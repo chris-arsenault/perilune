@@ -26,6 +26,7 @@ import {
   buildProfileTilePopup,
   buildPropulsionPopup,
   buildSaturnAeroPopup,
+  buildSaturnMassPopup,
   buildSaturnStagingPopup,
   buildSaturnTvcPopup,
 } from "./popupContentInspectors";
@@ -101,6 +102,13 @@ export function VehicleInspector({ vehicle, events, launch = null }: VehicleInsp
     const tvcX = 36 + Math.max(-1, Math.min(1, tvcYawDeg / tvcMaxDeg)) * 26;
     const tvcY = 36 - Math.max(-1, Math.min(1, tvcPitchDeg / tvcMaxDeg)) * 26;
     const thrustActive = launch.engineThrustN > 500;
+    const engineStatusTag = thrustActive
+      ? `${launch.stageName} BURN`
+      : launch.activeStage === 4
+        ? "SECO-1"
+        : launch.activeStage === 1 && !launch.holdDownReleased
+          ? "PAD IDLE"
+          : "COAST";
 
     return (
       <div className="obs-inspector-stack" data-testid="vehicle-inspector">
@@ -306,8 +314,17 @@ export function VehicleInspector({ vehicle, events, launch = null }: VehicleInsp
         >
           <header className="obs-subpanel-header">
             <span className="obs-subhead">STAGE ENGINE &amp; TVC GIMBAL</span>
-            <span className={`obs-flag ${thrustActive ? "is-on obs-flag--amber" : ""}`}>
-              {thrustActive ? `${launch.stageName} BURN` : "SECO-1"}
+            <span
+              className={`obs-flag ${
+                thrustActive
+                  ? "is-on obs-flag--amber"
+                  : launch.activeStage === 4
+                    ? "is-on obs-flag--emerald"
+                    : ""
+              }`}
+              data-testid="saturn-engine-status-flag"
+            >
+              {engineStatusTag}
             </span>
           </header>
 
@@ -401,7 +418,8 @@ export function VehicleInspector({ vehicle, events, launch = null }: VehicleInsp
 
           <div
             className="obs-kv-group"
-            {...explain("mass-cg", () => buildMassPropPopup("MASS_CG", vehicle), "left")}
+            data-testid="saturn-mass-cg"
+            {...explain("saturn-mass-cg", () => buildSaturnMassPopup(vehicle, launch), "left")}
           >
             <div className="obs-kv">
               <span>TOTAL STACK MASS</span>
@@ -420,8 +438,9 @@ export function VehicleInspector({ vehicle, events, launch = null }: VehicleInsp
             </div>
             <div className="obs-kv">
               <span>ALT / V↓ / V→</span>
-              <span className="obs-val">
-                {formatDistance(vehicle.altitudeM)} · {formatSpeed(vehicle.verticalSpeedMps, true)}
+              <span className="obs-val" data-testid="saturn-alt-vel-row">
+                {formatDistance(vehicle.altitudeM)} · {formatSpeed(vehicle.verticalSpeedMps, true)}{" "}
+                · {formatSpeed(vehicle.horizontalSpeedMps)}
               </span>
             </div>
           </div>

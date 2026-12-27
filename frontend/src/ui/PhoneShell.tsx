@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { SoundEngineState } from "../audio";
 import type {
   CameraMode,
+  MissionStageId,
   ObservatorySnapshot,
   OperationMode,
   RenderOverlayFlags,
@@ -18,19 +19,22 @@ import {
 } from "./format";
 import {
   CAMERAS,
+  MISSION_STAGES,
+  OVERLAY_ITEMS,
+  TIME_SCALES,
   formatAutoScale,
   guidancePhaseTone,
-  OVERLAY_ITEMS,
-  PRESETS,
-  TIME_SCALES,
+  presetsForStage,
   touchdownStatusTone,
 } from "./missionControls";
 import { useExplain } from "./observatoryPopupContext";
 import {
   buildClockPopup,
+  buildLaunchStageBadgePopup,
   buildOperationModePopup,
   buildPhasePopup,
   buildPresetPopup,
+  buildStageSwitchPopup,
   buildTouchdownStatusPopup,
   buildTransportPopup,
 } from "./popupContentTopBar";
@@ -40,6 +44,7 @@ export type PhonePanel = "DSKY" | "FLY" | "AGC" | "MORE" | "MENU";
 export interface PhoneShellProps {
   romName: string | null;
   snapshot: ObservatorySnapshot | null;
+  activeStage: MissionStageId;
   activePreset: SimScenarioPreset;
   operationMode: OperationMode;
   soundState: SoundEngineState;
@@ -51,6 +56,7 @@ export interface PhoneShellProps {
   onOpenPanel: (panel: PhonePanel | null) => void;
   onDismissError: () => void;
   onCommand: (command: SimCommand) => void;
+  onSelectStage: (stageId: MissionStageId) => void;
   onSelectPreset: (preset: SimScenarioPreset) => void;
   onOperationModeChange: (mode: OperationMode) => void;
   onToggleMute: () => void;
@@ -139,9 +145,11 @@ export function PhoneShell(props: PhoneShellProps) {
   );
 }
 
-function PhoneHeader({ snapshot, openPanel, onOpenPanel }: PhoneShellProps) {
+function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShellProps) {
   const explain = useExplain();
-  const phase = snapshot?.phase ?? "PRE_PDI";
+  const isLaunch = activeStage === "LAUNCH_TLI";
+  const launch = isLaunch ? (snapshot?.launch ?? null) : null;
+  const phase = snapshot?.phase ?? (isLaunch ? "PRE_LAUNCH" : "PRE_PDI");
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
 
@@ -164,6 +172,14 @@ function PhoneHeader({ snapshot, openPanel, onOpenPanel }: PhoneShellProps) {
       {alarmCode !== null ? (
         <span className="obs-alarm-badge" role="status">
           {alarmCode.toString(8).padStart(4, "0")}
+        </span>
+      ) : launch ? (
+        <span
+          className={`obs-pill obs-pill--${launch.activeStage === 4 ? "emerald" : "amber"}`}
+          data-testid="launch-stage-badge"
+          {...explain("launch-stage", () => buildLaunchStageBadgePopup(launch, snapshot), "bottom")}
+        >
+          {launch.stageName} · {launch.axialGLoad.toFixed(1)}G
         </span>
       ) : (
         touchdownStatus !== "IN_FLIGHT" && (
@@ -298,11 +314,13 @@ function MorePanel({ guidance, vehicle }: PhoneShellProps) {
 function MenuPanel({
   romName,
   snapshot,
+  activeStage,
   activePreset,
   soundState,
   overlays,
   onOpenPanel,
   onCommand,
+  onSelectStage,
   onSelectPreset,
   onToggleMute,
   onToggleMusic,
@@ -310,16 +328,49 @@ function MenuPanel({
   onToggleOverlay,
 }: PhoneShellProps) {
   const explain = useExplain();
+  const isLaunch = activeStage === "LAUNCH_TLI";
+  const stagePresets = presetsForStage(activeStage);
   const startPreset = (preset: SimScenarioPreset) => {
     onSelectPreset(preset);
+    onOpenPanel(null);
+  };
+  const selectStage = (stageId: MissionStageId) => {
+    onSelectStage(stageId);
     onOpenPanel(null);
   };
 
   return (
     <div className="obs-phone-menu" data-testid="phone-menu-panel">
+      <h2 className="obs-subhead">MISSION STAGE</h2>
+      <div className="obs-phone-choices">
+        {MISSION_STAGES.map((stage) => (
+          <button
+            key={stage.id}
+            type="button"
+            className={`obs-btn ${
+              activeStage === stage.id
+                ? stage.id === "LAUNCH_TLI"
+                  ? "is-active-launch"
+                  : "is-active-auto"
+                : ""
+            }`}
+            aria-pressed={activeStage === stage.id}
+            onClick={() => selectStage(stage.id)}
+            data-testid={`stage-toggle-${stage.id}`}
+            {...explain(
+              `stage-${stage.id}`,
+              () => buildStageSwitchPopup(stage.id, activeStage),
+              "top"
+            )}
+          >
+            {stage.label}
+          </button>
+        ))}
+      </div>
+
       <h2 className="obs-subhead">START FROM</h2>
       <div className="obs-phone-choices">
-        {PRESETS.map((preset) => (
+        {stagePresets.map((preset) => (
           <button
             key={preset}
             type="button"
@@ -408,7 +459,8 @@ function MenuPanel({
       </div>
 
       <p className="obs-phone-about">
-        PERILUNE // LM-5 EAGLE · {romName ?? "AGC ROM INIT"}
+        {isLaunch ? "PERILUNE // SA-506 SATURN V" : "PERILUNE // LM-5 EAGLE"} ·{" "}
+        {romName ?? "AGC ROM INIT"}
         <br />
         GET {snapshot ? formatGet(snapshot.vehicle.getSec) : "---:--:--"} · Hold any readout or
         button for an explanation.

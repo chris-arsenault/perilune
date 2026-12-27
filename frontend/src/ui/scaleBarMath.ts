@@ -84,20 +84,24 @@ export function formatCameraModeCaption(mode: CameraMode): string {
 
 /**
  * Human-readable reference plane label explaining *where* in 3D space the scale
- * bar's metric span is measured (`AT LM`, `LUNAR SURF`, or `AT FOCUS`).
+ * bar's metric span is measured (`AT LM`, `LUNAR SURF`, `AT SATURN V`, `EARTH SURF`, or `AT FOCUS`).
  */
-export function formatScaleReferencePlane(mode: CameraMode, altitudeM?: number | null): string {
+export function formatScaleReferencePlane(
+  mode: CameraMode,
+  altitudeM?: number | null,
+  isLaunch = false
+): string {
   const alt = altitudeM !== undefined && altitudeM !== null ? safeFinite(altitudeM, 0) : null;
   if (mode === "COCKPIT_LPD") {
-    return "LUNAR SURF";
+    return isLaunch ? "EARTH SURF" : "LUNAR SURF";
   }
   if (alt !== null && alt <= 30) {
-    return "LUNAR SURF";
+    return isLaunch ? "EARTH SURF" : "LUNAR SURF";
   }
   if (mode === "FREE_ORBIT") {
     return "AT FOCUS";
   }
-  return "AT LM";
+  return isLaunch ? "AT SATURN V" : "AT LM";
 }
 
 /**

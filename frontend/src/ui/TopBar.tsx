@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { SoundEngineState } from "../audio";
 import type {
   CameraMode,
+  LaunchVehicleTelemetry,
+  MissionStageId,
   ObservatorySnapshot,
   OperationMode,
   RenderOverlayFlags,
@@ -17,11 +19,12 @@ import {
 } from "./format";
 import {
   CAMERAS,
+  MISSION_STAGES,
+  OVERLAY_ITEMS,
+  TIME_SCALES,
   formatAutoScale,
   guidancePhaseTone,
-  OVERLAY_ITEMS,
-  PRESETS,
-  TIME_SCALES,
+  presetsForStage,
   touchdownStatusTone,
 } from "./missionControls";
 import { useExplain } from "./observatoryPopupContext";
@@ -31,6 +34,8 @@ import {
   buildClockPopup,
   buildContactLightPopup,
   buildDockTogglePopup,
+  buildLaunchGLoadPopup,
+  buildLaunchStageBadgePopup,
   buildLayersButtonPopup,
   buildOperationModePopup,
   buildOverlayItemPopup,
@@ -38,6 +43,7 @@ import {
   buildPhasePopup,
   buildPresetPopup,
   buildRomBadgePopup,
+  buildStageSwitchPopup,
   buildTimeScalePopup,
   buildTouchdownStatusPopup,
   buildTransportPopup,
@@ -47,6 +53,7 @@ export interface TopBarProps {
   romName: string | null;
   romVersion: string | null;
   snapshot: ObservatorySnapshot | null;
+  activeStage: MissionStageId;
   activePreset: SimScenarioPreset;
   operationMode: OperationMode;
   soundState: SoundEngineState;
@@ -55,6 +62,7 @@ export interface TopBarProps {
   leftDockOpen: boolean;
   rightDockOpen: boolean;
   onCommand: (command: SimCommand) => void;
+  onSelectStage: (stageId: MissionStageId) => void;
   onSelectPreset: (preset: SimScenarioPreset) => void;
   onOperationModeChange: (mode: OperationMode) => void;
   onToggleMute: () => void;
@@ -66,10 +74,27 @@ export interface TopBarProps {
   onToggleRightDock: () => void;
 }
 
+function formatLaunchStageBadge(launch: LaunchVehicleTelemetry | null, altitudeM: number): string {
+  if (!launch) {
+    return "SATURN V · PAD 39A";
+  }
+  if (launch.activeStage === 1) {
+    return `S-IC · ${launch.enginesActive}×F-1`;
+  }
+  if (launch.activeStage === 2) {
+    return `S-II · ${launch.enginesActive}×J-2`;
+  }
+  if (launch.activeStage === 3) {
+    return `S-IVB · ${launch.enginesActive}×J-2`;
+  }
+  return `ORBIT ${(altitudeM / 1000).toFixed(0)} km`;
+}
+
 export function TopBar({
   romName,
   romVersion,
   snapshot,
+  activeStage,
   activePreset,
   operationMode,
   soundState,
@@ -78,6 +103,7 @@ export function TopBar({
   leftDockOpen,
   rightDockOpen,
   onCommand,
+  onSelectStage,
   onSelectPreset,
   onOperationModeChange,
   onToggleMute,
@@ -119,7 +145,10 @@ export function TopBar({
   const autoTimeScale = snapshot?.autoTimeScale ?? true;
   const contactLight = snapshot?.vehicle.contactLight ?? false;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
-  const phase = snapshot?.phase ?? "PRE_PDI";
+  const isLaunch = activeStage === "LAUNCH_TLI";
+  const launch = isLaunch ? (snapshot?.launch ?? null) : null;
+  const phase = snapshot?.phase ?? (isLaunch ? "PRE_LAUNCH" : "PRE_PDI");
+  const stagePresets = presetsForStage(activeStage);
   const activeOverlayCount = OVERLAY_ITEMS.reduce(
     (acc, item) => acc + (overlays[item.key] ? 1 : 0),
     0
@@ -127,10 +156,20 @@ export function TopBar({
 
   const touchdownTone = touchdownStatusTone(touchdownStatus);
   const phaseTone = guidancePhaseTone(phase);
+  const launchQKpa = launch ? launch.aero.dynamicPressurePa / 1000 : 0;
+  const launchHighQ = launch !== null && launchQKpa >= 25;
+  const launchStageTone = !launch ? "muted" : launch.activeStage === 4 ? "emerald" : "amber";
+  const launchGTone = !launch
+    ? "muted"
+    : launchHighQ || launch.axialGLoad >= 3.5
+      ? "amber"
+      : launch.activeStage === 4
+        ? "emerald"
+        : "cyan";
 
   return (
     <header className="obs-topbar" aria-label="Mission Command and Transport Ribbon">
-      {/* Row 1: Identity, Phase, Clocks, Contact Light, Dock Controls */}
+      {/* Row 1: Identity, Stage Switcher, Phase, Clocks, Status, Dock Controls */}
       <div className="obs-topbar-row obs-topbar-row--primary">
         <div className="obs-topbar-group">
           <button
@@ -145,10 +184,49 @@ export function TopBar({
 
           <div
             className="obs-brand"
-            {...explain("rom-badge", () => buildRomBadgePopup(romName, romVersion), "bottom")}
+            {...explain(
+              "rom-badge",
+              () => buildRomBadgePopup(romName, romVersion, isLaunch),
+              "bottom"
+            )}
           >
-            <span className="obs-brand-mark">PERILUNE // LM-5 EAGLE</span>
+            <span className="obs-brand-mark" data-testid="brand-mark">
+              {isLaunch ? "PERILUNE // SA-506 SATURN V" : "PERILUNE // LM-5 EAGLE"}
+            </span>
             <span className="obs-rom-badge">{romName ?? "AGC ROM INIT"}</span>
+          </div>
+
+          <div
+            className="obs-seg obs-stage-switch"
+            role="group"
+            aria-label="Mission Stage Switcher"
+          >
+            {MISSION_STAGES.map((stage) => {
+              const active = activeStage === stage.id;
+              return (
+                <button
+                  key={stage.id}
+                  type="button"
+                  className={`obs-btn obs-btn--seg ${
+                    active
+                      ? stage.id === "LAUNCH_TLI"
+                        ? "is-active-launch"
+                        : "is-active-auto"
+                      : ""
+                  }`}
+                  onClick={() => onSelectStage(stage.id)}
+                  aria-pressed={active}
+                  data-testid={`stage-toggle-${stage.id}`}
+                  {...explain(
+                    `stage-${stage.id}`,
+                    () => buildStageSwitchPopup(stage.id, activeStage),
+                    "bottom"
+                  )}
+                >
+                  {stage.label}
+                </button>
+              );
+            })}
           </div>
 
           <span
@@ -215,30 +293,61 @@ export function TopBar({
             </span>
           </div>
 
-          <span
-            className={`obs-annunciator obs-annunciator--contact ${contactLight ? "is-lit" : ""}`}
-            data-testid="contact-light"
-            aria-live="polite"
-            {...explain(
-              "contact-light",
-              () => buildContactLightPopup(contactLight, touchdownStatus),
-              "bottom"
-            )}
-          >
-            CONTACT LIGHT
-          </span>
+          {isLaunch ? (
+            <>
+              <span
+                className={`obs-pill obs-pill--${launchStageTone}`}
+                data-testid="launch-stage-badge"
+                aria-live="polite"
+                {...explain(
+                  "launch-stage-badge",
+                  () => buildLaunchStageBadgePopup(launch, snapshot),
+                  "bottom"
+                )}
+              >
+                {formatLaunchStageBadge(launch, snapshot?.vehicle.altitudeM ?? 0)}
+              </span>
 
-          <span
-            className={`obs-pill obs-pill--${touchdownTone}`}
-            data-testid="touchdown-status"
-            {...explain(
-              "touchdown-status",
-              () => buildTouchdownStatusPopup(touchdownStatus, snapshot?.vehicle ?? null),
-              "bottom"
-            )}
-          >
-            {formatTouchdownStatus(touchdownStatus)}
-          </span>
+              <span
+                className={`obs-pill obs-pill--${launchGTone}`}
+                data-testid="launch-gload-badge"
+                {...explain("launch-gload-badge", () => buildLaunchGLoadPopup(launch), "bottom")}
+              >
+                {launch
+                  ? launchHighQ
+                    ? `MAX-Q · ${launch.axialGLoad.toFixed(1)} G`
+                    : `${launch.axialGLoad.toFixed(1)} G`
+                  : "1.0 G"}
+              </span>
+            </>
+          ) : (
+            <>
+              <span
+                className={`obs-annunciator obs-annunciator--contact ${contactLight ? "is-lit" : ""}`}
+                data-testid="contact-light"
+                aria-live="polite"
+                {...explain(
+                  "contact-light",
+                  () => buildContactLightPopup(contactLight, touchdownStatus),
+                  "bottom"
+                )}
+              >
+                CONTACT LIGHT
+              </span>
+
+              <span
+                className={`obs-pill obs-pill--${touchdownTone}`}
+                data-testid="touchdown-status"
+                {...explain(
+                  "touchdown-status",
+                  () => buildTouchdownStatusPopup(touchdownStatus, snapshot?.vehicle ?? null),
+                  "bottom"
+                )}
+              >
+                {formatTouchdownStatus(touchdownStatus)}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="obs-topbar-group obs-topbar-group--right">
@@ -320,13 +429,14 @@ export function TopBar({
         <div className="obs-topbar-group" role="group" aria-label="Scenario Presets">
           <span className="obs-micro-label">PRESET</span>
           <div className="obs-seg">
-            {PRESETS.map((preset) => (
+            {stagePresets.map((preset) => (
               <button
                 key={preset}
                 type="button"
                 className={`obs-btn obs-btn--seg ${activePreset === preset ? "is-active" : ""}`}
                 onClick={() => onSelectPreset(preset)}
                 aria-pressed={activePreset === preset}
+                data-testid={`preset-${preset}`}
                 {...explain(
                   `preset-${preset}`,
                   () => buildPresetPopup(preset, activePreset),

@@ -1,22 +1,37 @@
 /** Choices and status colours shared by the desktop top bar and the phone controls. */
 
-import type {
-  CameraMode,
-  GuidancePhase,
-  RenderOverlayFlags,
-  SimScenarioPreset,
-  VehicleState6Dof,
+import {
+  LAUNCH_TLI_STAGE,
+  POWERED_DESCENT_STAGE,
+  type CameraMode,
+  type GuidancePhase,
+  type MissionStageId,
+  type RenderOverlayFlags,
+  type SimScenarioPreset,
+  type VehicleState6Dof,
 } from "../contracts";
 
 type StatusTone = "cyan" | "amber" | "emerald" | "crimson" | "muted";
 
-export const PRESETS: readonly SimScenarioPreset[] = [
-  "PDI_FULL",
-  "ALARM_1202",
-  "HIGH_GATE_P64",
-  "LOW_GATE_P66",
-  "FINAL_HOVER",
+export interface StageSwitchChoice {
+  readonly id: MissionStageId;
+  readonly label: string;
+  readonly defaultPreset: SimScenarioPreset;
+}
+
+export const MISSION_STAGES: readonly StageSwitchChoice[] = [
+  { id: "LAUNCH_TLI", label: "LAUNCH", defaultPreset: "LAUNCH_FULL" },
+  { id: "POWERED_DESCENT", label: "DESCENT", defaultPreset: "PDI_FULL" },
 ];
+
+export const PRESETS: readonly SimScenarioPreset[] = POWERED_DESCENT_STAGE.presets;
+
+export function presetsForStage(stageId: MissionStageId): readonly SimScenarioPreset[] {
+  if (stageId === "LAUNCH_TLI") {
+    return LAUNCH_TLI_STAGE.presets;
+  }
+  return POWERED_DESCENT_STAGE.presets;
+}
 
 export const TIME_SCALES: readonly number[] = [0.25, 1, 2, 4, 8, 16];
 

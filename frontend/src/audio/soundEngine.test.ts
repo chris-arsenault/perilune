@@ -403,6 +403,54 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       )
     ).not.toThrow();
 
+    // High-warp continuous 4096× playback (Δt = 270 s) + 4096× -> 1× deceleration into LOI_BURN
+    // must NOT falsely trip timeJumped reset and MUST fire playPhaseTransition("LOI_BURN")
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        260_000,
+        "TRANSLUNAR_COAST",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ stackConfig: "CSM_LM_DOCKED", lmDocked: true }),
+        4096
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Continuous 4096× frame with 270 s step stays continuous (no reset)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        260_270,
+        "TRANSLUNAR_COAST",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ stackConfig: "CSM_LM_DOCKED", lmDocked: true }),
+        4096
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // AUTO/manual warp steps down 4096× -> 1× entering LOI_BURN with Δt = 180 s
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        260_450,
+        "LOI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "CSM_LM_DOCKED",
+          lmDocked: true,
+          activeEngine: "SPS",
+          engineIgnited: true,
+          engineThrustN: 91_188,
+        }),
+        1
+      )
+    );
+    expect(phaseSpy).toHaveBeenCalledTimes(1);
+    expect(phaseSpy).toHaveBeenCalledWith("LOI_BURN");
+
     engine.playDockingLatch();
     engine.dispose();
   });

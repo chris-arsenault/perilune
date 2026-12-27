@@ -188,6 +188,7 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
 }
 
 const PROG_MEANINGS: Record<string, string> = {
+  "00": "P00 CMC Idling / Translunar Coast — spacecraft coasting in Passive Thermal Control (PTC) roll across Earth–Moon 3-body space.",
   "11": "P11 Earth Orbit Insertion Monitor — CMC Colossus monitors Saturn V ascent inertial velocity, altitude rate, and altitude.",
   "15": "P15 Translunar Injection (TLI) — S-IVB J-2 restart targeting the Apollo 11 cislunar transfer trajectory.",
   "20": "P20 Universal Tracking / Lunar Orbit — CMC tracks lunar orbit and spacecraft rendezvous geometry.",
@@ -263,21 +264,26 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
 
 export function buildDskyDisplayPopup(
   field: "PROG" | "VERB" | "NOUN" | "R1" | "R2" | "R3",
-  dsky: DskyState
+  dsky: DskyState,
+  stageId?: MissionStageId
 ): PopupContent {
   const prog = dsky.prog.trim();
   const verb = dsky.verb.trim();
   const noun = dsky.noun.trim();
   const nounInfo = NOUN_MEANINGS[noun];
+  const isCislunar = stageId ? getStageUiMeta(stageId).capabilities.hasCislunar : false;
 
   if (field === "PROG") {
     return {
       category: "DSKY",
       title: "PROG (MAJOR PROGRAM NUMBER)",
       badge: { label: prog ? `P${prog}` : "IDLE", tone: "emerald" },
-      what: "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 during Launch; Luminary P63–P68 during Lunar Descent).",
-      howToRead:
-        "Saturn V Launch runs P11 (EOI Monitor). Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
+      what: isCislunar
+        ? "Two-digit electroluminescent code showing which CMC Colossus cislunar program is currently executing (P15 TLI, P20 TD&E / Lunar Orbit, P00/P23 Coast & PTC, P40 SPS LOI-1)."
+        : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 during Launch; P15/P20/P00/P40 during Cislunar; Luminary P63–P68 during Lunar Descent).",
+      howToRead: isCislunar
+        ? "Cislunar flight progresses P15 (S-IVB TLI) → P20 (TD&E Docking) → P00 / P23 (Translunar Coast & PTC) → P40 (SPS MCC / LOI-1) → P20 (Lunar Orbit)."
+        : "Saturn V Launch runs P11 (EOI Monitor). Cislunar runs P15/P20/P00/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:
         PROG_MEANINGS[prog] ??
@@ -624,7 +630,9 @@ export function buildAcaStickPopup(
       ? mag > 0.12
         ? capabilities.hasAero
           ? "LVDC / Colossus autopilot is actively commanding TVC attitude torque along the ascent profile."
-          : "AGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
+          : capabilities.hasCislunar
+            ? "CMC Colossus (P15 / P20 / P40) is actively commanding TVC & 16-jet SM RCS attitude torque."
+            : "AGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
         : "Attitude is inside the autopilot deadband — holding current steering vector."
       : mag > 0.05
         ? "Transmitting your manual attitude rate command into the flight-computer hand-controller channel."

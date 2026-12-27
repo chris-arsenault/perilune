@@ -18,12 +18,12 @@ import {
   safeFinite,
 } from "../format";
 import { useExplain } from "../observatoryPopupContext";
-import { resolveActivePropulsion } from "../orbitalStats";
+import { formatHudDistance, resolveActivePropulsion } from "../orbitalStats";
 import {
   buildCsmAstroPopup,
   buildCsmPropulsionPopup,
+  buildCsmRcsJetPopup,
   buildCsmStackPopup,
-  buildPropulsionPopup,
 } from "../popupContentInspectors";
 import { GimbalCrosshairSvg } from "./GimbalCrosshairSvg";
 import { MissionEventLog } from "./MissionEventLog";
@@ -189,11 +189,11 @@ export function CsmVehicleSection({ vehicle, cislunar, events }: CsmVehicleSecti
         >
           <div className="obs-metric-tile" data-testid="csm-earth-dist">
             <span>EARTH DIST</span>
-            <strong className="obs-txt-cyan">{formatDistance(cislunar.earthDistanceM)}</strong>
+            <strong className="obs-txt-cyan">{formatHudDistance(cislunar.earthDistanceM)}</strong>
           </div>
           <div className="obs-metric-tile" data-testid="csm-earth-alt">
             <span>EARTH ALT</span>
-            <strong>{formatDistance(cislunar.earthAltitudeM)}</strong>
+            <strong>{formatHudDistance(cislunar.earthAltitudeM)}</strong>
           </div>
           <div className="obs-metric-tile" data-testid="csm-earth-vel">
             <span>EARTH VEL</span>
@@ -201,11 +201,11 @@ export function CsmVehicleSection({ vehicle, cislunar, events }: CsmVehicleSecti
           </div>
           <div className="obs-metric-tile" data-testid="csm-moon-dist">
             <span>MOON DIST</span>
-            <strong className="obs-txt-emerald">{formatDistance(cislunar.moonDistanceM)}</strong>
+            <strong className="obs-txt-emerald">{formatHudDistance(cislunar.moonDistanceM)}</strong>
           </div>
           <div className="obs-metric-tile" data-testid="csm-moon-alt">
             <span>MOON ALT</span>
-            <strong>{formatDistance(cislunar.moonAltitudeM)}</strong>
+            <strong>{formatHudDistance(cislunar.moonAltitudeM)}</strong>
           </div>
           <div className="obs-metric-tile" data-testid="csm-moon-vel">
             <span>MOON REL V</span>
@@ -390,11 +390,7 @@ export function CsmVehicleSection({ vehicle, cislunar, events }: CsmVehicleSecti
                     <div
                       key={jet.id}
                       className={`obs-rcs-jet ${jet.firing ? "is-firing" : ""}`}
-                      {...explain(
-                        `csm-jet-${jet.id}`,
-                        () => buildPropulsionPopup("RCS_JET", vehicle, jet),
-                        "left"
-                      )}
+                      {...explain(`csm-jet-${jet.id}`, () => buildCsmRcsJetPopup(jet), "left")}
                     >
                       <span className="obs-rcs-jet-id">{jet.id.replace(/^Q\d-/, "")}</span>
                       <span className="obs-rcs-jet-pulses">{jet.pulseCount}</span>

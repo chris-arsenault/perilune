@@ -1507,3 +1507,19 @@ export function buildCsmPropulsionPopup(
     tone: active ? "amber" : "muted",
   };
 }
+
+export function buildCsmRcsJetPopup(jet: RcsJetState): PopupContent {
+  return {
+    category: "VEHICLE",
+    title: `SM RCS THRUSTER ${jet.id} (QUAD ${jet.quad})`,
+    badge: { label: jet.firing ? "FIRING" : "IDLE", tone: jet.firing ? "amber" : "muted" },
+    what: "One of 16 CSM-107 Service Module 445 N (100 lbf) Marquardt R-4D Reaction Control System thrusters arranged in four external 4-jet quads.",
+    howToRead:
+      "Lights amber whenever CMC Colossus opens its valve for TD&E docking, PTC roll, or burn attitude trim; bottom number tracks cumulative pulses.",
+    now: `${jet.firing ? "VALVE OPEN" : "CLOSED"} · ${jet.thrustN.toFixed(0)} N · Duty ${(jet.dutyCycle * 100).toFixed(0)}% · ${jet.pulseCount} pulses`,
+    means: jet.firing
+      ? `Actively firing ${jet.thrustN.toFixed(0)} N hypergolic pulse under CMC attitude command.`
+      : `Service Module R-4D thruster idle (${jet.pulseCount} pulses fired so far).`,
+    tone: jet.firing ? "amber" : "muted",
+  };
+}

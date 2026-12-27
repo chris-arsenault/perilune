@@ -265,6 +265,7 @@ export class PeriluneSoundEngine {
   private prevRcsMask = 0;
   private lastRcsPuffMs = 0;
   private prevSimTime = -1;
+  private prevTimeScale = 1;
 
   private listeners = new Set<(state: SoundEngineState) => void>();
 
@@ -921,7 +922,8 @@ export class PeriluneSoundEngine {
     const stageChanged = this.prevStageId !== null && stageId !== this.prevStageId;
     const safeTimeScale =
       Number.isFinite(snapshot.timeScale) && snapshot.timeScale > 0 ? snapshot.timeScale : 1;
-    const maxContinuousStepSec = Math.max(5, Math.min(250, safeTimeScale * 0.2));
+    const effectiveScale = Math.max(safeTimeScale, this.prevTimeScale);
+    const maxContinuousStepSec = Math.max(5, Math.min(1200, effectiveScale * 0.25));
     const timeJumped =
       this.prevPhase !== null &&
       (this.prevSimTime > snapshot.simTimeSec + 0.5 ||
@@ -1084,6 +1086,7 @@ export class PeriluneSoundEngine {
     this.prevAnyFootpad = anyFootpad;
     this.prevAlarmCount = snapshot.agc.dsky.alarmCount;
     this.prevRcsMask = rcsMask;
+    this.prevTimeScale = safeTimeScale;
   }
 
   public dispose(): void {

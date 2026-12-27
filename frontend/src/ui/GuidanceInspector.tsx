@@ -11,6 +11,7 @@ import {
 } from "../contracts";
 import { formatDistance, formatRadAsDeg, formatSigned, safeFinite } from "./format";
 import { useExplain } from "./observatoryPopupContext";
+import { formatHudDistance } from "./orbitalStats";
 import {
   buildDapFlagPopup,
   buildKlumppPopup,
@@ -523,11 +524,22 @@ export function GuidanceInspector({
             </tr>
           </thead>
           <tbody>
-            {(["E", "N", "U"] as const).map((axis, i) => (
+            {(capabilities.hasCislunar
+              ? (["X", "Y", "Z"] as const)
+              : (["E", "N", "U"] as const)
+            ).map((axis, i) => (
               <tr key={axis}>
                 <td className="obs-txt-cyan">{axis} POS</td>
-                <td>{formatDistance(vehicle.positionEnuM[i])}</td>
-                <td className="obs-txt-dim">{formatDistance(klumpp.targetPosEnuM[i])}</td>
+                <td>
+                  {capabilities.hasCislunar
+                    ? formatHudDistance(vehicle.positionEnuM[i])
+                    : formatDistance(vehicle.positionEnuM[i])}
+                </td>
+                <td className="obs-txt-dim">
+                  {capabilities.hasCislunar
+                    ? formatHudDistance(klumpp.targetPosEnuM[i])
+                    : formatDistance(klumpp.targetPosEnuM[i])}
+                </td>
                 <td className="obs-txt-violet">
                   {formatSigned(klumpp.commandedAccelEnuMps2[i], 2)} m/s²
                 </td>

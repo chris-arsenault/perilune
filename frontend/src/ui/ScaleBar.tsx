@@ -8,6 +8,7 @@ import {
   formatCameraModeCaption,
   formatScaleReferencePlane,
 } from "./scaleBarMath";
+import { getStageUiMeta } from "./stageRegistry";
 
 export interface ScaleBarProps {
   cameraState: CameraState | null;
@@ -34,8 +35,9 @@ export function ScaleBar({
   const halfX = Math.round(barWidthPx / 2) + 0.5;
   const showMidLabel = barWidthPx >= (metrics.stepMeters >= 10_000_000 ? 112 : 96);
   const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM, stageId);
+  const isCislunar = getStageUiMeta(stageId).capabilities.hasCislunar;
   const surfaceSpanM =
-    cameraState.mode === "COCKPIT_LPD"
+    isCislunar || cameraState.mode === "COCKPIT_LPD"
       ? null
       : computeProjectedSurfaceSpanM(
           cameraState.positionEnuM,

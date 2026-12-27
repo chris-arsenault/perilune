@@ -3042,16 +3042,22 @@ describe("Cislunar & LOI Stage UI, SOI Orbital Math & High-Warp Controls", () =>
       "FAR-SIDE LOS"
     );
     expect(container.querySelector('[data-testid="csm-ptc-badge"]')?.textContent).toBe("PTC ROLL");
-    expect(container.querySelector('[data-testid="csm-earth-dist"]')?.textContent).toContain("km");
+    expect(container.querySelector('[data-testid="csm-earth-dist"]')?.textContent).toContain("Mm");
     expect(container.querySelector('[data-testid="csm-moon-dist"]')?.textContent).toContain("km");
     expect(container.querySelector('[data-testid="csm-propulsion-panel"]')?.textContent).toContain(
       "AJ10-137 SPS"
     );
     expect(container.querySelector('[data-testid="csm-tvc-crosshair"]')).not.toBeNull();
-    // 16 SM RCS jets rendered across 4 quads
-    expect(container.querySelectorAll('[data-testid="csm-rcs-panel"] .obs-rcs-jet')).toHaveLength(
-      16
-    );
+    // 16 SM RCS jets rendered across 4 quads, with CSM Service Module R-4D popup (no LM copy)
+    const rcsJets = container.querySelectorAll('[data-testid="csm-rcs-panel"] .obs-rcs-jet');
+    expect(rcsJets).toHaveLength(16);
+    act(() => {
+      rcsJets[0].dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const rcsPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(rcsPopup?.textContent).toContain("Service Module");
+    expect(rcsPopup?.textContent).toContain("R-4D");
+    expect(rcsPopup?.textContent).not.toContain("LM hull");
   });
 
   it("computeOrbitalFlightStats switches between Earth-centric (TLI) and Moon-centric (LOI-1) elements and computes coast ΔV with nominal Isp fallback", () => {
@@ -3148,6 +3154,31 @@ describe("Cislunar & LOI Stage UI, SOI Orbital Math & High-Warp Controls", () =>
     expect(lunarStats.propulsion.ispSec).toBe(CSM_SPEC.spsIspVacSec);
     expect(lunarStats.propulsion.localTwr).toBe(0);
     expect(lunarStats.propulsion.remainingDeltaVMps).toBeGreaterThan(750);
+
+    // 3) Hyperbolic lunar approach inside Lunar SOI (ecc > 1, orbitRegime = ESCAPE, Ap = ESC)
+    const vHyperbolic = Math.sqrt((2 * MOON_BODY.muM3PerS2) / rLunar) + 450; // > lunar escape speed (~2,300 m/s)
+    const hypVehicle: VehicleState6Dof = {
+      ...baseVehicle,
+      positionEnuM: [moonPos[0] + rLunar, moonPos[1], moonPos[2]],
+      velocityEnuMps: [moonVel[0], moonVel[1] - vHyperbolic, moonVel[2]],
+      mass: lunarVehicle.mass,
+    };
+    const hypStats = computeOrbitalFlightStats(
+      hypVehicle,
+      [0, 0, 0],
+      EARTH_INERTIAL_FRAME_DESCRIPTOR,
+      null,
+      {
+        ...lunarCislunar,
+        moonRelativeSpeedMps: vHyperbolic,
+      }
+    );
+    expect(hypStats.orbitRegime).toBe("ESCAPE");
+    expect(hypStats.eccentricity!).toBeGreaterThan(1);
+    expect(hypStats.apoapsisM).toBeNull();
+    expect(hypStats.periodSec).toBeNull();
+    expect(hypStats.periapsisM!).toBeCloseTo(115_000, -2);
+    expect(formatApsisLabel(hypStats.apoapsisM, "Ap", hypStats.orbitRegime)).toBe("ESC");
   });
 
   it("FlightStatsBar, GuidanceInspector, and DskyPanel render cislunar readouts, VGO, LOS, P15/P40 summary, and V06 N40/N62/N81 macros cleanly", () => {
@@ -3201,5 +3232,80 @@ describe("Cislunar & LOI Stage UI, SOI Orbital Math & High-Warp Controls", () =>
     expect(container.querySelector('[data-testid="dsky-macro-v06n62"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dsky-macro-v06n81"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dsky-macro-rr-overload"]')).toBeNull();
+    // ECI position rows labeled X/Y/Z POS in Cislunar GuidanceInspector
+    const stateTblText =
+      container.querySelector('[data-testid="guidance-state-table"]')?.textContent ?? "";
+    expect(stateTblText).toContain("X POS");
+    expect(stateTblText).toContain("Y POS");
+    expect(stateTblText).toContain("Z POS");
+  });
+
+  it("renders cislunar-accurate ACA stick and DSKY PROG popups without Klumpp copy and omits SURF projection on cislunar ScaleBar", () => {
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <ControlPanel
+            operationMode="AUTO"
+            controlMode="PGNS_AUTO"
+            perturbations={{
+              j2Gravity: true,
+              coriolisAndCentrifugal: false,
+              sloshDamping: false,
+              cgShiftWithBurn: true,
+              radarNoise: false,
+              rrSlewAlarm1202: false,
+              boulderFieldAtLanding: false,
+            }}
+            stick={{ pitch: 0.4, roll: 0.2, yaw: 0 }}
+            dps={makeMockVehicle().dps}
+            klumpp={{ ...makeMockKlumpp(), program: 40 }}
+            stageId="CISLUNAR_LOI"
+            onCommand={vi.fn()}
+          />
+          <DskyPanel
+            dsky={makeMockDsky({ prog: "40", verb: "06", noun: "40", alarmCode: null })}
+            operationMode="AUTO"
+            stageId="CISLUNAR_LOI"
+            onCommand={vi.fn()}
+          />
+          <ScaleBar
+            cameraState={{
+              mode: "CHASE_ORBIT",
+              azimuthRad: 0,
+              elevationRad: 0.4,
+              distanceM: 50_000,
+              fovDeg: 46,
+              positionEnuM: [0, -40_000, 30_000],
+              targetEnuM: [0, 0, 0],
+            }}
+            viewportHeightPx={900}
+            altitudeM={185_200}
+            stageId="CISLUNAR_LOI"
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    const stick = container.querySelector('[data-testid="vector-aca-stick"]') as Element;
+    act(() => {
+      stick.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const stickPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(stickPopup?.textContent).toContain("Colossus");
+    expect(stickPopup?.textContent).toContain("SM RCS");
+    expect(stickPopup?.textContent).not.toContain("Klumpp");
+
+    const prog = container.querySelector('[data-testid="dsky-prog"]') as HTMLElement;
+    act(() => {
+      prog.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const progPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(progPopup?.textContent).toContain("P15");
+    expect(progPopup?.textContent).toContain("P40");
+    expect(progPopup?.textContent).toContain("LOI-1");
+
+    // ScaleBar omits non-physical SURF ≈ projection in deep-space Cislunar mode
+    expect(container.querySelector('[data-testid="scale-bar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="scale-bar-surf"]')).toBeNull();
   });
 });

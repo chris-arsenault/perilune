@@ -1302,7 +1302,7 @@ LN_GEOM_START:
         TS      M_TMP5
         CA      L
         COM
-        LXCH    M_TMP6
+        TS      M_TMP6
         CA      M_TMP5
         LXCH    M_TMP6
         DAS     M_DP0                   # M_DP0 = Term2_64_DP

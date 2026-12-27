@@ -8,7 +8,7 @@ import {
   type LaunchScenarioPreset,
   type ObservatorySnapshot,
 } from "../contracts";
-import { vecCross, vecDot, vecNorm } from "../physics";
+import { getEarthAltitudeM, vecCross, vecDot, vecNorm } from "../physics";
 import { LaunchSimulation } from "./launchSimulation";
 import { createStageController } from "./stageDirector";
 
@@ -66,6 +66,15 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
   it("flies LAUNCH_FULL 100% autonomously under Block II .agc opcodes from LC-39A to circular 100 nmi Earth Parking Orbit", () => {
     const sim = new LaunchSimulation("LAUNCH_FULL");
     let snap = sim.getSnapshot();
+
+    // Verify clean GOJAM + full DSKYMON bootstrap before first step (R1/R2/R3 populated, RELINT active)
+    expect(snap.agc.registers.inhint).toBe(false);
+    expect(snap.agc.dsky.prog).toBe("11");
+    expect(snap.agc.dsky.verb).toBe("06");
+    expect(snap.agc.dsky.noun).toBe("62");
+    expect(snap.agc.dsky.r1.digits).toMatch(/^\d{5}$/);
+    expect(snap.agc.dsky.r2.digits).toMatch(/^\d{5}$/);
+    expect(snap.agc.dsky.r3.digits).toMatch(/^\d{5}$/);
 
     let altAtT15 = 0;
     let maxQPa = 0;
@@ -155,7 +164,10 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     expect(secoSnap!.agc.dsky.noun).toBe("62");
     expect(secoSnap!.agc.restartCount).toBe(0);
     expect(secoSnap!.trajectoryHistoryEnuM.length).toBeGreaterThan(10);
-    expect(secoSnap!.predictedTrajectoryEnuM.length).toBeGreaterThan(10);
+    expect(secoSnap!.predictedTrajectoryEnuM.length).toBe(33);
+    for (const pt of secoSnap!.predictedTrajectoryEnuM) {
+      expect(getEarthAltitudeM(pt)).toBeGreaterThanOrEqual(150_000);
+    }
   }, 60_000);
 
   it("is bit-deterministic: 8x caller step (0.128 s) matches 1x (0.016 s) orbital insertion identically", () => {
@@ -225,6 +237,10 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     expect(orbit.inclinationDeg).toBeGreaterThanOrEqual(29);
     expect(orbit.inclinationDeg).toBeLessThanOrEqual(36);
     expect(snap.launch!.stagePropellantKg).toBeGreaterThan(40_000);
+    expect(snap.predictedTrajectoryEnuM.length).toBe(33);
+    for (const pt of snap.predictedTrajectoryEnuM) {
+      expect(getEarthAltitudeM(pt)).toBeGreaterThanOrEqual(150_000);
+    }
   }, 30_000);
 
   it("supports live DSKY keypad interaction, MANUAL_DIRECT stick override, and ENGINE_STOP via hardware channels", () => {

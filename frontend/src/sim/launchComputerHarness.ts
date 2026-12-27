@@ -415,7 +415,7 @@ export class LaunchComputerHarness implements FlightComputerHarness<
       uplinkLaunchInitialState(this.cpu, vehicle, launch);
     }
     this.io.pushSensors(vehicle, initialDeltaPulses, launch);
-    this.cpu.advanceMcts(450); // Execute GOJAM + initial DSKYMON
+    this.cpu.advanceMcts(1_000); // Execute GOJAM + complete DSKYMON + RELINT into EXEC_START
     this.dap.reset();
     this.executive.reset(this.cpu);
     return this.readProgramState();

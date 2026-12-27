@@ -15,7 +15,6 @@ import type { AgcCpu } from "../agc";
 import {
   AGC_MCT_SEC,
   DEFAULT_PERTURBATIONS,
-  EARTH_MU,
   EARTH_RADIUS,
   KSC_LC39A_FRAME,
   LAUNCH_TLI_STAGE,
@@ -43,6 +42,7 @@ import {
 import { getActiveLaunchCrewCallout } from "../crew";
 import {
   clamp,
+  computeEarthGravityEnu,
   getEarthAltitudeM,
   SaturnVPhysicsEngine,
   vecDistance,
@@ -89,15 +89,16 @@ const LAUNCH_CONTROL_MODE_FOR: Record<OperationMode, ControlMode> = {
   MANUAL: "MANUAL_DIRECT",
 };
 
-/** Project forward ballistic/Keplerian arc in `EARTH_KSC_ENU` for 3D trajectory preview. */
+/** Project forward ballistic/Keplerian arc in rotating `EARTH_KSC_ENU` for 3D trajectory preview. */
 function predictLaunchOrbitalArc(
   vehicle: VehicleState6Dof,
-  activeStage: SaturnVStageIndex
+  activeStage: SaturnVStageIndex,
+  perturbations: PerturbationConfig
 ): Vec3[] {
   const points: Vec3[] = [vehicle.positionEnuM];
-  let rx = vehicle.positionEnuM[0];
-  let ry = vehicle.positionEnuM[1];
-  let rz = vehicle.positionEnuM[2] + EARTH_RADIUS;
+  let px = vehicle.positionEnuM[0];
+  let py = vehicle.positionEnuM[1];
+  let pz = vehicle.positionEnuM[2];
   let vx = vehicle.velocityEnuMps[0];
   let vy = vehicle.velocityEnuMps[1];
   let vz = vehicle.velocityEnuMps[2];
@@ -108,38 +109,51 @@ function predictLaunchOrbitalArc(
 
   const horizonSec = activeStage === 4 ? 900 : activeStage === 3 ? 480 : 240;
   const h = horizonSec / PREDICTED_ARC_POINTS;
-
-  const grav = (x: number, y: number, z: number): [number, number, number] => {
-    const r2 = x * x + y * y + z * z;
-    const r = Math.sqrt(Math.max(1, r2));
-    const f = -EARTH_MU / (r2 * r);
-    return [x * f, y * f, z * f];
-  };
+  const halfH = 0.5 * h;
+  const w6 = h / 6;
 
   for (let i = 0; i < PREDICTED_ARC_POINTS; i++) {
-    const [ax1, ay1, az1] = grav(rx, ry, rz);
-    const mx = rx + 0.5 * h * vx;
-    const my = ry + 0.5 * h * vy;
-    const mz = rz + 0.5 * h * vz;
-    const mvx = vx + 0.5 * h * ax1;
-    const mvy = vy + 0.5 * h * ay1;
-    const mvz = vz + 0.5 * h * az1;
-    const [ax2, ay2, az2] = grav(mx, my, mz);
+    // 4th-order Runge-Kutta in EARTH_KSC_ENU matching SaturnVPhysicsEngine gravity + J2 + Coriolis/centrifugal
+    const a1 = computeEarthGravityEnu([px, py, pz], [vx, vy, vz], perturbations);
 
-    rx += h * mvx;
-    ry += h * mvy;
-    rz += h * mvz;
-    vx += h * ax2;
-    vy += h * ay2;
-    vz += h * az2;
+    const p2x = px + halfH * vx;
+    const p2y = py + halfH * vy;
+    const p2z = pz + halfH * vz;
+    const v2x = vx + halfH * a1[0];
+    const v2y = vy + halfH * a1[1];
+    const v2z = vz + halfH * a1[2];
+    const a2 = computeEarthGravityEnu([p2x, p2y, p2z], [v2x, v2y, v2z], perturbations);
 
-    const r = Math.hypot(rx, ry, rz);
+    const p3x = px + halfH * v2x;
+    const p3y = py + halfH * v2y;
+    const p3z = pz + halfH * v2z;
+    const v3x = vx + halfH * a2[0];
+    const v3y = vy + halfH * a2[1];
+    const v3z = vz + halfH * a2[2];
+    const a3 = computeEarthGravityEnu([p3x, p3y, p3z], [v3x, v3y, v3z], perturbations);
+
+    const p4x = px + h * v3x;
+    const p4y = py + h * v3y;
+    const p4z = pz + h * v3z;
+    const v4x = vx + h * a3[0];
+    const v4y = vy + h * a3[1];
+    const v4z = vz + h * a3[2];
+    const a4 = computeEarthGravityEnu([p4x, p4y, p4z], [v4x, v4y, v4z], perturbations);
+
+    px += w6 * (vx + 2 * v2x + 2 * v3x + v4x);
+    py += w6 * (vy + 2 * v2y + 2 * v3y + v4y);
+    pz += w6 * (vz + 2 * v2z + 2 * v3z + v4z);
+    vx += w6 * (a1[0] + 2 * a2[0] + 2 * a3[0] + a4[0]);
+    vy += w6 * (a1[1] + 2 * a2[1] + 2 * a3[1] + a4[1]);
+    vz += w6 * (a1[2] + 2 * a2[2] + 2 * a3[2] + a4[2]);
+
+    const r = Math.hypot(px, py, pz + EARTH_RADIUS);
     if (r < EARTH_RADIUS) {
       const scale = EARTH_RADIUS / Math.max(1, r);
-      points.push([rx * scale, ry * scale, rz * scale - EARTH_RADIUS]);
+      points.push([px * scale, py * scale, (pz + EARTH_RADIUS) * scale - EARTH_RADIUS]);
       break;
     }
-    points.push([rx, ry, rz - EARTH_RADIUS]);
+    points.push([px, py, pz]);
   }
   return points;
 }
@@ -410,7 +424,11 @@ export class LaunchSimulation implements MissionStageController {
       events: [...this.events],
       activeCrewCallout: getActiveLaunchCrewCallout(vehicle.missionTimeSec),
       trajectoryHistoryEnuM: [...this.trajectoryHistoryEnuM],
-      predictedTrajectoryEnuM: predictLaunchOrbitalArc(vehicle, launch.activeStage),
+      predictedTrajectoryEnuM: predictLaunchOrbitalArc(
+        vehicle,
+        launch.activeStage,
+        this.physics.getPerturbations()
+      ),
       perf: { ...this.perf },
     };
   }

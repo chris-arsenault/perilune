@@ -419,7 +419,13 @@ export function buildDynamicOverlays(
       if (!leg.probeContact && !leg.footpadContact) {
         continue;
       }
-      const padRel = bodyPointToCamRel(leg.footpadBodyM, vPos, att, cameraPosEnuM);
+      const comp = clamp(leg.strutCompressionM, 0, 0.85);
+      const compressedPadBody: Vec3 = [
+        leg.footpadBodyM[0],
+        leg.footpadBodyM[1],
+        leg.footpadBodyM[2] + comp,
+      ];
+      const padRel = bodyPointToCamRel(compressedPadBody, vPos, att, cameraPosEnuM);
       const groundOffset = clamp(leg.groundClearanceM, 0, 1.8);
       const ringCenter: Vec3 = [padRel[0], padRel[1], padRel[2] - groundOffset + 0.06];
       const ripple = 0.85 + 0.3 * ((timeSec * 1.4 + leg.id * 0.25) % 1);
@@ -462,7 +468,7 @@ export function buildDynamicOverlays(
 
     // Crisp etched window LPD degree scale (0..45 deg) visible in Commander window
     if (cameraMode === "COCKPIT_LPD") {
-      const scaleDistM = 0.68; // Window glass plane in front of Commander eye
+      const scaleDistM = 0.66; // Window glass plane in front of Commander eye
       const activeDeg = clamp(klumpp.lpdAngleDeg, 0, 45);
       const degMarks = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45];
 

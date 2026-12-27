@@ -49,6 +49,7 @@ import {
   worldToCameraRelativeF32,
 } from "./math";
 import { generateStarfieldData } from "./starfield";
+import { createVectorRenderer } from "./vectorRenderer";
 
 function assertAllFinite(arr: ArrayLike<number>): void {
   let badIndex = -1;
@@ -512,6 +513,47 @@ describe("CameraController (all 5 CameraMode presets)", () => {
     controller.orbit(0, 100);
     expect(controller.getCameraState().elevationRad).toBeLessThan(Math.PI / 2);
   });
+
+  it("keeps Eagle centered with zero world-space lag at 1,700 m/s braking velocity in CHASE_ORBIT", () => {
+    const controller = new CameraController();
+    controller.setTerrainMeta(DEFAULT_TERRAIN_META);
+    controller.setMode("CHASE_ORBIT");
+
+    const dtSec = 1 / 60;
+    const speedMps = 1700;
+    let x = 480_000;
+
+    // Step across 30 frames at 1,700 m/s westward braking velocity
+    for (let frame = 0; frame < 30; frame++) {
+      x -= speedMps * dtSec;
+      const snap = makeMockSnapshot([x, 0, 15_000]);
+      controller.update(snap, dtSec);
+      const st = controller.getCameraState();
+
+      // Target must remain locked onto Eagle with zero translational lag
+      expect(vec3Length(vec3Sub(st.targetEnuM, snap.vehicle.positionEnuM))).toBeLessThan(1e-6);
+      // Camera eye must stay at chase orbit distance (~18.5 m), never lagging 170+ m behind
+      expect(st.distanceM).toBeCloseTo(18.5, 2);
+    }
+  });
+
+  it("ramps FREE_ORBIT target smoothly across 1,600 m without discontinuous jumps", () => {
+    const controller = new CameraController();
+    controller.setTerrainMeta(DEFAULT_TERRAIN_META);
+    controller.setMode("FREE_ORBIT");
+
+    const site = DEFAULT_TERRAIN_META.actualTranquilityBaseEnuM;
+    const snapJustOutside = makeMockSnapshot([site[0] + 1605, site[1], 120]);
+    const snapJustInside = makeMockSnapshot([site[0] + 1595, site[1], 120]);
+
+    controller.update(snapJustOutside, 1 / 60);
+    const targetOutside = controller.getCameraState().targetEnuM;
+    controller.update(snapJustInside, 1 / 60);
+    const targetInside = controller.getCameraState().targetEnuM;
+
+    // 10 m vehicle movement should shift target smoothly (< 25 m), never a ~560 m snap
+    expect(vec3Length(vec3Sub(targetInside, targetOutside))).toBeLessThan(25);
+  });
 });
 
 describe("LM-5 Eagle procedural topological CAD geometry", () => {
@@ -716,6 +758,58 @@ describe("Dynamic telemetry overlays & starfield", () => {
     expect(Math.abs(pData[2])).toBeLessThan(100);
   });
 
+  it("lifts compressed touchdown contact rings by strutCompressionM instead of sinking underground", () => {
+    const snap = makeMockSnapshot([0, 0, 2.85]);
+    snap.vehicle.attitude = IDENTITY_QUAT;
+    // Footpad uncompressed at Z=-3.45, compressed by 0.60 m -> Z_body = -2.85 -> Z_world = 0.00 m
+    snap.vehicle.legs = snap.vehicle.legs.map((leg) =>
+      leg.id === 1
+        ? {
+            ...leg,
+            footpadBodyM: [4.535, 0, -3.45],
+            strutCompressionM: 0.6,
+            probeContact: true,
+            footpadContact: true,
+            groundClearanceM: 0,
+          }
+        : { ...leg, probeContact: false, footpadContact: false }
+    );
+
+    const camPos: Vec3 = [10, -10, 5];
+    const overlays = {
+      ...createDefaultOverlayFlags(),
+      terrainContours: false,
+      craterLabels: false,
+      radarBeams: false,
+      velocityVectors: false,
+      thrustAndRcsPlumes: false,
+      trajectoryRibbon: false,
+      predictedPath: false,
+      lpdReticle: false,
+      contactProbes: true,
+    };
+
+    const batch = new LineSegmentBatch();
+    const plumeBatch = new LineSegmentBatch();
+    buildDynamicOverlays(
+      batch,
+      plumeBatch,
+      snap,
+      camPos,
+      "CHASE_ORBIT",
+      overlays,
+      DEFAULT_TERRAIN_META,
+      1000
+    );
+
+    expect(batch.segmentCount).toBeGreaterThan(20);
+    // Expected ring Z in world ENU = 2.85 + (-3.45 + 0.60) + 0.06 = +0.06 m
+    // In camera-relative coordinates: 0.06 - camPos[2] = -4.94 m (NOT -5.54 m underground!)
+    const data = batch.getDataView();
+    const ringZWorld = data[2] + camPos[2];
+    expect(ringZWorld).toBeCloseTo(0.06, 3);
+  });
+
   it("generates unit-length deterministic starfield directions", () => {
     const stars = generateStarfieldData(250);
     expect(stars.length).toBe(250 * 7);
@@ -725,5 +819,60 @@ describe("Dynamic telemetry overlays & starfield", () => {
       const len = Math.hypot(stars[o], stars[o + 1], stars[o + 2]);
       expect(len).toBeCloseTo(1, 5);
     }
+  });
+});
+
+describe("createVectorRenderer headless WebGL2-unavailable fallback contract", () => {
+  it("supports all VectorRendererHandle methods and cleans up listeners when getContext returns null", () => {
+    const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+    const stubCanvas = {
+      width: 300,
+      height: 150,
+      clientWidth: 640,
+      clientHeight: 360,
+      getContext: (_contextId: string) => null,
+      addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
+        listeners.get(type)?.delete(listener);
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = createVectorRenderer(stubCanvas);
+    // Initial backing dimensions synced cleanly to client size
+    expect(stubCanvas.width).toBe(640);
+    expect(stubCanvas.height).toBe(360);
+
+    // Resize updates backing store and ignores non-finite/non-positive dimensions safely
+    renderer.resize(800, 600, 2);
+    expect(stubCanvas.width).toBe(1600);
+    expect(stubCanvas.height).toBe(1200);
+    renderer.resize(Number.NaN, -50, Number.NaN);
+    expect(stubCanvas.width).toBe(800);
+    expect(stubCanvas.height).toBe(600);
+
+    const snap = makeMockSnapshot([150, -10, 90]);
+    renderer.setTerrainMeta(DEFAULT_TERRAIN_META);
+    renderer.updateSnapshot(snap);
+    renderer.setCameraMode("RADAR_BEAM");
+    renderer.orbitCamera(0.2, 0.1);
+    renderer.zoomCamera(0.85);
+    renderer.setOverlays({ bloomGlow: false, terrainContours: false });
+    renderer.render(16.67);
+    renderer.render(33.34);
+
+    const camState = renderer.getCameraState();
+    expect(camState.mode).toBe("RADAR_BEAM");
+    assertAllFinite(camState.positionEnuM);
+    assertAllFinite(camState.targetEnuM);
+
+    // Dispose detaches context-loss listeners cleanly and is idempotent
+    renderer.dispose();
+    renderer.dispose();
+    expect(listeners.get("webglcontextlost")?.size ?? 0).toBe(0);
+    expect(listeners.get("webglcontextrestored")?.size ?? 0).toBe(0);
   });
 });

@@ -114,11 +114,13 @@ void main() {
   float acrossPx = aQuadPos.y * pad;
   vec2 screenPos = s0 + dir * alongPx + perp * acrossPx;
 
-  // Screen-space linear NDC depth matches projective depth exactly
+  // Screen-space linear NDC depth matches projective depth exactly.
+  // Rely on Pass 1 polygonOffset + geometric insets (only a tiny depth-scaled tie-breaker
+  // that shrinks toward 0 at far distances so distant occluded lines never bleed through).
   float tScreen = segLen > 1e-4 ? clamp(alongPx / segLen, 0.0, 1.0) : 0.5;
   float ndcZ = mix(ndc0.z, ndc1.z, tScreen);
-  // Slight depth bias toward camera so front edges win cleanly over inset occluders
-  ndcZ = clamp(ndcZ - 2e-5, -1.0, 1.0);
+  float tieBreaker = 1e-6 * max(1.0 - ndcZ, 1e-6);
+  ndcZ = clamp(ndcZ - tieBreaker, -1.0, 1.0);
 
   vec2 outNdc = (screenPos / uResolution) * 2.0 - 1.0;
   gl_Position = vec4(outNdc, ndcZ, 1.0);
@@ -194,8 +196,9 @@ void main() {
     vColor = vec3(0.0);
     return;
   }
-  // Push stars to far plane (ndcZ = 0.99995) behind all spacecraft & terrain geometry
-  gl_Position = vec4(clip.xy, clip.w * 0.99995, clip.w);
+  // Drawn as deep-space backdrop before Pass 1 with DEPTH_TEST disabled,
+  // so opaque Pass 1 terrain & LM occluders mask stars cleanly at all distances.
+  gl_Position = vec4(clip.xy, 0.0, clip.w);
   gl_PointSize = clamp(aSizePx * uDpr, 1.0, 5.5);
   vColor = aColor;
 }

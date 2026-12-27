@@ -119,6 +119,7 @@ export class CameraController {
 
   private positionEnuM: Vec3Mut = [12, -12, 16];
   private targetEnuM: Vec3Mut = [0, 0, 8];
+  private offsetEnuM: Vec3Mut = [12, -12, 8];
   private upEnu: Vec3Mut = [0, 0, 1];
   private activeDistanceM = 18.5;
   private activeFovDeg = 46;
@@ -294,10 +295,10 @@ export class CameraController {
       }
 
       case "FREE_ORBIT": {
-        // Wide corridor overview framing LM + approach toward Tranquility Base
+        // Wide corridor overview framing LM + smooth blend toward Tranquility Base on approach
         const site = this.terrainMeta.actualTranquilityBaseEnuM;
         const distToSite = vec3Length(vec3Sub(vehiclePos, site));
-        const blendToSite = distToSite < 1600 ? 0.35 : 0.0;
+        const blendToSite = 0.35 * clamp((1600 - distToSite) / 600, 0, 1);
         desiredTarget = vec3Lerp(vehiclePos, site, blendToSite);
 
         const cosEl = Math.cos(p.elevationRad);
@@ -315,19 +316,38 @@ export class CameraController {
       }
     }
 
-    // Rigid attachment in COCKPIT_LPD; smooth exponential damping in exterior views
+    // Rigid attachment in COCKPIT_LPD; zero translational world-space lag in exterior views
+    // (lock targetEnuM to desiredTarget and damp only the camera-relative offset / observer pos)
+    const desiredOffset = vec3Sub(desiredPos, desiredTarget);
     const shouldSnap = !this.hasInitializedPosition || this.mode === "COCKPIT_LPD";
     if (shouldSnap) {
-      this.positionEnuM = desiredPos;
       this.targetEnuM = desiredTarget;
+      this.offsetEnuM = desiredOffset;
+      this.positionEnuM = desiredPos;
       this.upEnu = desiredUp;
       this.activeFovDeg = desiredFovDeg;
       this.hasInitializedPosition = true;
     } else {
       const safeDt = clamp(dtSec, 0.001, 0.1);
       const alpha = 1 - Math.exp(-10 * safeDt);
-      this.positionEnuM = vec3Lerp(this.positionEnuM, desiredPos, alpha);
-      this.targetEnuM = vec3Lerp(this.targetEnuM, desiredTarget, alpha);
+      this.targetEnuM = desiredTarget;
+      if (this.mode === "SURFACE_TRACK") {
+        // Stationary ground observer near Tranquility Base: damp observer position smoothly,
+        // while keeping look-at target locked onto the moving LM with zero lag.
+        this.positionEnuM = vec3Lerp(this.positionEnuM, desiredPos, alpha);
+        this.offsetEnuM = vec3Sub(this.positionEnuM, this.targetEnuM);
+      } else {
+        // Vehicle-following modes (CHASE_ORBIT, RADAR_BEAM, FREE_ORBIT): damp only the
+        // relative offset so Eagle stays centered even at 1,700 m/s braking velocity.
+        this.offsetEnuM = vec3Lerp(this.offsetEnuM, desiredOffset, alpha);
+        const nextPos = vec3Add(this.targetEnuM, this.offsetEnuM);
+        const floorPad = this.mode === "FREE_ORBIT" ? 3.0 : this.mode === "RADAR_BEAM" ? 1.5 : 0.8;
+        const floorZ = this.sampleSurfaceZ(nextPos[0], nextPos[1], snapshot) + floorPad;
+        if (nextPos[2] < floorZ) {
+          nextPos[2] = floorZ;
+        }
+        this.positionEnuM = nextPos;
+      }
       this.upEnu = vec3Normalize(vec3Lerp(this.upEnu, desiredUp, alpha));
       this.activeFovDeg = this.activeFovDeg + (desiredFovDeg - this.activeFovDeg) * alpha;
     }

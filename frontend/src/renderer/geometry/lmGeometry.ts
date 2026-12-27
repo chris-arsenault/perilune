@@ -54,7 +54,7 @@ export const LM_GEOMETRY_CONSTANTS = {
   /** Nozzle exit diameter = 1.48 m -> radius = 0.74 m. */
   nozzleExitRadiusM: 0.74,
   /** Commander's eye position inside the port triangular window in LM Body frame (m). */
-  commanderEyeBodyM: [1.02, 0.44, 1.88] as Vec3,
+  commanderEyeBodyM: [1.02, 0.39, 1.96] as Vec3,
   /** Landing Radar 4-beam antenna mount on aft-bottom Descent Stage (m). */
   landingRadarMountBodyM: [-1.18, 0.0, -1.72] as Vec3,
   /** Default uncompressed footpad radius from Z axis (m; span ~9.07 m). */
@@ -405,9 +405,14 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
     [0, 1.26], // +Y Oxidizer tank
     [0, -1.26], // -Y Oxidizer tank
   ];
-  // Tilted fill-plane orthonormal basis reflecting propellant slosh angle
-  const fillU = vec3Normalize([1, 0, Math.sin(clamp(sloshY, -0.35, 0.35))]);
-  const fillV = vec3Normalize([0, 1, Math.sin(clamp(sloshX, -0.35, 0.35))]);
+  // Gram-Schmidt orthonormal basis for the slosh-tilted propellant free-surface plane
+  const fillNormal = vec3Normalize([
+    -Math.sin(clamp(sloshY, -0.35, 0.35)),
+    -Math.sin(clamp(sloshX, -0.35, 0.35)),
+    1,
+  ]);
+  const fillU = vec3Normalize(vec3Cross([0, 1, 0], fillNormal));
+  const fillV = vec3Cross(fillNormal, fillU);
 
   for (const [tx, ty] of tankCenters) {
     pushWireCylinderZ(
@@ -696,17 +701,18 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
     batch.pushSegment(cabinMidRing[i], cabinFrontRing[i], PALETTE.lmPrimary, 1.5, 0);
   }
 
-  // Iconic Commander (+Y) & LMP (-Y) canted triangular forward windows!
+  // Iconic Commander (+Y) & LMP (-Y) canted triangular forward windows
+  // Sized so the full 0..45 deg etched LPD scale sits cleanly inside the window bezel
   for (const side of [1, -1] as const) {
     const winOuter: Vec3[] = [
-      [cabinFrontX + 0.02, side * 0.14, 1.64], // inner-lower vertex
-      [cabinFrontX + 0.02, side * 0.78, 1.56], // outer-lower vertex
-      [cabinFrontX + 0.02, side * 0.24, 2.24], // upper apex
+      [cabinFrontX + 0.02, side * 0.14, 1.44], // inner-lower vertex
+      [cabinFrontX + 0.02, side * 0.84, 1.4], // outer-lower vertex
+      [cabinFrontX + 0.02, side * 0.34, 2.3], // upper apex
     ];
     const winInner: Vec3[] = [
-      [cabinFrontX - 0.06, side * 0.2, 1.7],
-      [cabinFrontX - 0.06, side * 0.68, 1.64],
-      [cabinFrontX - 0.06, side * 0.28, 2.14],
+      [cabinFrontX - 0.06, side * 0.18, 1.48],
+      [cabinFrontX - 0.06, side * 0.76, 1.45],
+      [cabinFrontX - 0.06, side * 0.35, 2.22],
     ];
     batch.pushPolyline(winOuter, PALETTE.lmWindowFrame, 1.75, 0.15, true);
     batch.pushPolyline(winInner, PALETTE.lmSecondary, 1.0, 0, true);
@@ -717,10 +723,10 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
 
   // Forward square egress hatch below windows (+X bulkhead)
   const hatchRing: Vec3[] = [
-    [cabinFrontX + 0.01, -0.42, 0.94],
-    [cabinFrontX + 0.01, 0.42, 0.94],
-    [cabinFrontX + 0.01, 0.42, 1.5],
-    [cabinFrontX + 0.01, -0.42, 1.5],
+    [cabinFrontX + 0.01, -0.42, 0.86],
+    [cabinFrontX + 0.01, 0.42, 0.86],
+    [cabinFrontX + 0.01, 0.42, 1.36],
+    [cabinFrontX + 0.01, -0.42, 1.36],
   ];
   batch.pushPolyline(hatchRing, PALETTE.lmSecondary, 1.25, 0, true);
 

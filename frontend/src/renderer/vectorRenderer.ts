@@ -88,11 +88,15 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   const terrainModelMat = new Float32Array(16);
   const terrainMvpMat = new Float32Array(16);
 
-  let cssWidth = Math.max(1, canvas.clientWidth || canvas.width || 1);
-  let cssHeight = Math.max(1, canvas.clientHeight || canvas.height || 1);
+  let cssWidth = Math.max(1, Math.floor(canvas.clientWidth || canvas.width || 1));
+  let cssHeight = Math.max(1, Math.floor(canvas.clientHeight || canvas.height || 1));
   let dpr = 1;
   let fbWidth = Math.max(1, Math.round(cssWidth * dpr));
   let fbHeight = Math.max(1, Math.round(cssHeight * dpr));
+  if (canvas.width !== fbWidth || canvas.height !== fbHeight) {
+    canvas.width = fbWidth;
+    canvas.height = fbHeight;
+  }
 
   let lastRenderMs: number | null = null;
   let disposed = false;
@@ -190,8 +194,10 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   canvas.addEventListener("webglcontextrestored", handleContextRestored);
 
   const resize = (width: number, height: number, nextDpr: number): void => {
-    cssWidth = Math.max(1, Math.floor(width));
-    cssHeight = Math.max(1, Math.floor(height));
+    const safeW = Number.isFinite(width) && width > 0 ? width : cssWidth;
+    const safeH = Number.isFinite(height) && height > 0 ? height : cssHeight;
+    cssWidth = Math.max(1, Math.floor(safeW));
+    cssHeight = Math.max(1, Math.floor(safeH));
     dpr = Math.max(1, Math.min(3, Number.isFinite(nextDpr) ? nextDpr : 1));
     fbWidth = Math.max(1, Math.round(cssWidth * dpr));
     fbHeight = Math.max(1, Math.round(cssHeight * dpr));
@@ -323,7 +329,20 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     // -------------------------------------------------------------------------
+    // DEEP-SPACE STARFIELD BACKDROP (drawn BEFORE Pass 1 with DEPTH_TEST off so
+    // opaque matte-void terrain & LM occluders mask stars cleanly at all ranges)
+    // -------------------------------------------------------------------------
+    if (overlays.starfield) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      linePipeline.drawStarfield(viewProjMat, dpr);
+    }
+
+    // -------------------------------------------------------------------------
     // PASS 1: Solid Matte-Void Depth Occluders (LM hull + Tranquility terrain)
+    // Keep terrain occluder active even when contour lines are toggled off.
     // -------------------------------------------------------------------------
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
@@ -333,25 +352,12 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.4, 2.0);
 
-    if (overlays.terrainContours) {
-      linePipeline.drawSolidOccluder(gpu.terrainOccluderGpu, terrainMvpMat, PALETTE.voidBg);
-    }
+    linePipeline.drawSolidOccluder(gpu.terrainOccluderGpu, terrainMvpMat, PALETTE.voidBg);
     // Skip LM solid cabin occluder in COCKPIT_LPD so Commander sees cleanly out the window
     if (!isCockpit) {
       linePipeline.drawSolidOccluder(gpu.lmOccluderGpu, lmMvpMat, PALETTE.voidBg);
     }
     gl.disable(gl.POLYGON_OFFSET_FILL);
-
-    // -------------------------------------------------------------------------
-    // CELESTIAL STARFIELD (depth-tested against lunar horizon & LM hull)
-    // -------------------------------------------------------------------------
-    if (overlays.starfield) {
-      gl.depthFunc(gl.LEQUAL);
-      gl.depthMask(false);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-      linePipeline.drawStarfield(viewProjMat, dpr);
-    }
 
     // -------------------------------------------------------------------------
     // PASS 2: Chimera X-Ray Back-Edges (DEPTH_TEST = GREATER, muted slate)
@@ -454,6 +460,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       const bloomDpr = Math.max(1, dpr * 0.5);
 
       // Depth-only occluder pre-pass inside half-res bloom target
+      // Keep terrain occluder active even when contour lines are toggled off.
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
       gl.depthMask(true);
@@ -461,9 +468,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       gl.disable(gl.BLEND);
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1.4, 2.0);
-      if (overlays.terrainContours) {
-        linePipeline.drawSolidOccluder(gpu.terrainOccluderGpu, terrainMvpMat, PALETTE.voidBg);
-      }
+      linePipeline.drawSolidOccluder(gpu.terrainOccluderGpu, terrainMvpMat, PALETTE.voidBg);
       if (!isCockpit) {
         linePipeline.drawSolidOccluder(gpu.lmOccluderGpu, lmMvpMat, PALETTE.voidBg);
       }

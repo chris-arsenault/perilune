@@ -23,10 +23,12 @@ import {
 } from "./atmosphere";
 import {
   computeEarthGravityEnu,
-  createSaturnVPresetInitialCondition,
   getEarthAltitudeM,
   getEarthDownrangeM,
   getEarthLocalUpUnitEnu,
+} from "./gravity";
+import {
+  createSaturnVPresetInitialCondition,
   IDLE_SATURN_V_ACTUATOR_COMMAND,
   SaturnVPhysicsEngine,
   type SaturnVActuatorCommand,

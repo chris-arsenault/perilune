@@ -2,11 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import {
   LAUNCH_TLI_STAGE,
   POWERED_DESCENT_STAGE,
+  type GuidancePhase,
   type LaunchVehicleTelemetry,
   type MissionStageDescriptor,
   type ObservatorySnapshot,
 } from "../contracts";
-import { PeriluneSoundEngine, SOUNDTRACK_TRACKS, phaseToSoundtrackStage } from "./soundEngine";
+import {
+  PeriluneSoundEngine,
+  SOUNDTRACK_TRACKS,
+  phaseToSoundtrackStage,
+  type SoundtrackTrackId,
+} from "./soundEngine";
 
 function makeAudioTestSnapshot(
   simTimeSec: number,
@@ -182,6 +188,36 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     engine.updateFromSnapshot(makeAudioTestSnapshot(162.0, "S2_BOOST", makeLaunchAudioState(2)));
     expect(stageSepSpy).toHaveBeenCalledTimes(1);
     expect(stageSepSpy).toHaveBeenCalledWith(2);
+
+    // Compile-time exhaustive check ensuring every GuidancePhase maps to a declared track
+    const expectedPhaseMap: Record<GuidancePhase, SoundtrackTrackId> = {
+      PRE_LAUNCH: "launch-ascent",
+      S1C_BOOST: "launch-ascent",
+      S2_BOOST: "launch-climb",
+      S4B_BOOST: "launch-climb",
+      EARTH_ORBIT: "launch-orbit",
+      PRE_PDI: "descent-braking",
+      P63_BRAKING: "descent-braking",
+      P64_APPROACH: "descent-approach",
+      P65_AUTO_LAND: "descent-terminal",
+      P66_TERMINAL: "descent-terminal",
+      ABORT: "descent-terminal",
+      P68_LANDED: "descent-tranquility",
+    };
+    for (const [phase, expectedTrack] of Object.entries(expectedPhaseMap) as [
+      GuidancePhase,
+      SoundtrackTrackId,
+    ][]) {
+      expect(phaseToSoundtrackStage(phase)).toBe(expectedTrack);
+      expect(SOUNDTRACK_TRACKS[expectedTrack].phases).toContain(phase);
+    }
+
+    // Defensive fallback: synthetic snapshots omitting `stage` never throw
+    const missingStageSnap = {
+      ...makeAudioTestSnapshot(163.0, "S2_BOOST", makeLaunchAudioState(2)),
+      stage: undefined,
+    } as unknown as ObservatorySnapshot;
+    expect(() => engine.updateFromSnapshot(missingStageSnap)).not.toThrow();
 
     // Non-finite thrust / dynamic pressure never throws
     const badLaunch = makeLaunchAudioState(2);

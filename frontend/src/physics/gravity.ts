@@ -269,11 +269,6 @@ export function getRadialVectorFromMoonCenter(posEnu: Vec3): Vec3 {
   return getRadialVector(posEnu, MOON_TRANQUILITY_GRAVITY_FRAME);
 }
 
-/** Radial altitude above the spherical lunar datum (`||r|| - MOON_RADIUS`, m). */
-export function getAltitudeAboveSphere(posEnu: Vec3): number {
-  return getAltitudeAboveDatum(posEnu, MOON_TRANQUILITY_GRAVITY_FRAME);
-}
-
 /** Local radial upward unit vector `r / ||r||` at ENU position `posEnu`. */
 export function getLocalUpUnitEnu(posEnu: Vec3): Vec3 {
   return getLocalUpUnit(posEnu, MOON_TRANQUILITY_GRAVITY_FRAME);

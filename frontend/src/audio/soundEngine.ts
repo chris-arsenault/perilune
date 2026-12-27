@@ -838,8 +838,9 @@ export class PeriluneSoundEngine {
     if (this.disposed) return;
 
     // Detect scenario reset, preset jump, or stage switch to reset edge trackers cleanly
-    const stageId = snapshot.stage.id;
     const launchStage = snapshot.launch?.activeStage ?? null;
+    const stageId: MissionStageId =
+      snapshot.stage?.id ?? (launchStage !== null ? "LAUNCH_TLI" : "POWERED_DESCENT");
     const stageChanged = this.prevStageId !== null && stageId !== this.prevStageId;
     const timeJumped =
       this.prevPhase !== null &&

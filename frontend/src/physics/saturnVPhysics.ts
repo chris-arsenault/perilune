@@ -102,16 +102,6 @@ import {
   vecSub,
 } from "./vecMath";
 
-export {
-  computeEarthGravityEnu,
-  EARTH_OMEGA_VEC_ENU,
-  EARTH_POLE_UNIT_ENU,
-  getEarthAltitudeM,
-  getEarthDownrangeM,
-  getEarthLocalUpUnitEnu,
-  getEarthRadialVector,
-} from "./gravity";
-
 // ---------------------------------------------------------------------------
 // Public Contracts & Constants
 // ---------------------------------------------------------------------------

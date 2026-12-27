@@ -2,13 +2,19 @@
  * Dynamic per-frame telemetry & vector overlay builder (pure TypeScript).
  *
  * All world-space vertices subtract `cameraPosEnuM` in float64 BEFORE writing
- * to the `LineSegmentBatch` float32 buffer, guaranteeing zero jitter across the
- * full 480 km Apollo 11 powered descent corridor.
+ * to the `LineSegmentBatch` float32 buffer, guaranteeing zero jitter across
+ * planetary and cislunar scales.
+ *
+ * Shared vector/trajectory primitives (`pushCgTriad`, `pushFlightVectors`,
+ * `pushTrajectoryRibbon`, `pushPredictedTrajectory`) are reused across every
+ * mission stage through the `STAGE_OVERLAY_BUILDERS` dispatch table keyed by
+ * `MissionStageId`.
  */
 
 import {
   DEG_TO_RAD,
   type CameraMode,
+  type MissionStageId,
   type ObservatorySnapshot,
   type RenderOverlayFlags,
   type TerrainPatchMeta,
@@ -46,6 +52,155 @@ import {
 } from "./math";
 import { PALETTE, withAlpha, type Rgba } from "./palette";
 
+/** Scaling configuration for `pushFlightVectors` tailored to vehicle physical dimensions. */
+export interface FlightVectorScaleConfig {
+  readonly cgRadiusM: number;
+  readonly cgWidthPx: number;
+  readonly cgGlowWeight: number;
+  readonly cgRingRadiusScale: number;
+  readonly cgRingSegments: number;
+  readonly cgRingWidthPx: number;
+  readonly minSpeedMps: number;
+  readonly velBaseLenM: number;
+  readonly velLogScaleM: number;
+  readonly velMinLenM: number;
+  readonly velMaxLenM: number;
+  readonly velWidthPx: number;
+  readonly velGlowWeight: number;
+  readonly minAccelMps2: number;
+  readonly accBaseLenM: number;
+  readonly accScaleSec2: number;
+  readonly accMinLenM: number;
+  readonly accMaxLenM: number;
+  readonly accWidthPx: number;
+  readonly accGlowWeight: number;
+  readonly gravityLenM: number;
+  readonly gravityWidthPx: number;
+}
+
+/** Styling configuration for `pushTrajectoryRibbon`. */
+export interface TrajectoryRibbonStyle {
+  readonly baseWidthPx: number;
+  readonly widthGainPx: number;
+  readonly glowThresholdT: number;
+  readonly glowWeight: number;
+  readonly liveWidthPx: number;
+  readonly liveGlowWeight: number;
+}
+
+/** Dash-length scaling strategy for `pushPredictedTrajectory`. */
+export interface PredictedTrajectoryDashStrategy {
+  readonly metric: "chord" | "arcLength";
+  readonly dashFraction: number;
+  readonly minDashM: number;
+  readonly maxDashM: number;
+  readonly gapRatio: number;
+  readonly widthPx: number;
+  readonly glowWeight: number;
+}
+
+/** Per-stage overlay builder signature keyed by `MissionStageId`. */
+export type StageOverlayBuilder = (
+  batch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
+  snapshot: ObservatorySnapshot,
+  cameraPosEnuM: Vec3,
+  cameraMode: CameraMode,
+  overlays: RenderOverlayFlags,
+  terrainMeta: TerrainPatchMeta,
+  nowMs: number
+) => void;
+
+const LUNAR_VECTOR_CONFIG: FlightVectorScaleConfig = {
+  cgRadiusM: 0.42,
+  cgWidthPx: 1.6,
+  cgGlowWeight: 0.4,
+  cgRingRadiusScale: 0.72,
+  cgRingSegments: 12,
+  cgRingWidthPx: 1.2,
+  minSpeedMps: 0.15,
+  velBaseLenM: 2.8,
+  velLogScaleM: 2.4,
+  velMinLenM: 3.0,
+  velMaxLenM: 22.0,
+  velWidthPx: 2.1,
+  velGlowWeight: 0.5,
+  minAccelMps2: 0.08,
+  accBaseLenM: 3.2,
+  accScaleSec2: 2.1,
+  accMinLenM: 3.5,
+  accMaxLenM: 16.0,
+  accWidthPx: 2.0,
+  accGlowWeight: 0.55,
+  gravityLenM: 6.5,
+  gravityWidthPx: 1.55,
+};
+
+const LAUNCH_VECTOR_CONFIG: FlightVectorScaleConfig = {
+  cgRadiusM: 3.2,
+  cgWidthPx: 1.7,
+  cgGlowWeight: 0.45,
+  cgRingRadiusScale: 0.75,
+  cgRingSegments: 14,
+  cgRingWidthPx: 1.3,
+  minSpeedMps: 0.5,
+  velBaseLenM: 18,
+  velLogScaleM: 11,
+  velMinLenM: 18,
+  velMaxLenM: 120,
+  velWidthPx: 2.2,
+  velGlowWeight: 0.55,
+  minAccelMps2: 0.2,
+  accBaseLenM: 22,
+  accScaleSec2: 1.8,
+  accMinLenM: 22,
+  accMaxLenM: 95,
+  accWidthPx: 2.1,
+  accGlowWeight: 0.55,
+  gravityLenM: 38,
+  gravityWidthPx: 1.6,
+};
+
+const LUNAR_RIBBON_STYLE: TrajectoryRibbonStyle = {
+  baseWidthPx: 1.1,
+  widthGainPx: 0.65,
+  glowThresholdT: 0.8,
+  glowWeight: 0.2,
+  liveWidthPx: 1.75,
+  liveGlowWeight: 0.25,
+};
+
+const LAUNCH_RIBBON_STYLE: TrajectoryRibbonStyle = {
+  baseWidthPx: 1.2,
+  widthGainPx: 0.7,
+  glowThresholdT: 0.78,
+  glowWeight: 0.25,
+  liveWidthPx: 1.85,
+  liveGlowWeight: 0.3,
+};
+
+const LUNAR_PREDICTED_DASH: PredictedTrajectoryDashStrategy = {
+  metric: "chord",
+  dashFraction: 0.018,
+  minDashM: 2.5,
+  maxDashM: 450,
+  gapRatio: 0.65,
+  widthPx: 1.55,
+  glowWeight: 0.48,
+};
+
+const LAUNCH_PREDICTED_DASH: PredictedTrajectoryDashStrategy = {
+  metric: "arcLength",
+  dashFraction: 0.018,
+  minDashM: 12,
+  maxDashM: 12_000,
+  gapRatio: 0.6,
+  widthPx: 1.65,
+  glowWeight: 0.52,
+};
+
+const GLOBAL_UP_ENU: Vec3 = [0, 0, 1];
+
 /** True when `snapshot` represents the Apollo 11 Saturn V Launch stage (`LAUNCH_TLI`). */
 export function isLaunchStageSnapshot(snapshot: ObservatorySnapshot | null | undefined): boolean {
   if (!snapshot) {
@@ -72,12 +227,199 @@ export function createDefaultOverlayFlags(): RenderOverlayFlags {
 }
 
 /**
- * Launch-stage dynamic overlays in `EARTH_KSC_ENU` camera-relative coordinates:
- *   - Curved Earth atmospheric horizon limb + 12/50/100/185.2 km boundary arcs
- *   - Saturn V ambient-pressure expanding F-1/J-2 plumes + Max-Q Mach shock cone
- *   - Saturn V scale CG triad, velocity, thrust, and radial-Earth gravity vectors
- *   - Historical ascent flight path ribbon + predicted orbital insertion arc
- *   - Command Module window pitch/horizon reticle in `COCKPIT_LPD` mode
+ * Push a 3-axis CG marker triad and equatorial collar ring in camera-relative coordinates.
+ */
+export function pushCgTriad(
+  batch: LineSegmentBatch,
+  cgRel: Vec3,
+  radiusM: number,
+  widthPx = 1.6,
+  glowWeight = 0.4,
+  ringRadiusScale = 0.72,
+  ringSegments = 12,
+  ringWidthPx = 1.2
+): void {
+  batch.pushSegment(
+    [cgRel[0] - radiusM, cgRel[1], cgRel[2]],
+    [cgRel[0] + radiusM, cgRel[1], cgRel[2]],
+    PALETTE.vecCgMarker,
+    widthPx,
+    glowWeight
+  );
+  batch.pushSegment(
+    [cgRel[0], cgRel[1] - radiusM, cgRel[2]],
+    [cgRel[0], cgRel[1] + radiusM, cgRel[2]],
+    PALETTE.vecCgMarker,
+    widthPx,
+    glowWeight
+  );
+  batch.pushSegment(
+    [cgRel[0], cgRel[1], cgRel[2] - radiusM],
+    [cgRel[0], cgRel[1], cgRel[2] + radiusM],
+    PALETTE.vecCgMarker,
+    widthPx,
+    glowWeight
+  );
+  batch.pushCircle(
+    cgRel,
+    [1, 0, 0],
+    [0, 1, 0],
+    radiusM * ringRadiusScale,
+    ringSegments,
+    PALETTE.vecCgMarker,
+    ringWidthPx,
+    0.35
+  );
+}
+
+/**
+ * Push live CG triad, velocity vector (cyan), commanded guidance acceleration
+ * vector (violet), and local-vertical gravity vector (slate) in camera-relative ENU.
+ */
+export function pushFlightVectors(
+  batch: LineSegmentBatch,
+  cgRel: Vec3,
+  velocityEnuMps: Vec3,
+  commandedAccelEnuMps2: Vec3,
+  localUpEnu: Vec3,
+  cfg: FlightVectorScaleConfig
+): void {
+  pushCgTriad(
+    batch,
+    cgRel,
+    cfg.cgRadiusM,
+    cfg.cgWidthPx,
+    cfg.cgGlowWeight,
+    cfg.cgRingRadiusScale,
+    cfg.cgRingSegments,
+    cfg.cgRingWidthPx
+  );
+
+  // Velocity vector (cyan #38e8ff) with smooth log scaling
+  const speed = vec3Length(velocityEnuMps);
+  if (speed > cfg.minSpeedMps) {
+    const velDir = vec3Scale(velocityEnuMps, 1 / speed);
+    const visLen = clamp(
+      cfg.velBaseLenM + cfg.velLogScaleM * Math.log1p(speed),
+      cfg.velMinLenM,
+      cfg.velMaxLenM
+    );
+    batch.pushArrow(
+      cgRel,
+      vec3Add(cgRel, vec3Scale(velDir, visLen)),
+      PALETTE.vecVelocity,
+      cfg.velWidthPx,
+      cfg.velGlowWeight
+    );
+  }
+
+  // Commanded guidance acceleration / thrust vector (violet #a78bfa)
+  const cmdAccelMag = vec3Length(commandedAccelEnuMps2);
+  if (cmdAccelMag > cfg.minAccelMps2) {
+    const accDir = vec3Scale(commandedAccelEnuMps2, 1 / cmdAccelMag);
+    const visLen = clamp(
+      cfg.accBaseLenM + cmdAccelMag * cfg.accScaleSec2,
+      cfg.accMinLenM,
+      cfg.accMaxLenM
+    );
+    batch.pushArrow(
+      cgRel,
+      vec3Add(cgRel, vec3Scale(accDir, visLen)),
+      PALETTE.vecCommandedThrust,
+      cfg.accWidthPx,
+      cfg.accGlowWeight
+    );
+  }
+
+  // Local radial gravity vector pointing cleanly opposite `localUpEnu`
+  batch.pushArrow(
+    cgRel,
+    vec3Add(cgRel, vec3Scale(localUpEnu, -cfg.gravityLenM)),
+    PALETTE.vecGravity,
+    cfg.gravityWidthPx,
+    0
+  );
+}
+
+/**
+ * Push a color-graded historical trajectory ribbon connecting recorded breadcrumbs
+ * seamlessly to the live vehicle position in camera-relative ENU.
+ */
+export function pushTrajectoryRibbon(
+  batch: LineSegmentBatch,
+  historyEnuM: readonly Vec3[],
+  livePosEnuM: Vec3,
+  cameraPosEnuM: Vec3,
+  style: TrajectoryRibbonStyle = LUNAR_RIBBON_STYLE
+): void {
+  const count = historyEnuM.length;
+  if (count < 2) {
+    return;
+  }
+  let prevRel = worldToCameraRelative(historyEnuM[0], cameraPosEnuM);
+  for (let i = 1; i < count; i++) {
+    const curRel = worldToCameraRelative(historyEnuM[i], cameraPosEnuM);
+    const t = i / (count - 1);
+    const col: Rgba = [
+      PALETTE.trajHistoryStart[0] * (1 - t) + PALETTE.trajHistoryEnd[0] * t,
+      PALETTE.trajHistoryStart[1] * (1 - t) + PALETTE.trajHistoryEnd[1] * t,
+      PALETTE.trajHistoryStart[2] * (1 - t) + PALETTE.trajHistoryEnd[2] * t,
+      PALETTE.trajHistoryStart[3] * (1 - t) + PALETTE.trajHistoryEnd[3] * t,
+    ];
+    batch.pushSegment(
+      prevRel,
+      curRel,
+      col,
+      style.baseWidthPx + style.widthGainPx * t,
+      t > style.glowThresholdT ? style.glowWeight : 0
+    );
+    prevRel = curRel;
+  }
+  const liveRel = worldToCameraRelative(livePosEnuM, cameraPosEnuM);
+  batch.pushSegment(
+    prevRel,
+    liveRel,
+    PALETTE.trajHistoryEnd,
+    style.liveWidthPx,
+    style.liveGlowWeight
+  );
+}
+
+/**
+ * Push a dashed forward predicted trajectory polyline in camera-relative ENU,
+ * computing dash length from either endpoint chord span or cumulative arc length.
+ */
+export function pushPredictedTrajectory(
+  batch: LineSegmentBatch,
+  predictedEnuM: readonly Vec3[],
+  cameraPosEnuM: Vec3,
+  strategy: PredictedTrajectoryDashStrategy
+): void {
+  if (predictedEnuM.length < 2) {
+    return;
+  }
+  const predRel: Vec3[] = predictedEnuM.map((p) => worldToCameraRelative(p, cameraPosEnuM));
+  let span = 0;
+  if (strategy.metric === "arcLength") {
+    for (let i = 1; i < predRel.length; i++) {
+      span += vec3Length(vec3Sub(predRel[i], predRel[i - 1]));
+    }
+  } else {
+    span = vec3Length(vec3Sub(predRel[predRel.length - 1], predRel[0]));
+  }
+  const dashLen = clamp(span * strategy.dashFraction, strategy.minDashM, strategy.maxDashM);
+  batch.pushDashedPolyline(
+    predRel,
+    PALETTE.trajPredicted,
+    strategy.widthPx,
+    strategy.glowWeight,
+    dashLen,
+    dashLen * strategy.gapRatio
+  );
+}
+
+/**
+ * Launch-stage dynamic overlays in `EARTH_KSC_ENU` camera-relative coordinates.
  */
 function buildLaunchDynamicOverlays(
   batch: LineSegmentBatch,
@@ -86,6 +428,7 @@ function buildLaunchDynamicOverlays(
   cameraPosEnuM: Vec3,
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
+  _terrainMeta: TerrainPatchMeta,
   nowMs: number
 ): void {
   const { vehicle, klumpp, launch } = snapshot;
@@ -106,63 +449,17 @@ function buildLaunchDynamicOverlays(
   // 3. Physics & guidance vectors anchored at live Saturn V CG (scaled for 110.6 m stack)
   if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
     const cgRel = worldToCameraRelative(vPos, cameraPosEnuM);
-    const cgR = 3.2;
-    batch.pushSegment(
-      [cgRel[0] - cgR, cgRel[1], cgRel[2]],
-      [cgRel[0] + cgR, cgRel[1], cgRel[2]],
-      PALETTE.vecCgMarker,
-      1.7,
-      0.45
-    );
-    batch.pushSegment(
-      [cgRel[0], cgRel[1] - cgR, cgRel[2]],
-      [cgRel[0], cgRel[1] + cgR, cgRel[2]],
-      PALETTE.vecCgMarker,
-      1.7,
-      0.45
-    );
-    batch.pushSegment(
-      [cgRel[0], cgRel[1], cgRel[2] - cgR],
-      [cgRel[0], cgRel[1], cgRel[2] + cgR],
-      PALETTE.vecCgMarker,
-      1.7,
-      0.45
-    );
-    batch.pushCircle(cgRel, [1, 0, 0], [0, 1, 0], cgR * 0.75, 14, PALETTE.vecCgMarker, 1.3, 0.35);
-
-    // 3a. Velocity vector (cyan #38e8ff) — smooth log scaling up to 7,800 m/s orbital speed
-    const speed = vec3Length(vehicle.velocityEnuMps);
-    if (speed > 0.5) {
-      const velDir = vec3Scale(vehicle.velocityEnuMps, 1 / speed);
-      const visLen = clamp(18 + 11 * Math.log1p(speed), 18, 120);
-      batch.pushArrow(
-        cgRel,
-        vec3Add(cgRel, vec3Scale(velDir, visLen)),
-        PALETTE.vecVelocity,
-        2.2,
-        0.55
-      );
-    }
-
-    // 3b. Commanded guidance acceleration / thrust vector (violet #a78bfa)
-    const cmdAccelMag = vec3Length(klumpp.commandedAccelEnuMps2);
-    if (cmdAccelMag > 0.2) {
-      const accDir = vec3Scale(klumpp.commandedAccelEnuMps2, 1 / cmdAccelMag);
-      const visLen = clamp(22 + cmdAccelMag * 1.8, 22, 95);
-      batch.pushArrow(
-        cgRel,
-        vec3Add(cgRel, vec3Scale(accDir, visLen)),
-        PALETTE.vecCommandedThrust,
-        2.1,
-        0.55
-      );
-    }
-
-    // 3c. Local radial gravity vector pointing cleanly toward Earth center
     const localUp = evaluateEarthLocalUpEnu(vPos);
-    batch.pushArrow(cgRel, vec3Add(cgRel, vec3Scale(localUp, -38)), PALETTE.vecGravity, 1.6, 0);
+    pushFlightVectors(
+      batch,
+      cgRel,
+      vehicle.velocityEnuMps,
+      klumpp.commandedAccelEnuMps2,
+      localUp,
+      LAUNCH_VECTOR_CONFIG
+    );
 
-    // 3d. Live Saturn V gimbaled thrust axis through CG
+    // Live Saturn V gimbaled thrust axis through CG
     if (launch && launch.enginesActive > 0 && launch.engineThrustN > 1_000) {
       const thrustDirBody = vec3Normalize(
         applySaturnVGimbalRotation([0, 0, 1], launch.gimbalPitchRad, launch.gimbalYawRad)
@@ -180,37 +477,24 @@ function buildLaunchDynamicOverlays(
   }
 
   // 4. Historical ascent flight path ribbon
-  if (overlays.trajectoryRibbon && snapshot.trajectoryHistoryEnuM.length >= 2) {
-    const pts = snapshot.trajectoryHistoryEnuM;
-    const count = pts.length;
-    let prevRel = worldToCameraRelative(pts[0], cameraPosEnuM);
-    for (let i = 1; i < count; i++) {
-      const curRel = worldToCameraRelative(pts[i], cameraPosEnuM);
-      const t = i / (count - 1);
-      const col: Rgba = [
-        PALETTE.trajHistoryStart[0] * (1 - t) + PALETTE.trajHistoryEnd[0] * t,
-        PALETTE.trajHistoryStart[1] * (1 - t) + PALETTE.trajHistoryEnd[1] * t,
-        PALETTE.trajHistoryStart[2] * (1 - t) + PALETTE.trajHistoryEnd[2] * t,
-        PALETTE.trajHistoryStart[3] * (1 - t) + PALETTE.trajHistoryEnd[3] * t,
-      ];
-      batch.pushSegment(prevRel, curRel, col, 1.2 + 0.7 * t, t > 0.78 ? 0.25 : 0);
-      prevRel = curRel;
-    }
-    const liveRel = worldToCameraRelative(vPos, cameraPosEnuM);
-    batch.pushSegment(prevRel, liveRel, PALETTE.trajHistoryEnd, 1.85, 0.3);
+  if (overlays.trajectoryRibbon) {
+    pushTrajectoryRibbon(
+      batch,
+      snapshot.trajectoryHistoryEnuM,
+      vPos,
+      cameraPosEnuM,
+      LAUNCH_RIBBON_STYLE
+    );
   }
 
   // 5. Forward predicted orbital / ascent arc
-  if (overlays.predictedPath && snapshot.predictedTrajectoryEnuM.length >= 2) {
-    const predRel: Vec3[] = snapshot.predictedTrajectoryEnuM.map((p) =>
-      worldToCameraRelative(p, cameraPosEnuM)
+  if (overlays.predictedPath) {
+    pushPredictedTrajectory(
+      batch,
+      snapshot.predictedTrajectoryEnuM,
+      cameraPosEnuM,
+      LAUNCH_PREDICTED_DASH
     );
-    let totalArcLen = 0;
-    for (let i = 1; i < predRel.length; i++) {
-      totalArcLen += vec3Length(vec3Sub(predRel[i], predRel[i - 1]));
-    }
-    const dashLen = clamp(totalArcLen * 0.018, 12, 12_000);
-    batch.pushDashedPolyline(predRel, PALETTE.trajPredicted, 1.65, 0.52, dashLen, dashLen * 0.6);
   }
 
   // 6. Command Module window COAS / pitch reticle in `COCKPIT_LPD` mode
@@ -259,10 +543,9 @@ function buildLaunchDynamicOverlays(
 }
 
 /**
- * Populate `batch` (standard crisp/occluded world overlays) and `plumeBatch`
- * (additive HDR-emissive propulsion plumes) in camera-relative ENU coordinates.
+ * Powered Descent dynamic overlays in `MOON_TRANQUILITY_ENU` camera-relative coordinates.
  */
-export function buildDynamicOverlays(
+function buildLunarDescentDynamicOverlays(
   batch: LineSegmentBatch,
   plumeBatch: LineSegmentBatch,
   snapshot: ObservatorySnapshot,
@@ -272,37 +555,19 @@ export function buildDynamicOverlays(
   _terrainMeta: TerrainPatchMeta,
   nowMs: number
 ): void {
-  if (isLaunchStageSnapshot(snapshot)) {
-    buildLaunchDynamicOverlays(
-      batch,
-      plumeBatch,
-      snapshot,
-      cameraPosEnuM,
-      cameraMode,
-      overlays,
-      nowMs
-    );
-    return;
-  }
-
   const { vehicle, klumpp } = snapshot;
   const vPos = vehicle.positionEnuM;
   const att = vehicle.attitude;
   const structPos = lmStructuralOriginEnu(vPos, att, vehicle.mass.cgBodyM);
   const timeSec = nowMs * 0.001;
 
-  // =========================================================================
-  // 1. CURVED LUNAR HORIZON LIMB GLOW (SCULPTED REGIONAL TERRAIN IS GPU-CACHED)
-  // =========================================================================
+  // 1. Curved lunar horizon limb glow
   if (overlays.terrainContours) {
     appendLunarHorizonLimb(batch, cameraPosEnuM);
   }
 
-  // =========================================================================
-  // 2. DPS EXHAUST PLUME & 16 RCS JET PLUMES (ADDITIVE HDR BLOOM)
-  // =========================================================================
+  // 2. DPS exhaust plume & 16 RCS jet plumes (additive HDR bloom)
   if (overlays.thrustAndRcsPlumes) {
-    // 2a. TRW LMDE Descent Engine vacuum expansion plume
     const plumeIntensity = clamp(vehicle.dps.exhaustPlumeFactor, 0, 1);
     if (vehicle.dps.ignited && plumeIntensity > 0.01) {
       const nozzleExitBody = computeGimbaledNozzleExitBodyM(
@@ -324,7 +589,6 @@ export function buildDynamicOverlays(
       const maxLen = (3.6 + 11.5 * plumeIntensity) * pulse;
       const exitR = LM_GEOMETRY_CONSTANTS.nozzleExitRadiusM * 0.94;
 
-      // Multi-ring vacuum expansion plume envelope + white-hot Mach diamond core
       const ringFracs = [0.06, 0.22, 0.44, 0.7, 1.0];
       const prevRingOuter: Vec3Mut[] = [];
       const ribs = 10;
@@ -334,7 +598,6 @@ export function buildDynamicOverlays(
         const dist = f * maxLen;
         const center = vec3Add(nozzleExitRel, vec3Scale(exhaustDirEnu, dist));
 
-        // Vacuum bell expands wide smoothly
         const outerR = exitR * (1 + 1.45 * Math.pow(f, 0.85));
         const alphaOuter = clamp((1 - f * 0.72) * (0.4 + 0.6 * plumeIntensity), 0.1, 0.95);
         const outerCol =
@@ -345,7 +608,6 @@ export function buildDynamicOverlays(
 
         plumeBatch.pushCircle(center, u, v, outerR, 18, outerCol, 1.8 - f * 0.5, glowOuter);
 
-        // Inner white-hot Mach-diamond core rings
         if (f <= 0.72) {
           const machWave = 0.7 + 0.3 * Math.abs(Math.sin(f * Math.PI * 2.5 - timeSec * 12));
           const coreR = exitR * (0.58 - 0.38 * f) * machWave;
@@ -353,7 +615,6 @@ export function buildDynamicOverlays(
           plumeBatch.pushCircle(center, u, v, Math.max(0.08, coreR), 14, coreCol, 1.9, 1.0);
         }
 
-        // Meridional expansion rays connecting rings cleanly
         const curRing: Vec3Mut[] = [];
         for (let k = 0; k < ribs; k++) {
           const ang = (k / ribs) * Math.PI * 2 + timeSec * 0.35;
@@ -388,19 +649,17 @@ export function buildDynamicOverlays(
         }
       }
 
-      // Bright core spine needle
       const coreTip = vec3Add(nozzleExitRel, vec3Scale(exhaustDirEnu, maxLen * 0.72));
       plumeBatch.pushSegment(nozzleExitRel, coreTip, PALETTE.dpsPlumeCore, 2.5, 1.0);
     }
 
-    // 2b. 16 RCS Jet firing plumes
+    // 16 RCS Jet firing plumes
     for (const jet of vehicle.rcsJets) {
       const intensity = jet.firing ? Math.max(0.75, jet.dutyCycle) : jet.dutyCycle;
       if (intensity <= 0.03) {
         continue;
       }
       const rootRel = bodyPointToCamRel(jet.positionBodyM, structPos, att, cameraPosEnuM);
-      // Exhaust shoots OPPOSITE to the force exerted on the spacecraft
       const exhaustBody: Vec3 = [-jet.forceDirBody[0], -jet.forceDirBody[1], -jet.forceDirBody[2]];
       const exhaustDir = vec3Normalize(quatRotateVec3(att, exhaustBody));
 
@@ -408,7 +667,6 @@ export function buildDynamicOverlays(
       const len = (1.1 + 1.85 * intensity) * jitter;
       const tip = vec3Add(rootRel, vec3Scale(exhaustDir, len));
 
-      // Central hot needle
       plumeBatch.pushSegment(
         rootRel,
         tip,
@@ -417,7 +675,6 @@ export function buildDynamicOverlays(
         0.95 * intensity
       );
 
-      // Nested chevron expansion rays
       const ref: Vec3 = Math.abs(exhaustDir[2]) < 0.8 ? [0, 0, 1] : [1, 0, 0];
       const u = vec3Normalize(vec3Cross(exhaustDir, ref));
       const v = vec3Cross(exhaustDir, u);
@@ -438,9 +695,7 @@ export function buildDynamicOverlays(
     }
   }
 
-  // =========================================================================
-  // 3. 4-BEAM LANDING RADAR (EMERALD RANGE + ELECTRIC TEAL DOPPLER + LOCK RINGS)
-  // =========================================================================
+  // 3. 4-Beam Landing Radar (emerald range + electric teal Doppler + lock rings)
   if (overlays.radarBeams && vehicle.radar.powered) {
     const lrOriginRel = bodyPointToCamRel(
       LM_GEOMETRY_CONSTANTS.landingRadarMountBodyM,
@@ -459,7 +714,6 @@ export function buildDynamicOverlays(
         const hitRel = worldToCameraRelative(beam.hitPointEnu, cameraPosEnuM);
         batch.pushSegment(lrOriginRel, hitRel, beamCol, isRange ? 1.85 : 1.45, beamGlow);
 
-        // Animated surface lock reticle ring & crosshair at beam intersection
         const slant = beam.slantRangeM ?? vec3Length(vec3Sub(hitRel, lrOriginRel));
         const ringR = clamp(slant * 0.014, 1.2, 18.0);
         const surfPt: Vec3 = [hitRel[0], hitRel[1], hitRel[2] + 0.12];
@@ -476,7 +730,6 @@ export function buildDynamicOverlays(
         );
         batch.pushHorizontalCrosshair(surfPt, ringR * 0.28, ringR * 1.35, beamCol, 1.2, beamGlow);
       } else {
-        // Powered but unlocked: draw faint dashed search ray along beam direction
         const dir = vec3Normalize(beam.directionEnu, [0, 0, -1]);
         const endRel = vec3Add(lrOriginRel, vec3Scale(dir, 35));
         batch.pushDashedPolyline([lrOriginRel, endRel], PALETTE.radarSearch, 1.05, 0.15, 2.2, 2.2);
@@ -484,69 +737,19 @@ export function buildDynamicOverlays(
     }
   }
 
-  // =========================================================================
-  // 4. PHYSICS & GUIDANCE VECTORS ANCHORED AT LIVE CG
-  // =========================================================================
+  // 4. Physics & guidance vectors anchored at live CG
   if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
     const cgRel = bodyPointToCamRel(vehicle.mass.cgBodyM, structPos, att, cameraPosEnuM);
-
-    // Live CG marker diamond / 3-axis triad
-    const cgR = 0.42;
-    batch.pushSegment(
-      [cgRel[0] - cgR, cgRel[1], cgRel[2]],
-      [cgRel[0] + cgR, cgRel[1], cgRel[2]],
-      PALETTE.vecCgMarker,
-      1.6,
-      0.4
+    pushFlightVectors(
+      batch,
+      cgRel,
+      vehicle.velocityEnuMps,
+      klumpp.commandedAccelEnuMps2,
+      GLOBAL_UP_ENU,
+      LUNAR_VECTOR_CONFIG
     );
-    batch.pushSegment(
-      [cgRel[0], cgRel[1] - cgR, cgRel[2]],
-      [cgRel[0], cgRel[1] + cgR, cgRel[2]],
-      PALETTE.vecCgMarker,
-      1.6,
-      0.4
-    );
-    batch.pushSegment(
-      [cgRel[0], cgRel[1], cgRel[2] - cgR],
-      [cgRel[0], cgRel[1], cgRel[2] + cgR],
-      PALETTE.vecCgMarker,
-      1.6,
-      0.4
-    );
-    batch.pushCircle(cgRel, [1, 0, 0], [0, 1, 0], cgR * 0.72, 12, PALETTE.vecCgMarker, 1.2, 0.35);
 
-    // 4a. Velocity vector (cyan #38e8ff) — smooth log length scaling from 1 m/s to 1700 m/s
-    const speed = vec3Length(vehicle.velocityEnuMps);
-    if (speed > 0.15) {
-      const velDir = vec3Scale(vehicle.velocityEnuMps, 1 / speed);
-      const visLen = clamp(2.8 + 2.4 * Math.log1p(speed), 3.0, 22.0);
-      batch.pushArrow(
-        cgRel,
-        vec3Add(cgRel, vec3Scale(velDir, visLen)),
-        PALETTE.vecVelocity,
-        2.1,
-        0.5
-      );
-    }
-
-    // 4b. Commanded Klumpp acceleration / thrust vector (violet #a78bfa)
-    const cmdAccelMag = vec3Length(klumpp.commandedAccelEnuMps2);
-    if (cmdAccelMag > 0.08) {
-      const accDir = vec3Scale(klumpp.commandedAccelEnuMps2, 1 / cmdAccelMag);
-      const visLen = clamp(3.2 + cmdAccelMag * 2.1, 3.5, 16.0);
-      batch.pushArrow(
-        cgRel,
-        vec3Add(cgRel, vec3Scale(accDir, visLen)),
-        PALETTE.vecCommandedThrust,
-        2.0,
-        0.55
-      );
-    }
-
-    // 4c. Gravity vector (slate #64748b, pointing down along -Z ENU)
-    batch.pushArrow(cgRel, [cgRel[0], cgRel[1], cgRel[2] - 6.5], PALETTE.vecGravity, 1.55, 0);
-
-    // 4d. Live DPS gimbaled thrust axis line through CG
+    // Live DPS gimbaled thrust axis line through CG
     if (vehicle.dps.ignited && vehicle.dps.throttleActual > 0.02) {
       const exhaustBody = computeGimbaledExhaustDirBody(
         vehicle.dps.gimbalPitchRad,
@@ -566,44 +769,26 @@ export function buildDynamicOverlays(
     }
   }
 
-  // =========================================================================
-  // 5. HISTORICAL TRAJECTORY RIBBON
-  // =========================================================================
-  if (overlays.trajectoryRibbon && snapshot.trajectoryHistoryEnuM.length >= 2) {
-    const pts = snapshot.trajectoryHistoryEnuM;
-    const count = pts.length;
-    let prevRel = worldToCameraRelative(pts[0], cameraPosEnuM);
-    for (let i = 1; i < count; i++) {
-      const curRel = worldToCameraRelative(pts[i], cameraPosEnuM);
-      const t = i / (count - 1);
-      const col: Rgba = [
-        PALETTE.trajHistoryStart[0] * (1 - t) + PALETTE.trajHistoryEnd[0] * t,
-        PALETTE.trajHistoryStart[1] * (1 - t) + PALETTE.trajHistoryEnd[1] * t,
-        PALETTE.trajHistoryStart[2] * (1 - t) + PALETTE.trajHistoryEnd[2] * t,
-        PALETTE.trajHistoryStart[3] * (1 - t) + PALETTE.trajHistoryEnd[3] * t,
-      ];
-      batch.pushSegment(prevRel, curRel, col, 1.1 + 0.65 * t, t > 0.8 ? 0.2 : 0);
-      prevRel = curRel;
-    }
-    // Connect final recorded breadcrumb seamlessly to live vehicle position
-    const liveRel = worldToCameraRelative(vPos, cameraPosEnuM);
-    batch.pushSegment(prevRel, liveRel, PALETTE.trajHistoryEnd, 1.75, 0.25);
+  // 5. Historical trajectory ribbon
+  if (overlays.trajectoryRibbon) {
+    pushTrajectoryRibbon(
+      batch,
+      snapshot.trajectoryHistoryEnuM,
+      vPos,
+      cameraPosEnuM,
+      LUNAR_RIBBON_STYLE
+    );
   }
 
-  // =========================================================================
-  // 6. FORWARD PREDICTED KLUMPP TRAJECTORY & LPD TARGET CROSSHAIR
-  // =========================================================================
+  // 6. Forward predicted Klumpp trajectory & LPD target crosshair
   if (overlays.predictedPath) {
-    if (snapshot.predictedTrajectoryEnuM.length >= 2) {
-      const predRel: Vec3[] = snapshot.predictedTrajectoryEnuM.map((p) =>
-        worldToCameraRelative(p, cameraPosEnuM)
-      );
-      const totalSpan = vec3Length(vec3Sub(predRel[predRel.length - 1], predRel[0]));
-      const dashLen = clamp(totalSpan * 0.018, 2.5, 450);
-      batch.pushDashedPolyline(predRel, PALETTE.trajPredicted, 1.55, 0.48, dashLen, dashLen * 0.65);
-    }
+    pushPredictedTrajectory(
+      batch,
+      snapshot.predictedTrajectoryEnuM,
+      cameraPosEnuM,
+      LUNAR_PREDICTED_DASH
+    );
 
-    // Active LPD landing target crosshair on lunar surface
     const lpdRel = worldToCameraRelative(klumpp.lpdTargetEnuM, cameraPosEnuM);
     const lpdSurf: Vec3 = [lpdRel[0], lpdRel[1], lpdRel[2] + 0.16];
     const targetPulse = 1 + 0.12 * Math.sin(timeSec * 4.5);
@@ -630,9 +815,7 @@ export function buildDynamicOverlays(
     batch.pushHorizontalCrosshair(lpdSurf, 2.5, 19, PALETTE.targetLpd, 1.4, 0.55);
   }
 
-  // =========================================================================
-  // 7. CONTACT PROBE / TOUCHDOWN GROUND-CONTACT RINGS
-  // =========================================================================
+  // 7. Contact probe / touchdown ground-contact rings
   if (overlays.contactProbes) {
     for (const leg of vehicle.legs) {
       if (!leg.probeContact && !leg.footpadContact) {
@@ -663,14 +846,11 @@ export function buildDynamicOverlays(
     }
   }
 
-  // =========================================================================
-  // 8. COMMANDER WINDOW LPD RETICLE SCALE & SIGHTLINE
-  // =========================================================================
+  // 8. Commander window LPD reticle scale & sightline
   if (overlays.lpdReticle) {
     const eyeBody = LM_GEOMETRY_CONSTANTS.commanderEyeBodyM;
     const eyeRel = bodyPointToCamRel(eyeBody, structPos, att, cameraPosEnuM);
 
-    // Subtle external sightline from Commander window to LPD landing target
     const lpdTargetRel = worldToCameraRelative(klumpp.lpdTargetEnuM, cameraPosEnuM);
     const sightDist = vec3Length(vec3Sub(lpdTargetRel, eyeRel));
     if (sightDist > 3 && sightDist < 25_000) {
@@ -685,9 +865,8 @@ export function buildDynamicOverlays(
       );
     }
 
-    // Crisp etched window LPD degree scale (0..45 deg) visible in Commander window
     if (cameraMode === "COCKPIT_LPD") {
-      const scaleDistM = 0.66; // Window glass plane in front of Commander eye
+      const scaleDistM = 0.66;
       const activeDeg = clamp(klumpp.lpdAngleDeg, 0, 45);
       const degMarks = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45];
 
@@ -721,7 +900,6 @@ export function buildDynamicOverlays(
         batch.pushSegment(tickL, tickR, PALETTE.lpdScale, isMajor ? 1.55 : 1.15, 0.45);
       }
 
-      // Active LPD elevation diamond reticle at live `klumpp.lpdAngleDeg`
       const aRad = activeDeg * DEG_TO_RAD;
       const aCenterBody: Vec3 = [
         eyeBody[0] + Math.cos(aRad) * scaleDistM,
@@ -741,4 +919,80 @@ export function buildDynamicOverlays(
       batch.pushPolyline(diamondRel, PALETTE.lpdActiveMark, 1.9, 0.85, true);
     }
   }
+}
+
+/**
+ * Generic orbital/spacecraft dynamic overlay builder shared by future stages
+ * (`CISLUNAR_LOI`, `LUNAR_ASCENT_RENDEZVOUS`, `TEI_REENTRY_SPLASHDOWN`) until
+ * dedicated stage-specific instrumentation is added.
+ */
+function buildGenericOrbitalDynamicOverlays(
+  batch: LineSegmentBatch,
+  _plumeBatch: LineSegmentBatch,
+  snapshot: ObservatorySnapshot,
+  cameraPosEnuM: Vec3,
+  cameraMode: CameraMode,
+  overlays: RenderOverlayFlags
+): void {
+  const { vehicle, klumpp } = snapshot;
+  const vPos = vehicle.positionEnuM;
+
+  if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
+    const cgRel = worldToCameraRelative(vPos, cameraPosEnuM);
+    pushFlightVectors(
+      batch,
+      cgRel,
+      vehicle.velocityEnuMps,
+      klumpp.commandedAccelEnuMps2,
+      GLOBAL_UP_ENU,
+      LUNAR_VECTOR_CONFIG
+    );
+  }
+  if (overlays.trajectoryRibbon) {
+    pushTrajectoryRibbon(
+      batch,
+      snapshot.trajectoryHistoryEnuM,
+      vPos,
+      cameraPosEnuM,
+      LUNAR_RIBBON_STYLE
+    );
+  }
+  if (overlays.predictedPath) {
+    pushPredictedTrajectory(
+      batch,
+      snapshot.predictedTrajectoryEnuM,
+      cameraPosEnuM,
+      LAUNCH_PREDICTED_DASH
+    );
+  }
+}
+
+/** Stage-keyed dynamic overlay builder registry covering every `MissionStageId`. */
+export const STAGE_OVERLAY_BUILDERS: Readonly<Record<MissionStageId, StageOverlayBuilder>> = {
+  LAUNCH_TLI: buildLaunchDynamicOverlays,
+  POWERED_DESCENT: buildLunarDescentDynamicOverlays,
+  CISLUNAR_LOI: buildGenericOrbitalDynamicOverlays,
+  LUNAR_ASCENT_RENDEZVOUS: buildGenericOrbitalDynamicOverlays,
+  TEI_REENTRY_SPLASHDOWN: buildGenericOrbitalDynamicOverlays,
+};
+
+/**
+ * Populate `batch` (standard crisp/occluded world overlays) and `plumeBatch`
+ * (additive HDR-emissive propulsion plumes) in camera-relative ENU coordinates.
+ */
+export function buildDynamicOverlays(
+  batch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
+  snapshot: ObservatorySnapshot,
+  cameraPosEnuM: Vec3,
+  cameraMode: CameraMode,
+  overlays: RenderOverlayFlags,
+  terrainMeta: TerrainPatchMeta,
+  nowMs: number
+): void {
+  const stageId: MissionStageId = isLaunchStageSnapshot(snapshot)
+    ? "LAUNCH_TLI"
+    : (snapshot.stage?.id ?? "POWERED_DESCENT");
+  const builder = STAGE_OVERLAY_BUILDERS[stageId] ?? buildLunarDescentDynamicOverlays;
+  builder(batch, plumeBatch, snapshot, cameraPosEnuM, cameraMode, overlays, terrainMeta, nowMs);
 }

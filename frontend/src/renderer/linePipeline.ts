@@ -12,9 +12,11 @@ import {
   type SolidMeshData,
 } from "./lineBuffer";
 import type { Mat4 } from "./math";
-import type { Rgba } from "./palette";
+import type { Rgb, Rgba } from "./palette";
 import { LINE_FS, LINE_VS, OCCLUDER_FS, OCCLUDER_VS, STAR_FS, STAR_VS } from "./shaders";
 import { STAR_STRIDE_BYTES, generateStarfieldData } from "./starfield";
+
+const ZERO_RGB: Rgb = [0, 0, 0];
 
 /** Compile a GLSL ES 3.00 vertex + fragment shader pair into a linked WebGLProgram. */
 export function createShaderProgram(
@@ -359,7 +361,7 @@ export class LinePipeline {
     gl.uniform1f(this.lineDistTaperLoc, opts.distanceTaper ?? 0.00018);
     gl.uniform1f(this.lineAlphaScaleLoc, opts.alphaScale ?? 1.0);
 
-    const ov = opts.colorOverride ?? [0, 0, 0];
+    const ov = opts.colorOverride ?? ZERO_RGB;
     gl.uniform3f(this.lineColorOverrideLoc, ov[0], ov[1], ov[2]);
     gl.uniform1f(this.lineColorOverrideMixLoc, opts.colorOverrideMix ?? 0.0);
     gl.uniform1f(this.lineBloomOnlyLoc, opts.bloomOnly ? 1.0 : 0.0);

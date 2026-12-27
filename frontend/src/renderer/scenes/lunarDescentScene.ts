@@ -1,0 +1,373 @@
+/**
+ * Lunar Powered Descent (`POWERED_DESCENT`) `SceneDriver` managing LM-5 Eagle,
+ * Tranquility Base topographic contours, sculpted regional Mare Tranquillitatis
+ * terrain, 4-beam Landing Radar, DPS/RCS plumes, and dynamic overlays.
+ */
+
+import {
+  IDENTITY_QUAT,
+  TRANQUILITY_TERRAIN_META,
+  type CameraState,
+  type MissionStageId,
+  type ObservatorySnapshot,
+  type Quat,
+  type RenderOverlayFlags,
+  type TerrainPatchMeta,
+  type Vec3,
+} from "../../contracts";
+import { buildDynamicOverlays } from "../dynamicOverlay";
+import {
+  buildLmOccluderMesh,
+  buildLmWireframe,
+  createDefaultLmGeometryState,
+  type LmGeometryState,
+} from "../geometry/lmGeometry";
+import {
+  buildRegionalLunarPatch,
+  buildTerrainPatchGeometry,
+  computeRegionalLunarPatchKey,
+  createEmptyTerrainPatchGeometry,
+  regionalPatchKeysEqual,
+  type RegionalLunarPatch,
+  type TerrainPatchGeometry,
+} from "../geometry/terrainGeometry";
+import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
+import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
+import {
+  lmStructuralOriginEnu,
+  mat4CameraRelativeTranslation,
+  mat4ModelBodyToCamRel,
+  mat4Multiply,
+  type Mat4,
+} from "../math";
+import { XRAY_RGB } from "../palette";
+import type { SceneContext, SceneDrawLists, SceneDriver } from "./types";
+
+interface LunarDescentGpu {
+  readonly lmLineGpu: GpuLineBuffer;
+  readonly lmOccluderGpu: GpuSolidMesh;
+  readonly worldOverlayGpu: GpuLineBuffer;
+  readonly plumeGpu: GpuLineBuffer;
+  readonly terrainContourGpu: GpuLineBuffer;
+  readonly terrainCraterGpu: GpuLineBuffer;
+  readonly terrainOccluderGpu: GpuSolidMesh;
+  readonly regionalWireGpu: GpuLineBuffer;
+  readonly regionalCraterGpu: GpuLineBuffer;
+  readonly regionalOccluderGpu: GpuSolidMesh;
+}
+
+const DEFAULT_FALLBACK_POS_ENU: Vec3 = [0, 0, 12];
+
+let cachedLmOccluderCpu: SolidMeshData | null = null;
+function getLmOccluderCpu(): SolidMeshData {
+  if (!cachedLmOccluderCpu) {
+    cachedLmOccluderCpu = buildLmOccluderMesh();
+  }
+  return cachedLmOccluderCpu;
+}
+
+/**
+ * SceneDriver for Apollo 11 Powered Descent (`POWERED_DESCENT`).
+ */
+export class LunarDescentScene implements SceneDriver {
+  readonly stageId: MissionStageId = "POWERED_DESCENT";
+
+  private gpu: LunarDescentGpu | null = null;
+  private terrainMeta: TerrainPatchMeta = TRANQUILITY_TERRAIN_META;
+  private hasExplicitTerrain = false;
+  // Defer heavy contour generation until `setTerrainMeta` so mount stays instant.
+  private terrainGeo: TerrainPatchGeometry = createEmptyTerrainPatchGeometry();
+  private regionalPatch: RegionalLunarPatch | null = null;
+  private terrainDirty = true;
+  private regionalDirty = true;
+
+  // Reusable CPU line batches (zero per-frame allocations once warmed up)
+  private readonly lmBatch = new LineSegmentBatch(2048);
+  private readonly worldOverlayBatch = new LineSegmentBatch(4096);
+  private readonly plumeBatch = new LineSegmentBatch(2048);
+
+  // Reusable mutable LM geometry state container (zero per-frame allocations)
+  private readonly defaultLmState: LmGeometryState = createDefaultLmGeometryState();
+  private readonly lmState: {
+    dps: LmGeometryState["dps"];
+    propellant: LmGeometryState["propellant"];
+    legs: LmGeometryState["legs"];
+    rcsJets: LmGeometryState["rcsJets"];
+    radarAntennaPosition: LmGeometryState["radarAntennaPosition"];
+    showContactProbes: boolean;
+  } = {
+    dps: this.defaultLmState.dps,
+    propellant: this.defaultLmState.propellant,
+    legs: this.defaultLmState.legs,
+    rcsJets: this.defaultLmState.rcsJets,
+    radarAntennaPosition: this.defaultLmState.radarAntennaPosition,
+    showContactProbes: true,
+  };
+
+  // Pre-allocated float32 matrices
+  private readonly lmModelMat = new Float32Array(16);
+  private readonly lmMvpMat = new Float32Array(16);
+  private readonly terrainModelMat = new Float32Array(16);
+  private readonly terrainMvpMat = new Float32Array(16);
+  private readonly regionalModelMat = new Float32Array(16);
+  private readonly regionalMvpMat = new Float32Array(16);
+
+  initGpu(ctx: SceneContext): void {
+    if (this.gpu) {
+      this.dispose();
+    }
+    const { gl, linePipeline } = ctx;
+    const lmLineGpu = linePipeline.createLineBuffer();
+    const lmOccluderGpu = linePipeline.createSolidMesh(getLmOccluderCpu());
+    const worldOverlayGpu = linePipeline.createLineBuffer();
+    const plumeGpu = linePipeline.createLineBuffer();
+
+    const terrainContourGpu = linePipeline.createLineBuffer();
+    const terrainCraterGpu = linePipeline.createLineBuffer();
+    terrainContourGpu.upload(this.terrainGeo.contourBatch, gl.STATIC_DRAW);
+    terrainCraterGpu.upload(this.terrainGeo.craterLabelBatch, gl.STATIC_DRAW);
+    const terrainOccluderGpu = linePipeline.createSolidMesh(this.terrainGeo.occluderMesh);
+    this.terrainDirty = false;
+
+    const regionalWireGpu = linePipeline.createLineBuffer();
+    const regionalCraterGpu = linePipeline.createLineBuffer();
+    const regionalOccluderGpu = linePipeline.createSolidMesh(
+      this.regionalPatch ? this.regionalPatch.occluderMesh : new SolidMeshBuilder().build()
+    );
+    if (this.regionalPatch) {
+      regionalWireGpu.upload(this.regionalPatch.wireframeBatch, gl.DYNAMIC_DRAW);
+      regionalCraterGpu.upload(this.regionalPatch.craterRimBatch, gl.DYNAMIC_DRAW);
+      this.regionalDirty = false;
+    } else {
+      this.regionalDirty = true;
+    }
+
+    this.gpu = {
+      lmLineGpu,
+      lmOccluderGpu,
+      worldOverlayGpu,
+      plumeGpu,
+      terrainContourGpu,
+      terrainCraterGpu,
+      terrainOccluderGpu,
+      regionalWireGpu,
+      regionalCraterGpu,
+      regionalOccluderGpu,
+    };
+  }
+
+  onContextLost(): void {
+    this.gpu = null;
+    this.terrainDirty = true;
+    this.regionalDirty = true;
+  }
+
+  setTerrainMeta(meta: TerrainPatchMeta | null): void {
+    if (!meta) {
+      return;
+    }
+    if (this.hasExplicitTerrain && meta === this.terrainMeta) {
+      return;
+    }
+    this.terrainMeta = meta;
+    this.hasExplicitTerrain = true;
+    this.terrainGeo = buildTerrainPatchGeometry(meta);
+    this.terrainDirty = true;
+    this.regionalPatch = null;
+    this.regionalDirty = true;
+  }
+
+  private syncTerrainToGpu(gl: WebGL2RenderingContext, res: LunarDescentGpu): void {
+    if (!this.terrainDirty) {
+      return;
+    }
+    res.terrainContourGpu.upload(this.terrainGeo.contourBatch, gl.STATIC_DRAW);
+    res.terrainCraterGpu.upload(this.terrainGeo.craterLabelBatch, gl.STATIC_DRAW);
+    res.terrainOccluderGpu.upload(this.terrainGeo.occluderMesh, gl.STATIC_DRAW);
+    this.terrainDirty = false;
+  }
+
+  private syncRegionalToGpu(
+    gl: WebGL2RenderingContext,
+    res: LunarDescentGpu,
+    refPosEnu: Vec3
+  ): void {
+    const nextKey = computeRegionalLunarPatchKey(refPosEnu, this.regionalPatch?.key ?? null);
+    if (!this.regionalPatch || !regionalPatchKeysEqual(this.regionalPatch.key, nextKey)) {
+      this.regionalPatch = buildRegionalLunarPatch(refPosEnu, this.terrainMeta, nextKey);
+      this.regionalDirty = true;
+    }
+    if (this.regionalDirty && this.regionalPatch) {
+      res.regionalWireGpu.upload(this.regionalPatch.wireframeBatch, gl.DYNAMIC_DRAW);
+      res.regionalCraterGpu.upload(this.regionalPatch.craterRimBatch, gl.DYNAMIC_DRAW);
+      res.regionalOccluderGpu.upload(this.regionalPatch.occluderMesh, gl.DYNAMIC_DRAW);
+      this.regionalDirty = false;
+    }
+  }
+
+  prepareFrame(
+    ctx: SceneContext,
+    snapshot: ObservatorySnapshot | null,
+    camera: CameraState,
+    overlays: RenderOverlayFlags,
+    viewProjMat: Mat4,
+    nowMs: number,
+    drawLists: SceneDrawLists
+  ): void {
+    const res = this.gpu;
+    if (!res) {
+      return;
+    }
+    const { gl } = ctx;
+
+    const refPosEnu: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : DEFAULT_FALLBACK_POS_ENU;
+    this.syncTerrainToGpu(gl, res);
+    this.syncRegionalToGpu(gl, res, refPosEnu);
+
+    // Camera-relative model matrices computed in float64 before float32 narrowing
+    const vehicleAtt: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
+    const lmOriginEnu: Vec3 = snapshot
+      ? lmStructuralOriginEnu(
+          snapshot.vehicle.positionEnuM,
+          vehicleAtt,
+          snapshot.vehicle.mass.cgBodyM
+        )
+      : DEFAULT_FALLBACK_POS_ENU;
+    mat4ModelBodyToCamRel(lmOriginEnu, vehicleAtt, camera.positionEnuM, this.lmModelMat);
+    mat4Multiply(viewProjMat, this.lmModelMat, this.lmMvpMat);
+
+    mat4CameraRelativeTranslation(
+      this.terrainGeo.originEnuM,
+      camera.positionEnuM,
+      this.terrainModelMat
+    );
+    mat4Multiply(viewProjMat, this.terrainModelMat, this.terrainMvpMat);
+
+    if (this.regionalPatch) {
+      mat4CameraRelativeTranslation(
+        this.regionalPatch.originEnuM,
+        camera.positionEnuM,
+        this.regionalModelMat
+      );
+      mat4Multiply(viewProjMat, this.regionalModelMat, this.regionalMvpMat);
+    }
+
+    // Update reusable LM state & rebuild per-frame articulated wireframe
+    if (snapshot) {
+      this.lmState.dps = snapshot.vehicle.dps;
+      this.lmState.propellant = snapshot.vehicle.propellant;
+      this.lmState.legs = snapshot.vehicle.legs;
+      this.lmState.rcsJets = snapshot.vehicle.rcsJets;
+      this.lmState.radarAntennaPosition = snapshot.vehicle.radar.antennaPosition;
+      this.lmState.showContactProbes = overlays.contactProbes;
+    } else {
+      this.lmState.dps = this.defaultLmState.dps;
+      this.lmState.propellant = this.defaultLmState.propellant;
+      this.lmState.legs = this.defaultLmState.legs;
+      this.lmState.rcsJets = this.defaultLmState.rcsJets;
+      this.lmState.radarAntennaPosition = this.defaultLmState.radarAntennaPosition;
+      this.lmState.showContactProbes = overlays.contactProbes;
+    }
+
+    this.lmBatch.reset();
+    buildLmWireframe(this.lmBatch, this.lmState);
+    res.lmLineGpu.upload(this.lmBatch, gl.DYNAMIC_DRAW);
+
+    this.worldOverlayBatch.reset();
+    this.plumeBatch.reset();
+    if (snapshot) {
+      buildDynamicOverlays(
+        this.worldOverlayBatch,
+        this.plumeBatch,
+        snapshot,
+        camera.positionEnuM,
+        camera.mode,
+        overlays,
+        this.terrainMeta,
+        nowMs
+      );
+    }
+    res.worldOverlayGpu.upload(this.worldOverlayBatch, gl.DYNAMIC_DRAW);
+    res.plumeGpu.upload(this.plumeBatch, gl.DYNAMIC_DRAW);
+
+    const isCockpit = camera.mode === "COCKPIT_LPD";
+    drawLists.bloomIntensity = 0.9;
+
+    // PASS 1 (+ Pass 4 depth pre-pass): Solid Matte-Void Depth Occluders
+    if (this.regionalPatch) {
+      drawLists.pushOccluder(res.regionalOccluderGpu, this.regionalMvpMat);
+    }
+    drawLists.pushOccluder(res.terrainOccluderGpu, this.terrainMvpMat);
+    if (!isCockpit) {
+      drawLists.pushOccluder(res.lmOccluderGpu, this.lmMvpMat);
+    }
+
+    // PASS 2: Chimera X-Ray Back-Edges
+    if (overlays.terrainContours) {
+      drawLists.pushXrayLine(
+        res.terrainContourGpu,
+        this.terrainMvpMat,
+        0.78,
+        0.00025,
+        0.1,
+        XRAY_RGB.terrain,
+        0.85
+      );
+    }
+    if (!isCockpit) {
+      drawLists.pushXrayLine(res.lmLineGpu, this.lmMvpMat, 0.84, 0.0001, 0.15, XRAY_RGB.lm, 0.78);
+    }
+
+    // PASS 3: Front Primary Crisp Edges
+    if (overlays.terrainContours) {
+      if (this.regionalPatch) {
+        drawLists.pushFrontLine(res.regionalWireGpu, this.regionalMvpMat, 0.000018);
+        drawLists.pushFrontLine(res.regionalCraterGpu, this.regionalMvpMat, 0.000015);
+      }
+      drawLists.pushFrontLine(res.terrainContourGpu, this.terrainMvpMat, 0.00022);
+    }
+    if (overlays.craterLabels) {
+      drawLists.pushFrontLine(res.terrainCraterGpu, this.terrainMvpMat, 0.00018);
+    }
+    drawLists.pushFrontLine(res.worldOverlayGpu, viewProjMat, 0.00008);
+    drawLists.pushFrontLine(res.lmLineGpu, this.lmMvpMat, 0.00008);
+
+    // PASS 3b: Additive Plumes
+    if (res.plumeGpu.segmentCount > 0) {
+      drawLists.pushAdditiveLine(res.plumeGpu, viewProjMat, 0.00005);
+    }
+
+    // PASS 4: Half-Res HDR Bloom Emissive Extraction
+    if (overlays.terrainContours) {
+      if (this.regionalPatch) {
+        drawLists.pushBloomLine(res.regionalCraterGpu, this.regionalMvpMat);
+      }
+      drawLists.pushBloomLine(res.terrainContourGpu, this.terrainMvpMat);
+    }
+    if (overlays.craterLabels) {
+      drawLists.pushBloomLine(res.terrainCraterGpu, this.terrainMvpMat);
+    }
+    drawLists.pushBloomLine(res.worldOverlayGpu, viewProjMat);
+    drawLists.pushBloomLine(res.lmLineGpu, this.lmMvpMat);
+    if (res.plumeGpu.segmentCount > 0) {
+      drawLists.pushBloomLine(res.plumeGpu, viewProjMat);
+    }
+  }
+
+  dispose(): void {
+    if (!this.gpu) {
+      return;
+    }
+    this.gpu.lmLineGpu.dispose();
+    this.gpu.lmOccluderGpu.dispose();
+    this.gpu.worldOverlayGpu.dispose();
+    this.gpu.plumeGpu.dispose();
+    this.gpu.terrainContourGpu.dispose();
+    this.gpu.terrainCraterGpu.dispose();
+    this.gpu.terrainOccluderGpu.dispose();
+    this.gpu.regionalWireGpu.dispose();
+    this.gpu.regionalCraterGpu.dispose();
+    this.gpu.regionalOccluderGpu.dispose();
+    this.gpu = null;
+  }
+}

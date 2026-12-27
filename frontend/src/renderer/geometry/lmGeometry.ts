@@ -45,6 +45,13 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, withAlpha, type Rgba } from "../palette";
+import {
+  addSolidBox,
+  addSolidFrustum,
+  applyGimbalRotation,
+  pushWireBox,
+  pushWireFrustumZ,
+} from "./primitives";
 
 /** Key LM-5 structural reference points in LM Body frame (meters). */
 export const LM_GEOMETRY_CONSTANTS = {
@@ -143,21 +150,7 @@ export function applyDpsGimbalRotation(
   gimbalPitchRad: number,
   gimbalRollRad: number
 ): Vec3Mut {
-  const cr = Math.cos(gimbalRollRad);
-  const sr = Math.sin(gimbalRollRad);
-  const cp = Math.cos(gimbalPitchRad);
-  const sp = Math.sin(gimbalPitchRad);
-
-  // First rotate around +X (roll)
-  const x1 = localVec[0];
-  const y1 = localVec[1] * cr - localVec[2] * sr;
-  const z1 = localVec[1] * sr + localVec[2] * cr;
-
-  // Then rotate around +Y (pitch)
-  const x2 = x1 * cp + z1 * sp;
-  const y2 = y1;
-  const z2 = -x1 * sp + z1 * cp;
-  return [x2, y2, z2];
+  return applyGimbalRotation(localVec, gimbalPitchRad, gimbalRollRad);
 }
 
 /**
@@ -198,38 +191,7 @@ function makeOctagonRing(flatRadius: number, z: number): Vec3Mut[] {
   return pts;
 }
 
-/** Build a clean 3D wireframe box (12 edges, zero diagonals). */
-function pushWireBox(
-  batch: LineSegmentBatch,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  minZ: number,
-  maxZ: number,
-  color: Rgba,
-  widthPx: number
-): void {
-  const b: Vec3[] = [
-    [minX, minY, minZ],
-    [maxX, minY, minZ],
-    [maxX, maxY, minZ],
-    [minX, maxY, minZ],
-  ];
-  const t: Vec3[] = [
-    [minX, minY, maxZ],
-    [maxX, minY, maxZ],
-    [maxX, maxY, maxZ],
-    [minX, maxY, maxZ],
-  ];
-  batch.pushPolyline(b, color, widthPx, 0, true);
-  batch.pushPolyline(t, color, widthPx, 0, true);
-  for (let i = 0; i < 4; i++) {
-    batch.pushSegment(b[i], t[i], color, widthPx, 0);
-  }
-}
-
-/** Build a clean cylinder wireframe (top/bottom rings + meridional ribs, zero diagonals). */
+/** Build a clean cylinder wireframe via shared `pushWireFrustumZ` (zero diagonals). */
 function pushWireCylinderZ(
   batch: LineSegmentBatch,
   cx: number,
@@ -243,32 +205,20 @@ function pushWireCylinderZ(
   widthPx: number,
   glowWeight = 0
 ): void {
-  batch.pushCircle(
-    [cx, cy, zBottom],
-    [1, 0, 0],
-    [0, 1, 0],
-    radius,
+  pushWireFrustumZ(batch, {
+    cx,
+    cy,
+    zBottom,
+    zTop,
+    rBottom: radius,
+    rTop: radius,
     ringSegments,
-    color,
-    widthPx,
-    glowWeight
-  );
-  batch.pushCircle(
-    [cx, cy, zTop],
-    [1, 0, 0],
-    [0, 1, 0],
-    radius,
-    ringSegments,
-    color,
-    widthPx,
-    glowWeight
-  );
-  for (let i = 0; i < ribCount; i++) {
-    const a = (i / ribCount) * Math.PI * 2;
-    const x = cx + Math.cos(a) * radius;
-    const y = cy + Math.sin(a) * radius;
-    batch.pushSegment([x, y, zBottom], [x, y, zTop], color, widthPx * 0.85, glowWeight);
-  }
+    ribCount,
+    ringColor: color,
+    ringWidthPx: widthPx,
+    glowWeight,
+    ribGlowScale: 1,
+  });
 }
 
 /**
@@ -876,46 +826,14 @@ export function buildLmOccluderMesh(): SolidMeshData {
   builder.addClosedPrism(aftRing, frontRing);
 
   // 3. Ascent midsection equipment bay box
-  const boxBot: Vec3[] = [
-    [-1.65, -1.01, 0.65],
-    [0.06, -1.01, 0.65],
-    [0.06, 1.01, 0.65],
-    [-1.65, 1.01, 0.65],
-  ];
-  const boxTop: Vec3[] = [
-    [-1.65, -1.01, 2.55],
-    [0.06, -1.01, 2.55],
-    [0.06, 1.01, 2.55],
-    [-1.65, 1.01, 2.55],
-  ];
-  builder.addClosedPrism(boxBot, boxTop);
+  addSolidBox(builder, -1.65, 0.06, -1.01, 1.01, 0.65, 2.55);
 
   // 4. Port & Starboard Ascent tank cylinders
-  const addCylinderPrism = (
-    cx: number,
-    cy: number,
-    z0: number,
-    z1: number,
-    radius: number,
-    segs: number
-  ): void => {
-    const bot: Vec3[] = [];
-    const top: Vec3[] = [];
-    for (let i = 0; i < segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      const x = cx + Math.cos(a) * radius;
-      const y = cy + Math.sin(a) * radius;
-      bot.push([x, y, z0]);
-      top.push([x, y, z1]);
-    }
-    builder.addClosedPrism(bot, top);
-  };
-
-  addCylinderPrism(-0.42, 1.34, 0.91, 2.25, 0.53, 12);
-  addCylinderPrism(-0.32, -1.46, 0.87, 2.31, 0.61, 12);
+  addSolidFrustum(builder, 0.91, 2.25, 0.53, 0.53, 12, -0.42, 1.34);
+  addSolidFrustum(builder, 0.87, 2.31, 0.61, 0.61, 12, -0.32, -1.46);
 
   // 5. Docking tunnel cylinder
-  addCylinderPrism(-0.18, 0.0, 2.7, 3.19, 0.45, 12);
+  addSolidFrustum(builder, 2.7, 3.19, 0.45, 0.45, 12, -0.18, 0.0);
 
   return builder.build();
 }

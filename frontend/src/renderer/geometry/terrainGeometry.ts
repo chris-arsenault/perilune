@@ -16,7 +16,6 @@ import {
   MEDIUM_CRATER_CELL_M,
   MOON_RADIUS,
   evaluateCanonicalTranquilityReliefM,
-  evaluateLunarCurvatureDropM,
   evaluatePlanetaryReliefM,
   regionalHash2D,
   smoothstep01,
@@ -27,6 +26,7 @@ import {
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import { clamp, worldToCameraRelative, type Vec3Mut } from "../math";
 import { PALETTE, type Rgba } from "../palette";
+import { sphericalCurvatureDropM } from "./primitives";
 
 /** Single 3D contour line segment extracted by marching squares. */
 export interface ContourSegment {
@@ -91,7 +91,7 @@ function lerpRgba(a: Rgba, b: Rgba, t: number, alphaMult = 1): Rgba {
  * Local ENU tangent plane at Tranquility Base `(0, 0)`.
  */
 export function lunarCurvatureDropM(xEastM: number, yNorthM: number): number {
-  return evaluateLunarCurvatureDropM(xEastM, yNorthM);
+  return sphericalCurvatureDropM(xEastM, yNorthM, MOON_RADIUS, 0.985);
 }
 
 /**

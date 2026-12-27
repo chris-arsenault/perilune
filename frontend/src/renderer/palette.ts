@@ -4,6 +4,7 @@
  */
 
 export type Rgba = readonly [number, number, number, number];
+export type Rgb = readonly [number, number, number];
 
 export function hexToRgba(hex: string, alpha = 1): Rgba {
   const clean = hex.startsWith("#") ? hex.slice(1) : hex;
@@ -129,3 +130,14 @@ export const PALETTE = {
   earthParkingOrbit: hexToRgba("#32f59a", 0.86),
   earthLimbGlow: hexToRgba("#4d9cf5", 0.82),
 } as const;
+
+/** Precomputed RGB 3-tuples for Pass 2 X-Ray color overrides (zero per-frame allocations). */
+export const XRAY_RGB: {
+  readonly lm: Rgb;
+  readonly terrain: Rgb;
+  readonly saturnV: Rgb;
+} = {
+  lm: [PALETTE.lmXray[0], PALETTE.lmXray[1], PALETTE.lmXray[2]],
+  terrain: [PALETTE.terrainXray[0], PALETTE.terrainXray[1], PALETTE.terrainXray[2]],
+  saturnV: [PALETTE.svXray[0], PALETTE.svXray[1], PALETTE.svXray[2]],
+};

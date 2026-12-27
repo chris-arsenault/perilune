@@ -30,12 +30,25 @@ import {
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
-import { CameraController } from "./camera";
+import { CAMERA_STAGE_PROFILES, CameraController, getCameraStageProfile } from "./camera";
 import {
+  STAGE_OVERLAY_BUILDERS,
   buildDynamicOverlays,
   createDefaultOverlayFlags,
   isLaunchStageSnapshot,
+  pushCgTriad,
+  pushFlightVectors,
+  pushPredictedTrajectory,
+  pushTrajectoryRibbon,
 } from "./dynamicOverlay";
+import {
+  addSolidBox,
+  addSolidFrustum,
+  applyGimbalRotation,
+  pushWireBox,
+  pushWireFrustumZ,
+  sphericalCurvatureDropM,
+} from "./geometry/primitives";
 import {
   EARTH_OCCLUDER_RADIUS_M,
   appendEarthAtmosphericHorizonAndBands,
@@ -77,10 +90,12 @@ import {
   lunarCurvatureDropM,
   regionalPatchKeysEqual,
 } from "./geometry/terrainGeometry";
-import { LINE_INSTANCE_STRIDE_FLOATS, LineSegmentBatch } from "./lineBuffer";
+import { LINE_INSTANCE_STRIDE_FLOATS, LineSegmentBatch, SolidMeshBuilder } from "./lineBuffer";
+import type { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "./linePipeline";
 import {
   bodyPointToWorldEnu,
   lmStructuralOriginEnu,
+  mat4Identity,
   mat4LookAtCameraRelative,
   mat4ModelBodyToCamRel,
   mat4Multiply,
@@ -92,6 +107,16 @@ import {
   worldToCameraRelative,
   worldToCameraRelativeF32,
 } from "./math";
+import { PALETTE, XRAY_RGB } from "./palette";
+import {
+  LunarDescentScene,
+  SaturnLaunchScene,
+  SceneDrawLists,
+  createSceneDriver,
+  hasSceneDriver,
+  resolveSceneStageId,
+  type SceneContext,
+} from "./scenes";
 import { generateStarfieldData } from "./starfield";
 import { createVectorRenderer } from "./vectorRenderer";
 
@@ -1747,5 +1772,434 @@ describe("CameraController launch-stage framing & stage switching", () => {
     controller.setMode("CHASE_ORBIT");
     controller.update(lunarSnap, 1 / 60);
     expect(controller.getCameraState().distanceM).toBeCloseTo(18.5, 1);
+  });
+});
+
+describe("Shared geometry primitives (geometry/primitives.ts)", () => {
+  it("pushWireBox emits exactly 12 crisp edges with zero diagonals", () => {
+    const batch = new LineSegmentBatch(32);
+    pushWireBox(batch, -2, 3, -1, 4, 0, 5, PALETTE.lmPrimary, 1.5, 0.2);
+    expect(batch.segmentCount).toBe(12);
+    assertAllFinite(batch.getDataView());
+
+    // Every edge must be axis-aligned (only one coordinate changes per segment)
+    const data = batch.getDataView();
+    for (let i = 0; i < batch.segmentCount; i++) {
+      const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+      const dx = Math.abs(data[o + 3] - data[o]);
+      const dy = Math.abs(data[o + 4] - data[o + 1]);
+      const dz = Math.abs(data[o + 5] - data[o + 2]);
+      const changingAxes = (dx > 1e-6 ? 1 : 0) + (dy > 1e-6 ? 1 : 0) + (dz > 1e-6 ? 1 : 0);
+      expect(changingAxes).toBe(1);
+    }
+  });
+
+  it("pushWireFrustumZ emits hoops and meridional ribs for tapered and offset frustums", () => {
+    const batch = new LineSegmentBatch(64);
+    pushWireFrustumZ(batch, {
+      cx: 1.5,
+      cy: -2.0,
+      zBottom: 0,
+      zTop: 10,
+      rBottom: 3.0,
+      rTop: 1.5,
+      ringSegments: 16,
+      ribCount: 8,
+      hoopFracs: [0, 0.5, 1],
+      ringColor: PALETTE.svHullPrimary,
+      ribColor: PALETTE.svHullSecondary,
+      ringWidthPx: 1.6,
+      ribWidthPx: 1.0,
+    });
+    // 3 hoops * 16 segments + 8 meridional ribs = 56 segments
+    expect(batch.segmentCount).toBe(3 * 16 + 8);
+    assertAllFinite(batch.getDataView());
+  });
+
+  it("applyGimbalRotation preserves vector length and matches R_y(pitch) * R_x(lateral)", () => {
+    const v: Vec3 = [0, 0, -2.5];
+    const rot = applyGimbalRotation(v, 0.12, -0.08);
+    expect(vec3Length(rot)).toBeCloseTo(2.5, 6);
+    // Pure pitch about +Y rotates -Z toward -X
+    const purePitch = applyGimbalRotation([0, 0, -1], 0.25, 0);
+    expect(purePitch[0]).toBeCloseTo(-Math.sin(0.25), 6);
+    expect(purePitch[1]).toBeCloseTo(0, 6);
+    expect(purePitch[2]).toBeCloseTo(-Math.cos(0.25), 6);
+    // Pure lateral rotation about +X rotates -Z toward +Y
+    const pureLateral = applyGimbalRotation([0, 0, -1], 0, 0.25);
+    expect(pureLateral[0]).toBeCloseTo(0, 6);
+    expect(pureLateral[1]).toBeCloseTo(Math.sin(0.25), 6);
+    expect(pureLateral[2]).toBeCloseTo(-Math.cos(0.25), 6);
+  });
+
+  it("addSolidBox and addSolidFrustum produce valid watertight triangle meshes", () => {
+    const builder = new SolidMeshBuilder();
+    addSolidBox(builder, -1, 1, -2, 2, 0, 3);
+    addSolidFrustum(builder, 3, 8, 2, 1, 12, 0.5, -0.5);
+    const mesh = builder.build();
+    expect(mesh.indices.length % 3).toBe(0);
+    expect(mesh.indices.length).toBeGreaterThan(36);
+    assertAllFinite(mesh.positions);
+    const vertCount = mesh.positions.length / 3;
+    for (let i = 0; i < mesh.indices.length; i++) {
+      expect(mesh.indices[i]).toBeGreaterThanOrEqual(0);
+      expect(mesh.indices[i]).toBeLessThan(vertCount);
+    }
+  });
+
+  it("sphericalCurvatureDropM matches analytical curvature for Moon and Earth and clamps safely at limb", () => {
+    expect(sphericalCurvatureDropM(0, 0, MOON_RADIUS)).toBe(0);
+    expect(sphericalCurvatureDropM(0, 0, EARTH_RADIUS)).toBe(0);
+
+    const moonDrop = sphericalCurvatureDropM(480_000, 0, MOON_RADIUS, 0.985);
+    expect(moonDrop).toBeCloseTo(evaluateLunarCurvatureDropM(480_000, 0), 6);
+
+    const earthDrop = sphericalCurvatureDropM(1_000_000, 0, EARTH_RADIUS);
+    expect(earthDrop).toBeCloseTo(
+      Math.sqrt(EARTH_RADIUS * EARTH_RADIUS - 1_000_000 * 1_000_000) - EARTH_RADIUS,
+      6
+    );
+
+    // Beyond limb stays finite and strictly non-positive
+    const clamped = sphericalCurvatureDropM(EARTH_RADIUS * 2, 0, EARTH_RADIUS);
+    expect(Number.isFinite(clamped)).toBe(true);
+    expect(clamped).toBeLessThan(0);
+  });
+});
+
+describe("CameraStageProfile registry & dynamic near/far scaling", () => {
+  it("registers profiles keyed by MissionStageId and scales far plane across cislunar distances", () => {
+    expect(CAMERA_STAGE_PROFILES.POWERED_DESCENT?.stageId).toBe("POWERED_DESCENT");
+    expect(CAMERA_STAGE_PROFILES.LAUNCH_TLI?.stageId).toBe("LAUNCH_TLI");
+
+    const lunarProfile = getCameraStageProfile("POWERED_DESCENT");
+    const launchProfile = getCameraStageProfile("LAUNCH_TLI");
+    // Unregistered future stage falls back gracefully to POWERED_DESCENT
+    expect(getCameraStageProfile("CISLUNAR_LOI").stageId).toBe("POWERED_DESCENT");
+
+    // Lunar near/far precision at close chase distance vs cislunar scale
+    const [lunarCloseNear, lunarCloseFar] = lunarProfile.computeNearFar("CHASE_ORBIT", 18.5);
+    expect(lunarCloseNear).toBeGreaterThanOrEqual(0.35);
+    expect(lunarCloseNear).toBeLessThan(1.0);
+    expect(lunarCloseFar).toBeGreaterThanOrEqual(600_000);
+
+    const cislunarDistM = 384_400_000;
+    const [, lunarCislunarFar] = lunarProfile.computeNearFar("FREE_ORBIT", cislunarDistM);
+    expect(lunarCislunarFar).toBeGreaterThanOrEqual(cislunarDistM * 25);
+
+    // Launch SURFACE_TRACK strictly preserves near <= 2.0 m at any distance
+    const [surfaceNear, surfaceFar] = launchProfile.computeNearFar("SURFACE_TRACK", 1_200_000);
+    expect(surfaceNear).toBeLessThanOrEqual(2.0);
+    expect(surfaceFar).toBeGreaterThanOrEqual(1_200_000 * 25);
+
+    // Launch local up bends radially over Earth's sphere & floor clamp lifts underground eyes
+    const upAtPad = launchProfile.evaluateLocalUp([0, 0, 0]);
+    expect(upAtPad[2]).toBeCloseTo(1, 6);
+    const upDownrange = launchProfile.evaluateLocalUp([1_000_000, 0, 0]);
+    expect(upDownrange[0]).toBeGreaterThan(0.1);
+    const clampedPos = launchProfile.clampAboveSurface([0, 0, -500], 3.0, TRANQUILITY_TERRAIN_META);
+    expect(clampedPos[2]).toBeGreaterThanOrEqual(-15.5);
+  });
+});
+
+describe("Shared dynamicOverlay primitives & stage-keyed dispatch", () => {
+  it("pushCgTriad, pushFlightVectors, pushTrajectoryRibbon, and pushPredictedTrajectory emit clean finite geometry", () => {
+    const batch = new LineSegmentBatch(256);
+    pushCgTriad(batch, [1, 2, 3], 0.5);
+    // 3 orthogonal axes + 12-segment collar ring = 15 segments
+    expect(batch.segmentCount).toBe(15);
+    assertAllFinite(batch.getDataView());
+
+    const vecBatch = new LineSegmentBatch(256);
+    pushFlightVectors(vecBatch, [0, 0, 0], [120, 40, -15], [2.5, 0.5, 4.0], [0, 0, 1], {
+      cgRadiusM: 1.0,
+      cgWidthPx: 1.6,
+      cgGlowWeight: 0.4,
+      cgRingRadiusScale: 0.72,
+      cgRingSegments: 12,
+      cgRingWidthPx: 1.2,
+      minSpeedMps: 0.2,
+      velBaseLenM: 5,
+      velLogScaleM: 3,
+      velMinLenM: 5,
+      velMaxLenM: 40,
+      velWidthPx: 2,
+      velGlowWeight: 0.5,
+      minAccelMps2: 0.1,
+      accBaseLenM: 4,
+      accScaleSec2: 2,
+      accMinLenM: 4,
+      accMaxLenM: 30,
+      accWidthPx: 2,
+      accGlowWeight: 0.5,
+      gravityLenM: 10,
+      gravityWidthPx: 1.5,
+    });
+    expect(vecBatch.segmentCount).toBeGreaterThan(30);
+    assertAllFinite(vecBatch.getDataView());
+
+    const ribbonBatch = new LineSegmentBatch(64);
+    pushTrajectoryRibbon(
+      ribbonBatch,
+      [
+        [0, 0, 100],
+        [50, 0, 80],
+        [100, 0, 60],
+      ],
+      [110, 0, 55],
+      [100, -20, 60]
+    );
+    // 2 history segments + 1 live connector segment = 3 segments
+    expect(ribbonBatch.segmentCount).toBe(3);
+    assertAllFinite(ribbonBatch.getDataView());
+
+    // Predicted trajectory supports both chord and arcLength dash strategies
+    const chordBatch = new LineSegmentBatch(128);
+    const arcBatch = new LineSegmentBatch(128);
+    const loopPts: Vec3[] = [
+      [0, 0, 0],
+      [500, 0, 0],
+      [500, 500, 0],
+      [0, 500, 0],
+    ];
+    pushPredictedTrajectory(chordBatch, loopPts, [0, 0, 100], {
+      metric: "chord",
+      dashFraction: 0.05,
+      minDashM: 10,
+      maxDashM: 500,
+      gapRatio: 0.5,
+      widthPx: 1.5,
+      glowWeight: 0.4,
+    });
+    pushPredictedTrajectory(arcBatch, loopPts, [0, 0, 100], {
+      metric: "arcLength",
+      dashFraction: 0.05,
+      minDashM: 10,
+      maxDashM: 500,
+      gapRatio: 0.5,
+      widthPx: 1.5,
+      glowWeight: 0.4,
+    });
+    // Arc length (1500 m) produces larger dashes than chord (500 m), hence fewer dash segments
+    expect(chordBatch.segmentCount).toBeGreaterThan(arcBatch.segmentCount);
+    expect(arcBatch.segmentCount).toBeGreaterThan(5);
+    assertAllFinite(chordBatch.getDataView());
+    assertAllFinite(arcBatch.getDataView());
+  });
+
+  it("STAGE_OVERLAY_BUILDERS covers every MissionStageId and dispatches cleanly", () => {
+    expect(Object.keys(STAGE_OVERLAY_BUILDERS).sort()).toEqual([
+      "CISLUNAR_LOI",
+      "LAUNCH_TLI",
+      "LUNAR_ASCENT_RENDEZVOUS",
+      "POWERED_DESCENT",
+      "TEI_REENTRY_SPLASHDOWN",
+    ]);
+
+    const cislunarSnap: ObservatorySnapshot = {
+      ...makeMockSnapshot([10_000, 2_000, 5_000]),
+      stage: {
+        ...POWERED_DESCENT_STAGE,
+        id: "CISLUNAR_LOI",
+        label: "Cislunar Coast",
+        shortLabel: "CISLUNAR",
+      },
+    };
+    const batch = new LineSegmentBatch(256);
+    const plume = new LineSegmentBatch(64);
+    buildDynamicOverlays(
+      batch,
+      plume,
+      cislunarSnap,
+      [9_980, 1_980, 5_010],
+      "CHASE_ORBIT",
+      createDefaultOverlayFlags(),
+      TRANQUILITY_TERRAIN_META,
+      500
+    );
+    expect(batch.segmentCount).toBeGreaterThan(20);
+    assertAllFinite(batch.getDataView());
+  });
+});
+
+describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation draw lists", () => {
+  interface StubGpuTracker {
+    lineBuffersCreated: number;
+    lineBuffersDisposed: number;
+    solidMeshesCreated: number;
+    solidMeshesDisposed: number;
+    ctx: SceneContext;
+  }
+
+  function createStubSceneContext(): StubGpuTracker {
+    const tracker: StubGpuTracker = {
+      lineBuffersCreated: 0,
+      lineBuffersDisposed: 0,
+      solidMeshesCreated: 0,
+      solidMeshesDisposed: 0,
+      ctx: null as unknown as SceneContext,
+    };
+
+    const fakePipeline = {
+      createLineBuffer: () => {
+        tracker.lineBuffersCreated += 1;
+        let segs = 0;
+        let disposed = false;
+        return {
+          get segmentCount() {
+            return segs;
+          },
+          upload(batch: LineSegmentBatch) {
+            segs = batch.segmentCount;
+          },
+          dispose() {
+            if (!disposed) {
+              disposed = true;
+              tracker.lineBuffersDisposed += 1;
+            }
+          },
+        } as unknown as GpuLineBuffer;
+      },
+      createSolidMesh: (data: { indices: Uint32Array }) => {
+        tracker.solidMeshesCreated += 1;
+        let idxCount = data.indices.length;
+        let disposed = false;
+        return {
+          get indexCount() {
+            return idxCount;
+          },
+          upload(nextData: { indices: Uint32Array }) {
+            idxCount = nextData.indices.length;
+          },
+          dispose() {
+            if (!disposed) {
+              disposed = true;
+              tracker.solidMeshesDisposed += 1;
+            }
+          },
+        } as unknown as GpuSolidMesh;
+      },
+    } as unknown as LinePipeline;
+
+    const fakeGl = {
+      STATIC_DRAW: 0x88e4,
+      DYNAMIC_DRAW: 0x88e8,
+    } as unknown as WebGL2RenderingContext;
+
+    tracker.ctx = { gl: fakeGl, linePipeline: fakePipeline };
+    return tracker;
+  }
+
+  it("selects registered SceneDriver instances by MissionStageId and resolves snapshots accurately", () => {
+    expect(hasSceneDriver("POWERED_DESCENT")).toBe(true);
+    expect(hasSceneDriver("LAUNCH_TLI")).toBe(true);
+    expect(hasSceneDriver("CISLUNAR_LOI")).toBe(false);
+
+    expect(createSceneDriver("POWERED_DESCENT")).toBeInstanceOf(LunarDescentScene);
+    expect(createSceneDriver("LAUNCH_TLI")).toBeInstanceOf(SaturnLaunchScene);
+    expect(createSceneDriver("CISLUNAR_LOI")).toBeInstanceOf(LunarDescentScene);
+
+    expect(resolveSceneStageId(null)).toBe("POWERED_DESCENT");
+    expect(resolveSceneStageId(makeMockSnapshot())).toBe("POWERED_DESCENT");
+    expect(resolveSceneStageId(makeMockLaunchSnapshot())).toBe("LAUNCH_TLI");
+
+    // Precomputed X-Ray RGB constants match PALETTE channels identically
+    expect(XRAY_RGB.lm).toEqual([PALETTE.lmXray[0], PALETTE.lmXray[1], PALETTE.lmXray[2]]);
+    expect(XRAY_RGB.terrain).toEqual([
+      PALETTE.terrainXray[0],
+      PALETTE.terrainXray[1],
+      PALETTE.terrainXray[2],
+    ]);
+    expect(XRAY_RGB.saturnV).toEqual([PALETTE.svXray[0], PALETTE.svXray[1], PALETTE.svXray[2]]);
+  });
+
+  it("LunarDescentScene populates all 4 chimera draw lists and disposes every GPU buffer cleanly", () => {
+    const stub = createStubSceneContext();
+    const scene = createSceneDriver("POWERED_DESCENT");
+    scene.setTerrainMeta?.(TRANQUILITY_TERRAIN_META);
+    scene.initGpu(stub.ctx);
+
+    const snap = makeMockSnapshot([120, -15, 85]);
+    const camCtrl = new CameraController();
+    camCtrl.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    camCtrl.update(snap, 1 / 60);
+    const cam = camCtrl.getCameraState();
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    drawLists.reset();
+    scene.prepareFrame(stub.ctx, snap, cam, createDefaultOverlayFlags(), vp, 1000, drawLists);
+
+    expect(drawLists.occluderCount).toBe(3); // regional + tranquility + LM
+    expect(drawLists.xrayLineCount).toBe(2); // terrain + LM
+    expect(drawLists.frontLineCount).toBeGreaterThanOrEqual(6);
+    expect(drawLists.additiveLineCount).toBe(1); // DPS + RCS plumes
+    expect(drawLists.bloomLineCount).toBeGreaterThanOrEqual(5);
+    expect(drawLists.bloomIntensity).toBeCloseTo(0.9, 6);
+
+    // Context loss drops references without calling dispose; restore recreates cleanly
+    scene.onContextLost();
+    expect(stub.lineBuffersDisposed).toBe(0);
+    scene.initGpu(stub.ctx);
+
+    const createdLinesAfterRestore = stub.lineBuffersCreated;
+    const createdMeshesAfterRestore = stub.solidMeshesCreated;
+    scene.dispose();
+    // All newly created post-restore buffers are disposed
+    expect(stub.lineBuffersDisposed).toBe(createdLinesAfterRestore / 2);
+    expect(stub.solidMeshesDisposed).toBe(createdMeshesAfterRestore / 2);
+  });
+
+  it("SaturnLaunchScene reuses pre-allocated companion MVP Float32Arrays across frames and disposes all buffers", () => {
+    const stub = createStubSceneContext();
+    const scene = createSceneDriver("LAUNCH_TLI");
+    scene.initGpu(stub.ctx);
+
+    const snap = makeMockLaunchSnapshot({
+      positionEnuM: [125_000, 40_000, 68_000],
+      activeStage: 2,
+      interstageAttached: false,
+      lesAttached: false,
+    });
+    const camCtrl = new CameraController();
+    camCtrl.update(snap, 1 / 60);
+    const cam = camCtrl.getCameraState();
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    // Frame 1: creates detached S-IC companion GPU entry and populates companion slot 0
+    drawLists.reset();
+    scene.prepareFrame(stub.ctx, snap, cam, createDefaultOverlayFlags(), vp, 1000, drawLists);
+
+    expect(drawLists.companionCount).toBe(1);
+    const firstFrameCompSlot = drawLists.companions[0];
+    const firstFrameMvpRef = firstFrameCompSlot.mvp;
+    const firstFrameOccSlot = drawLists.occluders[0];
+    const lineCountAfterFrame1 = stub.lineBuffersCreated;
+    const meshCountAfterFrame1 = stub.solidMeshesCreated;
+
+    expect(drawLists.occluderCount).toBe(4); // Earth + KSC + Saturn V + detached S-IC
+    expect(drawLists.xrayLineCount).toBe(3); // KSC + Saturn V + detached S-IC
+    expect(drawLists.additiveLineCount).toBe(1); // J-2 plumes
+    expect(drawLists.bloomIntensity).toBeCloseTo(0.95, 6);
+    assertAllFinite(firstFrameMvpRef);
+
+    // Frame 2: zero new GPU buffers, exact same companion slot & Float32Array(16) MVP reused!
+    drawLists.reset();
+    scene.prepareFrame(stub.ctx, snap, cam, createDefaultOverlayFlags(), vp, 1016, drawLists);
+
+    expect(drawLists.companionCount).toBe(1);
+    expect(drawLists.companions[0]).toBe(firstFrameCompSlot);
+    expect(drawLists.companions[0].mvp).toBe(firstFrameMvpRef);
+    expect(drawLists.occluders[0]).toBe(firstFrameOccSlot);
+    expect(stub.lineBuffersCreated).toBe(lineCountAfterFrame1);
+    expect(stub.solidMeshesCreated).toBe(meshCountAfterFrame1);
+
+    // Disposing the scene releases EVERY GPU line buffer & solid mesh (including detached companions)
+    scene.dispose();
+    expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
+    expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
   });
 });

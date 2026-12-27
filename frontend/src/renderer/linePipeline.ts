@@ -160,10 +160,10 @@ export class GpuSolidMesh {
   readonly vao: WebGLVertexArrayObject;
   readonly vbo: WebGLBuffer;
   readonly ebo: WebGLBuffer;
-  readonly indexCount: number;
+  private count = 0;
   private gl: WebGL2RenderingContext;
 
-  constructor(gl: WebGL2RenderingContext, data: SolidMeshData) {
+  constructor(gl: WebGL2RenderingContext, data: SolidMeshData, usage: number = gl.STATIC_DRAW) {
     this.gl = gl;
     const vao = gl.createVertexArray();
     const vbo = gl.createBuffer();
@@ -174,19 +174,33 @@ export class GpuSolidMesh {
     this.vao = vao;
     this.vbo = vbo;
     this.ebo = ebo;
-    this.indexCount = data.indices.length;
 
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, data.positions, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
-
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.indices, gl.STATIC_DRAW);
-
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+
+    this.upload(data, usage);
+  }
+
+  get indexCount(): number {
+    return this.count;
+  }
+
+  /** Upload or replace vertex & triangle index buffers in-place without VAO churn. */
+  upload(data: SolidMeshData, usage: number = this.gl.STATIC_DRAW): void {
+    const gl = this.gl;
+    this.count = data.indices.length;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data.positions, usage);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ebo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.indices, usage);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
   }
 
@@ -194,6 +208,7 @@ export class GpuSolidMesh {
     this.gl.deleteVertexArray(this.vao);
     this.gl.deleteBuffer(this.vbo);
     this.gl.deleteBuffer(this.ebo);
+    this.count = 0;
   }
 }
 

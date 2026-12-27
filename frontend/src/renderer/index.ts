@@ -15,14 +15,27 @@ export {
   type LmGeometryState,
 } from "./geometry/lmGeometry";
 export {
+  APOLLO11_REGIONAL_CRATERS,
+  APOLLO11_REGIONAL_MASSIFS,
   DEFAULT_TERRAIN_META,
   appendCurvedLunarCorridorGrid,
+  appendLunarHorizonLimb,
+  buildRegionalLunarPatch,
   buildTerrainPatchGeometry,
+  computeRegionalLunarPatchKey,
   evaluateLocalReliefM,
+  evaluatePlanetaryElevationM,
+  evaluatePlanetaryReliefM,
   evaluateTerrainElevationM,
   extractMarchingSquaresContours,
   lunarCurvatureDropM,
+  regionalPatchKeysEqual,
   type ContourSegment,
+  type RegionalAltitudeBand,
+  type RegionalCraterFeature,
+  type RegionalLunarPatch,
+  type RegionalLunarPatchKey,
+  type RegionalMassifFeature,
   type TerrainPatchGeometry,
 } from "./geometry/terrainGeometry";
 export {

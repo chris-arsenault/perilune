@@ -19,7 +19,7 @@ import {
   computeGimbaledExhaustDirBody,
   computeGimbaledNozzleExitBodyM,
 } from "./geometry/lmGeometry";
-import { appendCurvedLunarCorridorGrid } from "./geometry/terrainGeometry";
+import { appendLunarHorizonLimb } from "./geometry/terrainGeometry";
 import { LineSegmentBatch } from "./lineBuffer";
 import {
   bodyPointToCamRel,
@@ -65,7 +65,7 @@ export function buildDynamicOverlays(
   cameraPosEnuM: Vec3,
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
-  terrainMeta: TerrainPatchMeta,
+  _terrainMeta: TerrainPatchMeta,
   nowMs: number
 ): void {
   const { vehicle, klumpp } = snapshot;
@@ -75,10 +75,10 @@ export function buildDynamicOverlays(
   const timeSec = nowMs * 0.001;
 
   // =========================================================================
-  // 1. CURVED LUNAR CORRIDOR GRID & HORIZON ARC
+  // 1. CURVED LUNAR HORIZON LIMB GLOW (SCULPTED REGIONAL TERRAIN IS GPU-CACHED)
   // =========================================================================
   if (overlays.terrainContours) {
-    appendCurvedLunarCorridorGrid(batch, vPos, cameraPosEnuM, terrainMeta);
+    appendLunarHorizonLimb(batch, cameraPosEnuM);
   }
 
   // =========================================================================

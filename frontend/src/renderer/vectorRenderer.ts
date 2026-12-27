@@ -33,11 +33,15 @@ import {
 } from "./geometry/lmGeometry";
 import {
   DEFAULT_TERRAIN_META,
+  buildRegionalLunarPatch,
   buildTerrainPatchGeometry,
+  computeRegionalLunarPatchKey,
   createEmptyTerrainPatchGeometry,
+  regionalPatchKeysEqual,
+  type RegionalLunarPatch,
   type TerrainPatchGeometry,
 } from "./geometry/terrainGeometry";
-import { LineSegmentBatch } from "./lineBuffer";
+import { LineSegmentBatch, SolidMeshBuilder } from "./lineBuffer";
 import { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "./linePipeline";
 import {
   lmStructuralOriginEnu,
@@ -60,6 +64,9 @@ interface GpuResources {
   terrainContourGpu: GpuLineBuffer;
   terrainCraterGpu: GpuLineBuffer;
   terrainOccluderGpu: GpuSolidMesh;
+  regionalWireGpu: GpuLineBuffer;
+  regionalCraterGpu: GpuLineBuffer;
+  regionalOccluderGpu: GpuSolidMesh;
 }
 
 /**
@@ -77,6 +84,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   // mount never blocks the UI thread building throwaway fallback geometry.
   let terrainGeo: TerrainPatchGeometry = createEmptyTerrainPatchGeometry();
   let hasExplicitTerrain = false;
+  let regionalPatch: RegionalLunarPatch | null = null;
 
   // Reusable CPU line batches (zero per-frame allocations once warmed up)
   const lmBatch = new LineSegmentBatch(2048);
@@ -92,6 +100,8 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   const lmMvpMat = new Float32Array(16);
   const terrainModelMat = new Float32Array(16);
   const terrainMvpMat = new Float32Array(16);
+  const regionalModelMat = new Float32Array(16);
+  const regionalMvpMat = new Float32Array(16);
 
   let cssWidth = Math.max(1, Math.floor(canvas.clientWidth || canvas.width || 1));
   let cssHeight = Math.max(1, Math.floor(canvas.clientHeight || canvas.height || 1));
@@ -107,6 +117,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   let disposed = false;
   let contextLost = false;
   let terrainDirty = true;
+  let regionalDirty = true;
 
   const gl = canvas.getContext("webgl2", {
     antialias: true,
@@ -136,6 +147,19 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     const terrainOccluderGpu = linePipeline.createSolidMesh(terrainGeo.occluderMesh);
     terrainDirty = false;
 
+    const regionalWireGpu = linePipeline.createLineBuffer();
+    const regionalCraterGpu = linePipeline.createLineBuffer();
+    const regionalOccluderGpu = linePipeline.createSolidMesh(
+      regionalPatch ? regionalPatch.occluderMesh : new SolidMeshBuilder().build()
+    );
+    if (regionalPatch) {
+      regionalWireGpu.upload(regionalPatch.wireframeBatch, ctx.DYNAMIC_DRAW);
+      regionalCraterGpu.upload(regionalPatch.craterRimBatch, ctx.DYNAMIC_DRAW);
+      regionalDirty = false;
+    } else {
+      regionalDirty = true;
+    }
+
     return {
       linePipeline,
       bloomPipeline,
@@ -146,6 +170,9 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       terrainContourGpu,
       terrainCraterGpu,
       terrainOccluderGpu,
+      regionalWireGpu,
+      regionalCraterGpu,
+      regionalOccluderGpu,
     };
   };
 
@@ -160,6 +187,9 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     gpu.terrainContourGpu.dispose();
     gpu.terrainCraterGpu.dispose();
     gpu.terrainOccluderGpu.dispose();
+    gpu.regionalWireGpu.dispose();
+    gpu.regionalCraterGpu.dispose();
+    gpu.regionalOccluderGpu.dispose();
     gpu.bloomPipeline.dispose();
     gpu.linePipeline.dispose();
     gpu = null;
@@ -171,9 +201,25 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     }
     gpu.terrainContourGpu.upload(terrainGeo.contourBatch, gl.STATIC_DRAW);
     gpu.terrainCraterGpu.upload(terrainGeo.craterLabelBatch, gl.STATIC_DRAW);
-    gpu.terrainOccluderGpu.dispose();
-    gpu.terrainOccluderGpu = gpu.linePipeline.createSolidMesh(terrainGeo.occluderMesh);
+    gpu.terrainOccluderGpu.upload(terrainGeo.occluderMesh, gl.STATIC_DRAW);
     terrainDirty = false;
+  };
+
+  const syncRegionalToGpu = (refPosEnu: Vec3): void => {
+    if (!gl || !gpu || contextLost) {
+      return;
+    }
+    const nextKey = computeRegionalLunarPatchKey(refPosEnu, regionalPatch?.key ?? null);
+    if (!regionalPatch || !regionalPatchKeysEqual(regionalPatch.key, nextKey)) {
+      regionalPatch = buildRegionalLunarPatch(refPosEnu, terrainMeta, nextKey);
+      regionalDirty = true;
+    }
+    if (regionalDirty && regionalPatch) {
+      gpu.regionalWireGpu.upload(regionalPatch.wireframeBatch, gl.DYNAMIC_DRAW);
+      gpu.regionalCraterGpu.upload(regionalPatch.craterRimBatch, gl.DYNAMIC_DRAW);
+      gpu.regionalOccluderGpu.upload(regionalPatch.occluderMesh, gl.DYNAMIC_DRAW);
+      regionalDirty = false;
+    }
   };
 
   if (gl) {
@@ -192,6 +238,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     }
     contextLost = false;
     terrainDirty = true;
+    regionalDirty = true;
     gpu = initGpu(gl);
   };
 
@@ -229,6 +276,8 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     camera.setTerrainMeta(meta);
     terrainGeo = buildTerrainPatchGeometry(meta);
     terrainDirty = true;
+    regionalPatch = null;
+    regionalDirty = true;
   };
 
   const setCameraMode = (mode: CameraMode): void => {
@@ -266,7 +315,9 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       return;
     }
 
+    const refPosEnu: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 12];
     syncTerrainToGpu();
+    syncRegionalToGpu(refPosEnu);
 
     const cam = camera.getCameraState();
     const upEnu = camera.getViewUpEnu();
@@ -292,6 +343,11 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
 
     mat4CameraRelativeTranslation(terrainGeo.originEnuM, cam.positionEnuM, terrainModelMat);
     mat4Multiply(viewProjMat, terrainModelMat, terrainMvpMat);
+
+    if (regionalPatch) {
+      mat4CameraRelativeTranslation(regionalPatch.originEnuM, cam.positionEnuM, regionalModelMat);
+      mat4Multiply(viewProjMat, regionalModelMat, regionalMvpMat);
+    }
 
     // Rebuild per-frame articulated LM wireframe & camera-relative overlays
     const lmState: LmGeometryState = snapshot
@@ -356,8 +412,9 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     }
 
     // -------------------------------------------------------------------------
-    // PASS 1: Solid Matte-Void Depth Occluders (LM hull + Tranquility terrain)
-    // Keep terrain occluder active even when contour lines are toggled off.
+    // PASS 1: Solid Matte-Void Depth Occluders (Regional Moon + Tranquility + LM)
+    // Keep both regional & local lunar occluders active even when contour lines
+    // are toggled off so the Moon never turns transparent and stars never leak.
     // -------------------------------------------------------------------------
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
@@ -367,6 +424,9 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.4, 2.0);
 
+    if (regionalPatch) {
+      linePipeline.drawSolidOccluder(gpu.regionalOccluderGpu, regionalMvpMat, PALETTE.voidBg);
+    }
     linePipeline.drawSolidOccluder(gpu.terrainOccluderGpu, terrainMvpMat, PALETTE.voidBg);
     // Skip LM solid cabin occluder in COCKPIT_LPD so Commander sees cleanly out the window
     if (!isCockpit) {
@@ -419,6 +479,22 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     if (overlays.terrainContours) {
+      if (regionalPatch) {
+        linePipeline.drawLines(gpu.regionalWireGpu, {
+          mvp: regionalMvpMat,
+          widthPxRes: fbWidth,
+          heightPxRes: fbHeight,
+          dpr,
+          distanceTaper: 0.000018,
+        });
+        linePipeline.drawLines(gpu.regionalCraterGpu, {
+          mvp: regionalMvpMat,
+          widthPxRes: fbWidth,
+          heightPxRes: fbHeight,
+          dpr,
+          distanceTaper: 0.000015,
+        });
+      }
       linePipeline.drawLines(gpu.terrainContourGpu, {
         mvp: terrainMvpMat,
         widthPxRes: fbWidth,
@@ -475,7 +551,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       const bloomDpr = Math.max(1, dpr * 0.5);
 
       // Depth-only occluder pre-pass inside half-res bloom target
-      // Keep terrain occluder active even when contour lines are toggled off.
+      // Keep both regional & local lunar occluders active even when contour lines are off.
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
       gl.depthMask(true);
@@ -483,6 +559,9 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       gl.disable(gl.BLEND);
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1.4, 2.0);
+      if (regionalPatch) {
+        linePipeline.drawSolidOccluder(gpu.regionalOccluderGpu, regionalMvpMat, PALETTE.voidBg);
+      }
       linePipeline.drawSolidOccluder(gpu.terrainOccluderGpu, terrainMvpMat, PALETTE.voidBg);
       if (!isCockpit) {
         linePipeline.drawSolidOccluder(gpu.lmOccluderGpu, lmMvpMat, PALETTE.voidBg);
@@ -496,6 +575,15 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       gl.blendFunc(gl.ONE, gl.ONE);
 
       if (overlays.terrainContours) {
+        if (regionalPatch) {
+          linePipeline.drawLines(gpu.regionalCraterGpu, {
+            mvp: regionalMvpMat,
+            widthPxRes: bw,
+            heightPxRes: bh,
+            dpr: bloomDpr,
+            bloomOnly: true,
+          });
+        }
         linePipeline.drawLines(gpu.terrainContourGpu, {
           mvp: terrainMvpMat,
           widthPxRes: bw,

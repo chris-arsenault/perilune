@@ -28,11 +28,17 @@ import {
   createDefaultLmGeometryState,
 } from "./geometry/lmGeometry";
 import {
+  APOLLO11_REGIONAL_CRATERS,
+  APOLLO11_REGIONAL_MASSIFS,
   DEFAULT_TERRAIN_META,
+  buildRegionalLunarPatch,
   buildTerrainPatchGeometry,
+  computeRegionalLunarPatchKey,
   evaluateLocalReliefM,
+  evaluatePlanetaryReliefM,
   extractMarchingSquaresContours,
   lunarCurvatureDropM,
+  regionalPatchKeysEqual,
 } from "./geometry/terrainGeometry";
 import { LINE_INSTANCE_STRIDE_FLOATS, LineSegmentBatch } from "./lineBuffer";
 import {
@@ -730,6 +736,158 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
     const dropAtPdi = lunarCurvatureDropM(480_000, 0);
     const expectedExact = Math.sqrt(MOON_RADIUS * MOON_RADIUS - 480_000 * 480_000) - MOON_RADIUS;
     expect(dropAtPdi).toBeCloseTo(expectedExact, 2);
+  });
+
+  it("evaluatePlanetaryReliefM is deterministic, finite, has real relief at 480/100/15 km, and blends smoothly into Tranquility Base", () => {
+    // 1. Determinism & finiteness across the entire corridor
+    const probeCoords: readonly (readonly [number, number])[] = [
+      [480_000, 0],
+      [340_000, 22_000],
+      [278_000, -10_500],
+      [100_000, -5_000],
+      [52_500, -6_800],
+      [15_000, 1_200],
+      [1_400, 0],
+      [0, 0],
+      [-24_000, 4_200],
+    ];
+    for (const [x, y] of probeCoords) {
+      const h1 = evaluatePlanetaryReliefM(x, y, DEFAULT_TERRAIN_META);
+      const h2 = evaluatePlanetaryReliefM(x, y, DEFAULT_TERRAIN_META);
+      expect(Number.isFinite(h1)).toBe(true);
+      expect(h1).toBe(h2);
+    }
+
+    // 2. Named Apollo 11 landmarks produce realistic crater bowls & massif crests
+    expect(APOLLO11_REGIONAL_CRATERS.length).toBeGreaterThanOrEqual(12);
+    expect(APOLLO11_REGIONAL_MASSIFS.length).toBeGreaterThanOrEqual(3);
+    const maskelyneFloor = evaluatePlanetaryReliefM(340_000, 22_000, DEFAULT_TERRAIN_META);
+    expect(maskelyneFloor).toBeLessThan(-350);
+    const mountMarilynPeak = evaluatePlanetaryReliefM(278_000, -10_500, DEFAULT_TERRAIN_META);
+    expect(mountMarilynPeak).toBeGreaterThan(300);
+    const moltkeFloor = evaluatePlanetaryReliefM(52_500, -6_800, DEFAULT_TERRAIN_META);
+    expect(moltkeFloor).toBeLessThan(-300);
+
+    // 3. Real multi-scale topographic relief variation at 480 km, 100 km, and 15 km uprange
+    const measureReliefRange = (centerX: number, halfSpan: number, steps: number): number => {
+      let minH = Infinity;
+      let maxH = -Infinity;
+      for (let iy = -steps; iy <= steps; iy++) {
+        for (let ix = -steps; ix <= steps; ix++) {
+          const x = centerX + (ix / steps) * halfSpan;
+          const y = (iy / steps) * halfSpan;
+          const h = evaluatePlanetaryReliefM(x, y, DEFAULT_TERRAIN_META);
+          expect(Number.isFinite(h)).toBe(true);
+          if (h < minH) minH = h;
+          if (h > maxH) maxH = h;
+        }
+      }
+      return maxH - minH;
+    };
+
+    expect(measureReliefRange(480_000, 30_000, 8)).toBeGreaterThan(150);
+    expect(measureReliefRange(100_000, 25_000, 8)).toBeGreaterThan(250);
+    expect(measureReliefRange(15_000, 6_000, 8)).toBeGreaterThan(80);
+
+    // 4. Exact match inside Tranquility Base patch and smooth C1 blend across its border
+    const westCenter = DEFAULT_TERRAIN_META.craters[0].centerEnuM;
+    expect(evaluatePlanetaryReliefM(westCenter[0], westCenter[1], DEFAULT_TERRAIN_META)).toBe(
+      evaluateLocalReliefM(westCenter[0], westCenter[1], DEFAULT_TERRAIN_META)
+    );
+    expect(evaluatePlanetaryReliefM(0, 0, DEFAULT_TERRAIN_META)).toBe(
+      evaluateLocalReliefM(0, 0, DEFAULT_TERRAIN_META)
+    );
+
+    // Walk across the East boundary in 5 m steps: zero cliff jump
+    const eastBorder = DEFAULT_TERRAIN_META.boundsMaxEnuM[0];
+    let prevH = evaluatePlanetaryReliefM(eastBorder - 20, 0, DEFAULT_TERRAIN_META);
+    for (let x = eastBorder - 15; x <= eastBorder + 60; x += 5) {
+      const curH = evaluatePlanetaryReliefM(x, 0, DEFAULT_TERRAIN_META);
+      expect(Math.abs(curH - prevH)).toBeLessThan(2.5);
+      prevH = curH;
+    }
+  });
+
+  it("buildRegionalLunarPatch builds watertight solid occluder + displaced wireframe + crater rims in < 50 ms across all altitude bands", () => {
+    const stations: readonly {
+      label: string;
+      pos: Vec3;
+      expectedBand: "HIGH" | "MID" | "LOW";
+      expectedSpanM: number;
+    }[] = [
+      {
+        label: "PDI (480 km E, 15.2 km alt)",
+        pos: [480_000, 0, lunarCurvatureDropM(480_000, 0) + 15_240],
+        expectedBand: "HIGH",
+        expectedSpanM: 180_000,
+      },
+      {
+        label: "Approach (52 km E, 3.5 km alt)",
+        pos: [52_000, -4_000, lunarCurvatureDropM(52_000, -4_000) + 3_500],
+        expectedBand: "MID",
+        expectedSpanM: 50_000,
+      },
+      {
+        label: "Final Approach (800 m E, 400 m alt)",
+        pos: [800, -100, lunarCurvatureDropM(800, -100) + 400],
+        expectedBand: "LOW",
+        expectedSpanM: 14_000,
+      },
+    ];
+
+    for (const st of stations) {
+      const t0 = performance.now();
+      const patch = buildRegionalLunarPatch(st.pos, DEFAULT_TERRAIN_META);
+      const elapsedMs = performance.now() - t0;
+
+      expect(patch.key.band).toBe(st.expectedBand);
+      expect(patch.key.spanM).toBe(st.expectedSpanM);
+      // Center is snapped to exact integer multiples of cellStepM so vertices never swim
+      expect(Math.abs(patch.key.centerXEnuM % patch.key.cellStepM)).toBe(0);
+      expect(Math.abs(patch.key.centerYEnuM % patch.key.cellStepM)).toBe(0);
+      // Fast build budget (< 50 ms)
+      expect(elapsedMs).toBeLessThan(50);
+
+      // Solid depth-occluder mesh validity, finiteness, and horizon-skirt reach
+      const occ = patch.occluderMesh;
+      expect(occ.positions.length).toBeGreaterThan(3_000);
+      expect(occ.indices.length).toBeGreaterThan(12_000);
+      expect(occ.indices.length % 3).toBe(0);
+      assertAllFinite(occ.positions);
+
+      const vertCount = occ.positions.length / 3;
+      let maxHorizDist = 0;
+      for (let i = 0; i < vertCount; i++) {
+        const d = Math.hypot(occ.positions[i * 3], occ.positions[i * 3 + 1]);
+        if (d > maxHorizDist) maxHorizDist = d;
+      }
+      // Spherical horizon skirt reaches far beyond geometric horizon so stars never leak
+      expect(maxHorizDist).toBeGreaterThan(350_000);
+
+      let badMeshIdx = -1;
+      for (let i = 0; i < occ.indices.length; i++) {
+        const idx = occ.indices[i];
+        if (idx < 0 || idx >= vertCount) {
+          badMeshIdx = i;
+          break;
+        }
+      }
+      expect(badMeshIdx).toBe(-1);
+
+      // Sculpted wireframe & crater rims are non-empty and finite
+      expect(patch.wireframeBatch.segmentCount).toBeGreaterThan(800);
+      expect(patch.craterRimBatch.segmentCount).toBeGreaterThan(150);
+      assertAllFinite(patch.wireframeBatch.getDataView());
+      assertAllFinite(patch.craterRimBatch.getDataView());
+      assertAllFinite(patch.originEnuM);
+    }
+
+    // Verify snapped key stability (no rebuild when Eagle moves slightly inside same cell)
+    const p1: Vec3 = [340_000, 10_000, lunarCurvatureDropM(340_000, 10_000) + 12_000];
+    const p2: Vec3 = [339_200, 10_200, lunarCurvatureDropM(339_200, 10_200) + 11_900];
+    const k1 = computeRegionalLunarPatchKey(p1, null);
+    const k2 = computeRegionalLunarPatchKey(p2, k1);
+    expect(regionalPatchKeysEqual(k1, k2)).toBe(true);
   });
 });
 

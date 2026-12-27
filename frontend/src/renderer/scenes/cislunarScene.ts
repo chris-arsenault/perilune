@@ -28,6 +28,7 @@ import {
   type RenderOverlayFlags,
   type Vec3,
 } from "../../contracts";
+import { getCameraStageProfile } from "../camera";
 import { buildDynamicOverlays } from "../dynamicOverlay";
 import {
   buildEarthGlobeGeometry,
@@ -393,20 +394,89 @@ export class CislunarScene implements SceneDriver {
     }
 
     // -------------------------------------------------------------------------
-    // 3. DUAL-BODY EARTH & MOON GLOBES (FLOAT64 SHIFT + ANGULAR-EXACT PROXY)
+    // 3. DUAL-BODY EARTH & MOON GLOBES (FLOAT64 SHIFT + DEPTH-SAFE ANGULAR PROXY)
     // -------------------------------------------------------------------------
-    const farPlaneM = Math.max(120_000_000, camera.distanceM * 40);
+    const [nearPlaneM, farPlaneM] = getCameraStageProfile("CISLUNAR_LOI").computeNearFar(
+      camera.mode,
+      camera.distanceM
+    );
 
     // Earth center is ECI [0, 0, 0] -> camera-relative = -originEci - camPosRel (Float64!)
     this.earthCamRel[0] = -originEci[0] - camPosRel[0];
     this.earthCamRel[1] = -originEci[1] - camPosRel[1];
     this.earthCamRel[2] = -originEci[2] - camPosRel[2];
-    const earthProxyR = computeAngularPreservingBodyProxy(
-      this.earthCamRel,
-      EARTH_RADIUS,
-      farPlaneM,
-      this.earthProxyCenter
-    );
+
+    // Moon center is ECI `moonPositionEciM` -> camera-relative = moonPos - originEci - camPosRel
+    const moonPosEci: Vec3 = cislunar ? cislunar.moonPositionEciM : DEFAULT_MOON_POS_ECI;
+    this.moonCamRel[0] = moonPosEci[0] - originEci[0] - camPosRel[0];
+    this.moonCamRel[1] = moonPosEci[1] - originEci[1] - camPosRel[1];
+    this.moonCamRel[2] = moonPosEci[2] - originEci[2] - camPosRel[2];
+
+    const earthDistTrue = Math.hypot(this.earthCamRel[0], this.earthCamRel[1], this.earthCamRel[2]);
+    const moonDistTrue = Math.hypot(this.moonCamRel[0], this.moonCamRel[1], this.moonCamRel[2]);
+    // Keep nearby planetary surfaces well behind spacecraft & companions, while wide zooms
+    // (> 200 km) let both bodies sit at their true unscaled 3D positions along the trajectory!
+    const baseClearanceM =
+      camera.mode === "COCKPIT_LPD"
+        ? 100
+        : camera.distanceM > 50_000
+          ? camera.distanceM * 2.0
+          : Math.max(120, camera.distanceM * 5);
+
+    let earthProxyR: number;
+    let moonProxyR: number;
+    if (moonDistTrue < earthDistTrue) {
+      // Nearer Moon first; keep farther Earth behind Moon's visible silhouette limb!
+      moonProxyR = computeAngularPreservingBodyProxy(
+        this.moonCamRel,
+        MOON_RADIUS,
+        farPlaneM,
+        this.moonProxyCenter,
+        nearPlaneM,
+        baseClearanceM
+      );
+      const moonProxyDist = Math.hypot(
+        this.moonProxyCenter[0],
+        this.moonProxyCenter[1],
+        this.moonProxyCenter[2]
+      );
+      const moonRatio = moonProxyDist > 1 ? Math.min(0.9999, moonProxyR / moonProxyDist) : 0;
+      const moonLimbDepthM = moonProxyDist * (1 - moonRatio * moonRatio);
+      earthProxyR = computeAngularPreservingBodyProxy(
+        this.earthCamRel,
+        EARTH_RADIUS,
+        farPlaneM,
+        this.earthProxyCenter,
+        nearPlaneM,
+        Math.max(baseClearanceM, moonLimbDepthM * 1.06)
+      );
+    } else {
+      // Nearer Earth first; keep farther Moon behind Earth's visible silhouette limb!
+      earthProxyR = computeAngularPreservingBodyProxy(
+        this.earthCamRel,
+        EARTH_RADIUS,
+        farPlaneM,
+        this.earthProxyCenter,
+        nearPlaneM,
+        baseClearanceM
+      );
+      const earthProxyDist = Math.hypot(
+        this.earthProxyCenter[0],
+        this.earthProxyCenter[1],
+        this.earthProxyCenter[2]
+      );
+      const earthRatio = earthProxyDist > 1 ? Math.min(0.9999, earthProxyR / earthProxyDist) : 0;
+      const earthLimbDepthM = earthProxyDist * (1 - earthRatio * earthRatio);
+      moonProxyR = computeAngularPreservingBodyProxy(
+        this.moonCamRel,
+        MOON_RADIUS,
+        farPlaneM,
+        this.moonProxyCenter,
+        nearPlaneM,
+        Math.max(baseClearanceM, earthLimbDepthM * 1.06)
+      );
+    }
+
     const simTimeSec = snapshot ? snapshot.simTimeSec : nowMs * 0.001;
     const earthYawRad = 1.45 + simTimeSec * EARTH_ROT_RATE_RAD_S;
     writeScaledRotZTranslationMat4(
@@ -419,17 +489,6 @@ export class CislunarScene implements SceneDriver {
     );
     mat4Multiply(viewProjMat, this.earthModelMat, this.earthMvpMat);
 
-    // Moon center is ECI `moonPositionEciM` -> camera-relative = moonPos - originEci - camPosRel
-    const moonPosEci: Vec3 = cislunar ? cislunar.moonPositionEciM : DEFAULT_MOON_POS_ECI;
-    this.moonCamRel[0] = moonPosEci[0] - originEci[0] - camPosRel[0];
-    this.moonCamRel[1] = moonPosEci[1] - originEci[1] - camPosRel[1];
-    this.moonCamRel[2] = moonPosEci[2] - originEci[2] - camPosRel[2];
-    const moonProxyR = computeAngularPreservingBodyProxy(
-      this.moonCamRel,
-      MOON_RADIUS,
-      farPlaneM,
-      this.moonProxyCenter
-    );
     // Tidally lock Moon prime meridian (lon = 0, Mare Tranquillitatis near side) facing Earth!
     const moonYawRad = Math.atan2(-moonPosEci[1], -moonPosEci[0]);
     writeScaledRotZTranslationMat4(

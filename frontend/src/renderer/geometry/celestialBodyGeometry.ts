@@ -8,7 +8,7 @@
 
 import { DEG_TO_RAD, type Vec3 } from "../../contracts";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
-import { vec3Cross, vec3Normalize, type Vec3Mut } from "../math";
+import { clamp, vec3Cross, vec3Dot, vec3Lerp, vec3Normalize, type Vec3Mut } from "../math";
 import { PALETTE, withAlpha, type Rgba } from "../palette";
 
 /** Unit-sphere wireframe + watertight solid depth occluder pair for a celestial body. */
@@ -55,7 +55,9 @@ function pushSphereRing(
 
 /**
  * Push a spherical-surface polyline defined by `(latDeg, lonDeg)` pairs (e.g.
- * stylized continental coastlines on Earth).
+ * stylized continental coastlines on Earth), subdividing long great-circle arcs
+ * to `<= 5 deg` per segment so chords stay strictly above the `0.996` solid
+ * depth occluder (`1.001 * cos(2.5 deg) = 1.00005 > 0.996`).
  */
 function pushSphericalCoastPolyline(
   batch: LineSegmentBatch,
@@ -65,8 +67,31 @@ function pushSphericalCoastPolyline(
   glowWeight: number,
   closed = true
 ): void {
-  const pts: Vec3[] = coords.map(([lat, lon]) => sphericalPoint(lat, lon, 1.001));
-  batch.pushPolyline(pts, color, widthPx, glowWeight, closed);
+  const n = coords.length;
+  if (n < 2) {
+    return;
+  }
+  const coastRadius = 1.001;
+  const maxStepRad = 5 * DEG_TO_RAD;
+  const unitPts: Vec3[] = coords.map(([lat, lon]) => sphericalPoint(lat, lon, 1.0));
+  const edgeCount = closed && n >= 3 ? n : n - 1;
+
+  for (let i = 0; i < edgeCount; i++) {
+    const a = unitPts[i];
+    const b = unitPts[(i + 1) % n];
+    const cosAng = clamp(vec3Dot(a, b), -1, 1);
+    const omega = Math.acos(cosAng);
+    const steps = Math.max(1, Math.ceil(omega / maxStepRad));
+
+    let prev: Vec3 = [a[0] * coastRadius, a[1] * coastRadius, a[2] * coastRadius];
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const dir = vec3Normalize(vec3Lerp(a, b, t), b);
+      const next: Vec3 = [dir[0] * coastRadius, dir[1] * coastRadius, dir[2] * coastRadius];
+      batch.pushSegment(prev, next, color, widthPx, glowWeight);
+      prev = next;
+    }
+  }
 }
 
 /**
@@ -387,13 +412,14 @@ export function buildMoonGlobeGeometry(): CelestialBodyGeometry {
 /**
  * Compute an angular-size-preserving proxy center & radius for a celestial body
  * in camera-relative coordinates so that Earth & Moon ALWAYS render crisply with
- * **100% physically exact apparent angular size** and ZERO far-plane clipping or
- * depth z-fighting across `6 m -> 600,000 km` camera zoom!
+ * **100% physically exact apparent angular size**, **crisp 24-bit Float32 depth
+ * separation** between front hemisphere, `0.996` solid occluder, and back
+ * hemisphere, and ZERO far-plane clipping across `6 m -> 600,000 km` camera zoom!
  *
- * - For `dTrue <= farPlaneM * 0.45`: returns exact unscaled `(bodyCamRelM, trueRadiusM)`.
- * - For `dTrue > farPlaneM * 0.45`: smoothly maps `dProxy` monotonically into
- *   `[farPlaneM * 0.45, farPlaneM * 0.72]` and scales `rProxy = trueRadiusM * (dProxy / dTrue)`
- *   so `arcsin(rProxy / dProxy) === arcsin(trueRadiusM / dTrue)`.
+ * - Caps `dProxy` to a `nearPlaneM`-safe depth ceiling (`nearPlaneM * 800`) unless
+ *   `minSurfaceClearanceM` requires a larger center distance (for nearby planets
+ *   or wide cislunar zooms where `dTrue` stays completely unscaled!).
+ * - Preserves `arcsin(rProxy / dProxy) === arcsin(trueRadiusM / dTrue)` identically.
  *
  * Writes directly into `outCenter` (zero per-frame heap allocations) and returns `proxyRadiusM`.
  */
@@ -401,24 +427,37 @@ export function computeAngularPreservingBodyProxy(
   bodyCamRelM: Vec3,
   trueRadiusM: number,
   farPlaneM: number,
-  outCenter: Vec3Mut
+  outCenter: Vec3Mut,
+  nearPlaneM = 0.36,
+  minSurfaceClearanceM = 120
 ): number {
   const dx = bodyCamRelM[0];
   const dy = bodyCamRelM[1];
   const dz = bodyCamRelM[2];
   const dTrue = Math.hypot(dx, dy, dz);
-  const triggerM = farPlaneM * 0.45;
 
-  if (!Number.isFinite(dTrue) || dTrue <= triggerM || dTrue <= trueRadiusM * 1.001) {
+  if (!Number.isFinite(dTrue) || dTrue <= trueRadiusM * 1.001) {
     outCenter[0] = dx;
     outCenter[1] = dy;
     outCenter[2] = dz;
     return trueRadiusM;
   }
 
-  const maxProxyM = farPlaneM * 0.72;
+  const alpha = trueRadiusM / dTrue;
+  const nearSafeMaxM = Math.max(nearPlaneM, 0.05) * 800;
+  const clearanceCenterM = Math.max(0, minSurfaceClearanceM) / Math.max(1e-4, 1 - alpha);
+  const maxProxyM = Math.min(farPlaneM * 0.72, Math.max(nearSafeMaxM, clearanceCenterM));
+  const triggerM = maxProxyM * 0.72;
+
+  if (dTrue <= triggerM) {
+    outCenter[0] = dx;
+    outCenter[1] = dy;
+    outCenter[2] = dz;
+    return trueRadiusM;
+  }
+
   const excess = dTrue - triggerM;
-  const dProxy = triggerM + (maxProxyM - triggerM) * (excess / (excess + farPlaneM * 0.8));
+  const dProxy = triggerM + (maxProxyM - triggerM) * (excess / (excess + triggerM * 2.5));
   const ratio = dProxy / dTrue;
 
   outCenter[0] = dx * ratio;

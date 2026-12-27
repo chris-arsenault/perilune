@@ -2558,10 +2558,21 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
     expect(s4bClosed.wireframe.segmentCount).toBeGreaterThan(400);
     expect(s4bOpen.wireframe.segmentCount).toBeGreaterThan(400);
     expect(s4bClosed.occluder.indices.length).toBeGreaterThan(100);
-    expect(s4bOpen.occluder.indices.length).toBeGreaterThan(100);
+    // Open SLA tessellates 4 curved petals x 4 arc strips x 3 axial bands (288+ petal indices)
+    expect(s4bOpen.occluder.indices.length).toBeGreaterThan(400);
     assertAllFinite(s4bClosed.wireframe.getDataView());
     assertAllFinite(s4bOpen.wireframe.getDataView());
     assertAllFinite(s4bOpen.occluder.positions);
+
+    // Zero floating air gap between closed SLA top and CSM Service Module base in SIVB_STACK
+    expect(CSM_GEOMETRY_CONSTANTS.slaTopZM).toBeCloseTo(
+      CSM_GEOMETRY_CONSTANTS.sivbStackCsmZOffsetM + CSM_GEOMETRY_CONSTANTS.smBaseZM,
+      6
+    );
+    // Detached `s4b-spent` open SLA bay floor sits strictly below stowed LM Descent Stage bottom (+4.72 m)
+    const openSlaFloorZ = CSM_GEOMETRY_CONSTANTS.iuTopZM - CSM_GEOMETRY_CONSTANTS.s4bCenterZM;
+    expect(openSlaFloorZ).toBeGreaterThan(3.5);
+    expect(openSlaFloorZ).toBeLessThan(4.5);
 
     // Open 4-petal SLA petals splay well beyond the 3.3 m S-IVB cylinder radius!
     const openView = s4bOpen.wireframe.getDataView();
@@ -2625,21 +2636,63 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
     assertAllFinite(earth.wireframe.getDataView());
     assertAllFinite(moon.wireframe.getDataView());
 
-    // Angular-size-preserving distance proxy at 384,400 km when farPlane = 120,000 km
+    // Every Earth wireframe & coastline segment midpoint stays strictly above 0.996 solid occluder!
+    const earthView = earth.wireframe.getDataView();
+    let minEarthMidR = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < earthView.length; i += LINE_INSTANCE_STRIDE_FLOATS) {
+      const mx = 0.5 * (earthView[i] + earthView[i + 3]);
+      const my = 0.5 * (earthView[i + 1] + earthView[i + 4]);
+      const mz = 0.5 * (earthView[i + 2] + earthView[i + 5]);
+      const r = Math.hypot(mx, my, mz);
+      if (r < minEarthMidR) minEarthMidR = r;
+    }
+    expect(minEarthMidR).toBeGreaterThan(0.9965);
+
+    // Angular-size-preserving & 24-bit depth-safe proxy at 384,400 km in close CHASE_ORBIT!
+    const nearM = 0.36;
     const farM = 120_000_000;
-    const bodyCamRel: Vec3 = [-EARTH_MOON_DISTANCE_M, 0, 0];
+    const bodyCamRel: Vec3 = [0, 0, -EARTH_MOON_DISTANCE_M];
     const outCenter: [number, number, number] = [0, 0, 0];
-    const proxyR = computeAngularPreservingBodyProxy(bodyCamRel, EARTH_RADIUS, farM, outCenter);
+    const proxyR = computeAngularPreservingBodyProxy(
+      bodyCamRel,
+      EARTH_RADIUS,
+      farM,
+      outCenter,
+      nearM,
+      120
+    );
     const proxyDist = vec3Length(outCenter);
     expect(proxyDist + proxyR).toBeLessThan(farM);
-    expect(proxyDist).toBeGreaterThan(farM * 0.45);
+    expect(proxyDist - proxyR).toBeGreaterThanOrEqual(120);
     // Apparent angular ratio rProxy / dProxy matches rTrue / dTrue to float64 precision!
     expect(proxyR / proxyDist).toBeCloseTo(EARTH_RADIUS / EARTH_MOON_DISTANCE_M, 12);
 
-    // Near body stays 100% unscaled
+    // Float32 clip-space & 24-bit depth separation test: front < 0.996 occluder < back < 1.0!
+    const proj = mat4Perspective(46 * DEG_TO_RAD, 16 / 9, nearM, farM);
+    const projectDepthF32 = (viewZ: number): number => {
+      const zF32 = Math.fround(viewZ);
+      const clipZ = Math.fround(Math.fround(proj[10] * zF32) + proj[14]);
+      const clipW = Math.fround(proj[11] * zF32);
+      return Math.fround(clipZ / clipW);
+    };
+    const frontNdcZ = projectDepthF32(outCenter[2] + proxyR);
+    const occNdcZ = projectDepthF32(outCenter[2] + proxyR * 0.996);
+    const backNdcZ = projectDepthF32(outCenter[2] - proxyR);
+    expect(frontNdcZ).toBeLessThan(occNdcZ);
+    expect(occNdcZ).toBeLessThan(backNdcZ);
+    expect(backNdcZ).toBeLessThan(1.0);
+
+    // Wide FREE_ORBIT zoom (near = 37.5 km, clearance = 5,000 km) keeps nearby Moon 100% unscaled!
     const nearMoon: Vec3 = [1_850_000, 0, 0];
     const nearOut: [number, number, number] = [0, 0, 0];
-    const nearR = computeAngularPreservingBodyProxy(nearMoon, MOON_RADIUS, farM, nearOut);
+    const nearR = computeAngularPreservingBodyProxy(
+      nearMoon,
+      MOON_RADIUS,
+      farM,
+      nearOut,
+      37_500,
+      5_000_000
+    );
     expect(nearR).toBe(MOON_RADIUS);
     expect(nearOut[0]).toBe(1_850_000);
 

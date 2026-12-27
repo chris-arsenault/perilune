@@ -13,6 +13,7 @@
 
 import {
   DEG_TO_RAD,
+  MOON_ORBIT_OMEGA_RAD_S,
   type CameraMode,
   type MissionStageId,
   type ObservatorySnapshot,
@@ -1109,15 +1110,26 @@ function buildCislunarDynamicOverlays(
     );
 
     // Glowing emerald Perilune diamond marker at closest lunar approach along predicted curve
+    // Rotate current `moonPositionEciM` forward by `MOON_ORBIT_OMEGA_RAD_S * timeToPeriluneSec`
+    // so the marker lands on the Moon's actual arrival location 74 hours out!
     if (cislunar && cislunar.lunarPeriluneAltM !== null) {
-      const moonPos = cislunar.moonPositionEciM;
+      const dtPerilune = cislunar.timeToPeriluneSec ?? 0;
+      const dTheta = MOON_ORBIT_OMEGA_RAD_S * dtPerilune;
+      const cosT = Math.cos(dTheta);
+      const sinT = Math.sin(dTheta);
+      const m0 = cislunar.moonPositionEciM;
+      const moonArrivalPos: Vec3 = [
+        m0[0] * cosT - m0[1] * sinT,
+        m0[0] * sinT + m0[1] * cosT,
+        m0[2],
+      ];
       let bestIdx = -1;
       let bestDistSq = Number.POSITIVE_INFINITY;
       const pts = snapshot.predictedTrajectoryEnuM;
       for (let i = 0; i < pts.length; i++) {
-        const dx = pts[i][0] - moonPos[0];
-        const dy = pts[i][1] - moonPos[1];
-        const dz = pts[i][2] - moonPos[2];
+        const dx = pts[i][0] - moonArrivalPos[0];
+        const dy = pts[i][1] - moonArrivalPos[1];
+        const dz = pts[i][2] - moonArrivalPos[2];
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 < bestDistSq) {
           bestDistSq = d2;

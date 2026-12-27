@@ -20,9 +20,9 @@
  *     z = 10.18 m : Docking probe tip
  * - S-IVB + IU + SLA local frame (`SIVB_STACK`):
  *     z = -3.00 m : J-2 nozzle exit plane (gimbal pivot at z = 0.00 m)
- *     z =  0.20 m : S-IVB aft skirt -> z = 17.60 m tank top (6.60 m dia, 17.8 m stage)
- *     z = 17.60 m : Instrument Unit avionics ring -> z = 18.50 m
- *     z = 18.50 m : SLA tapered shroud (6.60 m -> 3.91 m) -> z = 27.00 m (= zSmBase)
+ *     z =  0.20 m : S-IVB aft skirt -> z = 19.00 m tank top (6.60 m dia)
+ *     z = 19.00 m : Instrument Unit avionics ring -> z = 19.90 m
+ *     z = 19.90 m : SLA tapered shroud (6.60 m -> 3.91 m) -> z = 28.50 m (flush with SM base!)
  *
  * Pure TypeScript with zero DOM, WebGL, or React dependencies.
  */
@@ -88,14 +88,18 @@ export const CSM_GEOMETRY_CONSTANTS = {
   s4bJ2ExitRadiusM: 1.025,
   /** S-IVB aft skirt base Z (m). */
   s4bAftSkirtZM: 0.2,
-  /** S-IVB main tank top Z (m; 17.8 m S-IVB stage height). */
-  s4bTankTopZM: 17.6,
+  /** S-IVB main tank top Z (m). */
+  s4bTankTopZM: 19.0,
   /** Instrument Unit (IU) top Z (m; 0.9 m avionics ring). */
-  iuTopZM: 18.5,
-  /** SLA fairing top Z (m; 8.5 m tapered shroud 6.60 m -> 3.91 m). */
-  slaTopZM: 27.0,
-  /** Dry-mass center Z of detached S-IVB + IU + SLA companion body (m). */
-  s4bCenterZM: 11.2,
+  iuTopZM: 19.9,
+  /** SLA fairing top Z (m; 8.6 m tapered shroud 6.60 m -> 3.91 m, flush with SM base at 27.0 + 1.5 = 28.5 m). */
+  slaTopZM: 28.5,
+  /**
+   * Axial shift center Z for detached `s4b-spent` open-SLA companion (m).
+   * Places open SLA bay floor (`iuTopZM - s4bCenterZM = +4.00 m`) cleanly beneath
+   * stowed `lm-eagle-stowed` Descent Stage bottom (`+4.72 m` in `s4b-spent` local frame).
+   */
+  s4bCenterZM: 15.9,
   /** Docked LM-5 Eagle origin offset in CSM-local frame so LM docking hatch mates flush at z = 9.68 m. */
   lmDockedOriginBodyM: [-0.18, 0.0, 12.9] as Vec3,
 } as const;
@@ -948,16 +952,30 @@ export function buildS4bSlaGeometry(options: S4bSlaGeometryOptions): CsmAssembly
         );
       }
 
-      // Thin solid occluder quad for each open petal (leaves center LM cavity completely open!)
-      const p00 = petalPt(aStart + 0.04, 0.03);
-      const p10 = petalPt(aEnd - 0.04, 0.03);
-      const p11 = petalPt(aEnd - 0.04, 0.97);
-      const p01 = petalPt(aStart + 0.04, 0.97);
-      const i0 = occ.addVertex(p00[0], p00[1], p00[2]);
-      const i1 = occ.addVertex(p10[0], p10[1], p10[2]);
-      const i2 = occ.addVertex(p11[0], p11[1], p11[2]);
-      const i3 = occ.addVertex(p01[0], p01[1], p01[2]);
-      occ.addQuad(i0, i1, i2, i3);
+      // Curved multi-strip solid occluder tessellated across `petalArcSteps` x axial ribs so
+      // the curved petal shell never cuts a flat chord across interior wireframe hoops/stringers!
+      const stripFracs = [0.02, 0.35, 0.7, 0.98];
+      const gridIdx: number[][] = [];
+      for (let rf = 0; rf < stripFracs.length; rf++) {
+        const f = stripFracs[rf];
+        const row: number[] = [];
+        for (let i = 0; i <= petalArcSteps; i++) {
+          const ang = aStart + ((aEnd - aStart) * i) / petalArcSteps;
+          const pt = petalPt(ang, f);
+          row.push(occ.addVertex(pt[0], pt[1], pt[2]));
+        }
+        gridIdx.push(row);
+      }
+      for (let rf = 0; rf < stripFracs.length - 1; rf++) {
+        for (let i = 0; i < petalArcSteps; i++) {
+          occ.addQuad(
+            gridIdx[rf][i],
+            gridIdx[rf][i + 1],
+            gridIdx[rf + 1][i + 1],
+            gridIdx[rf + 1][i]
+          );
+        }
+      }
     }
   }
 

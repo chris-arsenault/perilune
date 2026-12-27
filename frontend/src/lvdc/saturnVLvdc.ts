@@ -68,8 +68,6 @@ export interface LvdcLaunchSensors {
   readonly activeStage: SaturnVStageIndex;
   readonly stagePropellantKg: number;
   readonly stagePropellantPct: number;
-  readonly positionEnuM: Vec3;
-  readonly velocityEnuMps: Vec3;
   readonly attitude: Quat;
   readonly angularVelocityBodyRadPerSec: Vec3;
   readonly sensedSpecificForceBodyMps2: Vec3;
@@ -99,8 +97,6 @@ export interface LvdcTliSensors {
   readonly missionTimeSec: number;
   readonly stackConfig: CislunarStackConfig;
   readonly s4bPropellantKg: number;
-  readonly positionEciM: Vec3;
-  readonly velocityEciMps: Vec3;
   readonly attitude: Quat;
   readonly angularVelocityBodyRadPerSec: Vec3;
   readonly sensedSpecificForceBodyMps2: Vec3;
@@ -135,6 +131,10 @@ const TLI_PRE_IGNITION_COUNTDOWN_SEC = 10.0;
 
 /** Hold-down thrust buildup window on `LAUNCH_FULL` before LC-39A clamp release (s). */
 const LAUNCH_HOLD_DOWN_RELEASE_SEC = 1.5;
+
+/** Authentic SA-506 inboard center-engine cutoff milestones from `SATURN_V_STAGES` (s). */
+const S1C_IECO_SEC = SATURN_V_STAGES[0].centerCutoffSec ?? 135.2;
+const S2_CECO_SEC = SATURN_V_STAGES[1].centerCutoffSec ?? 460.6;
 
 /** Target Earth Parking Orbit radius (185.2 km circular altitude, m). */
 const TARGET_ORBIT_RADIUS_M = EARTH_RADIUS + APOLLO11_PARKING_ORBIT_ALT_M;
@@ -176,7 +176,9 @@ function finiteOrZero(x: number): number {
 }
 
 function clamp(x: number, lo: number, hi: number): number {
-  if (!Number.isFinite(x)) return lo;
+  if (!Number.isFinite(x)) {
+    return 0 >= lo && 0 <= hi ? 0 : lo;
+  }
   return x < lo ? lo : x > hi ? hi : x;
 }
 
@@ -526,6 +528,30 @@ export class SaturnVLvdc {
   ): LvdcLaunchCommand {
     const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
     this.cycleCount += Math.round(dt * LVDC_CLOCK_CYCLES_PER_SEC);
+
+    // Enforce sticky DETACHED / explicit DETACHED authority: emit quiescent zero commands
+    if (this.mode === "DETACHED" || authority === "DETACHED") {
+      this.mode = "DETACHED";
+      this.lastAuthority = "DETACHED";
+      this.gimbalPitchCmdRad = 0;
+      this.gimbalYawCmdRad = 0;
+      this.pitchIntegralRad = 0;
+      this.yawIntegralRad = 0;
+      this.discreteFlags.engineCutoff = true;
+      return {
+        ignited: false,
+        throttleCmd: 0,
+        gimbalPitchRad: 0,
+        gimbalYawRad: 0,
+        rcsTorqueCmdBodyNm: ZERO_VEC3,
+        releaseHoldDown: this.discreteFlags.holdDownRelease,
+        centerEngineCutoff: this.discreteFlags.centerEngineCutoff,
+        stageSeparate: false,
+        jettisonInterstage: this.discreteFlags.interstageJettison,
+        jettisonLes: this.discreteFlags.lesJettison,
+      };
+    }
+
     this.lastAuthority = authority;
 
     const t = finiteOrZero(sensors.missionTimeSec);
@@ -544,9 +570,8 @@ export class SaturnVLvdc {
       this.discreteFlags.centerEngineCutoff = false;
     }
 
-    // 1. Update independent ST-124M inertial navigation state
+    // 1. Update independent ST-124M inertial navigation state (zero truth leakage)
     if (!sensors.holdDownReleased) {
-      this.navPosEnuM = sanitizeVec3(sensors.positionEnuM);
       this.navVelEnuMps = ZERO_VEC3;
     } else if (dt > 0) {
       const aSensedEnu = quatRotateVec(qAtt, aSensedBody);
@@ -653,7 +678,7 @@ export class SaturnVLvdc {
       this.discreteFlags.engineCutoff = false;
 
       // S-IC IECO (Inboard Center Engine Cutoff) at T+135.2 s
-      if (t >= 135.2) {
+      if (t >= S1C_IECO_SEC) {
         this.discreteFlags.centerEngineCutoff = true;
       }
 
@@ -693,8 +718,8 @@ export class SaturnVLvdc {
       if (stageElapsed >= 36.0 || t >= 197.6) {
         this.discreteFlags.lesJettison = true;
       }
-      // S-II Center Engine Cutoff (CECO) at T >= 460.0 s
-      if (t >= 460.0) {
+      // S-II Center Engine Cutoff (CECO) at T+460.6 s
+      if (t >= S2_CECO_SEC) {
         this.discreteFlags.centerEngineCutoff = true;
       }
 
@@ -788,12 +813,12 @@ export class SaturnVLvdc {
         if (t < 26.0) {
           // Gentle post-tower pitch kickover: 0 -> 2.1 deg
           pitchFromVertDeg = ((t - 13.0) / 13.0) * 2.1;
-        } else if (t < 135.2) {
+        } else if (t < S1C_IECO_SEC) {
           // Main atmospheric gravity-turn pitch schedule: 2.1 -> 53.0 deg
-          pitchFromVertDeg = 2.1 + ((t - 26.0) / (135.2 - 26.0)) * (53.0 - 2.1);
+          pitchFromVertDeg = 2.1 + ((t - 26.0) / (S1C_IECO_SEC - 26.0)) * (53.0 - 2.1);
         } else {
           // Post-IECO pitch schedule: 53.0 -> 59.0 deg
-          pitchFromVertDeg = 53.0 + (t - 135.2) * 0.22;
+          pitchFromVertDeg = 53.0 + (t - S1C_IECO_SEC) * 0.22;
         }
 
         // Max-Q AoA load-relief limiter (T = 45..120 s): stay within +/-2.5 deg of velocity vector
@@ -906,17 +931,23 @@ export class SaturnVLvdc {
       const gimbalMaxRad = SATURN_V_STAGES[this.activeStage - 1].gimbalMaxRad;
       const intLimitRad = Math.min(2.5 * DEG_TO_RAD, 0.5 * gimbalMaxRad);
 
-      // Integral trim cancels transonic aero asymmetry torque & lateral CG offsets
-      this.pitchIntegralRad = clamp(
-        this.pitchIntegralRad + 0.22 * errY * dt,
-        -intLimitRad,
-        intLimitRad
-      );
-      this.yawIntegralRad = clamp(
-        this.yawIntegralRad + 0.22 * errX * dt,
-        -intLimitRad,
-        intLimitRad
-      );
+      // Zero integral trim whenever LVDC is not primary authority (prevents CMC_BACKUP windup)
+      if (authority !== "LVDC_PRIMARY") {
+        this.pitchIntegralRad = 0;
+        this.yawIntegralRad = 0;
+      } else {
+        // Integral trim cancels transonic aero asymmetry torque & lateral CG offsets
+        this.pitchIntegralRad = clamp(
+          this.pitchIntegralRad + 0.22 * errY * dt,
+          -intLimitRad,
+          intLimitRad
+        );
+        this.yawIntegralRad = clamp(
+          this.yawIntegralRad + 0.22 * errX * dt,
+          -intLimitRad,
+          intLimitRad
+        );
+      }
 
       // PD + I TVC control law (+gimbalPitch -> +Y, +gimbalYaw -> +X)
       const kp = 0.8;
@@ -932,9 +963,15 @@ export class SaturnVLvdc {
         gimbalMaxRad
       );
       rollNorm = clamp(1.2 * errZ - 1.8 * omega[2], -1, 1);
-    } else if (sensors.holdDownReleased) {
-      // Unpowered coast / orbital hold: APS roll damping only
-      rollNorm = clamp(0.6 * errZ - 1.5 * omega[2], -1, 1);
+    } else {
+      if (authority !== "LVDC_PRIMARY") {
+        this.pitchIntegralRad = 0;
+        this.yawIntegralRad = 0;
+      }
+      if (sensors.holdDownReleased) {
+        // Unpowered coast / orbital hold: APS roll damping only
+        rollNorm = clamp(0.6 * errZ - 1.5 * omega[2], -1, 1);
+      }
     }
 
     this.gimbalPitchCmdRad = gimbalPitchRad;
@@ -1040,8 +1077,12 @@ export class SaturnVLvdc {
     const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
     this.cycleCount += Math.round(dt * LVDC_CLOCK_CYCLES_PER_SEC);
 
-    // Immediately detach LVDC once CSM separates from S-IVB stack
-    if (sensors.stackConfig !== "SIVB_STACK") {
+    // Enforce sticky DETACHED once detached, authority is DETACHED, or CSM separated from S-IVB
+    if (
+      this.mode === "DETACHED" ||
+      authority === "DETACHED" ||
+      sensors.stackConfig !== "SIVB_STACK"
+    ) {
       this.mode = "DETACHED";
       this.lastAuthority = "DETACHED";
       this.seco2Complete = true;
@@ -1049,6 +1090,8 @@ export class SaturnVLvdc {
       this.timeToCutoffSec = 0;
       this.gimbalPitchCmdRad = 0;
       this.gimbalYawCmdRad = 0;
+      this.pitchIntegralRad = 0;
+      this.yawIntegralRad = 0;
       this.discreteFlags.engineCutoff = true;
       this.discreteFlags.stageSepArm = true;
       return {
@@ -1065,7 +1108,6 @@ export class SaturnVLvdc {
 
     const t = finiteOrZero(sensors.missionTimeSec);
     const s4bPropKg = Math.max(0, finiteOrZero(sensors.s4bPropellantKg));
-    const velEci = sanitizeVec3(sensors.velocityEciMps);
     const qAtt = sanitizeQuat(sensors.attitude);
     const omega = sanitizeVec3(sensors.angularVelocityBodyRadPerSec);
     const aSensedBody = sanitizeVec3(sensors.sensedSpecificForceBodyMps2);
@@ -1129,8 +1171,8 @@ export class SaturnVLvdc {
       };
     }
 
-    // Desired prograde attitude along ECI velocity vector
-    const progradeDir = vecNormalize(velEci, [0, -1, 0]);
+    // Desired prograde attitude strictly from independent ST-124M ECI velocity
+    const progradeDir = vecNormalize(this.navVelEciMps, [0, -1, 0]);
     const qDesired = buildEciAttitude(progradeDir);
     const errRaw = computeBodyAttitudeErrorRad(qAtt, qDesired);
     const maxErrRad = 20 * DEG_TO_RAD;
@@ -1204,8 +1246,13 @@ export class SaturnVLvdc {
     // Prograde J-2 TVC steering (+/-7.0 deg) with integral trim for lateral CG offset
     const gimbalMax = SIVB_TLI_SPEC.gimbalMaxRad;
     const intLim = 2.0 * DEG_TO_RAD;
-    this.pitchIntegralRad = clamp(this.pitchIntegralRad + 0.25 * errY * dt, -intLim, intLim);
-    this.yawIntegralRad = clamp(this.yawIntegralRad + 0.25 * errX * dt, -intLim, intLim);
+    if (authority !== "LVDC_PRIMARY") {
+      this.pitchIntegralRad = 0;
+      this.yawIntegralRad = 0;
+    } else {
+      this.pitchIntegralRad = clamp(this.pitchIntegralRad + 0.25 * errY * dt, -intLim, intLim);
+      this.yawIntegralRad = clamp(this.yawIntegralRad + 0.25 * errX * dt, -intLim, intLim);
+    }
 
     const gimbalPitchRad = clamp(
       1.0 * errY - 2.2 * omega[1] + this.pitchIntegralRad,

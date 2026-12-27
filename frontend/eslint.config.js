@@ -68,5 +68,15 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    files: ["src/sim/**/*.worker.ts"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: {
+        ...globals.es2022,
+        ...globals.worker,
+      },
+    },
   }
 );

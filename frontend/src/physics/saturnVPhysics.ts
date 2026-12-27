@@ -257,7 +257,7 @@ export function getEarthLocalUpUnitEnu(posEnu: Vec3): Vec3 {
 export function getEarthDownrangeM(posEnu: Vec3): number {
   const horiz = Math.hypot(posEnu[0], posEnu[1]);
   const rz = posEnu[2] + EARTH_RADIUS;
-  return EARTH_RADIUS * Math.atan2(horiz, Math.max(rz, 1e-6));
+  return EARTH_RADIUS * Math.atan2(horiz, rz);
 }
 
 /**
@@ -894,6 +894,10 @@ function quatAddScaled(a: Quat, b: Quat, s: number): Quat {
   return [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s, a[3] + b[3] * s];
 }
 
+function finiteOrZero(value: number): number {
+  return Number.isFinite(value) ? value : 0;
+}
+
 // ---------------------------------------------------------------------------
 // SaturnVPhysicsEngine
 // ---------------------------------------------------------------------------
@@ -1029,7 +1033,7 @@ export class SaturnVPhysicsEngine {
     dtSec: number,
     cmd: SaturnVActuatorCommand = IDLE_SATURN_V_ACTUATOR_COMMAND
   ): SaturnVStepResult {
-    if (dtSec <= 0) {
+    if (!Number.isFinite(dtSec) || dtSec <= 0) {
       return this.getSnapshot();
     }
 
@@ -1347,7 +1351,7 @@ export class SaturnVPhysicsEngine {
     fixedThrustN: number;
   } {
     this.enginesIgnited = ignited;
-    this.throttleCmd = clamp(throttleCmd, 0, 1);
+    this.throttleCmd = clamp(finiteOrZero(throttleCmd), 0, 1);
 
     if (this.activeStage === 4) {
       this.enginesTotal = 1;
@@ -1477,8 +1481,9 @@ export class SaturnVPhysicsEngine {
     // 4. TVC gimbal force & torque in Saturn V body frame
     const gimbalMax =
       this.activeStage <= 3 ? SATURN_V_STAGES[this.activeStage - 1].gimbalMaxRad : 0;
-    const gp = prop.thrustN > 0 ? clamp(cmd.gimbalPitchRad, -gimbalMax, gimbalMax) : 0;
-    const gy = prop.thrustN > 0 ? clamp(cmd.gimbalYawRad, -gimbalMax, gimbalMax) : 0;
+    const gp =
+      prop.thrustN > 0 ? clamp(finiteOrZero(cmd.gimbalPitchRad), -gimbalMax, gimbalMax) : 0;
+    const gy = prop.thrustN > 0 ? clamp(finiteOrZero(cmd.gimbalYawRad), -gimbalMax, gimbalMax) : 0;
     this.gimbalPitchRad = gp;
     this.gimbalYawRad = gy;
 
@@ -1495,7 +1500,7 @@ export class SaturnVPhysicsEngine {
     const tauTvcX = tvcMomentArmM * fyThrust;
     const tauTvcY = -tvcMomentArmM * fxThrust;
 
-    const rollCmd = clamp(cmd.rollTorqueCmd, -1, 1);
+    const rollCmd = clamp(finiteOrZero(cmd.rollTorqueCmd), -1, 1);
     let tauRollZ = 0;
     if (this.activeStage === 1 && prop.gimbalableThrustN > 0) {
       tauRollZ = prop.gimbalableThrustN * 4.6 * Math.sin(gimbalMax) * 0.35 * rollCmd;
@@ -1513,10 +1518,8 @@ export class SaturnVPhysicsEngine {
 
     // Jet damping coefficient (Coriolis torque of propellant traveling from CG to nozzle)
     const jetDampCoeff = prop.massFlowKgPerSec * tvcMomentArmM * tvcMomentArmM;
-    const structDampLat = this.perturbations.sloshDamping ? 0.03 * this.mass.inertiaDiagKgM2[0] : 0;
-    const structDampRoll = this.perturbations.sloshDamping
-      ? 0.08 * this.mass.inertiaDiagKgM2[2]
-      : 0;
+    const structDampLat = 0.03 * this.mass.inertiaDiagKgM2[0];
+    const structDampRoll = 0.08 * this.mass.inertiaDiagKgM2[2];
 
     const evaluate = (y: RigidState): RigidDeriv => {
       const qUnit = quatNormalize(y.quat);
@@ -1535,10 +1538,18 @@ export class SaturnVPhysicsEngine {
       const nonGravForceEnu = quatRotateVec(qUnit, nonGravForceBody);
       const totalAccelEnu = vecAddScaled(gEnu, nonGravForceEnu, invMass);
 
+      // Gate structural/slosh viscous damping on active propulsion or sensible dynamic pressure
+      // so unpowered vacuum coast strictly conserves angular momentum.
+      const dampingActive =
+        this.perturbations.sloshDamping &&
+        (prop.thrustN > 0 || aero.telemetry.dynamicPressurePa > 1);
+      const dampLat = jetDampCoeff + (dampingActive ? structDampLat : 0);
+      const dampRoll = dampingActive ? structDampRoll : 0;
+
       const dampTorqueBody: Vec3 = [
-        -(jetDampCoeff + structDampLat) * y.omegaBody[0],
-        -(jetDampCoeff + structDampLat) * y.omegaBody[1],
-        -structDampRoll * y.omegaBody[2],
+        -dampLat * y.omegaBody[0],
+        -dampLat * y.omegaBody[1],
+        -dampRoll * y.omegaBody[2],
       ];
 
       const totalTorqueBody = vecAdd(

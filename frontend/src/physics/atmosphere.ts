@@ -259,7 +259,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * - Smoothly decays to exact `[0, 0, 0]` above `30 km`.
  */
 export function evaluateLaunchWindEnuMps(altitudeM: number): Vec3 {
-  if (altitudeM >= 30_000) return ZERO_VEC3;
+  if (!Number.isFinite(altitudeM) || altitudeM >= 30_000) return ZERO_VEC3;
   const h = Math.max(0, altitudeM);
 
   // Smooth upper cutoff envelope over 22..30 km
@@ -333,7 +333,7 @@ const SATURN_V_CD_TABLE: readonly (readonly [number, number])[] = [
 
 /** Evaluate Saturn V axial drag coefficient `C_D(mach, activeStage)` referenced to `A_ref`. */
 export function evaluateSaturnVCd(mach: number, activeStage: SaturnVStageIndex): number {
-  const m = Math.max(0, mach);
+  const m = Number.isFinite(mach) ? Math.max(0, mach) : 0;
   const baseCd = sampleSmoothTable(m, SATURN_V_CD_TABLE);
   if (activeStage === 1) return baseCd;
   if (activeStage === 2) return baseCd * 0.88;
@@ -357,7 +357,7 @@ const SATURN_V_CN_ALPHA_TABLE: readonly (readonly [number, number])[] = [
 
 /** Evaluate Saturn V aerodynamic normal-force slope `C_N_alpha` (per radian). */
 export function evaluateSaturnVCnAlpha(mach: number, activeStage: SaturnVStageIndex): number {
-  const m = Math.max(0, mach);
+  const m = Number.isFinite(mach) ? Math.max(0, mach) : 0;
   const base = sampleSmoothTable(m, SATURN_V_CN_ALPHA_TABLE);
   if (activeStage === 1) return base;
   if (activeStage === 2) return base * 0.72;
@@ -380,7 +380,7 @@ const SATURN_V_CP_Z_STAGE1_TABLE: readonly (readonly [number, number])[] = [
 
 /** Evaluate aerodynamic center-of-pressure Z position in Saturn V body frame (m). */
 export function evaluateSaturnVCpBodyZM(mach: number, activeStage: SaturnVStageIndex): number {
-  const m = Math.max(0, mach);
+  const m = Number.isFinite(mach) ? Math.max(0, mach) : 0;
   if (activeStage === 1) {
     return sampleSmoothTable(m, SATURN_V_CP_Z_STAGE1_TABLE);
   }
@@ -403,9 +403,9 @@ export function evaluateAeroAsymmetryTorqueBodyNm(
   mach: number,
   activeStage: SaturnVStageIndex
 ): Vec3 {
-  if (dynamicPressurePa <= 1e-6) return ZERO_VEC3;
+  if (!Number.isFinite(dynamicPressurePa) || dynamicPressurePa <= 1e-6) return ZERO_VEC3;
 
-  const m = Math.max(0, mach);
+  const m = Number.isFinite(mach) ? Math.max(0, mach) : 0;
   // Transonic shock-asymmetry amplification peaking near Mach 1.08
   const dm = (m - 1.08) / 0.38;
   const transonicFactor = 1.0 + 0.65 * Math.exp(-0.5 * dm * dm);

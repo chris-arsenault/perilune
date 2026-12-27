@@ -23,6 +23,7 @@ import {
 } from "./atmosphere";
 import {
   computeEarthGravityEnu,
+  createSaturnVPresetInitialCondition,
   getEarthAltitudeM,
   getEarthDownrangeM,
   getEarthLocalUpUnitEnu,
@@ -297,6 +298,102 @@ describe("SaturnVPhysicsEngine - Liftoff, Gravity, Presets & Sensors", () => {
     engine.loadPreset("ORBIT_INSERT");
     const rollRes = engine.step(0.2, { ...baseCmd, rollTorqueCmd: 1.0 });
     expect(rollRes.state.angularVelocityBodyRadPerSec[2]).toBeGreaterThan(0.001);
+  });
+
+  it("preserves angular velocity and angular momentum cleanly during unpowered vacuum coast", () => {
+    const base = createSaturnVPresetInitialCondition("ORBIT_INSERT");
+    // Place vehicle in pure vacuum (> 200 km) with non-zero initial body spin rate
+    const r = EARTH_RADIUS + 210_000;
+    const initOmega: Vec3 = [0.02, -0.03, 0.05];
+    const engine = new SaturnVPhysicsEngine({
+      ...base,
+      activeStage: 4,
+      positionEnuM: [0, 0, r - EARTH_RADIUS],
+      velocityEnuMps: [7_380, 0, 0],
+      angularVelocityBodyRadPerSec: initOmega,
+      enginesIgnited: false,
+    });
+
+    const before = engine.getSnapshot();
+    const diag = before.state.mass.inertiaDiagKgM2;
+    const angMomBefore = Math.hypot(
+      diag[0] * initOmega[0],
+      diag[1] * initOmega[1],
+      diag[2] * initOmega[2]
+    );
+
+    const coastCmd: SaturnVActuatorCommand = {
+      ...IDLE_SATURN_V_ACTUATOR_COMMAND,
+      commandedStage: 4,
+      enginesIgnited: false,
+      throttleCmd: 0,
+    };
+
+    // Coast for 20 s in vacuum with sloshDamping perturbation enabled
+    const after = engine.step(20.0, coastCmd);
+    const omegaAfter = after.state.angularVelocityBodyRadPerSec;
+    const angMomAfter = Math.hypot(
+      diag[0] * omegaAfter[0],
+      diag[1] * omegaAfter[1],
+      diag[2] * omegaAfter[2]
+    );
+
+    // Axisymmetric torque-free motion conserves |omega_z|, |omega_xy|, and |L| = |I * omega|
+    expect(omegaAfter[2]).toBeCloseTo(initOmega[2], 8);
+    expect(Math.hypot(omegaAfter[0], omegaAfter[1])).toBeCloseTo(
+      Math.hypot(initOmega[0], initOmega[1]),
+      8
+    );
+    expect(angMomAfter).toBeCloseTo(angMomBefore, 2);
+  });
+
+  it("tracks great-circle downrange smoothly past 90 degrees around Earth without saturating", () => {
+    const r = EARTH_RADIUS + 185_200;
+    for (const deg of [90, 120, 150]) {
+      const phi = deg * DEG_TO_RAD;
+      const pos: Vec3 = [r * Math.sin(phi), 0, r * Math.cos(phi) - EARTH_RADIUS];
+      expect(getEarthDownrangeM(pos)).toBeCloseTo(EARTH_RADIUS * phi, 3);
+    }
+  });
+
+  it("safely guards against NaN and Infinity in dtSec, actuator commands, wind, and aero asymmetry", () => {
+    expect(evaluateLaunchWindEnuMps(Number.NaN)).toEqual([0, 0, 0]);
+    expect(evaluateLaunchWindEnuMps(Number.POSITIVE_INFINITY)).toEqual([0, 0, 0]);
+    expect(evaluateAeroAsymmetryTorqueBodyNm(Number.NaN, 1.1, 1)).toEqual([0, 0, 0]);
+    expect(evaluateAeroAsymmetryTorqueBodyNm(Number.POSITIVE_INFINITY, 1.1, 1)).toEqual([0, 0, 0]);
+    const finiteMachFallback = evaluateAeroAsymmetryTorqueBodyNm(30_000, Number.NaN, 1);
+    expect(finiteMachFallback.every((v) => Number.isFinite(v))).toBe(true);
+
+    const engine = new SaturnVPhysicsEngine("MAX_Q");
+    const before = engine.getSnapshot();
+
+    // Non-finite dtSec must return cleanly without hanging or mutating state
+    const infStep = engine.step(Number.POSITIVE_INFINITY, IDLE_SATURN_V_ACTUATOR_COMMAND);
+    expect(infStep.state.missionTimeSec).toBe(before.state.missionTimeSec);
+    const nanStep = engine.step(Number.NaN, IDLE_SATURN_V_ACTUATOR_COMMAND);
+    expect(nanStep.state.missionTimeSec).toBe(before.state.missionTimeSec);
+
+    // Non-finite actuator fields must be sanitized to finite zeros
+    const badCmd: SaturnVActuatorCommand = {
+      enginesIgnited: true,
+      throttleCmd: Number.NaN,
+      centerEngineCutoff: false,
+      commandedStage: 1,
+      jettisonInterstage: false,
+      jettisonLes: false,
+      gimbalPitchRad: Number.POSITIVE_INFINITY,
+      gimbalYawRad: Number.NEGATIVE_INFINITY,
+      rollTorqueCmd: Number.NaN,
+    };
+    const afterBad = engine.step(0.1, badCmd);
+    expect(Number.isFinite(afterBad.launch.engineThrustN)).toBe(true);
+    expect(afterBad.launch.engineThrustN).toBe(0);
+    expect(afterBad.launch.gimbalPitchRad).toBe(0);
+    expect(afterBad.launch.gimbalYawRad).toBe(0);
+    expect(afterBad.state.positionEnuM.every((v) => Number.isFinite(v))).toBe(true);
+    expect(afterBad.state.velocityEnuMps.every((v) => Number.isFinite(v))).toBe(true);
+    expect(afterBad.state.attitude.every((v) => Number.isFinite(v))).toBe(true);
+    expect(afterBad.state.angularVelocityBodyRadPerSec.every((v) => Number.isFinite(v))).toBe(true);
   });
 });
 

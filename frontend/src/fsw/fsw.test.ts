@@ -188,15 +188,23 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     cpu.memory.erasable[FSW_ERASABLE.DSKY_VERB] = toAgc15(6);
     cpu.memory.erasable[FSW_ERASABLE.DSKY_NOUN] = toAgc15(68);
 
+    // Run 100 ms so GOJAM initializes TIME3 and advances it halfway through its 200 ms period
+    cpu.advanceMcts(8_533);
+    const time3Before = cpu.memory.getHardwareCounters().time3;
+    expect(time3Before).toBeGreaterThan(0o37754);
+
     // Assert RR SLEW active-low bit 6 on Channel 0o30
     const modeDefault = cpu.getChannel(AgcChannelIds.CHAN_MODE_FLAGS);
     cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, modeDefault & ~MODE_FLAG_BITS.RR_SLEW);
 
     cpu.advanceMcts(5_000);
 
-    // Verify BAILOUT latched 0o1202, incremented restartCount, and lit PROG + RESTART lamps
+    // Verify BAILOUT latched 0o1202, incremented restartCount, preserved TIME3 cadence,
+    // and lit PROG + RESTART lamps
     expect(cpu.memory.erasable[FSW_ERASABLE.LAST_ALARM]).toBe(0o1202);
     expect(fromAgc15(cpu.memory.erasable[FSW_ERASABLE.RESTART_CNT])).toBeGreaterThanOrEqual(1);
+    const time3After = cpu.memory.getHardwareCounters().time3;
+    expect(time3After).toBeGreaterThan(time3Before);
     const dskyAlarm = cpu.dsky.getState();
     expect(dskyAlarm.lamps.prog).toBe(true);
     expect(dskyAlarm.lamps.restart).toBe(true);

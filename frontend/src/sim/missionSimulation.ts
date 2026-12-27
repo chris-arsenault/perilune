@@ -709,11 +709,13 @@ export class MissionSimulation {
     // 4. Push sensor outputs STRICTLY into AGC hardware counters & input channels!
     this.pushSensorsToAgc(physRes.state, physRes.pipaDeltaPulses);
 
-    // 5. Advance Block II AGC CPU by exact synchronized Memory Cycle Times
+    // 5. Advance Block II AGC CPU by exact synchronized Memory Cycle Times,
+    //    carrying over any per-instruction MCT overshoot so AGC TIME3 stays
+    //    phase-locked to physics time across the full 700 s descent.
     this.mctResidual += dtSec / AGC_MCT_SEC;
     const mctsBudget = Math.floor(this.mctResidual);
-    this.mctResidual -= mctsBudget;
     const adv = this.cpu.advanceMcts(mctsBudget);
+    this.mctResidual -= adv.mctsAdvanced;
 
     // 6. Sync DSKY alarm state, DAP phase-plane trails, history, and mission events
     this.syncAlarmAndEvents();

@@ -405,7 +405,7 @@ describe("Closed-loop Block II AGC <-> 6-DOF Eagle Flight Proofs", () => {
       expect(Math.abs(v.touchdownVerticalSpeedMps ?? 99)).toBeLessThanOrEqual(3.0);
       expect(v.touchdownHorizontalSpeedMps ?? 99).toBeLessThanOrEqual(1.2);
       expect(v.touchdownTiltDeg ?? 99).toBeLessThanOrEqual(12.0);
-      expect(v.propellant.dpsPropellantTotalKg).toBeGreaterThan(0);
+      expect(v.propellant.dpsPropellantTotalKg).toBeGreaterThan(750);
       expect(v.dps.ignited).toBe(false);
       // Survived historical 1202 & 1201 alarms autonomously during full PDI descent!
       expect(run.finalSnap.agc.restartCount).toBeGreaterThanOrEqual(2);
@@ -413,8 +413,12 @@ describe("Closed-loop Block II AGC <-> 6-DOF Eagle Flight Proofs", () => {
       expect(run.minEastM).toBeGreaterThan(-600);
       expect(run.maxPitchDuringPitchoverDeg).toBeLessThan(0);
       expect(run.maxPredictedBackwardStepM).toBeLessThan(1.0);
-      // Landed near Tranquility Base
-      expect(Math.hypot(v.positionEnuM[0], v.positionEnuM[1])).toBeLessThan(1_000);
+      // Tight inertial + radar navigation accuracy: landed within < 75 m of Tranquility Base (0, 0)
+      expect(Math.hypot(v.positionEnuM[0], v.positionEnuM[1])).toBeLessThan(75);
+      const nav = run.sim.getAgcNavStateDebug();
+      expect(
+        Math.hypot(nav.posEnuM[0] - v.positionEnuM[0], nav.posEnuM[1] - v.positionEnuM[1])
+      ).toBeLessThan(50);
     }
 
     // Strict fixed-timestep determinism proof across 1x, 8x, and 16x:

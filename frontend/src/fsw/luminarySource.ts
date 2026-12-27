@@ -308,6 +308,10 @@ export const FSW_ERASABLE = {
   MASS_ACC: 0o0321,
   PREV_MODE: 0o0322,
   GIMB_DIV: 0o0323,
+  // Saved previous velocity LO words for full 28-bit trapezoidal position integration
+  M_OLDVXL: 0o0324,
+  M_OLDVYL: 0o0325,
+  M_OLDVZL: 0o0326,
 } as const;
 
 /** Encode a meter coordinate into AGC DP pair `[hi, lo]` (`±524,288 m`). */
@@ -637,9 +641,10 @@ BAIL_STORE:
         WRITE   CHAN_DSKY_OUT
         CA      K_CH11_ALM
         WRITE   CHAN_DSALMOUT
-        # Software restart: purge stale queued jobs, PRESERVE nav state & PROG_ID!
+        # Warm software restart: clear overflow accumulator & reset executive metrics while
+        # PRESERVING nav state, PROG_ID, SERV_PEND, and hardware TIME3/TIME4/TIME5 cadence
+        # so SERVICER/NAVINT never drops or phase-shifts an integration tick!
         CA      ZERO
-        TS      SERV_PEND
         TS      RR_OVF_ACC
         CA      K_COOLDOWN
         TS      ALARM_COOLD
@@ -648,13 +653,6 @@ BAIL_STORE:
         TS      VAC_USED
         CA      K_EXEC_BASE
         TS      EXEC_LOAD
-        # Reload timers cleanly and resume powered descent guidance!
-        CA      K_T3_INIT
-        TS      TIME3
-        CA      K_T4_INIT
-        TS      TIME4
-        CA      K_T5_INIT
-        TS      TIME5
         TCF     EXEC_START
 
 # ---- Hardware Interrupt Service Routines (Save A/L/Q -> Bank Call -> RESUME) ----
@@ -1247,124 +1245,74 @@ NAVINT_ENTRY:
         TS      M_R22
         NOOP
 
-        # 4. Save pre-update velocity HI words for trapezoidal position integration
+        # 4. Save pre-update DP velocities (HI + LO) for full 28-bit trapezoidal position integration
         CA      NAV_VX
         TS      M_OLDVX
+        CA      NAV_VX + 1
+        TS      M_OLDVXL
         CA      NAV_VY
         TS      M_OLDVY
+        CA      NAV_VY + 1
+        TS      M_OLDVYL
         CA      NAV_VZ
         TS      M_OLDVZ
+        CA      NAV_VZ + 1
+        TS      M_OLDVZL
 
-        # 5. Rotate PIPA delta-V into ENU & accumulate into DP NAV_VX/VY/VZ
-        #    1 PIPA pulse = 0.0585 m/s; in DP velocity (1 LO = 1/131072 m/s):
-        #    0.0585 * 131072 = 7667.712 LO = 0.4680 * 16384!
-        #    So MP K_PIPA_SCALE (7668) produces exact DP (A=HI, L=LO) directly!
-        #    First compute body->ENU rotated pulses (in SP, exact since |pulses| < 40):
-        #    dVx_p = R00*px + R01*py + R02*pz  (Note: MP divides by 2^14, so multiply
-        #    PIPA by K_PIPA_SCALE FIRST to keep full 28-bit precision!)
+        # 5. Rotate PIPA delta-V into ENU at full 28-bit DP precision & accumulate into NAV_VX/VY/VZ
+        #    1 PIPA pulse = 0.0585 m/s = 0.0585 * 131072 = 7667.712 DP vel LO (exact!).
+        #    Accumulating px*R_i0 + py*R_i1 + pz*R_i2 via DAS into 28-bit (M_DP0, M_DP0+1)
+        #    eliminates all MP rotation truncation bias, and SCALE_PIPA_DP scales by
+        #    7668 - 4719/16384 = 7667.71198 LO/pulse (< 0.0001% scale error over 1,700 m/s!).
         # -- East axis (NAV_VX) --
-        CA      M_PX
-        MP      M_R00                   # (A, L) = px * R00 (with R00 in 2^14)
-        # Better: px_vel_hi = px * 0.4680 -> use DP accumulation!
-        # Wait: |px| <= 30, so px * 64 <= 1920; MP R00 gives exact 1/64-pulse resolution!
-        # Let's compute (px*64*R00 + py*64*R01 + pz*64*R02) then MP K_PIPA_DIV64!
-        # 7668 / 64 = 119.8125; better: 7668 / 16 = 479.25 (use * 16, K_PIPA16 = 479 -> 0.05% error)
-        # Even better: 7668 / 8 = 958.5 -> * 8 gives 1/8-pulse = 0.0073 m/s!
-        # Best: do MP K_PIPA_SCALE (7668) on each rotated component!
-        # Component scale: (px * 256) * R / 2^14 -> px * R / 64; MP 7668 -> /2^14 * 7668? No!
-        # Exact: (px * K_PIPA_SCALE) = (hi, lo) in DP vel! Since |px| <= 30, px * 7668 <= 230,040:
-        # px_v = px * 256 (max 7680 < 16383). Then MP R00 -> A = px*R00 / 64 (rounded!).
-        # Instead: compute (px * 7668) in (A, L): A is in [0..14], L is in [0..16383]!
-        # No, if we shift px left 8 bits (MP K_256 -> L = px*256), then L * R00 ->
-        # A = (px * 256 * R00) / 16384 = px * R00 / 64? Wait: MP K_256 puts px*256 in L, A=0!
-        # Then CA L -> A = px*256! Then MP R00 -> A = px*256*R00 / 2^14 = px*R00 / 64!
-        # Then MP K_PIPA_S64 (7668*64? Too big: 7668/256 = 29.953125 = 0.4680 * 64)!
-        # WAIT: (px * 256) * R00 / 2^14 = px * R00 * (256 / 16384) = px * R00 / 64.
-        # In DP velocity (1 HI = 16384 LO), 1 pulse = 7667.712 LO = 0.4680 HI.
-        # So (px * 256 * R00 / 2^14) * 29.952 = px * R00 * 0.4680 HI!
-        # Even simpler: multiply by K_PIPA_SC (7668) FIRST? Wait: |px| <= 40!
-        # 40 * 7668 = 306,720 -> exceeds 15-bit!
-        # What about |px| <= 40 * 256 = 10,240 (FITS IN 15-BIT!), then:
-        #   v_raw = (px*256 * R00 + py*256 * R01 + pz*256 * R02) / 2^14   [unit: 1/256 pulse = 0.0002285 m/s!]
-        #   Wait: 256 * R00 / 2^14 = R00 / 64 -> unit is 64 pulses? NO!
-        #   CHECK MP: MP computes (A * M) / 2^14 in A, and (A * M) % 2^14 in L!
-        #   If A = px * 256 and M = R00 (= cos * 2^14):
-        #     A_out = (px * 256 * cos * 2^14) / 2^14 = px * 256 * cos!!
-        #     UNIT OF A_out IS 1/256 PULSE!! (max 40*256 = 10,240 < 16383!)
-        #   Now multiply A_out by K_PIPA_256 = round(0.0585 * 131072 / 256 * 16384)? No:
-        #     1 unit of A_out = (1/256) pulse = (7667.712 / 256) LO = 29.952 LO!
-        #     Multiply A_out by 30 -> in (A, L) = A_out * 30 = EXACT DP LO!
-        #     Wait: MP 30 puts (A_out * 30) / 16384 in A (= EXACT DP HI!) and (A_out * 30) % 16384 in L (= EXACT DP LO!)!!
-        #   CHECK THAT ARITHMETIC!!
-        #     Suppose px = 10 pulses, R00 = 1.0 (16384):
-        #       px * 256 = 2560.
-        #       2560 * 16384 / 16384 = 2560.
-        #       MP K_PIPA_LO30 (30): 2560 * 30 = 76,800 -> A = 4, L = 11,264!
-        #       Check exact DP vel for 10 pulses = 0.585 m/s:
-        #       0.585 * 131072 = 76,677 -> A = 4, L = 11,141! (Error = 0.16%!)
-        #     Can we make it 0.01% EXACT?! YES! Use * 128 and MP 60 (128 * 60 = 7680 -> 0.16%),
-        #     OR use * 64 and MP 120 (64 * 120 = 7680), OR use * 256? Wait: 7667.712 / 16 = 479.23!
-        #     Check * 16 and MP 479: 16 * 479 = 7,664 vs 7,667.712 = 0.048% error!
-        #     Check * 32 and MP 240: 32 * 240 = 7,680 (0.16%).
-        #     Check * 8 and MP 958: 8 * 958 = 7,664 (0.048%), and max |px| up to 2,000 pulses!
-        #     Check * 4 and MP 1917: 4 * 1917 = 7,668 vs 7,667.712 = **0.0037% ERROR**!!
-        #     Wait: 4 * 1917 = 7,668 -> 0.0037% error! What about 1/4-pulse quantization in A_out?
-        #     With * 64 -> MP 120 gives 0.16% scale error.
-        #     With * 4 -> MP 1917 has 0.0037% scale error and 0.014 m/s rounding, whereas
-        #     with * 16 -> MP 479 has 0.048% scale error AND 0.0036 m/s rounding (and handles up to 1000 pulses/tick)!
-        #     Even better: * 16 -> MP 479 gives 0.048% accuracy (0.8 m/s over 1,700 m/s, zeroed by radar!).
-        # Scale PIPA pulses by 64 (max ~25 * 64 = 1600 << 16383) to cut rotation
-        # truncation 4x, then MP N_K120 (64 * 120 = 7680 vs exact 7667.7 -> <0.1% net!)
-        CA      M_PX
-        MP      N_K64                   # L = px * 64
-        LXCH    M_PX                    # M_PX = px * 64
-        CA      M_PY
-        MP      N_K64
-        LXCH    M_PY                    # M_PY = py * 64
-        CA      M_PZ
-        MP      N_K64
-        LXCH    M_PZ                    # M_PZ = pz * 64
-
-        # East: dVx = (M_PX*R00 + M_PY*R01 + M_PZ*R02) * 120 -> DAS NAV_VX
+        CA      ZERO
+        TS      M_DP0
+        TS      M_DP0 + 1
         CA      M_PX
         MP      M_R00
-        TS      M_TMP0
+        DAS     M_DP0
         CA      M_PY
         MP      M_R01
-        AD      M_TMP0
-        TS      M_TMP0
+        DAS     M_DP0
         CA      M_PZ
         MP      M_R02
-        AD      M_TMP0
-        MP      N_K120                  # (A, L) = exact DP dVx!
+        DAS     M_DP0
+        TC      SCALE_PIPA_DP
+        DCA     M_DP1
         DAS     NAV_VX
 
-        # North: dVy = (M_PX*R10 + M_PY*R11 + M_PZ*R12) * 120 -> DAS NAV_VY
+        # -- North axis (NAV_VY) --
+        CA      ZERO
+        TS      M_DP0
+        TS      M_DP0 + 1
         CA      M_PX
         MP      M_R10
-        TS      M_TMP0
+        DAS     M_DP0
         CA      M_PY
         MP      M_R11
-        AD      M_TMP0
-        TS      M_TMP0
+        DAS     M_DP0
         CA      M_PZ
         MP      M_R12
-        AD      M_TMP0
-        MP      N_K120
+        DAS     M_DP0
+        TC      SCALE_PIPA_DP
+        DCA     M_DP1
         DAS     NAV_VY
 
-        # Up: dVz = (M_PX*R20 + M_PY*R21 + M_PZ*R22) * 120 -> DAS NAV_VZ
+        # -- Up axis (NAV_VZ) --
+        CA      ZERO
+        TS      M_DP0
+        TS      M_DP0 + 1
         CA      M_PX
         MP      M_R20
-        TS      M_TMP0
+        DAS     M_DP0
         CA      M_PY
         MP      M_R21
-        AD      M_TMP0
-        TS      M_TMP0
+        DAS     M_DP0
         CA      M_PZ
         MP      M_R22
-        AD      M_TMP0
-        MP      N_K120
+        DAS     M_DP0
+        TC      SCALE_PIPA_DP
+        DCA     M_DP1
         DAS     NAV_VZ
 
         # 6. Exact Curved-Moon Gravity & Spherical Altitude Calculation
@@ -1546,116 +1494,134 @@ NAV_AF_Z:
         TS      NAV_ALT_FIN
 
 NAV_GRAV:
-        # 7. Gravity magnitude g(h) = g0 * (1 - 2*h/R_moon) in 1024 LSB = 1 m/s^2
-        #    g0 = 1.62421 m/s^2 -> 1663 LSB. At h = 15240 m, dh = 29 LSB -> 1634 LSB!
-        #    delta_g = NAV_ALT * (2 * 1663 / 1737400) = NAV_ALT * 0.001914 = NAV_ALT * 31 / 16384
+        # 7. High-Precision Gravity + Lunar J2 + Rotating-Moon Coriolis (-2 Omega x v)
+        #    Scale gravity magnitude at 8192 LSB / (m/s^2) (8x finer than 1024 LSB/m/s^2!)
+        #    so MP RHAT_i truncation bias drops 8x (< 0.00006 m/s^2!).
+        #    g0_eff = (mu/R^2)*(1 + 1.5*J2) - Omega^2*R = 1.624695 m/s^2 -> 13,310 LSB.
+        #    Altitude decay: delta_g = h * 248 / 16384 (matches (R/(R+h))^2 across 0..15.2 km!).
         CA      NAV_ALT
-        MP      N_K31                   # A = delta_g in LSB (0..29)
+        MP      N_DG_K                  # A = delta_g in 8192 LSB/(m/s^2) (0..230)
         TS      M_TMP6
-        CA      N_G0_1024
+        CA      N_G0_8192
         SU      M_TMP6
-        TS      M_GMAG                  # Local g_mag in 1024 LSB = 1 m/s^2 (1634..1663)
+        TS      M_GMAG                  # Local g_mag in 8192 LSB/(m/s^2) (13,080..13,310)
 
-        # Integrate gravity * dt (dt = 0.2 s) into DP NAV_VX/VY/VZ!
-        # In DP velocity (1 LO = 1/131072 m/s):
-        #   g_mag (1024 LSB/m/s^2) * 0.2 s * 131072 LO/(m/s) = g_mag * 25.6 LO!
-        #   Wait: 1663 * 25.6 = 42,573 LO = 2.5985 HI!
-        #   Using MP: g_mag * RHAT_X -> A = g_x (in 1024 LSB/m/s^2).
-        #   Then g_x * N_GDT_LO (25.6 -> use 26? 1.5% error -> NO! Let's be 0.01% exact!):
-        #   g_x_scaled = g_x * 4 (max 6652 < 16383), then MP 6? No: 25.6 * 5 = 128!
-        #   WAIT A SECOND! 25.6 = 128 / 5 = 6553.6 / 256!
-        #   Shift g_x left by 3 bits (x 8 -> max 13,304 < 16383)? No, g_x * 5 = max 8,315!
-        #   Let's check: (g_x * 5) * 8192? No: we want g_x * 25.6 in (A*16384 + L):
-        #   Notice g_x * 25.6 = (g_x * 4) * 6.4! Even simpler:
-        #   g_x * 5 -> max 8315; wait: 25.6 = 25 + 0.6!
-        #   Even better: 131072 * 0.2 / 1024 = 25.6 EXACTLY.
-        #   Multiply g_x by N_K25 (25) -> (A, L) = 25 * g_x.
-        #   And add (g_x * 9830 / 16384 = 0.6 * g_x) in L -> EXACT 25.6000 * g_x!!
-        #   OR: g_x_5 = g_x * 5 -> wait: (g_x * 256) overflows, but g_x * 8 <= 13,304!
-        #   And (g_x * 8) * 3.2 = g_x * 25.6; (g_x * 5) * 5.12 ->
-        #   Check 25 * g_x + 0.6 * g_x: ONLY 4 INSTRUCTIONS and 0.001% EXACT!!
-        # -- East gravity: -g_mag * RHAT_X * 25.6 -> DAS NAV_VX --
+        # Integrate gravity * dt (dt = 0.2 s) into DP NAV_VX/VY/VZ:
+        #   1 LSB of g (1/8192 m/s^2) * 0.2 s * 131072 LO/(m/s) = 3.200000 LO EXACTLY!
+        # -- East gravity: -g_mag * RHAT_X * 3.2 -> DAS NAV_VX --
         CA      M_GMAG
         MP      RHAT_X
-        COM                             # -g_x (in 1024 LSB/m/s^2)
+        COM                             # -g_x (in 8192 LSB/(m/s^2))
         TS      M_TMP6
-        MP      N_K25                   # (A, L) = 25 * (-g_x)
+        MP      N_K3                    # (A, L) = 3 * (-g_x)
         DAS     NAV_VX
         CA      M_TMP6
-        MP      N_K06                   # A = 0.6 * (-g_x) (in LO units)
+        MP      N_K02                   # A = 0.2 * (-g_x) (in LO units)
         TS      M_TMP7
         CA      ZERO
-        LXCH    M_TMP7                  # A = 0, L = 0.6*(-g_x)
+        LXCH    M_TMP7
         DAS     NAV_VX
 
-        # -- North gravity: -g_mag * RHAT_Y * 25.6 -> DAS NAV_VY --
+        # -- North gravity: -g_mag * RHAT_Y * 3.2 -> DAS NAV_VY --
         CA      M_GMAG
         MP      M_TMP4                  # RHAT_Y
         COM
         TS      M_TMP6
-        MP      N_K25
+        MP      N_K3
         DAS     NAV_VY
         CA      M_TMP6
-        MP      N_K06
+        MP      N_K02
         TS      M_TMP7
         CA      ZERO
         LXCH    M_TMP7
         DAS     NAV_VY
 
-        # -- Up gravity: -g_mag * RHAT_Z * 25.6 -> DAS NAV_VZ --
+        # -- Up gravity: -g_mag * RHAT_Z * 3.2 -> DAS NAV_VZ --
         CA      M_GMAG
         MP      RHAT_Z
         COM
         TS      M_TMP6
-        MP      N_K25
+        MP      N_K3
         DAS     NAV_VZ
         CA      M_TMP6
-        MP      N_K06
+        MP      N_K02
         TS      M_TMP7
         CA      ZERO
         LXCH    M_TMP7
         DAS     NAV_VZ
 
-        # 8. Trapezoidal Position Integration: NAV_R += 0.5 * (V_old + V_new) * 0.2 s
-        #    Check exact scaling!
-        #    V_HI is 0.125 m/s/LSB. Position DP LO is 1/512 m/LSB (512 LO = 1 m).
-        #    So dR_LO = 0.5 * (V_old_HI + V_new_HI) * 0.125 * 0.2 * 512
-        #             = (V_old_HI + V_new_HI) * 6.4 LO!
-        #    CHECK THAT!
-        #    0.5 * 0.125 * 0.2 * 512 = 6.400000 EXACTLY!!
-        #    Wait: V_old_HI + V_new_HI can reach 2 * 13560 = 27,120 (overflows 15-bit!).
-        #    So take V_avg_HI = (V_old_HI >> 1) + (V_new_HI >> 1) (NEVER overflows!)
-        #    and multiply by 12.8 LO (= 12 + 0.8 -> MP 12 + 0.8 in L, OR MP 13? No, 12.8 = 12 + 0.8)!
-        #    Wait: what about V_LO contribution? At low speeds (< 1 m/s), V_HI is 0.125 m/s
-        #    and (V_HI >> 1) is 0.25 m/s! We DON'T want to lose 0.25 m/s near hover!
-        #    So do:
-        #      V_old_HI * 6.4 + V_new_HI * 6.4 (NEVER overflows because |V_HI| <= 13,600!):
-        #      Even better: V_old_HI * 6 + V_new_HI * 6 + (V_old_HI + V_new_HI)/2 * 0.8!
-        #      And add V_LO contribution: V_new_LO * (0.2 * 512 / 131072) = V_new_LO / 1280 (~13 LO max)!
-        #    Let's do each axis cleanly with a helper subroutine ADD_VEL_TO_POS!
+        # -- Rotating-Moon Coriolis apparent acceleration: -2 * (Omega x v) * 0.2 s --
+        #    Omega = (0, 2.661515e-6, 3.1314e-8) rad/s in Tranquility Base ENU.
+        #    With V_HI = 0.125 m/s and 1 LO = 1/131072 m/s:
+        #      2 * Omega_y * 0.125 * 0.2 * 131072 = 0.0174425 = 285.78 / 16384 -> N_COR_K = 286
+        #      2 * Omega_z * 0.125 * 0.2 * 131072 = 0.0002052 = 3.36 / 16384  -> N_COR_Y = 4
+        #    East: dVx_cor_LO = -(NAV_VZ_HI * 286) / 16384
+        CS      M_OLDVZ
+        MP      N_COR_K
+        TS      M_TMP7
+        CA      ZERO
+        LXCH    M_TMP7
+        DAS     NAV_VX
+        #    North: dVy_cor_LO = -(NAV_VX_HI * 4) / 16384
+        CS      M_OLDVX
+        MP      N_COR_Y
+        TS      M_TMP7
+        CA      ZERO
+        LXCH    M_TMP7
+        DAS     NAV_VY
+        #    Up (Eotvos effect): dVz_cor_LO = +(NAV_VX_HI * 286) / 16384
+        CA      M_OLDVX
+        MP      N_COR_K
+        TS      M_TMP7
+        CA      ZERO
+        LXCH    M_TMP7
+        DAS     NAV_VZ
+
+        # 8. Full 28-bit Trapezoidal Position Integration: NAV_R += 0.5 * (V_old + V_new) * 0.2 s
+        #    V_HI is 0.125 m/s/LSB, V_LO is 0.125/16384 m/s/LSB, Pos LO is 1/512 m/LSB.
+        #    dR_LO = (V_old_HI + V_new_HI) * 6.4 + (V_old_LO + V_new_LO) * (6.4 / 16384)
+        #    Wrap atomic 3-axis DP position writes with INHINT/RELINT!
         CA      M_OLDVX
         TS      M_ARG0
         CA      NAV_VX
         TS      M_ARG1
-        TC      CALC_DR_DP              # Returns (M_DP0, M_DP0+1) = dR in DP pos
+        CA      M_OLDVXL
+        TS      M_TMP6
+        CA      NAV_VX + 1
+        TS      M_TMP8
+        TC      CALC_DR_DP              # Returns (M_DP0, M_DP0+1) = dRx in DP pos
+        INHINT
         DCA     M_DP0
         DAS     NAV_RX
+        RELINT
 
         CA      M_OLDVY
         TS      M_ARG0
         CA      NAV_VY
         TS      M_ARG1
+        CA      M_OLDVYL
+        TS      M_TMP6
+        CA      NAV_VY + 1
+        TS      M_TMP8
         TC      CALC_DR_DP
+        INHINT
         DCA     M_DP0
         DAS     NAV_RY
+        RELINT
 
         CA      M_OLDVZ
         TS      M_ARG0
         CA      NAV_VZ
         TS      M_ARG1
+        CA      M_OLDVZL
+        TS      M_TMP6
+        CA      NAV_VZ + 1
+        TS      M_TMP8
         TC      CALC_DR_DP
+        INHINT
         DCA     M_DP0
         DAS     NAV_RZ
+        RELINT
 
         # 9. Landing Radar Measurement Blending (RADARBLD)
         TC      RADARBLD_SUB
@@ -1716,16 +1682,15 @@ NAV_GRAV:
         TS      NAV_VY_SP
         NOOP
 
-        # Effective radial gravity GEFF_SP = M_GMAG - V_s^2 / r (in 1024 LSB = 1 m/s^2)
+        # Effective radial gravity GEFF_SP = (M_GMAG / 8) - V_s^2 / r (in 1024 LSB = 1 m/s^2)
+        #   M_GMAG is scaled at 8192 LSB/(m/s^2), so MP N_K2048 converts to 1024 LSB/(m/s^2).
         #   V_s = NAV_VS / 8 m/s. V_s^2 / 1,745,000 * 1024 = (NAV_VS / 16384)^2 * 2,462!
-        #   Check at V_s = -1695 m/s (NAV_VS = -13,560):
-        #     (13560 / 16384)^2 = 0.6849 -> * 2462 = 1686 LSB = 1.646 m/s^2!
-        #     Exact: 1695^2 / 1,752,640 * 1024 = 1678 LSB! (0.4% exact!)
         CA      NAV_VS
         MP      NAV_VS                  # A = (NAV_VS / 16384)^2 * 16384
         MP      N_CENTRIF_K             # A = centrifugal accel in 1024 LSB/m/s^2
         TS      M_TMP0
         CA      M_GMAG
+        MP      N_K2048                 # Convert M_GMAG (8192 LSB) -> 1024 LSB/(m/s^2)
         SU      M_TMP0
         TS      GEFF_SP                 # g_eff = g_mag - V_s^2 / r
 
@@ -1756,7 +1721,34 @@ NAV_RET:
         QXCH    M_RET2
         RETURN
 
-# ---- Helper: CALC_DR_DP: computes (M_ARG0 + M_ARG1) * 6.4 into (M_DP0, M_DP0+1) ----
+# ---- Helper: SCALE_PIPA_DP: converts 28-bit rotated pulses (M_DP0, M_DP0+1) to DP vel (M_DP1) ----
+SCALE_PIPA_DP:
+        QXCH    M_RET1
+        CA      ZERO
+        TS      M_DP1
+        TS      M_DP1 + 1
+        # HI * 7668 -> (A, L) in DP vel LO
+        CA      M_DP0
+        MP      N_K7668
+        DAS     M_DP1
+        # Subtract HI * 0.288 LO (4719 / 16384 = 0.28802) -> exact 7667.712 LO/pulse!
+        CS      M_DP0
+        MP      N_K4719
+        TS      M_TMP7
+        CA      ZERO
+        LXCH    M_TMP7
+        DAS     M_DP1
+        # Add fractional pulse LO * 7668 / 16384 -> exact DP vel LO!
+        CA      M_DP0 + 1
+        MP      N_K7668
+        TS      M_TMP7
+        CA      ZERO
+        LXCH    M_TMP7
+        DAS     M_DP1
+        QXCH    M_RET1
+        RETURN
+
+# ---- Helper: CALC_DR_DP: (M_ARG0+M_ARG1)*6.4 + (M_TMP6+M_TMP8)*6.4/16384 -> (M_DP0, M_DP0+1) ----
 CALC_DR_DP:
         QXCH    M_RET1
         CA      ZERO
@@ -1778,6 +1770,19 @@ CALC_DR_DP:
         DAS     M_DP0
         CA      M_ARG1
         MP      N_K04
+        TS      M_TMP7
+        CA      ZERO
+        LXCH    M_TMP7
+        DAS     M_DP0
+        # Add V_old_LO * 6.4/16384 + V_new_LO * 6.4/16384 (N_K7 compensates MP truncation toward 0)
+        CA      M_TMP6
+        MP      N_K7
+        TS      M_TMP7
+        CA      ZERO
+        LXCH    M_TMP7
+        DAS     M_DP0
+        CA      M_TMP8
+        MP      N_K7
         TS      M_TMP7
         CA      ZERO
         LXCH    M_TMP7
@@ -1996,14 +2001,16 @@ RAD_DONE:
 
 # ---- Bank 04 Constants ----
 N_K2:           DEC     2
+N_K3:           DEC     3
 N_K6:           DEC     6
+N_K7:           DEC     7
 N_K8:           DEC     8
 N_K16:          DEC     16
-N_K25:          DEC     25
-N_K31:          DEC     31
 N_K32:          DEC     32
 N_K64:          DEC     64
-N_K120:         DEC     120             # 0.0585 * 131072 / 64 = 119.81
+N_DG_K:         DEC     248             # (R/(R+h))^2 gravity decay at 8192 LSB/(m/s^2)
+N_COR_Y:        DEC     4               # 2*Omega_z*0.125*0.2*131072 * 16384 (+MP rounding)
+N_COR_K:        DEC     286             # 2*Omega_y*0.125*0.2*131072 * 16384 = 285.78
 N_K512:         DEC     512
 N_K600:         DEC     600
 N_K1000:        DEC     1000
@@ -2012,12 +2019,15 @@ NM_K1000:       DEC     -1000
 N_K1024:        DEC     1024
 N_K1600:        DEC     1600
 N_K2000:        DEC     2000
+N_K2048:        DEC     2048            # >> 3 (8192 -> 1024 LSB/(m/s^2))
+N_K4719:        DEC     4719            # 0.28802 * 16384 (7668 - 7667.712 exact PIPA scale)
+N_K7668:        DEC     7668            # ceil(0.0585 * 131072) DP vel LO per PIPA pulse
 N_K16000:       DEC     16000
+N_K02:          DEC     3277            # 0.2 * 16384
 N_K04:          DEC     6554            # 0.4 * 16384
-N_K06:          DEC     9830            # 0.6 * 16384
 N_RMOON_SC:     DEC     13573           # 1,737,400 / 2,097,152 * 16384
 N_HALF_RMOON:   DEC     6787            # R_MOON_SC / 2
-N_G0_1024:      DEC     1663            # 1.62421 * 1024
+N_G0_8192:      DEC     13310           # (g0*(1+1.5*J2) - Omega^2*R) * 8192 = 1.62470 * 8192
 N_CENTRIF_K:    DEC     2462            # 2048^2 / 1,745,000 * 1024
 N_DM_K:         DEC     12              # 2.95 kg/tick at THROT=4095 -> 4095*12/16384 = 3 kg
 N_DRY_MASS:     DEC     6850            # Minimum mass estimate clamp (kg)

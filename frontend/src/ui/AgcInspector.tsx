@@ -260,14 +260,20 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
           </div>
         </div>
 
-        <div className="obs-table-wrap obs-table-wrap--short">
-          <table className="obs-table" aria-label="WAITLIST Queue">
+        <div className="obs-table-wrap obs-table-wrap--short" data-testid="agc-waitlist-wrap">
+          <table className="obs-table obs-table--waitlist" aria-label="WAITLIST Queue">
+            <colgroup>
+              <col style={{ width: "46%" }} />
+              <col style={{ width: "22%" }} />
+              <col style={{ width: "18%" }} />
+              <col style={{ width: "14%" }} />
+            </colgroup>
             <thead>
               <tr>
                 <th>ROUTINE</th>
                 <th>ADDR</th>
-                <th>TICKS</th>
-                <th>PRI</th>
+                <th className="obs-th-num">TICKS</th>
+                <th className="obs-th-num">PRI</th>
               </tr>
             </thead>
             <tbody>
@@ -279,14 +285,18 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
                 </tr>
               ) : (
                 waitlist.map((entry) => (
-                  <tr key={entry.id} className={entry.active ? "is-highlight" : ""}>
-                    <td>
+                  <tr
+                    key={entry.id}
+                    data-testid="agc-waitlist-row"
+                    className={entry.active ? "is-highlight" : ""}
+                  >
+                    <td title={entry.routine}>
                       <span className={`obs-dot ${entry.active ? "obs-dot--emerald" : ""}`} />
                       {entry.routine}
                     </td>
                     <td>{formatOctal(entry.address, 5)}</td>
-                    <td>{entry.ticksRemaining}</td>
-                    <td>P{entry.priority}</td>
+                    <td className="obs-td-num">{entry.ticksRemaining}</td>
+                    <td className="obs-td-num">P{entry.priority}</td>
                   </tr>
                 ))
               )}
@@ -309,19 +319,40 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
           </button>
         </header>
 
-        {agc.currentLocation && (
-          <div className="obs-src-comment" data-testid="agc-current-comment">
-            <span className="obs-src-loc">
-              {formatOctal(agc.currentLocation.bank, 2)}:
-              {formatOctal(agc.currentLocation.offset, 4)}
-              {agc.currentLocation.label ? ` ${agc.currentLocation.label}` : ""}
-            </span>
-            <span className="obs-src-text">; {agc.currentLocation.comment}</span>
-          </div>
-        )}
+        <div
+          className={`obs-src-comment ${agc.currentLocation ? "" : "is-empty"}`}
+          data-testid="agc-current-comment"
+          title={
+            agc.currentLocation
+              ? `${formatOctal(agc.currentLocation.bank, 2)}:${formatOctal(agc.currentLocation.offset, 4)}${agc.currentLocation.label ? ` ${agc.currentLocation.label}` : ""} ; ${agc.currentLocation.comment}`
+              : undefined
+          }
+        >
+          {agc.currentLocation ? (
+            <>
+              <span className="obs-src-loc">
+                {formatOctal(agc.currentLocation.bank, 2)}:
+                {formatOctal(agc.currentLocation.offset, 4)}
+                {agc.currentLocation.label ? ` ${agc.currentLocation.label}` : ""}
+              </span>
+              <span className="obs-src-text">; {agc.currentLocation.comment}</span>
+            </>
+          ) : (
+            <span className="obs-src-placeholder">—</span>
+          )}
+        </div>
 
         <div className="obs-trace-scroll" ref={traceScrollRef} data-testid="agc-trace-table">
           <table className="obs-table obs-table--trace">
+            <colgroup>
+              <col style={{ width: "11%" }} />
+              <col style={{ width: "11%" }} />
+              <col style={{ width: "17%" }} />
+              <col style={{ width: "11%" }} />
+              <col style={{ width: "14%" }} />
+              <col style={{ width: "15%" }} />
+              <col style={{ width: "21%" }} />
+            </colgroup>
             <thead>
               <tr>
                 <th>CYC</th>
@@ -359,7 +390,9 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
                       {entry.extended && <span className="obs-ext-tag">E</span>}
                       <strong>{entry.mnemonic}</strong>
                     </td>
-                    <td className="obs-txt-dim">{entry.operand}</td>
+                    <td className="obs-txt-dim" title={entry.operand}>
+                      {entry.operand}
+                    </td>
                     <td className="obs-txt-muted">
                       {formatOctal(entry.aAfter, 6)}/{formatOctal(entry.lAfter, 5)}
                     </td>
@@ -409,9 +442,15 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
           })}
         </div>
 
-        {channels.recentWrites.length > 0 && (
-          <div className="obs-chan-writes" aria-label="Recent Channel Writes">
-            {channels.recentWrites.slice(-4).map((w, idx) => (
+        <div
+          className="obs-chan-writes"
+          aria-label="Recent Channel Writes"
+          data-testid="agc-chan-writes"
+        >
+          {channels.recentWrites.length === 0 ? (
+            <div className="obs-chan-writes-empty">NO RECENT CHANNEL WRITES</div>
+          ) : (
+            channels.recentWrites.slice(-4).map((w, idx) => (
               <div key={`${w.cycle}-${w.channel}-${idx}`} className="obs-chan-write-line">
                 <span className="obs-txt-muted">@{w.cycle % 100000}</span>
                 <span className="obs-txt-cyan">CH{formatOctal(w.channel, 2)}</span>
@@ -419,9 +458,9 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
                   {formatOctal(w.prevValue, 5)} → <strong>{formatOctal(w.value, 5)}</strong>
                 </span>
               </div>
-            ))}
-          </div>
-        )}
+            ))
+          )}
+        </div>
       </section>
 
       {/* Hardware Counters & Erasable Core Matrix */}

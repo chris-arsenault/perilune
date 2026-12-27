@@ -14,6 +14,7 @@ export {
   STAGE_OVERLAY_BUILDERS,
   buildDynamicOverlays,
   createDefaultOverlayFlags,
+  isCislunarStageSnapshot,
   isLaunchStageSnapshot,
   pushCgTriad,
   pushFlightVectors,
@@ -24,6 +25,25 @@ export {
   type StageOverlayBuilder,
   type TrajectoryRibbonStyle,
 } from "./dynamicOverlay";
+export {
+  buildCelestialSphereOccluder,
+  buildEarthGlobeGeometry,
+  buildMoonGlobeGeometry,
+  computeAngularPreservingBodyProxy,
+  pushCelestialLimbRing,
+  type CelestialBodyGeometry,
+} from "./geometry/celestialBodyGeometry";
+export {
+  CSM_GEOMETRY_CONSTANTS,
+  buildCsmStaticGeometry,
+  buildS4bJ2BellDynamicGeometry,
+  buildS4bSlaGeometry,
+  buildSpsBellDynamicGeometry,
+  pushCislunarPlumes,
+  type CsmAssemblyGeometry,
+  type CsmStaticGeometryOptions,
+  type S4bSlaGeometryOptions,
+} from "./geometry/csmGeometry";
 export {
   addSolidBox,
   addSolidFrustum,

@@ -129,6 +129,41 @@ export const PALETTE = {
   earthAtmoKarman: hexToRgba("#5973eb", 0.64),
   earthParkingOrbit: hexToRgba("#32f59a", 0.86),
   earthLimbGlow: hexToRgba("#4d9cf5", 0.82),
+
+  // CSM-107 Columbia & S-IVB/SLA Cislunar Stack Structure
+  csmHullPrimary: hexToRgba("#eef6ff", 0.98),
+  csmHullSecondary: hexToRgba("#8aa4c9", 0.88),
+  csmHullDetail: hexToRgba("#5d789e", 0.78),
+  csmRadiatorCyan: hexToRgba("#54d8f0", 0.86),
+  csmHeatshieldAmber: hexToRgba("#d99a54", 0.9),
+  csmHighGainGold: hexToRgba("#f2c66d", 0.94),
+  csmSpsCold: hexToRgba("#9ab0cf", 0.92),
+  csmSpsHot: hexToRgba("#ff8b3d", 0.98),
+  csmDockingCyan: hexToRgba("#38e8ff", 0.96),
+  csmXray: hexToRgba("#334766", 0.14),
+
+  // Cislunar AJ10-137 SPS & SM RCS Plumes (HDR Bloom Emissive)
+  spsPlumeCore: hexToRgba("#fff3db", 1.0),
+  spsPlumeInner: hexToRgba("#ffb84d", 0.94),
+  spsPlumeOuter: hexToRgba("#e8536a", 0.76),
+  smRcsPlumeCore: hexToRgba("#f0fbff", 0.98),
+  smRcsPlumeOuter: hexToRgba("#8ce6ff", 0.8),
+
+  // Dual-Body Earth & Moon Cislunar Globes
+  earthGlobeMeridian: hexToRgba("#2b6cb0", 0.72),
+  earthGlobeEquator: hexToRgba("#48b8f0", 0.92),
+  earthGlobeCoast: hexToRgba("#38c9a8", 0.82),
+  earthGlobeLimb: hexToRgba("#5cb6ff", 0.88),
+  earthGlobeXray: hexToRgba("#1c3659", 0.12),
+  moonGlobeMeridian: hexToRgba("#8fa3bd", 0.68),
+  moonGlobeEquator: hexToRgba("#d4b483", 0.86),
+  moonGlobeCrater: hexToRgba("#e6b972", 0.92),
+  moonGlobeLimb: hexToRgba("#c4d4e8", 0.82),
+  moonGlobeXray: hexToRgba("#333e52", 0.11),
+
+  // Cislunar Navigation Overlays
+  periluneMarker: hexToRgba("#32f59a", 0.98),
+  dockingSightline: hexToRgba("#38e8ff", 0.86),
 } as const;
 
 /** Precomputed RGB 3-tuples for Pass 2 X-Ray color overrides (zero per-frame allocations). */
@@ -136,8 +171,14 @@ export const XRAY_RGB: {
   readonly lm: Rgb;
   readonly terrain: Rgb;
   readonly saturnV: Rgb;
+  readonly csm: Rgb;
+  readonly earth: Rgb;
+  readonly moon: Rgb;
 } = {
   lm: [PALETTE.lmXray[0], PALETTE.lmXray[1], PALETTE.lmXray[2]],
   terrain: [PALETTE.terrainXray[0], PALETTE.terrainXray[1], PALETTE.terrainXray[2]],
   saturnV: [PALETTE.svXray[0], PALETTE.svXray[1], PALETTE.svXray[2]],
+  csm: [PALETTE.csmXray[0], PALETTE.csmXray[1], PALETTE.csmXray[2]],
+  earth: [PALETTE.earthGlobeXray[0], PALETTE.earthGlobeXray[1], PALETTE.earthGlobeXray[2]],
+  moon: [PALETTE.moonGlobeXray[0], PALETTE.moonGlobeXray[1], PALETTE.moonGlobeXray[2]],
 };

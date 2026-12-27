@@ -358,8 +358,8 @@ const LAUNCH_TLI_CAMERA_PROFILE: CameraStageProfile = {
     return {
       CHASE_ORBIT: {
         azimuthRad: -0.78,
-        elevationRad: 0.22,
-        distanceM: 165,
+        elevationRad: 0.2,
+        distanceM: 275,
         fovDeg: 46,
         minDistM: 28,
         maxDistM: 450_000,

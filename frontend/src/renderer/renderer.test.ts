@@ -1711,10 +1711,10 @@ describe("CameraController launch-stage framing & stage switching", () => {
     controller.update(lunarSnap, 1 / 60);
     expect(controller.getCameraState().distanceM).toBeCloseTo(18.5, 1);
 
-    // Switch to LAUNCH_TLI -> immediately snaps to ~165 m Saturn V framing (NOT stuck at 18.5 m!)
+    // Switch to LAUNCH_TLI -> immediately snaps to ~275 m Saturn V framing (NOT stuck at 18.5 m!)
     controller.update(launchSnap, 1 / 60);
     const launchChase = controller.getCameraState();
-    expect(launchChase.distanceM).toBeCloseTo(165, 1);
+    expect(launchChase.distanceM).toBeCloseTo(275, 1);
     assertAllFinite(launchChase.positionEnuM);
     assertAllFinite(launchChase.targetEnuM);
 
@@ -1770,7 +1770,7 @@ describe("CameraController launch-stage framing & stage switching", () => {
     );
     expect(vec3Length(vec3Sub(stCockpit.positionEnuM, expectedCmEye))).toBeLessThan(1e-6);
 
-    // Switch back to POWERED_DESCENT CHASE_ORBIT -> snaps cleanly back to ~18.5 m (NOT stuck at 165 m!)
+    // Switch back to POWERED_DESCENT CHASE_ORBIT -> snaps cleanly back to ~18.5 m (NOT stuck at 275 m!)
     controller.setMode("CHASE_ORBIT");
     controller.update(lunarSnap, 1 / 60);
     expect(controller.getCameraState().distanceM).toBeCloseTo(18.5, 1);

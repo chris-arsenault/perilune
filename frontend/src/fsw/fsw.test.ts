@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import { AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac } from "../agc";
 import { AGC_FIXED_WORDS, AgcChannelIds } from "../contracts";
 import {
+  buildColossusCislunarRom,
   buildColossusLaunchRom,
   buildLuminaryRom,
   cduWordToRad,
+  CISLUNAR_ERASABLE,
+  CISLUNAR_IDLE_LOOP_MCT,
   FSW_ERASABLE,
   IDLE_LOOP_MCT,
   LAUNCH_ERASABLE,
@@ -413,5 +416,185 @@ describe("COLOSSUS-249-PERILUNE Saturn V Launch Block II Flight Software", () =>
       }
     }
     expect(Math.min(...passes)).toBe(LAUNCH_IDLE_LOOP_MCT);
+  });
+});
+
+describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () => {
+  it("assembles cleanly with zero errors, valid vector table, and complete AgcSourceMap", () => {
+    const rom = buildColossusCislunarRom();
+    expect(rom.name).toBe("COLOSSUS-249-CISLUNAR");
+    expect(rom.version).toBe("1.0.0");
+    expect(rom.words.length).toBe(AGC_FIXED_WORDS);
+    expect(rom.entryAddress).toBe(0o4000);
+
+    // Verify Block II hardware interrupt vector table at 0o4000..0o4024
+    expect(rom.sourceMap.byLabel["GOJAM"]).toBe(0o4000);
+    expect(rom.sourceMap.byLabel["VEC_T6"]).toBe(0o4004);
+    expect(rom.sourceMap.byLabel["VEC_T5"]).toBe(0o4010);
+    expect(rom.sourceMap.byLabel["VEC_T3"]).toBe(0o4014);
+    expect(rom.sourceMap.byLabel["VEC_T4"]).toBe(0o4020);
+    expect(rom.sourceMap.byLabel["VEC_K1"]).toBe(0o4024);
+
+    // Non-zero fixed rope checksum across banks 2..7
+    let checksum = 0;
+    for (let addr = 0o4000; addr < 0o20000; addr++) {
+      checksum = (checksum + rom.words[addr]) & 0x7fffffff;
+    }
+    expect(checksum).toBeGreaterThan(0);
+
+    const expectedRoutines = [
+      "GOJAM",
+      "RUPTVEC",
+      "EXEC",
+      "DUMMYJOB",
+      "BAILOUT",
+      "T5RUPT",
+      "T3RUPT",
+      "T4RUPT",
+      "KEYRUPT1",
+      "MATHLIB",
+      "CNAVINT",
+      "CGUID",
+      "P15TLI",
+      "P20TDE",
+      "P00COAST",
+      "P40LOI",
+      "CDAP",
+      "DSKYMON",
+      "KEYPROC",
+    ];
+    for (const r of expectedRoutines) {
+      expect(rom.sourceMap.routines).toContain(r);
+    }
+
+    expect(rom.sourceMap.byLabel["CNAVINT_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["CGUID_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["CDAP_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["DSKYMON_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["KEYPROC_ENTRY"]).toBeDefined();
+  });
+
+  it("executes MATHLIB DP_PULSES_TO_MPS and FLIP180_CDU accurately on AgcCpu", () => {
+    const rom = buildColossusCislunarRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+
+    const runSub = (label: string, setup: () => void): number => {
+      const addr = rom.sourceMap.byLabel[label];
+      expect(addr).toBeDefined();
+      const cpuAddr = addr >= 0o4000 && addr < 0o10000 ? addr : 0o2000 | (addr & 0o1777);
+      cpu.reset(0o4000);
+      setup();
+      cpu.memory.z = cpuAddr;
+      cpu.memory.q = 0o7770;
+      for (let i = 0; i < 200; i++) {
+        if (cpu.memory.z === 0o7770) break;
+        cpu.stepInstruction();
+      }
+      expect(cpu.memory.z).toBe(0o7770);
+      return cpu.memory.read15(0);
+    };
+
+    // 53,994 PIPA pulses = 3 * 16384 + 4842 -> ~3,158 m/s
+    const tliMps = fromAgc15(
+      runSub("DP_PULSES_TO_MPS", () => {
+        cpu.memory.erasable[CISLUNAR_ERASABLE.M_ARG0] = toAgc15(3);
+        cpu.memory.erasable[CISLUNAR_ERASABLE.M_ARG1] = toAgc15(4842);
+      })
+    );
+    expect(tliMps).toBeGreaterThanOrEqual(3_156);
+    expect(tliMps).toBeLessThanOrEqual(3_160);
+
+    // 14,554 PIPA pulses = 0 * 16384 + 14554 -> ~851 m/s
+    const loiMps = fromAgc15(
+      runSub("DP_PULSES_TO_MPS", () => {
+        cpu.memory.erasable[CISLUNAR_ERASABLE.M_ARG0] = toAgc15(0);
+        cpu.memory.erasable[CISLUNAR_ERASABLE.M_ARG1] = toAgc15(14_554);
+      })
+    );
+    expect(loiMps).toBeGreaterThanOrEqual(850);
+    expect(loiMps).toBeLessThanOrEqual(852);
+
+    // FLIP180_CDU adds exact 180 deg across all 4 quadrants
+    for (const deg of [0, 45, 135, -90, -168.4]) {
+      const rad = (deg * Math.PI) / 180;
+      const flippedWord = runSub("FLIP180_CDU", () => {
+        cpu.memory.write15(0, radToCduWord(rad));
+      });
+      const gotRad = cduWordToRad(flippedWord);
+      const expected = rad + Math.PI;
+      const diff = Math.atan2(Math.sin(gotRad - expected), Math.cos(gotRad - expected));
+      expect(Math.abs(diff)).toBeLessThan(0.002);
+    }
+  });
+
+  it("drives DSKY PROG 15 / V06 N40, N62, N81 and handles V37E program switches without OPR ERR", () => {
+    const rom = buildColossusCislunarRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    const e = cpu.memory.erasable;
+    e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(15);
+    e[CISLUNAR_ERASABLE.DISP_VERB] = e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(6);
+    e[CISLUNAR_ERASABLE.DISP_NOUN] = e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(40);
+    e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(281);
+    e[CISLUNAR_ERASABLE.DSKY_R2] = toAgc15(3159);
+    e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(0);
+
+    cpu.advanceMcts(22_000);
+    const dsky = cpu.dsky.getState();
+    expect(dsky.prog).toBe("15");
+    expect(dsky.verb).toBe("06");
+    expect(dsky.noun).toBe("40");
+    expect(dsky.lamps.oprErr).toBe(false);
+
+    // Switch monitor to V06 N62 E
+    for (const k of ["VERB", "0", "6", "NOUN", "6", "2", "ENTR"] as const) {
+      cpu.pressDskyKey(k);
+      cpu.advanceMcts(600);
+    }
+    expect(cpu.dsky.getState().verb).toBe("06");
+    expect(cpu.dsky.getState().noun).toBe("62");
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+
+    // Switch program via V37 E 40 E -> P40
+    for (const k of ["VERB", "3", "7", "ENTR", "4", "0", "ENTR"] as const) {
+      cpu.pressDskyKey(k);
+      cpu.advanceMcts(600);
+    }
+    expect(cpu.dsky.getState().prog).toBe("40");
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+
+    // Switch program via V37 E 00 E -> P00
+    for (const k of ["VERB", "3", "7", "ENTR", "0", "0", "ENTR"] as const) {
+      cpu.pressDskyKey(k);
+      cpu.advanceMcts(600);
+    }
+    expect(cpu.dsky.getState().prog).toBe("00");
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+  });
+
+  it("spends CISLUNAR_IDLE_LOOP_MCT per idle pass for accurate CPU load telemetry", () => {
+    const rom = buildColossusCislunarRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    const e = cpu.memory.erasable;
+    e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(15);
+    e[CISLUNAR_ERASABLE.DISP_VERB] = e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(6);
+    e[CISLUNAR_ERASABLE.DISP_NOUN] = e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(40);
+    cpu.advanceMcts(5_000);
+
+    const idleCount = () => cpu.memory.erasable[CISLUNAR_ERASABLE.IDLE_CNT];
+    const passes: number[] = [];
+    let last = -1;
+    for (let i = 0; i < 6_000; i++) {
+      const before = idleCount();
+      cpu.stepInstruction();
+      if (idleCount() !== before) {
+        const now = cpu.getRegisters().cycles;
+        if (last >= 0) passes.push(now - last);
+        last = now;
+      }
+    }
+    expect(Math.min(...passes)).toBe(CISLUNAR_IDLE_LOOP_MCT);
   });
 });

@@ -235,10 +235,11 @@ describe("MissionSimulation commands and time warp", () => {
     expect(held.crew.stick.pitch).toBe(0.5);
   });
 
-  it("instantiates Powered Descent and Saturn V Launch via StageDirector with populated stage metadata", () => {
+  it("instantiates Powered Descent, Saturn V Launch, and Cislunar/LOI via StageDirector with populated stage metadata", () => {
     const stages = listRegisteredStages();
     expect(stages.map((s) => s.id)).toContain("POWERED_DESCENT");
     expect(stages.map((s) => s.id)).toContain("LAUNCH_TLI");
+    expect(stages.map((s) => s.id)).toContain("CISLUNAR_LOI");
 
     const controller = createStageController("POWERED_DESCENT", "FINAL_HOVER");
     expect(controller.stage.id).toBe("POWERED_DESCENT");
@@ -257,13 +258,21 @@ describe("MissionSimulation commands and time warp", () => {
     expect(launchCtrl.terrainMeta).toBeNull();
     expect(launchCtrl.getSnapshot().launch?.activeStage).toBe(1);
 
+    const cislunarCtrl = createStageController("CISLUNAR_LOI", "TLI_FULL");
+    expect(cislunarCtrl.stage.id).toBe("CISLUNAR_LOI");
+    expect(cislunarCtrl.stage.primaryBody).toBe("EARTH");
+    expect(cislunarCtrl.stage.flightComputer).toBe("CMC_COLOSSUS");
+    expect(cislunarCtrl.stage.maxTimeScale).toBe(4096);
+    expect(cislunarCtrl.terrainMeta).toBeNull();
+    expect(cislunarCtrl.getSnapshot().cislunar?.stackConfig).toBe("SIVB_STACK");
+
     // Default arguments align with DEFAULT_STAGE_ID ("LAUNCH_TLI") and its default preset
     const defaultCtrl = createStageController();
     expect(defaultCtrl.stage.id).toBe("LAUNCH_TLI");
     expect(defaultCtrl.terrainMeta).toBeNull();
     expect(defaultCtrl.getSnapshot().launch?.activeStage).toBe(1);
 
-    expect(() => createStageController("CISLUNAR_LOI")).toThrow(/not registered/i);
+    expect(() => createStageController("LUNAR_ASCENT_RENDEZVOUS")).toThrow(/not registered/i);
   });
 
   it("enforces bounded event ring buffer and 2x trajectory compaction in FlightRecorder", () => {

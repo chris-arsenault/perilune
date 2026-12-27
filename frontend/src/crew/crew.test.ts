@@ -3,7 +3,9 @@ import type { DskyKey } from "../contracts";
 import {
   ALARM_REACTION_SEC,
   AutomatedCrew,
+  CISLUNAR_CREW_TAPE,
   CREW_TAPE,
+  getActiveCislunarCrewCallout,
   getActiveCrewCallout,
   getActiveLaunchCrewCallout,
   getActiveTapeEvent,
@@ -87,6 +89,26 @@ describe("Crew tape", () => {
     expect(getActiveLaunchCrewCallout(550)?.text).toContain("S-IVB ignition");
     expect(getActiveLaunchCrewCallout(700)?.text).toContain("SECO");
     expect(getActiveLaunchCrewCallout(750)).toBeNull();
+  });
+
+  it("provides ordered historical Apollo 11 cislunar & LOI crew tape callouts", () => {
+    expect(CISLUNAR_CREW_TAPE.length).toBeGreaterThanOrEqual(10);
+    for (let i = 1; i < CISLUNAR_CREW_TAPE.length; i++) {
+      expect(CISLUNAR_CREW_TAPE[i].missionTimeSec).toBeGreaterThan(
+        CISLUNAR_CREW_TAPE[i - 1].missionTimeSec
+      );
+    }
+    expect(getActiveCislunarCrewCallout(0)?.text).toContain("Go for TLI");
+    expect(getActiveCislunarCrewCallout(10)?.text).toContain("J-2 burn");
+    expect(getActiveCislunarCrewCallout(291)?.text).toContain("SECO-2");
+    expect(getActiveCislunarCrewCallout(305)?.text).toContain("SLA panels deployed");
+    expect(getActiveCislunarCrewCallout(405)?.text).toContain("hard-docked");
+    expect(getActiveCislunarCrewCallout(465)?.text).toContain("PTC barbecue roll");
+    expect(getActiveCislunarCrewCallout(212_505)?.text).toContain("lunar sphere of influence");
+    expect(getActiveCislunarCrewCallout(267_080)?.text).toContain("Loss of Signal");
+    expect(getActiveCislunarCrewCallout(267_735)?.text).toContain("SPS ignition");
+    expect(getActiveCislunarCrewCallout(268_105)?.text).toContain("in orbit around the Moon");
+    expect(getActiveCislunarCrewCallout(300_000)).toBeNull();
   });
 
   it("supports generic time-windowed lookup via getActiveTapeEvent", () => {

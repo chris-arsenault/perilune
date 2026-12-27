@@ -1,4 +1,5 @@
 export * from "./automatedCrew";
+export * from "./cislunarCrewTape";
 export * from "./crewTape";
 export * from "./launchCrewTape";
 export * from "./procedures";

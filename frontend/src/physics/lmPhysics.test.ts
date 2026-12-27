@@ -90,4 +90,23 @@ describe("lmPhysics — integrated 6-DOF Apollo 11 scenarios & RK4 stability", (
     expect(afterToggle.mass.cgBodyM[0]).toBe(0);
     expect(afterToggle.mass.cgBodyM[1]).toBe(0);
   });
+
+  it("resets deterministic radar noise RNG on loadPreset / resetFromInitialCondition", () => {
+    const engine = new LmPhysicsEngine("FINAL_HOVER", { radarNoise: true }, 0x19690720);
+    const run1 = engine.step(0.05, {
+      ...IDLE_ACTUATOR_COMMAND,
+      dpsIgnited: true,
+      dpsThrottleCmd: 0.27,
+    });
+
+    engine.loadPreset("FINAL_HOVER");
+    const run2 = engine.step(0.05, {
+      ...IDLE_ACTUATOR_COMMAND,
+      dpsIgnited: true,
+      dpsThrottleCmd: 0.27,
+    });
+
+    expect(run2.radar.altitudeM).toBe(run1.radar.altitudeM);
+    expect(run2.radar.velocityBodyMps).toEqual(run1.radar.velocityBodyMps);
+  });
 });

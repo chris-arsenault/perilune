@@ -123,9 +123,9 @@ export function stepImu(
   const accY = prev.pipaVelocityAccumMps[1] + specificForceBodyMps2[1] * dt;
   const accZ = prev.pipaVelocityAccumMps[2] + specificForceBodyMps2[2] * dt;
 
-  const px = Math.trunc(accX / AGC_PIPA_PULSE_MPS);
-  const py = Math.trunc(accY / AGC_PIPA_PULSE_MPS);
-  const pz = Math.trunc(accZ / AGC_PIPA_PULSE_MPS);
+  const px = Math.trunc(accX / AGC_PIPA_PULSE_MPS) || 0;
+  const py = Math.trunc(accY / AGC_PIPA_PULSE_MPS) || 0;
+  const pz = Math.trunc(accZ / AGC_PIPA_PULSE_MPS) || 0;
 
   const remX = accX - px * AGC_PIPA_PULSE_MPS;
   const remY = accY - py * AGC_PIPA_PULSE_MPS;
@@ -168,8 +168,12 @@ export const RADAR_MIN_RANGE_M = 0.5;
 /** Maximum beam incidence angle from surface normal for radar return lock (75 deg). */
 export const RADAR_MAX_INCIDENCE_RAD = 75 * DEG_TO_RAD;
 
-/** Position 1 antenna tilt angle toward body `-X` for P63 braking phase (24 deg). */
-const RADAR_POS1_TILT_RAD = 24 * DEG_TO_RAD;
+/**
+ * Position 1 antenna tilt angle from body `-Z` toward `-X` for P63 braking phase (66 deg from `-Z`,
+ * i.e. 24 deg off the aft `-X` axis — authentic LM Landing Radar braking position so beams point
+ * nearly nadir when pitched ~70–80 deg retrograde during P63).
+ */
+const RADAR_POS1_TILT_RAD = 66 * DEG_TO_RAD;
 
 /** Skew half-cone angle of the 3 Doppler velocity beams relative to boresight (22 deg). */
 const DOPPLER_BEAM_SKEW_RAD = 22 * DEG_TO_RAD;

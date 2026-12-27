@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { MOON_RADIUS, RAD_TO_DEG } from "../contracts";
+import { DEG_TO_RAD, MOON_RADIUS, RAD_TO_DEG } from "../contracts";
+import { getLocalUpUnitEnu } from "./gravity";
+import { createPresetInitialState } from "./lmPhysics";
 import {
   getAltitudeAboveTerrain,
   getSurfaceEnuZ,
@@ -8,7 +10,7 @@ import {
   sampleTerrainElevation,
   sampleTerrainNormal,
 } from "./terrain";
-import { vecNorm } from "./vecMath";
+import { vecNorm, vecScale } from "./vecMath";
 
 describe("terrain — Tranquility Base elevation, West Crater, curvature & raycast", () => {
   it("models West Crater ~27 m deep with raised rim and Little West Crater near Tranquility Base", () => {
@@ -102,5 +104,31 @@ describe("terrain — Tranquility Base elevation, West Crater, curvature & rayca
     // (allowing small ~1 deg local mare undulation slope on top of ~6.6 deg sphere curvature)
     const nFar = sampleTerrainNormal(200_000, 0, false);
     expect(Math.abs(nFar[0] - 200_000 / MOON_RADIUS)).toBeLessThan(0.025);
+  });
+
+  it("raycasts accurately at 480 km uprange (PDI_FULL) and at ~70 deg grazing incidence", () => {
+    // 1. Raycast radially nadir from PDI_FULL (480 km uprange, 15,240 m above curved terrain)
+    const pdiInit = createPresetInitialState("PDI_FULL");
+    const nadirDir = vecScale(getLocalUpUnitEnu(pdiInit.positionEnuM), -1);
+    const hitPdi = raycastTerrain(pdiInit.positionEnuM, nadirDir, 20_000, false);
+    expect(hitPdi).not.toBeNull();
+    expect(hitPdi!.slantRangeM).toBeCloseTo(15_240, 0);
+    expect(hitPdi!.incidenceAngleRad * RAD_TO_DEG).toBeLessThan(5);
+
+    // 2. Grazing angle (~70 deg from local vertical) from 500 m above Tranquility Base
+    const z0 = getSurfaceEnuZ(0, 0, false);
+    const grazeAngleRad = 70 * DEG_TO_RAD;
+    const grazeDir: readonly [number, number, number] = [
+      -Math.sin(grazeAngleRad),
+      0,
+      -Math.cos(grazeAngleRad),
+    ];
+    const hitGraze = raycastTerrain([0, 0, z0 + 500], grazeDir, 5_000, false);
+    expect(hitGraze).not.toBeNull();
+    // Flat-ground approximation 500 / cos(70 deg) ~= 1,461.9 m (within local mare undulation)
+    expect(hitGraze!.slantRangeM).toBeGreaterThan(1_400);
+    expect(hitGraze!.slantRangeM).toBeLessThan(1_530);
+    expect(hitGraze!.incidenceAngleRad * RAD_TO_DEG).toBeGreaterThan(65);
+    expect(hitGraze!.incidenceAngleRad * RAD_TO_DEG).toBeLessThan(75);
   });
 });

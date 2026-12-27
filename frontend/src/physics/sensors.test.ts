@@ -72,6 +72,18 @@ describe("sensors — closed-loop IMU (PIPA/CDU) & 4-beam Landing Radar", () => 
 
     const expectedEnginePulses = Math.round(dvAccum / AGC_PIPA_PULSE_MPS);
     expect(Math.abs(pulsesZ - expectedEnginePulses)).toBeLessThanOrEqual(1);
+
+    // Negative sub-threshold specific force must normalize -0 to +0 in pipaDeltaPulses
+    const tinyNeg = stepImu(
+      createInitialImuState(qHover, ZERO_VEC3),
+      [-0.1, -0.1, -0.1],
+      qHover,
+      ZERO_VEC3,
+      0.01
+    );
+    expect(Object.is(tinyNeg.pipaDeltaPulses[0], -0)).toBe(false);
+    expect(Object.is(tinyNeg.pipaDeltaPulses[1], -0)).toBe(false);
+    expect(Object.is(tinyNeg.pipaDeltaPulses[2], -0)).toBe(false);
   });
 
   it("computes CDU gimbal angles without lock during 85 deg braking pitch, but warns past 70 deg yaw", () => {
@@ -189,5 +201,15 @@ describe("sensors — closed-loop IMU (PIPA/CDU) & 4-beam Landing Radar", () => 
     expect(
       Math.abs(lrPos1.beams[0].directionEnu[0] - lrClean.beams[0].directionEnu[0])
     ).toBeGreaterThan(0.35);
+
+    // 6. ALARM_1202 scenario (~10.2 km altitude, 76 deg braking pitch) acquires radar lock in Position 1
+    const alarmEngine = new LmPhysicsEngine("ALARM_1202", { radarNoise: false });
+    const alarmSnap = alarmEngine.getSnapshot();
+    expect(alarmSnap.radar.antennaPosition).toBe(1);
+    expect(alarmSnap.radar.rangeLock).toBe(true);
+    expect(alarmSnap.radar.velocityLock).toBe(true);
+    expect(alarmSnap.radar.dataGood).toBe(true);
+    expect(alarmSnap.radar.altitudeM).not.toBeNull();
+    expect(alarmSnap.radar.altitudeM!).toBeCloseTo(alarmSnap.altitudeM, -2);
   });
 });

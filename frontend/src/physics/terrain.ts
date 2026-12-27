@@ -224,16 +224,13 @@ function computeBoulderDensityAt(eastM: number, northM: number): number {
 
 /**
  * Deterministic procedural boulder relief (m) over a 12 m grid.
- * Checks only the 3x3 cell neighborhood around `(eastM, northM)` for O(1) performance.
+ * Checks only the 3x3 cell neighborhood around `(eastM, northM)` for O(1) performance,
+ * evaluating boulder spawn density at each boulder's fixed center `(bx, by)` so rocks
+ * never pop in or create vertical normal discontinuities as `(eastM, northM)` crosses zones.
  */
 function evaluateBoulderRelief(eastM: number, northM: number): number {
   // Skip detailed boulder sampling far outside the terminal landing zone (> 4 km from origin)
   if (eastM * eastM + northM * northM > 4000 * 4000) {
-    return 0;
-  }
-
-  const density = computeBoulderDensityAt(eastM, northM);
-  if (density <= 0.01) {
     return 0;
   }
 
@@ -243,24 +240,28 @@ function evaluateBoulderRelief(eastM: number, northM: number): number {
 
   for (let gx = baseCx - 1; gx <= baseCx + 1; gx++) {
     for (let gy = baseCy - 1; gy <= baseCy + 1; gy++) {
-      const spawnRoll = hash2D(gx, gy, 11);
-      if (spawnRoll > density * 0.78) continue;
-
       const bx = (gx + 0.15 + 0.7 * hash2D(gx, gy, 23)) * BOULDER_CELL_M;
       const by = (gy + 0.15 + 0.7 * hash2D(gx, gy, 37)) * BOULDER_CELL_M;
 
-      // Never place a boulder inside the 14 m Tranquility Base clear zone
-      if (bx * bx + by * by < 14 * 14) continue;
+      const cellDensity = computeBoulderDensityAt(bx, by);
+      if (cellDensity <= 0.01) continue;
 
-      const radius = 0.8 + 2.4 * hash2D(gx, gy, 53) * (0.5 + 0.5 * density);
+      const spawnRoll = hash2D(gx, gy, 11);
+      if (spawnRoll > cellDensity * 0.78) continue;
+
+      const radius = 0.8 + 2.4 * hash2D(gx, gy, 53) * (0.5 + 0.5 * cellDensity);
+
+      // Keep the entire 14 m Tranquility Base clear pad free of boulder edges too
+      if (Math.hypot(bx, by) < 14 + radius) continue;
+
       const dx = eastM - bx;
       const dy = northM - by;
       const rSq = dx * dx + dy * dy;
       if (rSq >= radius * radius) continue;
 
-      const height = 0.45 + 2.35 * hash2D(gx, gy, 71) * (0.4 + 0.6 * density);
+      const height = 0.45 + 2.35 * hash2D(gx, gy, 71) * (0.4 + 0.6 * cellDensity);
       const t = 1 - rSq / (radius * radius);
-      // Smooth rounded boulder dome
+      // Smooth C1 rounded boulder dome (value & slope vanish cleanly at r = radius)
       const h = height * t * t;
       if (h > maxRockH) {
         maxRockH = h;
@@ -409,8 +410,13 @@ export function raycastTerrain(
   let altPrev = getAltitudeAboveTerrain(pPrev, boulderFieldEnabled);
 
   if (altPrev <= 0) {
-    // Ray starts on or below the surface
-    const normalEnu = sampleTerrainNormal(pPrev[0], pPrev[1], boulderFieldEnabled);
+    // Ray starts on or below the surface: radially project onto reference sphere for normal query
+    const px = pPrev[0];
+    const py = pPrev[1];
+    const pz = pPrev[2] + MOON_RADIUS;
+    const rPrev = Math.hypot(px, py, pz);
+    const proj = MOON_RADIUS / Math.max(rPrev, 1);
+    const normalEnu = sampleTerrainNormal(px * proj, py * proj, boulderFieldEnabled);
     const cosInc = clamp(-vecDot(dir, normalEnu), 0, 1);
     return {
       hitPointEnu: pPrev,

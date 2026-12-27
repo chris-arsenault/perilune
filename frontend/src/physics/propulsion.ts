@@ -496,26 +496,45 @@ export function composeRcsChannelWords(
 /**
  * Update all 16 RCS jet states from AGC channels `0o5` & `0o6`, tracking pulse counts,
  * smoothed duty cycle, and total RCS propellant mass flow (kg / s).
+ *
+ * When `minImpulseCreditSec` (length 16) is supplied, each valve opening starts a 14 ms
+ * minimum-impulse credit that counts down while firing; continuous multi-substep firing
+ * (e.g. 400 Hz near touchdown) burns exact steady-state propellant with zero over-charging,
+ * while a premature valve shutoff before 14 ms charges only the remaining min-impulse bit.
  */
 export function stepRcsJets(
   prevJets: readonly RcsJetState[],
   ch5: number,
   ch6: number,
   rcsPropellantRemainingKg: number,
-  dtSec: number
+  dtSec: number,
+  minImpulseCreditSec?: Float64Array
 ): { jets: RcsJetState[]; totalMassFlowKgPerSec: number } {
   const hasProp = rcsPropellantRemainingKg > 1e-5;
   const firingFlags = decodeRcsChannelBits(ch5, ch6);
   const dutyAlpha = dtSec > 0 ? 1 - Math.exp(-dtSec / 0.35) : 0;
 
   let activeJetCount = 0;
-  let risingEdgeCount = 0;
+  let prematureShutoffCreditSec = 0;
+
   const jets: RcsJetState[] = prevJets.map((prev, i) => {
     const firing = hasProp && firingFlags[i];
     if (firing) activeJetCount++;
 
     const risingEdge = firing && !prev.firing;
-    if (risingEdge) risingEdgeCount++;
+    const fallingEdge = !firing && prev.firing;
+
+    if (minImpulseCreditSec && dtSec > 0) {
+      if (risingEdge) {
+        minImpulseCreditSec[i] = Math.max(0, RCS_MIN_IMPULSE_SEC - dtSec);
+      } else if (firing) {
+        minImpulseCreditSec[i] = Math.max(0, minImpulseCreditSec[i] - dtSec);
+      } else if (fallingEdge && minImpulseCreditSec[i] > 0) {
+        prematureShutoffCreditSec += minImpulseCreditSec[i];
+        minImpulseCreditSec[i] = 0;
+      }
+    }
+
     const dutyTarget = firing ? 1 : 0;
     const dutyCycle = clamp(prev.dutyCycle + (dutyTarget - prev.dutyCycle) * dutyAlpha, 0, 1);
 
@@ -528,12 +547,9 @@ export function stepRcsJets(
     };
   });
 
-  // Account for minimum impulse bit (~14 ms) propellant consumption on short valve openings
   let totalMassFlowKgPerSec = activeJetCount * RCS_MASS_FLOW_PER_JET_KG_S;
-  if (dtSec > 0 && dtSec < RCS_MIN_IMPULSE_SEC && risingEdgeCount > 0) {
-    const extraMinBitMass =
-      risingEdgeCount * RCS_MASS_FLOW_PER_JET_KG_S * (RCS_MIN_IMPULSE_SEC - dtSec);
-    totalMassFlowKgPerSec += extraMinBitMass / dtSec;
+  if (dtSec > 0 && prematureShutoffCreditSec > 0) {
+    totalMassFlowKgPerSec += (prematureShutoffCreditSec * RCS_MASS_FLOW_PER_JET_KG_S) / dtSec;
   }
   return { jets, totalMassFlowKgPerSec };
 }

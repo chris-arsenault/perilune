@@ -17,6 +17,8 @@ import {
   DPS_GIMBAL_RATE_RAD_PER_SEC,
   DPS_MAX_THRUST_N,
   RCS_COUPLE_MASKS,
+  RCS_MASS_FLOW_PER_JET_KG_S,
+  RCS_MIN_IMPULSE_SEC,
   stepDpsEngine,
   stepRcsJets,
 } from "./propulsion";
@@ -154,5 +156,48 @@ describe("propulsion — TRW LMDE DPS engine, slow trim gimbal & 16-jet RCS chan
     expect(torqueBodyNm[0]).toBeGreaterThan(1_000);
     expect(torqueBodyNm[1]).toBeGreaterThan(1_000);
     expect(torqueBodyNm[2]).toBeGreaterThan(1_000);
+  });
+
+  it("tracks RCS minimum-impulse credit without overcharging continuous 400 Hz firing", () => {
+    // 1. Continuous 400 Hz firing for 0.10 s (40 substeps at 2.5 ms) must burn exact steady-state mass
+    const creditCont = new Float64Array(16);
+    let jets = createInitialRcsJets();
+    let burnedContKg = 0;
+    const dtFine = 0.0025;
+    for (let i = 0; i < 40; i++) {
+      const step = stepRcsJets(
+        jets,
+        RCS_COUPLE_MASKS.CH5_PITCH_POS_2JET,
+        0,
+        200,
+        dtFine,
+        creditCont
+      );
+      jets = step.jets;
+      burnedContKg += step.totalMassFlowKgPerSec * dtFine;
+    }
+    const expectedSteadyKg = 2 * RCS_MASS_FLOW_PER_JET_KG_S * 0.1;
+    expect(burnedContKg).toBeCloseTo(expectedSteadyKg, 8);
+
+    // 2. Premature shutoff after a single 2.5 ms tick must charge the full 14 ms min-impulse bit
+    const creditPulse = new Float64Array(16);
+    let pulseJets = createInitialRcsJets();
+    let burnedPulseKg = 0;
+    const onStep = stepRcsJets(
+      pulseJets,
+      RCS_COUPLE_MASKS.CH5_PITCH_POS_2JET,
+      0,
+      200,
+      dtFine,
+      creditPulse
+    );
+    pulseJets = onStep.jets;
+    burnedPulseKg += onStep.totalMassFlowKgPerSec * dtFine;
+
+    const offStep = stepRcsJets(pulseJets, 0, 0, 200, dtFine, creditPulse);
+    burnedPulseKg += offStep.totalMassFlowKgPerSec * dtFine;
+
+    const expectedMinBitKg = 2 * RCS_MASS_FLOW_PER_JET_KG_S * RCS_MIN_IMPULSE_SEC;
+    expect(burnedPulseKg).toBeCloseTo(expectedMinBitKg, 8);
   });
 });

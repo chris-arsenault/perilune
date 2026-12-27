@@ -304,9 +304,12 @@ export function computeSloshDerivative(
   const omegaNSq = omegaN * omegaN;
   const twoZetaOmega = 2 * SLOSH_DAMPING_RATIO * omegaN;
 
-  // Vertical lever arm from vehicle CG to DPS tank centroid (~ -0.95 m)
+  // Vertical lever arm from vehicle CG to DPS tank centroid (tankZ - cgZ < 0 since tanks sit below CG)
   const tankZ = -0.95;
   const leverZ = tankZ - cgBodyM[2];
+  // Effective inertia-coupling ratio (L - leverZ) / L > 0: positive body angular acceleration drives
+  // the lower-mounted fluid bob in the lagging negative direction
+  const angCoupling = (SLOSH_PENDULUM_LENGTH_M - leverZ) / SLOSH_PENDULUM_LENGTH_M;
 
   const [tx, ty] = slosh.angleRad;
   const [vx, vy] = slosh.rateRadPerSec;
@@ -316,14 +319,14 @@ export function computeSloshDerivative(
     -omegaNSq * tx -
     twoZetaOmega * vx -
     specificAccelBodyMps2[1] / SLOSH_PENDULUM_LENGTH_M -
-    (leverZ / SLOSH_PENDULUM_LENGTH_M) * angularAccelBodyRadPerSec2[0];
+    angCoupling * angularAccelBodyRadPerSec2[0];
 
   // thetaY: lateral slosh in X-Z plane (excited by +X accel & pitch angular accel)
   let ayDot =
     -omegaNSq * ty -
     twoZetaOmega * vy +
     specificAccelBodyMps2[0] / SLOSH_PENDULUM_LENGTH_M -
-    (leverZ / SLOSH_PENDULUM_LENGTH_M) * angularAccelBodyRadPerSec2[1];
+    angCoupling * angularAccelBodyRadPerSec2[1];
 
   // Soft tank-wall stop restoring stiffness beyond +-20 deg
   if (Math.abs(tx) > SLOSH_MAX_ANGLE_RAD) {
@@ -340,11 +343,14 @@ export function computeSloshDerivative(
 }
 
 /**
- * Compute propellant slosh disturbance/restoring torque exerted ON the LM body (N*m).
+ * Compute propellant slosh disturbance/restoring torque exerted ON the LM body (N*m),
+ * using the signed vertical lever arm `-leverZ = cgBodyM[2] - tankZ` from the tank
+ * centroid to the instantaneous vehicle CG.
  */
 export function computeSloshTorqueBody(
   slosh: SloshState,
   dpsPropTotalKg: number,
+  cgBodyM: Vec3,
   specificAccelBodyMps2: Vec3,
   enabled: boolean
 ): Vec3 {
@@ -356,12 +362,15 @@ export function computeSloshTorqueBody(
   const axialAccel = Math.max(specificAccelBodyMps2[2], 0.35);
   const omegaN = Math.sqrt(axialAccel / SLOSH_PENDULUM_LENGTH_M);
 
+  const tankZ = -0.95;
+  const signedLeverArm = cgBodyM[2] - tankZ; // -leverZ (> 0 when CG sits above DPS tanks)
+
   const [tx, ty] = slosh.angleRad;
   const [vx, vy] = slosh.rateRadPerSec;
 
-  const kTorque = mSlosh * axialAccel * SLOSH_PENDULUM_LENGTH_M;
+  const kTorque = mSlosh * axialAccel * signedLeverArm;
   const cTorque =
-    2 * SLOSH_DAMPING_RATIO * omegaN * mSlosh * SLOSH_PENDULUM_LENGTH_M * SLOSH_PENDULUM_LENGTH_M;
+    2 * SLOSH_DAMPING_RATIO * omegaN * mSlosh * SLOSH_PENDULUM_LENGTH_M * signedLeverArm;
 
   // Bounded realistic torque on the vehicle from shifted liquid mass & baffle damping
   const tauX = clamp(kTorque * Math.sin(tx) + cTorque * vx, -1_200, 1_200);

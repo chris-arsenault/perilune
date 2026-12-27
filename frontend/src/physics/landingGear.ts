@@ -95,6 +95,8 @@ export interface LandingGearEvalResult {
   torqueBodyNm: Vec3;
   anyProbeContact: boolean;
   anyFootpadContact: boolean;
+  /** True when the Descent Stage belly or Ascent Stage roof contacts lunar terrain. */
+  anyHullContact: boolean;
   footpadContactCount: number;
   /** Maximum strut penetration depth across all 4 legs (m). */
   maxPenetrationM: number;
@@ -130,14 +132,53 @@ export function createInitialLandingLegs(altitudeM: number): LandingLegState[] {
 }
 
 // Honeycomb & lunar regolith contact stiffness/damping parameters
-const ELASTIC_K_N_PER_M = 65_000;
-const HONEYCOMB_YIELD_M = 0.05;
-const HONEYCOMB_CRUSH_FORCE_N = 16_000;
+export const HONEYCOMB_YIELD_M = 0.05;
+export const HONEYCOMB_CRUSH_FORCE_N = 16_000;
+/** Elastic stiffness chosen so elastic ramp meets crush plateau continuously at HONEYCOMB_YIELD_M (320,000 N/m). */
+export const ELASTIC_K_N_PER_M = HONEYCOMB_CRUSH_FORCE_N / HONEYCOMB_YIELD_M;
 const HONEYCOMB_HARDENING_N_PER_M = 36_000;
 const BOTTOM_OUT_K_N_PER_M = 280_000;
-const STRUT_DAMPING_N_S_PER_M = 18_500;
+const HONEYCOMB_UNLOAD_VEL_SMOOTH_MPS = 0.05;
+const HONEYCOMB_UNLOAD_BLEND_STROKE_M = 0.02;
+const STRUT_DAMPING_N_S_PER_M = 22_000;
 const REGOLITH_MU = 0.72;
 const FRICTION_VEL_SMOOTH_MPS = 0.08;
+
+/**
+ * Evaluate continuous elastic -> plastic crushable honeycomb -> bottom-out strut spring force (N).
+ * Guaranteed C0-continuous across `pen = 0`, `pen = HONEYCOMB_YIELD_M`, `vNormal = 0`, and
+ * `pen = MAX_STRUT_COMPRESSION_M` (eliminating RK4 step discontinuities).
+ */
+export function computeStrutSpringForceN(penetrationM: number, vNormalMps: number): number {
+  if (penetrationM <= 0) {
+    return 0;
+  }
+  if (penetrationM <= HONEYCOMB_YIELD_M) {
+    return ELASTIC_K_N_PER_M * penetrationM;
+  }
+
+  // Smooth C-infinity unloading factor in [0.35, 1.0]: 1.0 during compression (vNormal < 0),
+  // transitioning smoothly via tanh(vNormal / 0.05) to 0.35 during rebound (vNormal > 0).
+  const unloadFactor = 0.675 - 0.325 * Math.tanh(vNormalMps / HONEYCOMB_UNLOAD_VEL_SMOOTH_MPS);
+
+  const evalPlasticZone = (strokeM: number): number => {
+    // Smooth cubic blend from 1.0 at yield boundary to unloadFactor over 2 cm stroke so
+    // f(HONEYCOMB_YIELD_M+) === HONEYCOMB_CRUSH_FORCE_N === f(HONEYCOMB_YIELD_M-) for all vNormal
+    const u = clamp(strokeM / HONEYCOMB_UNLOAD_BLEND_STROKE_M, 0, 1);
+    const smoothU = u * u * (3 - 2 * u);
+    const effectiveFactor = 1 - smoothU * (1 - unloadFactor);
+    return (HONEYCOMB_CRUSH_FORCE_N + HONEYCOMB_HARDENING_N_PER_M * strokeM) * effectiveFactor;
+  };
+
+  const maxPlasticStroke = MAX_STRUT_COMPRESSION_M - HONEYCOMB_YIELD_M;
+  if (penetrationM <= MAX_STRUT_COMPRESSION_M) {
+    return evalPlasticZone(penetrationM - HONEYCOMB_YIELD_M);
+  }
+
+  // Continuous bottom-out ramp matching exact boundary force at MAX_STRUT_COMPRESSION_M
+  const fAtBottom = evalPlasticZone(maxPlasticStroke);
+  return fAtBottom + BOTTOM_OUT_K_N_PER_M * (penetrationM - MAX_STRUT_COMPRESSION_M);
+}
 
 /**
  * Evaluate 4-leg lunar contact probes, honeycomb crushable strut normal forces,
@@ -164,6 +205,7 @@ export function evaluateLandingGearForces(
 
   let anyProbeContact = false;
   let anyFootpadContact = false;
+  let anyHullContact = false;
   let footpadContactCount = 0;
   let maxPenetrationM = 0;
 
@@ -206,8 +248,10 @@ export function evaluateLandingGearForces(
       const proj = MOON_RADIUS / Math.max(rPad, 1);
       const normalEnu = sampleTerrainNormal(rx * proj, ry * proj, boulderFieldEnabled);
 
-      // Perpendicular penetration into terrain tangent plane
-      const pen = Math.max(0, -groundClearanceM * Math.max(normalEnu[2], 0.35));
+      // Perpendicular penetration into terrain tangent plane using curved-Moon local vertical
+      const localUpPad = getLocalUpUnitEnu(padPosEnu);
+      const cosSlope = Math.max(vecDot(normalEnu, localUpPad), 0.35);
+      const pen = Math.max(0, -groundClearanceM * cosSlope);
       if (pen > maxPenetrationM) maxPenetrationM = pen;
 
       const plastic = tracker.plasticCrushM[i];
@@ -220,26 +264,8 @@ export function evaluateLandingGearForces(
       // Normal velocity (negative = compressing into ground)
       const vNormal = vecDot(padVelEnu, normalEnu);
 
-      // Piecewise elastic -> crushable honeycomb plateau -> bottom-out spring force
-      let fSpring = 0;
-      if (pen <= HONEYCOMB_YIELD_M) {
-        fSpring = ELASTIC_K_N_PER_M * pen;
-      } else if (pen <= MAX_STRUT_COMPRESSION_M) {
-        const crushStroke = pen - HONEYCOMB_YIELD_M;
-        // Plastic crush resists strongly during active compression, softer during rebound
-        const activeCrush = vNormal < 0 ? HONEYCOMB_CRUSH_FORCE_N : HONEYCOMB_CRUSH_FORCE_N * 0.35;
-        fSpring =
-          ELASTIC_K_N_PER_M * HONEYCOMB_YIELD_M +
-          activeCrush +
-          HONEYCOMB_HARDENING_N_PER_M * crushStroke;
-      } else {
-        const excess = pen - MAX_STRUT_COMPRESSION_M;
-        const maxCrushF =
-          ELASTIC_K_N_PER_M * HONEYCOMB_YIELD_M +
-          HONEYCOMB_CRUSH_FORCE_N +
-          HONEYCOMB_HARDENING_N_PER_M * (MAX_STRUT_COMPRESSION_M - HONEYCOMB_YIELD_M);
-        fSpring = maxCrushF + BOTTOM_OUT_K_N_PER_M * excess;
-      }
+      // Continuous elastic -> crushable honeycomb -> bottom-out spring force
+      const fSpring = computeStrutSpringForceN(pen, vNormal);
 
       // Viscous strut & regolith damping (unilateral: ground never pulls downward)
       normalForceN = Math.max(0, fSpring - STRUT_DAMPING_N_S_PER_M * vNormal);
@@ -308,6 +334,7 @@ export function evaluateLandingGearForces(
     const guardPosEnu = vecAdd(posEnuM, quatRotateVec(attitude, armBody));
     const clearance = getAltitudeAboveTerrain(guardPosEnu, boulderFieldEnabled);
     if (clearance < 0) {
+      anyHullContact = true;
       const normalEnu = getLocalUpUnitEnu(guardPosEnu);
       const pen = -clearance;
       const rotVelEnu = quatRotateVec(attitude, vecCross(omegaBodyRadPerSec, armBody));
@@ -340,6 +367,7 @@ export function evaluateLandingGearForces(
     torqueBodyNm: [txBody, tyBody, tzBody],
     anyProbeContact,
     anyFootpadContact,
+    anyHullContact,
     footpadContactCount,
     maxPenetrationM,
   };
@@ -388,17 +416,49 @@ export function updateTouchdownTracker(
     }
   }
 
+  // Any Descent Stage belly or Ascent Stage roof impact is an immediate crash
+  if (gearEval.anyHullContact) {
+    if (!tracker.hasFootpadTouched) {
+      tracker.hasFootpadTouched = true;
+      tracker.touchdownVerticalSpeedMps = verticalSpeedMps;
+      tracker.touchdownHorizontalSpeedMps = horizontalSpeedMps;
+    } else {
+      if (verticalSpeedMps < (tracker.touchdownVerticalSpeedMps ?? 0)) {
+        tracker.touchdownVerticalSpeedMps = verticalSpeedMps;
+      }
+      if (horizontalSpeedMps > (tracker.touchdownHorizontalSpeedMps ?? 0)) {
+        tracker.touchdownHorizontalSpeedMps = horizontalSpeedMps;
+      }
+    }
+    tracker.touchdownTiltDeg = tiltDeg;
+    tracker.status = "CRASHED";
+    return;
+  }
+
   if (gearEval.anyFootpadContact) {
-    // Record initial touchdown impact speeds on first footpad contact
+    // Record peak downward & horizontal touchdown speeds across initial impact and any bounces
     if (!tracker.hasFootpadTouched) {
       tracker.hasFootpadTouched = true;
       tracker.touchdownVerticalSpeedMps = verticalSpeedMps;
       tracker.touchdownHorizontalSpeedMps = horizontalSpeedMps;
       tracker.touchdownTiltDeg = tiltDeg;
+    } else {
+      if (verticalSpeedMps < (tracker.touchdownVerticalSpeedMps ?? 0)) {
+        tracker.touchdownVerticalSpeedMps = verticalSpeedMps;
+      }
+      if (horizontalSpeedMps > (tracker.touchdownHorizontalSpeedMps ?? 0)) {
+        tracker.touchdownHorizontalSpeedMps = horizontalSpeedMps;
+      }
     }
 
-    const impactVert = Math.abs(tracker.touchdownVerticalSpeedMps ?? verticalSpeedMps);
-    const impactHoriz = tracker.touchdownHorizontalSpeedMps ?? horizontalSpeedMps;
+    const impactVert = Math.max(
+      Math.abs(tracker.touchdownVerticalSpeedMps ?? verticalSpeedMps),
+      Math.max(0, -verticalSpeedMps)
+    );
+    const impactHoriz = Math.max(
+      tracker.touchdownHorizontalSpeedMps ?? horizontalSpeedMps,
+      horizontalSpeedMps
+    );
 
     // Immediate crash check on excessive impact velocity, bottom-out, or tip-over past 35 deg
     if (

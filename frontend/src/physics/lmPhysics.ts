@@ -30,7 +30,6 @@ import {
 } from "../contracts";
 import { computeLunarGravityEnu, getLocalUpUnitEnu } from "./gravity";
 import {
-  createInitialLandingLegs,
   createInitialTouchdownTracker,
   evaluateLandingGearForces,
   updateTouchdownTracker,
@@ -374,16 +373,18 @@ export class LmPhysicsEngine {
   private rcsPropellantKg = LM5_RCS_PROP_INITIAL_KG;
   private slosh: SloshState = { angleRad: [0, 0], rateRadPerSec: [0, 0] };
 
-  private mass: MassProperties;
-  private dps: DpsState;
-  private rcsJets: RcsJetState[];
-  private legs: LandingLegState[];
-  private imu: ImuState;
-  private radar: LandingRadarState;
-  private touchdown: TouchdownTracker;
+  private mass!: MassProperties;
+  private dps!: DpsState;
+  private rcsJets!: RcsJetState[];
+  private rcsMinImpulseCreditSec = new Float64Array(16);
+  private legs!: LandingLegState[];
+  private imu!: ImuState;
+  private radar!: LandingRadarState;
+  private touchdown!: TouchdownTracker;
   private perturbations: PerturbationConfig;
-  private targetPosEnuM: Vec3;
-  private rng: DeterministicNoiseRng;
+  private targetPosEnuM!: Vec3;
+  private readonly rngSeed: number;
+  private rng!: DeterministicNoiseRng;
 
   constructor(
     presetOrInit: SimScenarioPreset | LmInitialCondition = "PDI_FULL",
@@ -391,30 +392,7 @@ export class LmPhysicsEngine {
     rngSeed = 0x19690720
   ) {
     this.perturbations = { ...DEFAULT_PERTURBATIONS, ...perturbations };
-    this.rng = new DeterministicNoiseRng(rngSeed);
-    this.targetPosEnuM = [0, 0, getSurfaceEnuZ(0, 0, this.perturbations.boulderFieldAtLanding)];
-    this.mass = computeLmMassProperties(
-      this.dpsFuelKg,
-      this.dpsOxidizerKg,
-      this.rcsPropellantKg,
-      this.perturbations.cgShiftWithBurn
-    );
-    this.dps = createInitialDpsState(false, 0);
-    this.rcsJets = createInitialRcsJets();
-    this.touchdown = createInitialTouchdownTracker();
-    this.legs = createInitialLandingLegs(15_240);
-    this.imu = createInitialImuState(this.attitude, this.omegaBody);
-    this.radar = evaluateLandingRadar(
-      this.posEnu,
-      this.velEnu,
-      this.attitude,
-      this.mass.cgBodyM,
-      true,
-      2,
-      this.perturbations.radarNoise,
-      this.perturbations.boulderFieldAtLanding,
-      this.rng
-    );
+    this.rngSeed = rngSeed;
 
     if (typeof presetOrInit === "string") {
       this.loadPreset(presetOrInit);
@@ -467,7 +445,9 @@ export class LmPhysicsEngine {
     );
     this.dps = createInitialDpsState(init.dpsIgnited, init.dpsThrottle);
     this.rcsJets = createInitialRcsJets();
+    this.rcsMinImpulseCreditSec = new Float64Array(16);
     this.touchdown = createInitialTouchdownTracker();
+    this.rng = new DeterministicNoiseRng(this.rngSeed);
     this.targetPosEnuM = [0, 0, getSurfaceEnuZ(0, 0, this.perturbations.boulderFieldAtLanding)];
 
     const gearEval = evaluateLandingGearForces(
@@ -523,11 +503,12 @@ export class LmPhysicsEngine {
     }
 
     const altNow = getAltitudeAboveTerrain(this.posEnu, this.perturbations.boulderFieldAtLanding);
+    const radialVelNow = vecDot(this.velEnu, getLocalUpUnitEnu(this.posEnu));
     const nearGround =
       altNow <= 12 ||
       this.touchdown.contactLight ||
       this.touchdown.hasFootpadTouched ||
-      altNow + this.velEnu[2] * dtSec <= 8;
+      altNow + radialVelNow * dtSec <= 8;
 
     const maxSubstep = nearGround ? 0.0025 : 0.05;
     const substeps = Math.max(1, Math.ceil(dtSec / maxSubstep));
@@ -588,7 +569,8 @@ export class LmPhysicsEngine {
       cmd.rcsChannel5,
       cmd.rcsChannel6,
       this.rcsPropellantKg,
-      h
+      h,
+      this.rcsMinImpulseCreditSec
     );
     this.rcsJets = rcsStep.jets;
 
@@ -640,6 +622,7 @@ export class LmPhysicsEngine {
       const sloshTorque = computeSloshTorqueBody(
         sloshState,
         dpsPropBefore,
+        this.mass.cgBodyM,
         specificForceBody,
         this.perturbations.sloshDamping
       );

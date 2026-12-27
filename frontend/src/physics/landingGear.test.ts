@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { IDENTITY_QUAT, ZERO_VEC3 } from "../contracts";
-import { CONTACT_PROBE_LENGTH_M, FOOTPAD_Z_BODY_M } from "./landingGear";
+import {
+  computeStrutSpringForceN,
+  CONTACT_PROBE_LENGTH_M,
+  createInitialTouchdownTracker,
+  evaluateLandingGearForces,
+  FOOTPAD_Z_BODY_M,
+  HONEYCOMB_YIELD_M,
+  MAX_STRUT_COMPRESSION_M,
+} from "./landingGear";
 import { IDLE_ACTUATOR_COMMAND, LmPhysicsEngine } from "./lmPhysics";
 import { computeLmMassProperties } from "./massProperties";
 import { getSurfaceEnuZ } from "./terrain";
@@ -160,5 +168,80 @@ describe("landingGear — 4-leg probes, honeycomb crushable struts & touchdown c
     const [roll, pitch] = finalState.eulerAnglesRad;
     const tiltRad = Math.hypot(roll, pitch);
     expect(tiltRad).toBeGreaterThan(0.12);
+  });
+
+  it("maintains C0 continuity of honeycomb strut spring force across yield, vNormal=0, and bottom-out", () => {
+    const eps = 1e-6;
+    const testVels = [-2.0, -0.05, 0, 0.05, 2.0];
+
+    for (const v of testVels) {
+      // Continuity across elastic -> plastic yield boundary (0.05 m)
+      const fYieldLo = computeStrutSpringForceN(HONEYCOMB_YIELD_M - eps, v);
+      const fYieldHi = computeStrutSpringForceN(HONEYCOMB_YIELD_M + eps, v);
+      expect(Math.abs(fYieldHi - fYieldLo)).toBeLessThan(1.0);
+
+      // Continuity across plastic -> bottom-out boundary (0.81 m)
+      const fBotLo = computeStrutSpringForceN(MAX_STRUT_COMPRESSION_M - eps, v);
+      const fBotHi = computeStrutSpringForceN(MAX_STRUT_COMPRESSION_M + eps, v);
+      expect(Math.abs(fBotHi - fBotLo)).toBeLessThan(1.0);
+    }
+
+    // Continuity across vNormal = 0 at mid-stroke (0.35 m) and near bottom-out (0.80 m)
+    for (const pen of [0.06, 0.35, 0.8]) {
+      const fNeg = computeStrutSpringForceN(pen, -eps);
+      const fPos = computeStrutSpringForceN(pen, eps);
+      expect(Math.abs(fPos - fNeg)).toBeLessThan(1.0);
+      // Active compression (v < 0) resists more strongly than rebound (v > 0)
+      expect(computeStrutSpringForceN(pen, -1.0)).toBeGreaterThan(
+        computeStrutSpringForceN(pen, 1.0)
+      );
+    }
+  });
+
+  it("classifies inverted Ascent Stage roof / hull impact immediately as CRASHED", () => {
+    const zGround = getSurfaceEnuZ(0, 0, false);
+    const invertedAttitude = eulerZYXToQuat(Math.PI, 0, 0); // upside-down (180 deg roll)
+
+    // Direct evaluateLandingGearForces check: roof guard point [0, 0, +2.5] points downward when inverted
+    const tracker = createInitialTouchdownTracker();
+    const mass = computeLmMassProperties(200, 320, 220, true);
+    const evalRes = evaluateLandingGearForces(
+      [0, 0, zGround + 1.5],
+      [0, 0, -0.5],
+      invertedAttitude,
+      ZERO_VEC3,
+      mass.cgBodyM,
+      false,
+      tracker,
+      false
+    );
+    expect(evalRes.anyHullContact).toBe(true);
+    expect(evalRes.anyFootpadContact).toBe(false);
+
+    // End-to-end physics engine check: dropping inverted LM gently onto its roof -> CRASHED
+    const engine = new LmPhysicsEngine(
+      {
+        missionTimeSec: 720,
+        getSec: 369_905,
+        positionEnuM: [0, 0, zGround + 3.2],
+        velocityEnuMps: [0, 0, -1.0],
+        attitude: invertedAttitude,
+        angularVelocityBodyRadPerSec: ZERO_VEC3,
+        dpsFuelKg: 200,
+        dpsOxidizerKg: 320,
+        rcsPropellantKg: 220,
+        dpsIgnited: false,
+        dpsThrottle: 0,
+        radarAntennaPos: 2,
+      },
+      { radarNoise: false, boulderFieldAtLanding: false }
+    );
+
+    for (let i = 0; i < 80; i++) {
+      engine.step(0.02, IDLE_ACTUATOR_COMMAND);
+    }
+
+    const finalState = engine.getSnapshot();
+    expect(finalState.touchdownStatus).toBe("CRASHED");
   });
 });

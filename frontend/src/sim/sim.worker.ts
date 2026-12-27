@@ -94,9 +94,10 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
   const cmd = event.data;
   try {
     if (cmd.type === "INIT") {
-      stopLoop();
       const stageId = cmd.stageId ?? "POWERED_DESCENT";
-      sim = createStageController(stageId, cmd.preset, cmd.perturbations);
+      const nextSim = createStageController(stageId, cmd.preset, cmd.perturbations);
+      stopLoop();
+      sim = nextSim;
       postMsg({
         type: "READY",
         romName: sim.rom.name,
@@ -110,8 +111,9 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
     }
 
     if (cmd.type === "LOAD_STAGE") {
+      const nextSim = createStageController(cmd.stageId, cmd.preset);
       stopLoop();
-      sim = createStageController(cmd.stageId, cmd.preset);
+      sim = nextSim;
       postMsg({
         type: "READY",
         romName: sim.rom.name,

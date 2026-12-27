@@ -207,7 +207,7 @@ describe("Perilune shared domain contracts", () => {
     expect(s2.dryMassKg).toBe(36_200);
     expect(s2.propellantMassKg).toBe(456_100);
     expect(s2.thrustVacN).toBe(5_115_000);
-    expect(s2.thrustSeaLevelN).toBe(4_100_000);
+    expect(s2.thrustSeaLevelN).toBe(2_429_929);
     expect(s2.ispVacSec).toBe(421);
     expect(s2.ispSeaLevelSec).toBe(200);
     expect(s2.gimbalMaxRad).toBeCloseTo(7.0 * DEG_TO_RAD, 10);
@@ -220,7 +220,7 @@ describe("Perilune shared domain contracts", () => {
     expect(s4b.dryMassKg).toBe(13_500);
     expect(s4b.propellantMassKg).toBe(108_600);
     expect(s4b.thrustVacN).toBe(1_001_000);
-    expect(s4b.thrustSeaLevelN).toBe(700_000);
+    expect(s4b.thrustSeaLevelN).toBe(475_534);
     expect(s4b.ispVacSec).toBe(421);
     expect(s4b.ispSeaLevelSec).toBe(200);
     expect(s4b.gimbalMaxRad).toBeCloseTo(7.0 * DEG_TO_RAD, 10);
@@ -242,6 +242,13 @@ describe("Perilune shared domain contracts", () => {
     expect(liftoffTwr).toBeGreaterThan(1.16);
     expect(liftoffTwr).toBeLessThan(1.18);
     expect(liftoffTwr).toBeCloseTo(1.17, 2);
+
+    // Choked-nozzle consistency: constant mass flow implies F_SL / F_vac ≈ Isp_SL / Isp_vac
+    for (const stage of SATURN_V_STAGES) {
+      const thrustRatio = stage.thrustSeaLevelN / stage.thrustVacN;
+      const ispRatio = stage.ispSeaLevelSec / stage.ispVacSec;
+      expect(Math.abs(thrustRatio - ispRatio)).toBeLessThan(0.01);
+    }
   });
 
   it("defines contiguous SA-506 Saturn V geometry and KSC LC-39A pad dimensions", () => {

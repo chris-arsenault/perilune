@@ -66,12 +66,22 @@ export interface SaturnVStageSpec {
   readonly engineCount: number;
   readonly dryMassKg: number;
   readonly propellantMassKg: number;
+  /** Combined vacuum thrust of all engines on this stage (N). */
   readonly thrustVacN: number;
+  /**
+   * Combined sea-level thrust of all engines on this stage (N), scaled consistently with
+   * `ispSeaLevelSec / ispVacSec` for constant mass-flow choked nozzles.
+   */
   readonly thrustSeaLevelN: number;
   readonly ispVacSec: number;
   readonly ispSeaLevelSec: number;
   readonly gimbalMaxRad: number;
+  /** Nominal active burn duration for this stage (s; Burn 1 to Earth parking orbit for S-IVB). */
   readonly nominalBurnSec: number;
+  /**
+   * Mission Elapsed Time (MET, seconds since `T+0` liftoff) of inboard center-engine cutoff
+   * (`135.2 s` for S-IC, `460.6 s` for S-II), or `null` for single-engine stages.
+   */
   readonly centerCutoffSec: number | null;
 }
 
@@ -117,7 +127,7 @@ export const SATURN_V_STAGES: readonly [SaturnVStageSpec, SaturnVStageSpec, Satu
     dryMassKg: 36_200,
     propellantMassKg: 456_100,
     thrustVacN: 5_115_000,
-    thrustSeaLevelN: 4_100_000,
+    thrustSeaLevelN: 2_429_929,
     ispVacSec: 421,
     ispSeaLevelSec: 200,
     gimbalMaxRad: 7.0 * DEG_TO_RAD,
@@ -132,7 +142,7 @@ export const SATURN_V_STAGES: readonly [SaturnVStageSpec, SaturnVStageSpec, Satu
     dryMassKg: 13_500,
     propellantMassKg: 108_600,
     thrustVacN: 1_001_000,
-    thrustSeaLevelN: 700_000,
+    thrustSeaLevelN: 475_534,
     ispVacSec: 421,
     ispSeaLevelSec: 200,
     gimbalMaxRad: 7.0 * DEG_TO_RAD,

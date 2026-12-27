@@ -55,15 +55,16 @@ export function uplinkInitialState(
   );
   e[FSW_ERASABLE.MASS_EST] = toAgc15(Math.round(clamp(vehicle.mass.totalMassKg, 6_850, 16_000)));
 
-  // Choose initial Luminary program & DSKY monitor noun for each scenario preset
+  // Choose initial Luminary program & DSKY monitor noun for each scenario preset.
+  // Unknown / other-stage presets fall back to P63, matching LmPhysicsEngine's PDI_FULL fallback.
   const progId =
-    preset === "PDI_FULL" || preset === "ALARM_1202"
-      ? 63
-      : preset === "HIGH_GATE_P64"
-        ? 64
-        : preset === "LOW_GATE_P66"
-          ? 66
-          : 65;
+    preset === "HIGH_GATE_P64"
+      ? 64
+      : preset === "LOW_GATE_P66"
+        ? 66
+        : preset === "FINAL_HOVER"
+          ? 65
+          : 63;
   const dispVerb = progId >= 65 ? 16 : 6;
   const dispNoun = progId === 64 ? 64 : 68;
   const radarPosBits = progId === 63 ? 0 : RADAR_CTRL_BITS.POS2;

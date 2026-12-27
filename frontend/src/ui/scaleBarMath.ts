@@ -7,13 +7,15 @@
  * 100% pure TypeScript with zero React or DOM dependencies.
  */
 
-import type { CameraMode } from "../contracts";
+import type { CameraMode, MissionStageId } from "../contracts";
 import { safeFinite } from "./format";
+import { getStageUiMeta } from "./stageRegistry";
 
-/** Crisp "1–2–5" round metric scale steps from 0.5 m close-up to 200 km orbital view (m). */
+/** Crisp "1–2–5" round metric scale steps from 0.5 m close-up to 100,000 km cislunar view (m). */
 export const SCALE_STEPS_M: readonly number[] = [
   0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000,
-  200_000,
+  200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000,
+  100_000_000,
 ];
 
 const MIN_BAR_PX = 64;
@@ -67,7 +69,14 @@ export function formatCameraDistance(distanceM: number): string {
 }
 
 /** Format short camera mode caption for the scale bar footer. */
-export function formatCameraModeCaption(mode: CameraMode): string {
+export function formatCameraModeCaption(
+  mode: CameraMode,
+  stageId: MissionStageId = "POWERED_DESCENT"
+): string {
+  const cam = getStageUiMeta(stageId).cameras.find((c) => c.mode === mode);
+  if (cam) {
+    return cam.label === "SURFACE" ? "SURF" : cam.label;
+  }
   switch (mode) {
     case "CHASE_ORBIT":
       return "CHASE";
@@ -89,19 +98,20 @@ export function formatCameraModeCaption(mode: CameraMode): string {
 export function formatScaleReferencePlane(
   mode: CameraMode,
   altitudeM?: number | null,
-  isLaunch = false
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): string {
+  const meta = getStageUiMeta(stageId);
   const alt = altitudeM !== undefined && altitudeM !== null ? safeFinite(altitudeM, 0) : null;
   if (mode === "COCKPIT_LPD") {
-    return isLaunch ? "EARTH SURF" : "LUNAR SURF";
+    return meta.surfaceLabel;
   }
   if (alt !== null && alt <= 30) {
-    return isLaunch ? "EARTH SURF" : "LUNAR SURF";
+    return meta.surfaceLabel;
   }
   if (mode === "FREE_ORBIT") {
     return "AT FOCUS";
   }
-  return isLaunch ? "AT SATURN V" : "AT LM";
+  return `AT ${meta.vehicleShortName}`;
 }
 
 /**

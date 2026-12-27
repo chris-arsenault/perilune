@@ -1,24 +1,25 @@
 import type { SoundEngineState } from "../audio";
-import {
-  STANDARD_G0,
-  type CameraMode,
-  type CameraState,
-  type CrewTapeEvent,
-  type GuidancePhase,
-  type LaunchVehicleTelemetry,
-  type MissionStageId,
-  type ObservatorySnapshot,
-  type OperationMode,
-  type RenderOverlayFlags,
-  type SimScenarioPreset,
-  type TouchdownStatus,
-  type VehicleState6Dof,
+import type {
+  CameraMode,
+  CameraState,
+  CrewTapeEvent,
+  GuidancePhase,
+  LaunchVehicleTelemetry,
+  MissionStageId,
+  ObservatorySnapshot,
+  OperationMode,
+  RenderOverlayFlags,
+  SimScenarioPreset,
+  TouchdownStatus,
+  VehicleState6Dof,
 } from "../contracts";
 import {
   formatGet,
+  formatMass,
   formatMet,
   formatPhaseLabel,
   formatPresetLabel,
+  formatThrust,
   formatTouchdownStatus,
 } from "./format";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
@@ -33,6 +34,7 @@ import {
   formatCameraModeCaption,
   type ScaleBarMetrics,
 } from "./scaleBarMath";
+import { STAGE_UI_META, getStageUiMeta, type StageCameraMeta } from "./stageRegistry";
 
 /* ============================================================================
  * TopBar Popups
@@ -63,22 +65,19 @@ export function buildDockTogglePopup(side: "left" | "right", open: boolean): Pop
 export function buildRomBadgePopup(
   romName: string | null,
   romVersion: string | null,
-  isLaunch = false
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
+  const { popupCopy } = getStageUiMeta(stageId);
   return {
     category: "MISSION",
-    title: isLaunch ? "CMC COLOSSUS / LVDC FLIGHT ROM" : "BLOCK II AGC FIXED ROM",
+    title: popupCopy.computerTitle,
     badge: { label: romName ? "LOADED" : "BOOTING", tone: romName ? "cyan" : "amber" },
-    what: isLaunch
-      ? "Identifies the Block II Apollo Command Module Computer (Colossus) & Saturn V Instrument Unit LVDC flight software executing closed-loop during launch."
-      : "Identifies the clean-room Block II Apollo Guidance Computer flight software assembled into fixed rope memory and running live on the opcode emulator.",
+    what: popupCopy.romWhat,
     howToRead:
       "Every steering command, throttle/staging event, and DSKY update comes strictly from this flight computer executing over hardware channels.",
     now: romName ? `${romName}${romVersion ? ` (v${romVersion})` : ""}` : "INITIALIZING",
     means: romName
-      ? isLaunch
-        ? "Saturn V Launch ascent guidance (P11 EOI Monitor, LVDC pitch program, IGM, and staging) is executing closed-loop in the worker."
-        : "Powered Descent software (P63–P68, SERVICER, Klumpp guidance, and 3-axis DAP) is executing closed-loop in the worker."
+      ? popupCopy.romActiveMeans
       : "Assembling rope memory image and booting the Block II CPU.",
     tone: romName ? "cyan" : "amber",
   };
@@ -88,35 +87,23 @@ export function buildStageSwitchPopup(
   targetStage: MissionStageId,
   activeStage: MissionStageId
 ): PopupContent {
-  const isLaunchTarget = targetStage === "LAUNCH_TLI";
+  const meta = getStageUiMeta(targetStage);
+  const { popupCopy } = meta;
   const isActive = targetStage === activeStage;
+  const activeTone = isActive ? popupCopy.stageTone : "muted";
   return {
     category: "MISSION",
-    title: isLaunchTarget ? "STAGE: APOLLO 11 SATURN V LAUNCH" : "STAGE: LUNAR POWERED DESCENT",
+    title: popupCopy.stageTitle,
     badge: {
-      label: isActive ? "ACTIVE" : isLaunchTarget ? "LAUNCH" : "DESCENT",
-      tone: isActive ? (isLaunchTarget ? "amber" : "cyan") : "muted",
+      label: isActive ? "ACTIVE" : meta.descriptor.shortLabel,
+      tone: activeTone,
     },
-    what: isLaunchTarget
-      ? "Switches the Observatory to July 16, 1969 — Saturn V SA-506 launching Apollo 11 from KSC Launch Complex 39A to a 185.2 km Earth parking orbit."
-      : "Switches the Observatory to July 20, 1969 — LM-5 Eagle executing Powered Descent from 15.2 km lunar perilune down to Tranquility Base.",
+    what: popupCopy.stageWhat,
     howToRead:
       "Swaps the 6-DOF physics body (Earth vs Moon), flight computer ROM (Colossus P11 vs Luminary P63–P68), 3D vehicle wireframe, and scenario presets.",
-    now: isActive
-      ? isLaunchTarget
-        ? "SATURN V LAUNCH STAGE ACTIVE"
-        : "LUNAR DESCENT STAGE ACTIVE"
-      : isLaunchTarget
-        ? "STANDBY — CLICK TO LAUNCH FROM LC-39A"
-        : "STANDBY — CLICK FOR TRANQUILITY DESCENT",
-    means: isActive
-      ? isLaunchTarget
-        ? "Simulating 3-stage Saturn V ascent with real atmosphere, wind shear, Max-Q aerodynamics, TVC gimbals, and Earth orbit insertion."
-        : "Simulating LM-5 Eagle powered descent with Block II AGC opcodes, 1202 alarms, 4-beam Landing Radar, and 4-leg touchdown physics."
-      : isLaunchTarget
-        ? "Click to load Saturn V SA-506 on Kennedy Space Center Pad 39A (LAUNCH_FULL)."
-        : "Click to load LM-5 Eagle at Powered Descent Initiation (PDI_FULL).",
-    tone: isActive ? (isLaunchTarget ? "amber" : "cyan") : "muted",
+    now: isActive ? popupCopy.stageActiveNow : popupCopy.stageStandbyNow,
+    means: isActive ? popupCopy.stageActiveMeans : popupCopy.stageStandbyMeans,
+    tone: activeTone,
   };
 }
 
@@ -314,8 +301,10 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
 
 export function buildOperationModePopup(
   targetMode: OperationMode,
-  activeMode: OperationMode
+  activeMode: OperationMode,
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
+  const { popupCopy, capabilities } = getStageUiMeta(stageId);
   const isTargetAuto = targetMode === "AUTO";
   const isActive = targetMode === activeMode;
   return {
@@ -325,32 +314,31 @@ export function buildOperationModePopup(
       label: isActive ? "ACTIVE" : "STANDBY",
       tone: isActive ? (isTargetAuto ? "cyan" : "amber") : "muted",
     },
-    what: isTargetAuto
-      ? "Lets the Block II AGC and scripted Apollo 11 crew fly the entire descent end-to-end while mirroring computer inputs on the HUD."
-      : "Switches Eagle into P66 manual Rate-of-Descent authority so you can steer via the vector stick, keyboard, or DSKY keypad.",
-    howToRead:
-      "In AUTO, the ACA stick and DSKY flash live as the computer and crew act. In MANUAL, drag the stick or use W/S/A/D/Q/E and ROD ±1.",
+    what: isTargetAuto ? popupCopy.autoWhat : popupCopy.manualWhat,
+    howToRead: capabilities.hasRod
+      ? "In AUTO, the ACA stick and DSKY flash live as the computer and crew act. In MANUAL, drag the stick or use W/S/A/D/Q/E and ROD ±1."
+      : "In AUTO, the ACA stick and DSKY flash live as the guidance computer steers. In MANUAL, drag the stick or use W/S/A/D/Q/E for attitude override.",
     now: activeMode === "AUTO" ? "AUTO (PGNS + Crew)" : "MANUAL (Pilot Override)",
     means: isActive
       ? isTargetAuto
-        ? "Onboard AGC guidance is flying Eagle hands-off and automatically clearing 1202/1201 alarms."
-        : "Your stick, keyboard, and DSKY inputs are active through the AGC hardware hand-controller channel."
+        ? popupCopy.autoMeans
+        : popupCopy.manualMeans
       : isTargetAuto
-        ? "Click to hand steering back to full PGNS autonomous guidance."
-        : "Click to take manual P66 pilot control right now.",
+        ? "Click to hand steering back to full autonomous guidance."
+        : "Click to take manual pilot control right now.",
     tone: isActive ? (isTargetAuto ? "cyan" : "amber") : "muted",
-    hint: isTargetAuto
-      ? "OBSERVATORY MODE — FULL AUTONOMOUS FLIGHT"
-      : "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",
+    hint: isTargetAuto ? "OBSERVATORY MODE — FULL AUTONOMOUS FLIGHT" : popupCopy.manualHint,
   };
 }
 
 export function buildClockPopup(
   kind: "GET" | "MET",
-  snapshot: ObservatorySnapshot | null
+  snapshot: ObservatorySnapshot | null,
+  stageId?: MissionStageId
 ): PopupContent {
   const isGet = kind === "GET";
-  const isLaunch = Boolean(snapshot?.launch);
+  const effectiveStageId: MissionStageId = stageId ?? snapshot?.stage.id ?? "POWERED_DESCENT";
+  const { popupCopy } = getStageUiMeta(effectiveStageId);
   const val = snapshot
     ? isGet
       ? formatGet(snapshot.vehicle.getSec)
@@ -364,33 +352,15 @@ export function buildClockPopup(
       label: snapshot?.paused ? "PAUSED" : "RUNNING",
       tone: snapshot?.paused ? "amber" : "cyan",
     },
-    what: isGet
-      ? isLaunch
-        ? "Official Apollo 11 mission clock counting hours:minutes:seconds since Saturn V liftoff from KSC LC-39A at 13:32:00 UTC on July 16, 1969."
-        : "Official Apollo 11 mission clock counting hours:minutes:seconds since Saturn V liftoff on July 16, 1969 (PDI starts at 102:33:05)."
-      : isLaunch
-        ? "Launch elapsed time measured from T+00:00.0 liftoff (hold-down arm release at LC-39A)."
-        : "Local countdown/elapsed timer measured relative to Powered Descent Initiation (T+00:00.0 = DPS ignition).",
-    howToRead: isGet
-      ? isLaunch
-        ? "Matches Apollo 11 Launch milestones: 000:01:20 Max-Q, 000:02:42 S-IC Sep, 000:09:08 S-II Sep, 000:11:39 SECO-1 Orbit."
-        : "Matches historical Apollo 11 Air-to-Ground transcripts: 102:38:22 = 1202 Alarm, 102:42:19 = High Gate, 102:45:40 = Touchdown."
-      : isLaunch
-        ? "Compare MET against the ~11 min 40 s (~700 s) Saturn V ascent timeline to Earth Parking Orbit."
-        : "Compare MET against the ~12-minute (~720 s) powered descent timeline from orbit to Tranquility Base.",
+    what: isGet ? popupCopy.getWhat : popupCopy.metWhat,
+    howToRead: isGet ? popupCopy.getRead : popupCopy.metRead,
     now: val,
     means: snapshot
-      ? isLaunch
-        ? metSec < 1
-          ? "At T+0 liftoff — five F-1 engines building full thrust on Pad 39A."
-          : snapshot.phase === "EARTH_ORBIT"
-            ? `Earth Parking Orbit achieved at ${formatMet(metSec)} after liftoff.`
-            : `${Math.round(metSec)} seconds elapsed since Saturn V liftoff.`
-        : metSec < 1
-          ? "At Powered Descent Initiation — descent engine burn is just starting."
-          : snapshot.phase === "P68_LANDED"
-            ? `Descent completed at ${formatMet(metSec)} after PDI.`
-            : `${Math.round(metSec)} seconds elapsed into the powered descent burn.`
+      ? metSec < 1
+        ? popupCopy.metZeroMeans
+        : snapshot.phase === popupCopy.metCompletePhase
+          ? `${popupCopy.metCompletePrefix} ${formatMet(metSec)}.`
+          : `${Math.round(metSec)} ${popupCopy.metRunningSuffix}`
       : "Waiting for simulation worker clock.",
     tone: "cyan",
   };
@@ -467,50 +437,26 @@ export function buildTouchdownStatusPopup(
 }
 
 export function buildCameraPopup(
-  cam: { mode: CameraMode; label: string; keyHint: string },
-  activeMode: CameraMode
+  cam: StageCameraMeta | { mode: CameraMode; label: string; keyHint: string },
+  activeMode: CameraMode,
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
-  const desc: Record<CameraMode, { title: string; what: string; read: string }> = {
-    CHASE_ORBIT: {
-      title: "CHASE ORBIT CAMERA",
-      what: "External tracking camera anchored to LM-5 Eagle with smooth orbital pan and scroll-wheel zoom.",
-      read: "Drag anywhere on the 3D viewport to orbit around Eagle; scroll to zoom from 6 m close-up out to regional lunar horizon.",
-    },
-    COCKPIT_LPD: {
-      title: "COCKPIT LPD WINDOW VIEW",
-      what: "Looks outward from the Commander's triangular window through the etched Landing Point Designator (LPD) reticle.",
-      read: "During P64 Approach, the cyan LPD tick mark aligns directly with the exact crater or plain the AGC is targeting.",
-    },
-    SURFACE_TRACK: {
-      title: "TRANQUILITY BASE GROUND TRACKER",
-      what: "Fixed camera positioned near the Tranquility Base landing zone looking up to track Eagle's approach.",
-      read: "Best for judging final glide slope, hover alignment, and touchdown accuracy relative to the target beacon.",
-    },
-    RADAR_BEAM: {
-      title: "LANDING RADAR BEAM VIEW",
-      what: "Tactical oblique camera framed to showcase the 4-beam Landing Radar cone intersecting the lunar topography.",
-      read: "Watch beams turn bright emerald when grazing angle and altitude allow range and Doppler velocity lock.",
-    },
-    FREE_ORBIT: {
-      title: "FREE TACTICAL ORBIT",
-      what: "Unconstrained wide orbital overview showing Eagle, the full powered-descent corridor, and surrounding Mare Tranquillitatis landmarks.",
-      read: "Ideal for inspecting the entire 480 km braking arc, Klumpp predicted trajectory, and landmark craters.",
-    },
-  };
-  const info = desc[cam.mode];
+  const stageCam =
+    getStageUiMeta(stageId).cameras.find((c) => c.mode === cam.mode) ??
+    STAGE_UI_META.POWERED_DESCENT.cameras.find((c) => c.mode === cam.mode)!;
   const isActive = cam.mode === activeMode;
   return {
     category: "VIEWPORT",
-    title: info.title,
+    title: stageCam.title,
     badge: { label: isActive ? "ACTIVE" : `KEY ${cam.keyHint}`, tone: isActive ? "cyan" : "muted" },
-    what: info.what,
-    howToRead: info.read,
+    what: stageCam.what,
+    howToRead: stageCam.read,
     now: isActive
-      ? `ACTIVE — ${cam.label}`
-      : `STANDBY (CURRENT: ${formatCameraModeCaption(activeMode)})`,
+      ? `ACTIVE — ${stageCam.label}`
+      : `STANDBY (CURRENT: ${formatCameraModeCaption(activeMode, stageId)})`,
     means: isActive
       ? "3D wireframe viewport is currently using this camera perspective."
-      : `Click or press ${cam.keyHint} to switch the viewport to ${cam.label}.`,
+      : `Click or press ${cam.keyHint} to switch the viewport to ${stageCam.label}.`,
     tone: isActive ? "cyan" : "muted",
     hint: `SHORTCUT: ${cam.keyHint} KEY · DRAG TO ORBIT · SCROLL TO ZOOM`,
   };
@@ -525,7 +471,7 @@ export function buildLayersButtonPopup(
     category: "VIEWPORT",
     title: "VECTOR OVERLAY LAYERS",
     badge: { label: `${activeCount}/${total} ON`, tone: open ? "cyan" : "muted" },
-    what: "Opens the layer checklist controlling which 3D vector telemetry overlays (radar beams, velocity arrows, Klumpp arc, craters, bloom) are drawn.",
+    what: "Opens the layer checklist controlling which 3D vector telemetry overlays are drawn in the active mission stage.",
     howToRead:
       "Toggle individual overlays to declutter the scene or isolate specific physics and guidance visuals.",
     now: `${activeCount} of ${total} overlays enabled`,
@@ -539,65 +485,23 @@ export function buildLayersButtonPopup(
 export function buildOverlayItemPopup(
   key: keyof RenderOverlayFlags,
   label: string,
-  enabled: boolean
+  enabled: boolean,
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
-  const details: Record<keyof RenderOverlayFlags, { what: string; read: string }> = {
-    terrainContours: {
-      what: "Draws sculpted lunar elevation contours, crater rims, and topographic relief grid across Mare Tranquillitatis.",
-      read: "Denser contour rings highlight crater walls and ridges around Tranquility Base.",
-    },
-    craterLabels: {
-      what: "Marks key Apollo 11 approach craters (Maskelyne, Moltke, Sabine, Ritter, West Crater) and the Tranquility Base beacon.",
-      read: "Use markers to verify Eagle's ground track against real historical landmarks.",
-    },
-    radarBeams: {
-      what: "Projects the 4 physical Landing Radar RF beams (1 range, 3 Doppler velocity) from the descent stage to the lunar surface.",
-      read: "Emerald beams have active ground lock; dim dashed beams are unlocked or out of slant-range envelope.",
-    },
-    velocityVectors: {
-      what: "Draws 3D arrows from Eagle's center of mass showing velocity and commanded acceleration.",
-      read: "Compare velocity direction against the surface to spot horizontal drift before touchdown.",
-    },
-    thrustAndRcsPlumes: {
-      what: "Renders the main DPS engine exhaust bell plume and pulsing 16-jet RCS attitude thruster plumes.",
-      read: "Plume length scales with actual DPS throttle; sharp cyan/amber flashes show live DAP RCS pulses.",
-    },
-    trajectoryRibbon: {
-      what: "Traces the historical 3D flight path Eagle has already flown through space.",
-      read: "Inspect the ribbon to see the braking curve, High Gate pitchover, and hover descent.",
-    },
-    predictedPath: {
-      what: "Projects the AGC's forward Klumpp polynomial trajectory from Eagle's current state to the target site.",
-      read: "Shows where the guidance law intends to carry the lander over the remaining Time-To-Go (TGO).",
-    },
-    lpdReticle: {
-      what: "Draws the Commander's window Landing Point Designator angular sight scale.",
-      read: "In LPD camera mode, read the scale degree mark where the landing zone sits in the window.",
-    },
-    contactProbes: {
-      what: "Renders the three 1.7 m lunar contact sensor probes extending below the LM footpads.",
-      read: "Probes flash cyan on surface contact — triggering the cockpit CONTACT LIGHT.",
-    },
-    starfield: {
-      what: "Renders the inertial celestial star background occluded cleanly behind the lunar horizon.",
-      read: "Helps perceive spacecraft pitchover and rotational attitude rate against fixed inertial space.",
-    },
-    bloomGlow: {
-      what: "Applies HDR phosphor vector bloom to bright telemetry lines, thruster plumes, and active reticles.",
-      read: "Disable for ultra-crisp raw hairlines or slightly lower GPU fill-rate on integrated graphics.",
-    },
-  };
-  const info = details[key];
+  const stageOverlay =
+    getStageUiMeta(stageId).overlays.find((o) => o.key === key) ??
+    STAGE_UI_META.POWERED_DESCENT.overlays.find((o) => o.key === key)!;
+  const displayLabel = stageOverlay?.label ?? label;
   return {
     category: "VIEWPORT",
-    title: label.toUpperCase(),
+    title: displayLabel.toUpperCase(),
     badge: { label: enabled ? "VISIBLE" : "HIDDEN", tone: enabled ? "cyan" : "muted" },
-    what: info.what,
-    howToRead: info.read,
+    what: stageOverlay.what,
+    howToRead: stageOverlay.read,
     now: enabled ? "ENABLED" : "DISABLED",
     means: enabled
-      ? `${label} is actively rendered in the 3D WebGL2 viewport.`
-      : `${label} is hidden from the 3D viewport.`,
+      ? `${displayLabel} is actively rendered in the 3D WebGL2 viewport.`
+      : `${displayLabel} is hidden from the 3D viewport.`,
     tone: enabled ? "cyan" : "muted",
   };
 }
@@ -993,29 +897,15 @@ export function buildFlightStatPopup(
     }
 
     if (cell === "THR") {
-      const thrustN = Number.isFinite(launch.engineThrustN) ? Math.max(0, launch.engineThrustN) : 0;
-      const thrustKn = thrustN / 1000;
-      const active = thrustKn > 0.5;
+      const { thrustN, ispSec, localTwr: twr, statusTag } = stats.propulsion;
+      const active = thrustN > 500;
       const isOrbit = launch.activeStage === 4;
       const isPadIdle = launch.activeStage === 1 && !launch.holdDownReleased;
-      const thrustText =
-        thrustKn >= 1_000
-          ? `${(thrustKn / 1000).toFixed(thrustKn >= 10_000 ? 1 : 2)} MN`
-          : `${thrustKn.toFixed(1)} kN`;
-      const twr =
-        vehicle.mass.totalMassKg > 0 && stats.localGravityMps2 > 0
-          ? thrustN / (vehicle.mass.totalMassKg * stats.localGravityMps2)
-          : 0;
-      const badgeLabel = active
-        ? `TWR ${twr.toFixed(2)}`
-        : isOrbit
-          ? "SECO-1"
-          : isPadIdle
-            ? "PAD IDLE"
-            : "COAST";
+      const thrustText = formatThrust(thrustN);
+      const badgeLabel = active ? `TWR ${twr.toFixed(2)}` : statusTag;
       const tone: PopupTone = active ? "amber" : isOrbit ? "emerald" : "muted";
       const means = active
-        ? `Active ${launch.stageName} cluster generating ${thrustText} at Isp ${launch.engineIspSec.toFixed(0)} s (Earth TWR ${twr.toFixed(2)}).`
+        ? `Active ${launch.stageName} cluster generating ${thrustText} at Isp ${ispSec.toFixed(0)} s (Earth TWR ${twr.toFixed(2)}).`
         : isOrbit
           ? "All main engines cut off (SECO-1) — spacecraft stack coasting in Earth parking orbit."
           : isPadIdle
@@ -1035,18 +925,15 @@ export function buildFlightStatPopup(
     }
 
     if (cell === "FUEL") {
-      const pct = Number.isFinite(launch.stagePropellantPct) ? launch.stagePropellantPct : 0;
-      const propKg = Number.isFinite(launch.stagePropellantKg) ? launch.stagePropellantKg : 0;
-      const ispSec = Number.isFinite(launch.engineIspSec) ? launch.engineIspSec : 0;
-      const mTotal = Number.isFinite(vehicle.mass.totalMassKg) ? vehicle.mass.totalMassKg : 0;
-      const mBurnout = Math.max(1, mTotal - propKg);
-      const stageDv =
-        propKg > 0 && ispSec > 0 && mTotal > mBurnout
-          ? ispSec * STANDARD_G0 * Math.log(mTotal / mBurnout)
-          : 0;
+      const {
+        propellantPct: pct,
+        propellantKg: propKg,
+        remainingDeltaVMps: stageDv,
+      } = stats.propulsion;
       const low = launch.activeStage < 4 && pct < 15;
       const crit = launch.activeStage < 4 && pct < 5;
       const tone: PopupTone = crit ? "crimson" : low ? "amber" : "emerald";
+      const massText = formatMass(propKg);
       return {
         category: "TELEMETRY",
         title: `${launch.stageName} STAGE PROPELLANT & ΔV`,
@@ -1054,13 +941,13 @@ export function buildFlightStatPopup(
         what: "Remaining propellant percentage and Tsiolkovsky ΔV budget for the currently active Saturn V propulsion stage.",
         howToRead:
           "Depletes from 100% down to staging cutoff on S-IC (RP-1/LOX) and S-II (LH₂/LOX). S-IVB retains ~60% propellant in orbit for Translunar Injection (TLI).",
-        now: `${launch.stageName}: ${pct.toFixed(1)}% (${(propKg / 1000).toFixed(1)} t) · ΔV ${Math.round(stageDv)} m/s`,
+        now: `${launch.stageName}: ${pct.toFixed(1)}% (${massText}) · ΔV ${Math.round(stageDv)} m/s`,
         means:
           launch.activeStage === 4
-            ? `S-IVB parked in Earth orbit with ${(propKg / 1000).toFixed(1)} t LH₂/LOX reserved for the TLI burn.`
+            ? `S-IVB parked in Earth orbit with ${massText} LH₂/LOX reserved for the TLI burn.`
             : crit
               ? `Approaching ${launch.stageName} propellant depletion — stage separation imminent.`
-              : `${(propKg / 1000).toFixed(1)} tonnes of ${launch.stageName} propellant remaining (~${Math.round(stageDv)} m/s ΔV).`,
+              : `${massText} of ${launch.stageName} propellant remaining (~${Math.round(stageDv)} m/s ΔV).`,
         tone,
       };
     }
@@ -1202,8 +1089,8 @@ export function buildFlightStatPopup(
   }
 
   if (cell === "THR") {
-    const active = stats.thrustKn > 0.05;
-    const twr = stats.lunarTwr;
+    const { thrustN, localTwr: twr } = stats.propulsion;
+    const active = thrustN > 50;
     let means: string;
     let tone: PopupTone = active ? "amber" : "muted";
     if (!active) {
@@ -1225,15 +1112,15 @@ export function buildFlightStatPopup(
       what: "Live Descent Propulsion System thrust in kilonewtons (max ~45.0 kN) and Lunar Thrust-to-Weight Ratio (thrust ÷ local lunar weight).",
       howToRead:
         "TWR = 1.00 hovers effortlessly in lunar gravity (1.62 m/s²). Above 1.0 decelerates descent; below 1.0 lets Eagle sink.",
-      now: `${stats.thrustKn.toFixed(1)} kN  ·  Lunar TWR ${twr.toFixed(2)}`,
+      now: `${formatThrust(thrustN)}  ·  Lunar TWR ${twr.toFixed(2)}`,
       means,
       tone,
     };
   }
 
   if (cell === "FUEL") {
-    const pct = stats.dpsPropellantPct;
-    const dv = Math.round(stats.remainingDeltaVMps);
+    const { propellantPct: pct, propellantKg, remainingDeltaVMps } = stats.propulsion;
+    const dv = Math.round(remainingDeltaVMps);
     const low = vehicle.propellant.lowLevelLight || pct < 10;
     const crit = pct < 3;
     const tone: PopupTone = crit ? "crimson" : low ? "amber" : "emerald";
@@ -1243,7 +1130,7 @@ export function buildFlightStatPopup(
     } else if (low) {
       means = `Low-level propellant regime (${dv} m/s ΔV, ~${Math.round(vehicle.propellant.hoverSecondsRemaining)} s hover) — historical Apollo 11 landed with ~25–45 s remaining.`;
     } else {
-      means = `Healthy DPS propellant reserve (${vehicle.propellant.dpsPropellantTotalKg.toFixed(0)} kg / ${dv} m/s ΔV via Tsiolkovsky rocket equation).`;
+      means = `Healthy DPS propellant reserve (${formatMass(propellantKg)} / ${dv} m/s ΔV via Tsiolkovsky rocket equation).`;
     }
     return {
       category: "TELEMETRY",
@@ -1252,7 +1139,7 @@ export function buildFlightStatPopup(
       what: "Remaining Descent Stage Aerozine-50 / N₂O₄ propellant percentage and theoretical remaining ΔV computed via the Tsiolkovsky equation (Isp ≈ 311 s).",
       howToRead:
         "Emerald = comfortable margin, amber (<10%) = low-level caution light, crimson (<3%) = Bingo fuel.",
-      now: `${pct.toFixed(1)}% (${vehicle.propellant.dpsPropellantTotalKg.toFixed(0)} kg) · ΔV ${dv} m/s`,
+      now: `${pct.toFixed(1)}% (${formatMass(propellantKg)}) · ΔV ${dv} m/s`,
       means,
       tone,
     };
@@ -1300,13 +1187,14 @@ export function buildScaleBarPopup(
   metrics: ScaleBarMetrics,
   refPlane = "AT LM",
   surfaceSpanM: number | null = null,
-  isLaunch = false
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
+  const meta = getStageUiMeta(stageId);
   const distText = formatCameraDistance(cameraState.distanceM);
-  const modeText = formatCameraModeCaption(cameraState.mode);
+  const modeText = formatCameraModeCaption(cameraState.mode, stageId);
   const surfText = surfaceSpanM !== null ? formatCameraDistance(surfaceSpanM) : null;
-  const vehicleName = isLaunch ? "Saturn V SA-506" : "LM-5 Eagle";
-  const surfaceName = isLaunch ? "Earth's surface" : "the lunar surface";
+  const vehicleName = meta.vehicleFullName;
+  const surfaceName = meta.surfaceName;
   return {
     category: "VIEWPORT",
     title: "DYNAMIC 3D VIEWPORT SCALE BAR",
@@ -1344,17 +1232,18 @@ export function buildCrewBannerPopup(callout: CrewTapeEvent | null): PopupConten
 
 export function buildInspectorTabPopup(
   tab: "AGC" | "GUIDANCE" | "VEHICLE",
-  activeTab: "AGC" | "GUIDANCE" | "VEHICLE"
+  activeTab: "AGC" | "GUIDANCE" | "VEHICLE",
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
+  const { popupCopy } = getStageUiMeta(stageId);
   const isActive = tab === activeTab;
   if (tab === "AGC") {
     return {
       category: "AGC CORE",
       title: "AGC CORE PROCESS INSPECTOR",
       badge: { label: isActive ? "OPEN" : "TAB", tone: isActive ? "cyan" : "muted" },
-      what: "Exposes the live Block II Apollo Guidance Computer internals: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
-      howToRead:
-        "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Luminary flight software steers Eagle.",
+      what: popupCopy.agcTabWhat,
+      howToRead: popupCopy.agcTabRead,
       now: isActive ? "ACTIVE INSPECTOR TAB" : "CLICK TO INSPECT AGC CORE",
       means: isActive
         ? "Currently displaying live Block II CPU registers, trace, and I/O bus."
@@ -1365,15 +1254,14 @@ export function buildInspectorTabPopup(
   if (tab === "GUIDANCE") {
     return {
       category: "GUIDANCE",
-      title: "DAP & KLUMPP GUIDANCE INSPECTOR",
+      title: popupCopy.guidanceTabTitle,
       badge: { label: isActive ? "OPEN" : "TAB", tone: isActive ? "cyan" : "muted" },
-      what: "Visualizes the 3-axis Digital Autopilot phase-plane switching laws, Klumpp polynomial guidance targets, IMU gimbals, and 4-beam Landing Radar.",
-      howToRead:
-        "Use this tab to understand *why* the AGC is firing RCS jets, throttling the DPS, or locking onto radar beams.",
+      what: popupCopy.guidanceTabWhat,
+      howToRead: popupCopy.guidanceTabRead,
       now: isActive ? "ACTIVE INSPECTOR TAB" : "CLICK TO INSPECT GUIDANCE",
       means: isActive
-        ? "Currently displaying live DAP phase planes, Klumpp state vector, and IMU/Radar sensors."
-        : "Switch to inspect autopilot control laws and sensor lock status.",
+        ? popupCopy.guidanceTabMeans
+        : "Switch to inspect autopilot control laws and inertial sensor telemetry.",
       tone: isActive ? "cyan" : "muted",
     };
   }
@@ -1381,13 +1269,12 @@ export function buildInspectorTabPopup(
     category: "VEHICLE",
     title: "VEHICLE & 6-DOF PHYSICS INSPECTOR",
     badge: { label: isActive ? "OPEN" : "TAB", tone: isActive ? "cyan" : "muted" },
-    what: "Shows LM-5 Eagle's rigid-body flight profile, shifting mass/CG/inertia tensor, fuel slosh, DPS trim gimbal, 16 RCS jets, 4 landing legs, and event log.",
-    howToRead:
-      "Compare spacecraft physical truth here against what the AGC believes inside AGC CORE and DAP & GUIDANCE.",
+    what: popupCopy.vehicleTabWhat,
+    howToRead: popupCopy.vehicleTabRead,
     now: isActive ? "ACTIVE INSPECTOR TAB" : "CLICK TO INSPECT 6-DOF VEHICLE",
     means: isActive
-      ? "Currently displaying live 6-DOF spacecraft propulsion, mass, and landing gear telemetry."
-      : "Switch to inspect physical spacecraft health, propellant, and touchdown forces.",
+      ? popupCopy.vehicleTabMeans
+      : "Switch to inspect physical spacecraft propulsion, mass, and dynamics.",
     tone: isActive ? "cyan" : "muted",
   };
 }

@@ -10,6 +10,7 @@ export {
   formatControlMode,
   formatDistance,
   formatGet,
+  formatMass,
   formatMet,
   formatOctal,
   formatPhaseLabel,
@@ -17,10 +18,19 @@ export {
   formatRadAsDeg,
   formatSigned,
   formatSpeed,
+  formatThrust,
+  formatThrustParts,
   formatTouchdownStatus,
   safeFinite,
 } from "./format";
 export { GuidanceInspector, type GuidanceInspectorProps } from "./GuidanceInspector";
+export {
+  MISSION_STAGES,
+  camerasForStage,
+  overlaysForStage,
+  presetsForStage,
+  type StageSwitchChoice,
+} from "./missionControls";
 export { ObservatoryPopupProvider, type ObservatoryPopupProviderProps } from "./ObservatoryPopup";
 export {
   useExplain,
@@ -38,6 +48,8 @@ export {
   formatApsisLabel,
   formatHudDistance,
   formatHudSpeed,
+  resolveActivePropulsion,
+  type ActivePropulsionSummary,
   type OrbitalFlightStats,
   type OrbitRegime,
 } from "./orbitalStats";
@@ -54,6 +66,17 @@ export {
   type ScaleBarMetrics,
 } from "./scaleBarMath";
 export { createWorkerSimClient, type SimClient, type SimClientListener } from "./simClient";
+export {
+  SELECTABLE_STAGE_IDS,
+  STAGE_UI_META,
+  getStageUiMeta,
+  type StageCameraMeta,
+  type StageCapabilities,
+  type StageDskyMacro,
+  type StageOverlayMeta,
+  type StagePopupCopy,
+  type StageUiMeta,
+} from "./stageRegistry";
 export { TopBar, type TopBarProps } from "./TopBar";
 export { VehicleInspector, type VehicleInspectorProps } from "./VehicleInspector";
 export { ViewportCanvas, type ViewportCanvasProps } from "./ViewportCanvas";

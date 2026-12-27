@@ -33,6 +33,7 @@ import {
 } from "../contracts";
 import { createDefaultOverlayFlags } from "../renderer";
 import { AgcInspector } from "./AgcInspector";
+import { ControlPanel } from "./ControlPanel";
 import { DskyPanel } from "./DskyPanel";
 import { FdaiBall } from "./FdaiBall";
 import { FlightStatsBar } from "./FlightStatsBar";
@@ -47,11 +48,24 @@ import {
   decodeAgc16,
   formatDistance,
   formatGet,
+  formatMass,
   formatMet,
   formatOctal,
+  formatThrust,
 } from "./format";
-import { computeOrbitalFlightStats, formatApsisLabel } from "./orbitalStats";
+import {
+  MISSION_STAGES,
+  camerasForStage,
+  overlaysForStage,
+  presetsForStage,
+} from "./missionControls";
+import {
+  computeOrbitalFlightStats,
+  formatApsisLabel,
+  resolveActivePropulsion,
+} from "./orbitalStats";
 import type { SimClient, SimClientListener } from "./simClient";
+import { STAGE_UI_META } from "./stageRegistry";
 
 // Enable React 19 act environment flag for happy-dom tests
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -2372,8 +2386,18 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     act(() => {
       root.render(
         <ObservatoryPopupProvider openDelayMs={0}>
-          <ScaleBar cameraState={cam} viewportHeightPx={900} altitudeM={5000} isLaunch />
-          <DskyPanel dsky={launchDsky} operationMode="AUTO" onCommand={() => {}} />
+          <ScaleBar
+            cameraState={cam}
+            viewportHeightPx={900}
+            altitudeM={5000}
+            stageId="LAUNCH_TLI"
+          />
+          <DskyPanel
+            dsky={launchDsky}
+            operationMode="AUTO"
+            stageId="LAUNCH_TLI"
+            onCommand={() => {}}
+          />
         </ObservatoryPopupProvider>
       );
     });
@@ -2398,5 +2422,294 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     });
     const progPopup = document.body.querySelector('[data-testid="observatory-popup"]');
     expect(progPopup?.textContent).toContain("P11 Earth Orbit Insertion Monitor");
+  });
+
+  it("STAGE_UI_META drives MISSION_STAGES, presets, stage-contextual cameras/overlays, and cislunar scale steps", () => {
+    expect(MISSION_STAGES.map((s) => s.id)).toEqual(["LAUNCH_TLI", "POWERED_DESCENT"]);
+    expect(presetsForStage("LAUNCH_TLI")).toEqual(LAUNCH_TLI_STAGE.presets);
+    expect(presetsForStage("POWERED_DESCENT")).toEqual(POWERED_DESCENT_STAGE.presets);
+
+    // Launch overlays exclude LM-only crater/radar/LPD/probe overlays and label plumes for F-1 / J-2
+    const launchOverlayLabels = overlaysForStage("LAUNCH_TLI").map((o) => o.label);
+    expect(launchOverlayLabels).toContain("F-1 / J-2 Exhaust Plumes");
+    expect(launchOverlayLabels).not.toContain("Crater Markers");
+    expect(launchOverlayLabels).not.toContain("Landing Radar Beams");
+    expect(launchOverlayLabels).not.toContain("DPS & RCS Plumes");
+
+    const launchCamLabels = camerasForStage("LAUNCH_TLI").map((c) => c.label);
+    expect(launchCamLabels).toContain("PAD 39A");
+    expect(launchCamLabels).not.toContain("LPD");
+
+    expect(STAGE_UI_META.LAUNCH_TLI.capabilities).toMatchObject({
+      hasLandingRadar: false,
+      hasLpd: false,
+      hasRod: false,
+      hasDpsThrottle: false,
+      hasAero: true,
+    });
+    expect(STAGE_UI_META.POWERED_DESCENT.capabilities).toMatchObject({
+      hasLandingRadar: true,
+      hasLpd: true,
+      hasRod: true,
+      hasDpsThrottle: true,
+      hasAero: false,
+    });
+
+    // Cislunar distances up to 100,000 km select valid 1-2-5 scale steps within range
+    expect(SCALE_STEPS_M.at(-1)).toBe(100_000_000);
+    const cislunar = computeScaleBar(384_400_000, 46, 900);
+    expect(cislunar.stepMeters).toBe(50_000_000);
+    expect(cislunar.label).toBe("50000 km");
+    expect(cislunar.widthPx).toBeGreaterThanOrEqual(64);
+    expect(cislunar.widthPx).toBeLessThanOrEqual(148);
+  });
+
+  it("ControlPanel capability-gates LM-only DPS/ROD/LPD/P66 controls and perturbations by stage", () => {
+    const onCommand = vi.fn();
+    const perturbations = {
+      j2Gravity: true,
+      coriolisAndCentrifugal: true,
+      sloshDamping: true,
+      cgShiftWithBurn: true,
+      radarNoise: true,
+      rrSlewAlarm1202: true,
+      boulderFieldAtLanding: true,
+    };
+
+    // Saturn V Launch in MANUAL mode
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <ControlPanel
+            operationMode="MANUAL"
+            controlMode="MANUAL_DIRECT"
+            perturbations={perturbations}
+            stick={null}
+            dps={makeMockVehicle().dps}
+            klumpp={makeMockKlumpp()}
+            stageId="LAUNCH_TLI"
+            onCommand={onCommand}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    expect(container.querySelector('[data-testid="vector-aca-stick"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vector-yaw-bar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="btn-engine-stop"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ctrl-dps-throttle"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ctrl-rod-tgt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ctrl-lpd-delta"]')).toBeNull();
+    expect(container.querySelector('[data-testid="btn-rod-minus"]')).toBeNull();
+    expect(container.querySelector('[data-testid="btn-rod-plus"]')).toBeNull();
+    expect(container.querySelector('[data-testid="btn-engage-p66"]')).toBeNull();
+    expect(container.querySelector('[data-testid="ctrl-mode-P66_ROD"]')).toBeNull();
+
+    // Expand Physics Lab -> only 4 Saturn V perturbations (no LM radar/1202/boulder toggles)
+    act(() => {
+      (
+        container.querySelector('[data-testid="btn-toggle-physics-lab"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(container.querySelector('[data-testid="perturb-j2Gravity"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="perturb-coriolisAndCentrifugal"]')
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="perturb-cgShiftWithBurn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="perturb-sloshDamping"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="perturb-radarNoise"]')).toBeNull();
+    expect(container.querySelector('[data-testid="perturb-rrSlewAlarm1202"]')).toBeNull();
+    expect(container.querySelector('[data-testid="perturb-boulderFieldAtLanding"]')).toBeNull();
+    expect(container.querySelector('[data-testid="lab-inject-rr-overload"]')).toBeNull();
+
+    // Switch to Powered Descent -> all LM-only controls & all 7 perturbations appear
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <ControlPanel
+            operationMode="MANUAL"
+            controlMode="P66_ROD"
+            perturbations={perturbations}
+            stick={null}
+            dps={makeMockVehicle().dps}
+            klumpp={makeMockKlumpp()}
+            stageId="POWERED_DESCENT"
+            onCommand={onCommand}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="ctrl-dps-throttle"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ctrl-rod-tgt"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="ctrl-lpd-delta"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="btn-engage-p66"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="perturb-rrSlewAlarm1202"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="lab-inject-rr-overload"]')).not.toBeNull();
+  });
+
+  it("GuidanceInspector hides LPD & Landing Radar during Saturn V Launch and shows P11/IGM summary", () => {
+    const dap = makeMockDap();
+    const klumpp = { ...makeMockKlumpp(), program: 11 };
+    const vehicle = makeMockVehicle();
+    const launch = makeMockLaunch();
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <GuidanceInspector
+            dap={dap}
+            klumpp={klumpp}
+            vehicle={vehicle}
+            stageId="LAUNCH_TLI"
+            launch={launch}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    expect(container.querySelector('[data-testid="launch-igm-guidance"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="launch-igm-summary"]')?.textContent).toContain(
+      "S-IC PITCH PROGRAM"
+    );
+    expect(container.querySelector('[data-testid="guidance-lpd-gauge"]')).toBeNull();
+    expect(container.querySelector('[data-testid="guidance-dps-throttle"]')).toBeNull();
+    expect(container.querySelector('[data-testid="landing-radar-block"]')).toBeNull();
+
+    // Powered Descent shows Klumpp LPD gauge & 4-beam Landing Radar
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <GuidanceInspector
+            dap={dap}
+            klumpp={makeMockKlumpp()}
+            vehicle={vehicle}
+            stageId="POWERED_DESCENT"
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="klumpp-guidance-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="guidance-lpd-gauge"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="landing-radar-block"]')).not.toBeNull();
+  });
+
+  it("DskyPanel renders stage-contextual macros (V06 N62 & V37E 11E for Launch; V37E 66E & RR OVERLOAD for Descent)", () => {
+    vi.useFakeTimers();
+    try {
+      const onCommand = vi.fn();
+      act(() => {
+        root.render(
+          <DskyPanel
+            dsky={makeMockDsky({ prog: "11", verb: "06", noun: "62", alarmCode: null })}
+            operationMode="MANUAL"
+            stageId="LAUNCH_TLI"
+            onCommand={onCommand}
+          />
+        );
+      });
+
+      expect(container.querySelector('[data-testid="dsky-macro-v06n62"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="dsky-macro-v37e11e"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="dsky-macro-v37e66e"]')).toBeNull();
+      expect(container.querySelector('[data-testid="dsky-macro-rr-overload"]')).toBeNull();
+
+      act(() => {
+        (container.querySelector('[data-testid="dsky-macro-v06n62"]') as HTMLButtonElement).click();
+        vi.advanceTimersByTime(500);
+      });
+      expect(onCommand.mock.calls.map((c) => c[0])).toEqual([
+        { type: "DSKY_KEY", key: "VERB" },
+        { type: "DSKY_KEY", key: "0" },
+        { type: "DSKY_KEY", key: "6" },
+        { type: "DSKY_KEY", key: "NOUN" },
+        { type: "DSKY_KEY", key: "6" },
+        { type: "DSKY_KEY", key: "2" },
+        { type: "DSKY_KEY", key: "ENTR" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("computes unified ActivePropulsionSummary and formats thrust & mass across Saturn V and LM scales", () => {
+    expect(formatThrust(33_850_000)).toBe("33.9 MN");
+    expect(formatThrust(5_115_000)).toBe("5.12 MN");
+    expect(formatThrust(45_040)).toBe("45.0 kN");
+    expect(formatMass(2_948_300)).toBe("2948.3 t");
+    expect(formatMass(8_210)).toBe("8210 kg");
+    expect(formatMass(215.4)).toBe("215.4 kg");
+
+    const vehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      altitudeM: 13_200,
+      mass: { ...makeMockVehicle().mass, totalMassKg: 2_039_000, dryMassKg: 799_000 },
+    };
+    const launch = makeMockLaunch();
+    const stats = computeOrbitalFlightStats(vehicle, [0, 0, 0], EARTH_KSC_FRAME_DESCRIPTOR, launch);
+
+    expect(stats.propulsion.thrustN).toBe(33_820_000);
+    expect(stats.propulsion.ispSec).toBe(288);
+    expect(stats.propulsion.propellantKg).toBe(1_240_000);
+    expect(stats.propulsion.statusTag).toBe("S-IC BURN");
+    expect(stats.propulsion.engineLabel).toBe("S-IC · 5×F-1");
+    expect(stats.propulsion.localTwr).toBeCloseTo(
+      33_820_000 / (2_039_000 * stats.localGravityMps2),
+      5
+    );
+    expect(stats.propulsion.remainingDeltaVMps).toBeCloseTo(
+      288 * STANDARD_G0 * Math.log(2_039_000 / (2_039_000 - 1_240_000)),
+      3
+    );
+
+    const lmProp = resolveActivePropulsion(makeMockVehicle(), null, 1.62);
+    expect(lmProp.statusTag).toBe("IGNITED");
+    expect(lmProp.engineLabel).toBe("TRW LMDE (DPS)");
+    expect(lmProp.localTwr).toBeCloseTo(19820 / (8210 * 1.62), 5);
+  });
+
+  it("renders stage-accurate Saturn V popups for camera, layers, and inspector tabs without LM-5 Eagle copy", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    // Hover VEHICLE tab while in LAUNCH_TLI (note: ObservatoryPopupProvider defaults to 380ms delay; test with direct timers)
+    vi.useFakeTimers();
+    try {
+      const vehicleTab = container.querySelector('[data-testid="tab-vehicle"]') as HTMLElement;
+      act(() => {
+        vehicleTab.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        vi.advanceTimersByTime(450);
+      });
+      const tabPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(tabPopup?.textContent).toContain("Saturn V SA-506");
+      expect(tabPopup?.textContent).not.toContain("LM-5 Eagle");
+      expect(tabPopup?.textContent).not.toContain("4 landing legs");
+
+      const guidanceTab = container.querySelector('[data-testid="tab-guidance"]') as HTMLElement;
+      act(() => {
+        guidanceTab.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      const guidPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(guidPopup?.textContent).toContain("P11 / IGM ASCENT GUIDANCE");
+      expect(guidPopup?.textContent).not.toContain("4-beam Landing Radar");
+
+      // Open LAYERS popover in LAUNCH_TLI: shows 7 launch layers, no Crater Markers / Landing Radar
+      const layersBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.startsWith("LAYERS")
+      ) as HTMLButtonElement;
+      expect(layersBtn.textContent).toContain("/7");
+      act(() => {
+        layersBtn.click();
+      });
+      const popoverText = container.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(popoverText).toContain("F-1 / J-2 Exhaust Plumes");
+      expect(popoverText).not.toContain("Crater Markers");
+      expect(popoverText).not.toContain("Landing Radar Beams");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

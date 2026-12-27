@@ -18,12 +18,12 @@ import {
   formatTouchdownStatus,
 } from "./format";
 import {
-  CAMERAS,
   MISSION_STAGES,
-  OVERLAY_ITEMS,
   TIME_SCALES,
+  camerasForStage,
   formatAutoScale,
   guidancePhaseTone,
+  overlaysForStage,
   presetsForStage,
   touchdownStatusTone,
 } from "./missionControls";
@@ -48,6 +48,7 @@ import {
   buildTouchdownStatusPopup,
   buildTransportPopup,
 } from "./popupContentTopBar";
+import { getStageUiMeta } from "./stageRegistry";
 
 export interface TopBarProps {
   romName: string | null;
@@ -145,11 +146,14 @@ export function TopBar({
   const autoTimeScale = snapshot?.autoTimeScale ?? true;
   const contactLight = snapshot?.vehicle.contactLight ?? false;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
-  const isLaunch = activeStage === "LAUNCH_TLI";
-  const launch = isLaunch ? (snapshot?.launch ?? null) : null;
-  const phase = snapshot?.phase ?? (isLaunch ? "PRE_LAUNCH" : "PRE_PDI");
+  const stageMeta = getStageUiMeta(activeStage);
+  const showLaunchTelemetry = stageMeta.capabilities.hasAero;
+  const launch = showLaunchTelemetry ? (snapshot?.launch ?? null) : null;
+  const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const stagePresets = presetsForStage(activeStage);
-  const activeOverlayCount = OVERLAY_ITEMS.reduce(
+  const stageCameras = camerasForStage(activeStage);
+  const stageOverlays = overlaysForStage(activeStage);
+  const activeOverlayCount = stageOverlays.reduce(
     (acc, item) => acc + (overlays[item.key] ? 1 : 0),
     0
   );
@@ -186,12 +190,12 @@ export function TopBar({
             className="obs-brand"
             {...explain(
               "rom-badge",
-              () => buildRomBadgePopup(romName, romVersion, isLaunch),
+              () => buildRomBadgePopup(romName, romVersion, activeStage),
               "bottom"
             )}
           >
             <span className="obs-brand-mark" data-testid="brand-mark">
-              {isLaunch ? "PERILUNE // SA-506 SATURN V" : "PERILUNE // LM-5 EAGLE"}
+              {stageMeta.brandTitle}
             </span>
             <span className="obs-rom-badge">{romName ?? "AGC ROM INIT"}</span>
           </div>
@@ -207,13 +211,7 @@ export function TopBar({
                 <button
                   key={stage.id}
                   type="button"
-                  className={`obs-btn obs-btn--seg ${
-                    active
-                      ? stage.id === "LAUNCH_TLI"
-                        ? "is-active-launch"
-                        : "is-active-auto"
-                      : ""
-                  }`}
+                  className={`obs-btn obs-btn--seg ${active ? stage.accentClass : ""}`}
                   onClick={() => onSelectStage(stage.id)}
                   aria-pressed={active}
                   data-testid={`stage-toggle-${stage.id}`}
@@ -250,7 +248,7 @@ export function TopBar({
               data-testid="mode-toggle-auto"
               {...explain(
                 "mode-auto",
-                () => buildOperationModePopup("AUTO", operationMode),
+                () => buildOperationModePopup("AUTO", operationMode, activeStage),
                 "bottom"
               )}
             >
@@ -264,7 +262,7 @@ export function TopBar({
               data-testid="mode-toggle-manual"
               {...explain(
                 "mode-manual",
-                () => buildOperationModePopup("MANUAL", operationMode),
+                () => buildOperationModePopup("MANUAL", operationMode, activeStage),
                 "bottom"
               )}
             >
@@ -276,7 +274,7 @@ export function TopBar({
         <div className="obs-topbar-group obs-topbar-group--clocks">
           <div
             className="obs-clock"
-            {...explain("clock-get", () => buildClockPopup("GET", snapshot), "bottom")}
+            {...explain("clock-get", () => buildClockPopup("GET", snapshot, activeStage), "bottom")}
           >
             <span className="obs-clock-label">GET</span>
             <span className="obs-clock-val" data-testid="clock-get">
@@ -285,7 +283,7 @@ export function TopBar({
           </div>
           <div
             className="obs-clock"
-            {...explain("clock-met", () => buildClockPopup("MET", snapshot), "bottom")}
+            {...explain("clock-met", () => buildClockPopup("MET", snapshot, activeStage), "bottom")}
           >
             <span className="obs-clock-label">MET</span>
             <span className="obs-clock-val" data-testid="clock-met">
@@ -293,7 +291,7 @@ export function TopBar({
             </span>
           </div>
 
-          {isLaunch ? (
+          {showLaunchTelemetry ? (
             <>
               <span
                 className={`obs-pill obs-pill--${launchStageTone}`}
@@ -352,14 +350,18 @@ export function TopBar({
 
         <div className="obs-topbar-group obs-topbar-group--right">
           <div className="obs-seg" role="group" aria-label="Camera Presets">
-            {CAMERAS.map((cam) => (
+            {stageCameras.map((cam) => (
               <button
                 key={cam.mode}
                 type="button"
                 className={`obs-btn obs-btn--seg ${cameraMode === cam.mode ? "is-active" : ""}`}
                 onClick={() => onCameraModeChange(cam.mode)}
                 aria-pressed={cameraMode === cam.mode}
-                {...explain(`cam-${cam.mode}`, () => buildCameraPopup(cam, cameraMode), "bottom")}
+                {...explain(
+                  `cam-${cam.mode}`,
+                  () => buildCameraPopup(cam, cameraMode, activeStage),
+                  "bottom"
+                )}
               >
                 {cam.label}
               </button>
@@ -375,17 +377,17 @@ export function TopBar({
               aria-haspopup="dialog"
               {...explain(
                 "layers-btn",
-                () => buildLayersButtonPopup(activeOverlayCount, OVERLAY_ITEMS.length, overlayOpen),
+                () => buildLayersButtonPopup(activeOverlayCount, stageOverlays.length, overlayOpen),
                 "bottom"
               )}
             >
-              LAYERS {activeOverlayCount}/{OVERLAY_ITEMS.length}
+              LAYERS {activeOverlayCount}/{stageOverlays.length}
             </button>
             {overlayOpen && (
               <div className="obs-popover" role="dialog" aria-label="Vector Overlay Layers">
                 <div className="obs-popover-title">VECTOR OVERLAYS</div>
                 <div className="obs-popover-list" role="group" aria-label="Overlay Layer Toggles">
-                  {OVERLAY_ITEMS.map((item) => {
+                  {stageOverlays.map((item) => {
                     const enabled = overlays[item.key];
                     return (
                       <label
@@ -393,7 +395,7 @@ export function TopBar({
                         className="obs-check-row"
                         {...explain(
                           `overlay-${item.key}`,
-                          () => buildOverlayItemPopup(item.key, item.label, enabled),
+                          () => buildOverlayItemPopup(item.key, item.label, enabled, activeStage),
                           "left"
                         )}
                       >

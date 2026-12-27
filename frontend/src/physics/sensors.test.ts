@@ -7,14 +7,17 @@ import {
   LM5_RCS_PROP_INITIAL_KG,
 } from "./massProperties";
 import {
+  cduAnglesToQuat,
   computeCduGimbalAngles,
   createInitialImuState,
   DeterministicNoiseRng,
   evaluateLandingRadar,
+  LUNAR_REFSMMAT_TRANSPOSE,
   stepImu,
 } from "./sensors";
+import { LAUNCH_REFSMMAT_TRANSPOSE } from "./saturnVPhysics";
 import { getSurfaceEnuZ } from "./terrain";
-import { eulerZYXToQuat, quatInvRotateVec } from "./vecMath";
+import { eulerZYXToQuat, mat3Transpose, quatInvRotateVec } from "./vecMath";
 
 describe("sensors — closed-loop IMU (PIPA/CDU) & 4-beam Landing Radar", () => {
   it("quantizes a 10 m/s burn into round(10 / 0.0585) = 171 +- 1 PIPA pulses", () => {
@@ -97,6 +100,39 @@ describe("sensors — closed-loop IMU (PIPA/CDU) & 4-beam Landing Radar", () => 
     const cduLocked = computeCduGimbalAngles(qOutOfPlane);
     expect(Math.abs(cduLocked.gimbalAnglesRad[2])).toBeCloseTo(75 * DEG_TO_RAD, 6);
     expect(cduLocked.gimbalLockWarning).toBe(true);
+
+    // Round-trip cduAnglesToQuat <-> computeCduGimbalAngles for both Lunar and Launch REFSMMATs
+    const testAngles: readonly [number, number, number] = [
+      18 * DEG_TO_RAD,
+      -52 * DEG_TO_RAD,
+      14 * DEG_TO_RAD,
+    ];
+    const qLunar = cduAnglesToQuat(testAngles, LUNAR_REFSMMAT_TRANSPOSE);
+    const backLunar = computeCduGimbalAngles(qLunar, LUNAR_REFSMMAT_TRANSPOSE);
+    expect(backLunar.gimbalAnglesRad[0]).toBeCloseTo(testAngles[0], 11);
+    expect(backLunar.gimbalAnglesRad[1]).toBeCloseTo(testAngles[1], 11);
+    expect(backLunar.gimbalAnglesRad[2]).toBeCloseTo(testAngles[2], 11);
+
+    const launchRefsmmat = mat3Transpose(LAUNCH_REFSMMAT_TRANSPOSE);
+    const qLaunch = cduAnglesToQuat(testAngles, launchRefsmmat);
+    const backLaunch = computeCduGimbalAngles(qLaunch, LAUNCH_REFSMMAT_TRANSPOSE);
+    expect(backLaunch.gimbalAnglesRad[0]).toBeCloseTo(testAngles[0], 11);
+    expect(backLaunch.gimbalAnglesRad[1]).toBeCloseTo(testAngles[1], 11);
+    expect(backLaunch.gimbalAnglesRad[2]).toBeCloseTo(testAngles[2], 11);
+
+    // Parameterized createInitialImuState & stepImu forward custom refsmmatTranspose
+    const initLaunchImu = createInitialImuState(qLaunch, ZERO_VEC3, LAUNCH_REFSMMAT_TRANSPOSE);
+    expect(initLaunchImu.gimbalAnglesRad[1]).toBeCloseTo(testAngles[1], 11);
+    const steppedLaunchImu = stepImu(
+      initLaunchImu,
+      [0, 0, 10],
+      qLaunch,
+      ZERO_VEC3,
+      0.1,
+      LAUNCH_REFSMMAT_TRANSPOSE
+    );
+    expect(steppedLaunchImu.imu.gimbalAnglesRad[1]).toBeCloseTo(testAngles[1], 11);
+    expect(steppedLaunchImu.pipaDeltaPulses[2]).toBe(Math.trunc(1.0 / AGC_PIPA_PULSE_MPS));
   });
 
   it("reconstructs exact altitude and 3D body velocity over Tranquility Base & West Crater", () => {

@@ -127,29 +127,19 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   },
 };
 
+const PHASE_TO_TRACK: ReadonlyMap<GuidancePhase, SoundtrackTrackId> = (() => {
+  const map = new Map<GuidancePhase, SoundtrackTrackId>();
+  for (const track of Object.values(SOUNDTRACK_TRACKS)) {
+    for (const phase of track.phases) {
+      map.set(phase, track.id);
+    }
+  }
+  return map;
+})();
+
 /** Map Apollo 11 flight phase (Launch or Powered Descent) to its stage-tagged Voltaflora track. */
 export function phaseToSoundtrackStage(phase: GuidancePhase): SoundtrackTrackId {
-  switch (phase) {
-    case "PRE_LAUNCH":
-    case "S1C_BOOST":
-      return "launch-ascent";
-    case "S2_BOOST":
-    case "S4B_BOOST":
-      return "launch-climb";
-    case "EARTH_ORBIT":
-      return "launch-orbit";
-    case "PRE_PDI":
-    case "P63_BRAKING":
-      return "descent-braking";
-    case "P64_APPROACH":
-      return "descent-approach";
-    case "P65_AUTO_LAND":
-    case "P66_TERMINAL":
-    case "ABORT":
-      return "descent-terminal";
-    case "P68_LANDED":
-      return "descent-tranquility";
-  }
+  return PHASE_TO_TRACK.get(phase) ?? "descent-braking";
 }
 
 export interface SoundEngineState {
@@ -238,6 +228,7 @@ export class PeriluneSoundEngine {
   private disposed = false;
 
   // Snapshot edge detectors for procedural SFX triggers
+  private prevStageId: MissionStageId | null = null;
   private prevPhase: GuidancePhase | null = null;
   private prevLaunchStage: number | null = null;
   private prevRadarGood = false;
@@ -846,15 +837,16 @@ export class PeriluneSoundEngine {
   public updateFromSnapshot(snapshot: ObservatorySnapshot): void {
     if (this.disposed) return;
 
-    // Detect scenario reset, preset jump, or Launch <-> Descent stage switch to reset edge trackers cleanly
+    // Detect scenario reset, preset jump, or stage switch to reset edge trackers cleanly
     const launchStage = snapshot.launch?.activeStage ?? null;
-    const stageModeChanged =
-      this.prevPhase !== null && (launchStage !== null) !== (this.prevLaunchStage !== null);
+    const stageId: MissionStageId =
+      snapshot.stage?.id ?? (launchStage !== null ? "LAUNCH_TLI" : "POWERED_DESCENT");
+    const stageChanged = this.prevStageId !== null && stageId !== this.prevStageId;
     const timeJumped =
       this.prevPhase !== null &&
       (this.prevSimTime > snapshot.simTimeSec + 0.5 ||
         Math.abs(snapshot.simTimeSec - this.prevSimTime) > 5);
-    const isReset = this.prevPhase === null || stageModeChanged || timeJumped;
+    const isReset = this.prevPhase === null || stageChanged || timeJumped;
     this.prevSimTime = snapshot.simTimeSec;
 
     // 1. Update active soundtrack stage
@@ -971,6 +963,7 @@ export class PeriluneSoundEngine {
       }
     }
 
+    this.prevStageId = stageId;
     this.prevPhase = snapshot.phase;
     this.prevLaunchStage = launchStage;
     this.prevRadarGood = snapshot.vehicle.radar.dataGood;

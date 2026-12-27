@@ -1,11 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { IDENTITY_QUAT, MOON_MU, MOON_POLE_UNIT_ENU, MOON_RADIUS, ZERO_VEC3 } from "../contracts";
+import {
+  EARTH_INERTIAL_FRAME_DESCRIPTOR,
+  EARTH_MU,
+  EARTH_RADIUS,
+  IDENTITY_QUAT,
+  MOON_INERTIAL_FRAME_DESCRIPTOR,
+  MOON_MU,
+  MOON_POLE_UNIT_ENU,
+  MOON_RADIUS,
+  ZERO_VEC3,
+} from "../contracts";
 import {
   computeCoriolisAndCentrifugalEnu,
+  computeGravity,
   computeJ2GravityEnu,
   computePointMassGravityEnu,
   computeSpecificOrbitalEnergy,
+  createGravityFrame,
+  decomposeSurfaceVelocity,
+  EARTH_KSC_GRAVITY_FRAME,
   getAltitudeAboveDatum,
+  getLocalUpUnit,
+  getRadialVector,
 } from "./gravity";
 import { IDLE_ACTUATOR_COMMAND, LmPhysicsEngine } from "./lmPhysics";
 import {
@@ -152,5 +168,54 @@ describe("gravity — spherical lunar gravity, J2 oblateness, rotating frame & o
     const relDriftPct = (Math.abs(eEnd - e0) / Math.abs(e0)) * 100;
 
     expect(relDriftPct).toBeLessThan(0.01);
+  });
+
+  it("supports body-agnostic GravityFrame for EARTH_INERTIAL, MOON_INERTIAL, and LOCAL_ENU", () => {
+    const eci = createGravityFrame(EARTH_INERTIAL_FRAME_DESCRIPTOR);
+    const mci = createGravityFrame(MOON_INERTIAL_FRAME_DESCRIPTOR);
+
+    expect(eci.isInertial).toBe(true);
+    expect(eci.poleUnit).toEqual([0, 0, 1]);
+    expect(eci.omegaVec).toEqual(ZERO_VEC3);
+    expect(mci.isInertial).toBe(true);
+
+    // ECI equatorial circular orbit at 200 km altitude
+    const rEci = EARTH_RADIUS + 200_000;
+    const posEci: readonly [number, number, number] = [rEci, 0, 0];
+    const velEci: readonly [number, number, number] = [0, Math.sqrt(EARTH_MU / rEci), 0];
+
+    expect(getRadialVector(posEci, eci)).toEqual(posEci);
+    expect(getAltitudeAboveDatum(posEci, eci)).toBeCloseTo(200_000, 6);
+    expect(getLocalUpUnit(posEci, eci)).toEqual([1, 0, 0]);
+
+    // Inertial frame must produce zero Coriolis/centrifugal even when flag is enabled
+    const gNoRot = computeGravity(posEci, velEci, eci, {
+      j2Gravity: false,
+      coriolisAndCentrifugal: false,
+    });
+    const gWithRotFlag = computeGravity(posEci, velEci, eci, {
+      j2Gravity: false,
+      coriolisAndCentrifugal: true,
+    });
+    expect(gWithRotFlag).toEqual(gNoRot);
+    expect(gNoRot[0]).toBeCloseTo(-EARTH_MU / (rEci * rEci), 9);
+
+    // J2 at ECI equator adds inward pull along -X
+    const gWithJ2 = computeGravity(posEci, velEci, eci, {
+      j2Gravity: true,
+      coriolisAndCentrifugal: false,
+    });
+    expect(gWithJ2[0]).toBeLessThan(gNoRot[0]);
+
+    // Surface velocity decomposition splits radial vs tangential components accurately
+    const decomp = decomposeSurfaceVelocity(
+      [0, 0, 10_000],
+      [300, 400, -50],
+      EARTH_KSC_GRAVITY_FRAME
+    );
+    expect(decomp.localUp).toEqual([0, 0, 1]);
+    expect(decomp.verticalSpeedMps).toBeCloseTo(-50, 9);
+    expect(decomp.horizontalSpeedMps).toBeCloseTo(500, 9);
+    expect(decomp.horizontalVel).toEqual([300, 400, 0]);
   });
 });

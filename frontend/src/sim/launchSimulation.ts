@@ -16,9 +16,7 @@ import {
   AGC_MCT_SEC,
   DEFAULT_PERTURBATIONS,
   EARTH_RADIUS,
-  KSC_LC39A_FRAME,
   LAUNCH_TLI_STAGE,
-  ZERO_VEC3,
   type AgcRomImage,
   type CompanionBodyState,
   type ControlMode,
@@ -73,23 +71,6 @@ function coerceLaunchPreset(preset?: SimScenarioPreset): LaunchScenarioPreset {
   }
   return "LAUNCH_FULL";
 }
-
-/** Flat KSC LC-39A coastal datum metadata satisfying the shared `MissionStageController` contract. */
-const KSC_LAUNCH_TERRAIN_META: TerrainPatchMeta = {
-  originLatDeg: KSC_LC39A_FRAME.latDeg,
-  originLonDeg: KSC_LC39A_FRAME.lonDeg,
-  boundsMinEnuM: [-10_000, -10_000],
-  boundsMaxEnuM: [10_000, 10_000],
-  craters: [],
-  nominalLandingSiteEnuM: ZERO_VEC3,
-  actualTranquilityBaseEnuM: ZERO_VEC3,
-};
-
-/** Control mode each operator starts from during launch. */
-const LAUNCH_CONTROL_MODE_FOR: Record<OperationMode, ControlMode> = {
-  AUTO: "PGNS_AUTO",
-  MANUAL: "MANUAL_DIRECT",
-};
 
 /**
  * Project forward ascent/orbital trajectory in rotating `EARTH_KSC_ENU` for 3D preview.
@@ -234,7 +215,7 @@ export class LaunchSimulation implements MissionStageController {
   public readonly rom: AgcRomImage;
   public readonly cpu: AgcCpu;
   public readonly physics: SaturnVPhysicsEngine;
-  public readonly terrainMeta: TerrainPatchMeta = KSC_LAUNCH_TERRAIN_META;
+  public readonly terrainMeta: TerrainPatchMeta | null = null;
 
   private readonly computer: LaunchComputerHarness;
 
@@ -286,7 +267,7 @@ export class LaunchSimulation implements MissionStageController {
   public loadPreset(preset: SimScenarioPreset): ObservatorySnapshot {
     const launchPreset = coerceLaunchPreset(preset);
     this.preset = launchPreset;
-    this.computer.resetSwitches(LAUNCH_CONTROL_MODE_FOR[this.operationMode]);
+    this.computer.resetSwitches(this.stage.defaultControlMode[this.operationMode]);
     this.tickResidualSec = 0;
     this.mctResidual = 0;
     this.lastKeypress = null;
@@ -350,7 +331,7 @@ export class LaunchSimulation implements MissionStageController {
 
       case "SET_TIME_SCALE":
         this.autoTimeScale = false;
-        this.timeScale = clamp(cmd.timeScale, 0.1, 16);
+        this.timeScale = clamp(cmd.timeScale, 0.1, this.stage.maxTimeScale);
         return this.getSnapshot();
 
       case "SET_AUTO_TIME_SCALE":
@@ -375,7 +356,7 @@ export class LaunchSimulation implements MissionStageController {
           rollRateCmd: 0,
           yawRateCmd: 0,
         });
-        this.setControlMode(LAUNCH_CONTROL_MODE_FOR[cmd.mode]);
+        this.setControlMode(this.stage.defaultControlMode[cmd.mode]);
         return this.getSnapshot();
 
       case "SET_CONTROL_MODE":

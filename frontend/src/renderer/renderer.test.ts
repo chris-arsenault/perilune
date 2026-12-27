@@ -272,6 +272,7 @@ function makeMockSnapshot(positionEnuM: Vec3 = [120, -15, 85]): ObservatorySnaps
   };
 
   return {
+    stage: POWERED_DESCENT_STAGE,
     simTimeSec: 540,
     paused: false,
     timeScale: 1,

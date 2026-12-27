@@ -147,6 +147,36 @@ export const EARTH_KSC_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
   label: "KSC LC-39A ENU",
 };
 
+/** Pre-built frame descriptor for Earth-Centered Inertial (ECI) orbital & cislunar flight. */
+export const EARTH_INERTIAL_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
+  id: "EARTH_INERTIAL",
+  bodyId: "EARTH",
+  kind: "BODY_INERTIAL",
+  originLatDeg: 0,
+  originLonDeg: 0,
+  label: "Earth Inertial (ECI)",
+};
+
+/** Pre-built frame descriptor for Moon-Centered Inertial (MCI) lunar orbital flight. */
+export const MOON_INERTIAL_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
+  id: "MOON_INERTIAL",
+  bodyId: "MOON",
+  kind: "BODY_INERTIAL",
+  originLatDeg: 0,
+  originLonDeg: 0,
+  label: "Moon Inertial (MCI)",
+};
+
+/** Lookup table of pre-built reference frame descriptors keyed by `ReferenceFrameId`. */
+export const REFERENCE_FRAME_DESCRIPTORS: Readonly<
+  Record<ReferenceFrameId, ReferenceFrameDescriptor>
+> = {
+  MOON_TRANQUILITY_ENU: MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  MOON_INERTIAL: MOON_INERTIAL_FRAME_DESCRIPTOR,
+  EARTH_KSC_ENU: EARTH_KSC_FRAME_DESCRIPTOR,
+  EARTH_INERTIAL: EARTH_INERTIAL_FRAME_DESCRIPTOR,
+};
+
 /** Apollo 11 SA-506 nominal launch flight azimuth from KSC LC-39A (deg clockwise from North). */
 export const APOLLO11_LAUNCH_AZIMUTH_DEG = 72.0;
 

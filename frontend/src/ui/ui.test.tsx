@@ -436,6 +436,7 @@ function makeMockVehicle(): VehicleState6Dof {
 
 function makeMockSnapshot(overrides?: Partial<ObservatorySnapshot>): ObservatorySnapshot {
   return {
+    stage: POWERED_DESCENT_STAGE,
     simTimeSec: 542.3,
     paused: false,
     timeScale: 1,
@@ -896,6 +897,7 @@ describe("Perilune Observatory UI Components", () => {
         romName: "LUMINARY-STRICT",
         romVersion: "0.99",
         terrainMeta: makeMockTerrainMeta(),
+        stage: POWERED_DESCENT_STAGE,
       });
     });
     expect(container.textContent).toContain("LUMINARY-STRICT");
@@ -1363,6 +1365,7 @@ describe("Perilune Observatory UI Components", () => {
         romName: "LUMINARY-099-PERILUNE",
         romVersion: "099",
         terrainMeta: makeMockTerrainMeta(),
+        stage: POWERED_DESCENT_STAGE,
       });
       mock.emit({
         type: "SNAPSHOT",

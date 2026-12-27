@@ -34,6 +34,7 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, withAlpha, type Rgba } from "../palette";
+import { addSolidFrustum, applyGimbalRotation, pushWireFrustumZ } from "./primitives";
 
 /** Separable Saturn V structural sub-assemblies. */
 export type SaturnVSubAssemblyId = "S1C" | "INTERSTAGE" | "S2" | "S4B" | "SLA_CSM" | "LES";
@@ -223,19 +224,10 @@ export function applySaturnVGimbalRotation(
   gimbalPitchRad: number,
   gimbalYawRad: number
 ): Vec3Mut {
-  const cy = Math.cos(gimbalYawRad);
-  const sy = Math.sin(gimbalYawRad);
-  const cp = Math.cos(gimbalPitchRad);
-  const sp = Math.sin(gimbalPitchRad);
-
-  const x1 = localVec[0];
-  const y1 = localVec[1] * cy - localVec[2] * sy;
-  const z1 = localVec[1] * sy + localVec[2] * cy;
-
-  return [x1 * cp + z1 * sp, y1, -x1 * sp + z1 * cp];
+  return applyGimbalRotation(localVec, gimbalPitchRad, gimbalYawRad);
 }
 
-/** Helper to push a clean circular frustum wireframe (hoops + meridional stringers, zero diagonals). */
+/** Helper to push a clean circular frustum wireframe via shared `pushWireFrustumZ`. */
 function pushFrustumWireframe(
   batch: LineSegmentBatch,
   zBottom: number,
@@ -251,34 +243,20 @@ function pushFrustumWireframe(
   ribWidthPx: number,
   glowWeight = 0
 ): void {
-  for (let h = 0; h < hoopFracs.length; h++) {
-    const f = hoopFracs[h];
-    const z = zBottom + (zTop - zBottom) * f;
-    const r = rBottom + (rTop - rBottom) * f;
-    const isEnd = h === 0 || h === hoopFracs.length - 1;
-    batch.pushCircle(
-      [0, 0, z],
-      [1, 0, 0],
-      [0, 1, 0],
-      r,
-      ringSegs,
-      ringColor,
-      isEnd ? ringWidthPx : ringWidthPx * 0.78,
-      glowWeight
-    );
-  }
-  for (let i = 0; i < ribCount; i++) {
-    const a = (i / ribCount) * Math.PI * 2;
-    const ca = Math.cos(a);
-    const sa = Math.sin(a);
-    batch.pushSegment(
-      [ca * rBottom, sa * rBottom, zBottom],
-      [ca * rTop, sa * rTop, zTop],
-      ribColor,
-      ribWidthPx,
-      glowWeight * 0.6
-    );
-  }
+  pushWireFrustumZ(batch, {
+    zBottom,
+    zTop,
+    rBottom,
+    rTop,
+    ringSegments: ringSegs,
+    ribCount,
+    hoopFracs,
+    ringColor,
+    ribColor,
+    ringWidthPx,
+    ribWidthPx,
+    glowWeight,
+  });
 }
 
 /** Push a crisp partial circular arc (used for Apollo Saturn V black/white roll patterns). */
@@ -357,27 +335,6 @@ function pushEngineBell(
       batch.pushSegment(rings[s][i], rings[s + 1][i], bellColor, 1.0, glow * 0.35);
     }
   }
-}
-
-/** Add a closed circular frustum solid prism to a `SolidMeshBuilder` (Pass 1 matte-void occluder). */
-function addSolidFrustum(
-  builder: SolidMeshBuilder,
-  zBottom: number,
-  zTop: number,
-  rBottom: number,
-  rTop: number,
-  segs = 18
-): void {
-  const bot: Vec3[] = [];
-  const top: Vec3[] = [];
-  for (let i = 0; i < segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    const ca = Math.cos(a);
-    const sa = Math.sin(a);
-    bot.push([ca * rBottom, sa * rBottom, zBottom]);
-    top.push([ca * rTop, sa * rTop, zTop]);
-  }
-  builder.addClosedPrism(bot, top);
 }
 
 /**

@@ -33,6 +33,7 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, withAlpha, type Rgba } from "../palette";
+import { addSolidBox, pushWireBox, sphericalCurvatureDropM } from "./primitives";
 
 /** Surrounding Florida sea-level / concrete ground plane elevation below Mobile Launcher deck (m). */
 export const KSC_GROUND_LEVEL_Z_M = -18.0;
@@ -75,12 +76,7 @@ export interface EarthOrbitalShell {
  * `EARTH_KSC_ENU` tangent plane at LC-39A `(0, 0)`.
  */
 export function earthCurvatureDropM(xEastM: number, yNorthM: number): number {
-  const r2 = xEastM * xEastM + yNorthM * yNorthM;
-  const maxR2 = EARTH_RADIUS * EARTH_RADIUS * 0.9999;
-  if (r2 >= maxR2) {
-    return -EARTH_RADIUS;
-  }
-  return Math.sqrt(EARTH_RADIUS * EARTH_RADIUS - r2) - EARTH_RADIUS;
+  return sphericalCurvatureDropM(xEastM, yNorthM, EARTH_RADIUS);
 }
 
 /**
@@ -146,63 +142,6 @@ function greatCircleOffsetPointEnu(
   return [r * ux, r * uy, r * uz - EARTH_RADIUS];
 }
 
-/** Push a crisp 3D wireframe box (12 edges, zero diagonals). */
-function pushBoxWire(
-  batch: LineSegmentBatch,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  minZ: number,
-  maxZ: number,
-  color: Rgba,
-  widthPx: number,
-  glowWeight = 0
-): void {
-  const b: Vec3[] = [
-    [minX, minY, minZ],
-    [maxX, minY, minZ],
-    [maxX, maxY, minZ],
-    [minX, maxY, minZ],
-  ];
-  const t: Vec3[] = [
-    [minX, minY, maxZ],
-    [maxX, minY, maxZ],
-    [maxX, maxY, maxZ],
-    [minX, maxY, maxZ],
-  ];
-  batch.pushPolyline(b, color, widthPx, glowWeight, true);
-  batch.pushPolyline(t, color, widthPx, glowWeight, true);
-  for (let i = 0; i < 4; i++) {
-    batch.pushSegment(b[i], t[i], color, widthPx, glowWeight);
-  }
-}
-
-/** Add a solid axis-aligned box prism to a `SolidMeshBuilder`. */
-function addSolidBox(
-  builder: SolidMeshBuilder,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  minZ: number,
-  maxZ: number
-): void {
-  const b: Vec3[] = [
-    [minX, minY, minZ],
-    [maxX, minY, minZ],
-    [maxX, maxY, minZ],
-    [minX, maxY, minZ],
-  ];
-  const t: Vec3[] = [
-    [minX, minY, maxZ],
-    [maxX, minY, maxZ],
-    [maxX, maxY, maxZ],
-    [minX, maxY, maxZ],
-  ];
-  builder.addClosedPrism(b, t);
-}
-
 let cachedKscPadGeo: KscPadGeometry | null = null;
 
 /**
@@ -237,7 +176,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
   const mlMinY = -21;
   const mlMaxY = 21;
 
-  pushBoxWire(
+  pushWireBox(
     padBatch,
     mlMinX,
     mlMaxX,
@@ -258,7 +197,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
 
   // Exhaust blast cutout centered beneath Saturn V F-1 engines
   const holeR = 7.4;
-  pushBoxWire(
+  pushWireBox(
     padBatch,
     -holeR,
     holeR,
@@ -287,7 +226,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
 
   // 3 Tail Service Masts (TSMs) on West (-X) edge of exhaust pit
   for (const ty of [-4.6, 0, 4.6]) {
-    pushBoxWire(
+    pushWireBox(
       padBatch,
       -10.8,
       -8.4,
@@ -493,7 +432,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
   }
 
   // Central elevator shaft inside LUT (wireframe + subtle solid core occluder)
-  pushBoxWire(
+  pushWireBox(
     padBatch,
     lutX - 2.1,
     lutX + 2.1,
@@ -517,7 +456,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
   // Iconic Hammerhead Crane atop the 120 m LUT
   const craneZ0 = lutZ0 + lutH;
   const craneZ1 = craneZ0 + 6.5;
-  pushBoxWire(
+  pushWireBox(
     padBatch,
     lutX - 3.2,
     lutX + 3.2,
@@ -637,7 +576,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
 
     // Apollo White Room enclosed crew cabin box right beside the Command Module hatch
     if (arm.isWhiteRoom) {
-      pushBoxWire(
+      pushWireBox(
         padBatch,
         arm.tipX - 3.6,
         arm.tipX + 0.15,
@@ -698,7 +637,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
   const vabX = -5150;
   const vabY = -1020;
   const vabZ0 = earthCurvatureDropM(vabX, vabY) + zGround;
-  pushBoxWire(
+  pushWireBox(
     padBatch,
     vabX - 80,
     vabX + 80,

@@ -2,12 +2,37 @@
  * Public exports for the Perilune WebGL2 super-HD vector wireframe renderer.
  */
 
-export { CameraController } from "./camera";
 export {
+  CAMERA_STAGE_PROFILES,
+  CameraController,
+  getCameraStageProfile,
+  type CameraDesiredPose,
+  type CameraStageProfile,
+  type ModeOrbitParams,
+} from "./camera";
+export {
+  STAGE_OVERLAY_BUILDERS,
   buildDynamicOverlays,
   createDefaultOverlayFlags,
   isLaunchStageSnapshot,
+  pushCgTriad,
+  pushFlightVectors,
+  pushPredictedTrajectory,
+  pushTrajectoryRibbon,
+  type FlightVectorScaleConfig,
+  type PredictedTrajectoryDashStrategy,
+  type StageOverlayBuilder,
+  type TrajectoryRibbonStyle,
 } from "./dynamicOverlay";
+export {
+  addSolidBox,
+  addSolidFrustum,
+  applyGimbalRotation,
+  pushWireBox,
+  pushWireFrustumZ,
+  sphericalCurvatureDropM,
+  type WireFrustumZOptions,
+} from "./geometry/primitives";
 export {
   EARTH_GRID_RADIUS_M,
   EARTH_OCCLUDER_RADIUS_M,
@@ -96,6 +121,6 @@ export {
   worldToCameraRelativeF32,
   type Mat4,
 } from "./math";
-export { PALETTE, hexToRgba, withAlpha, type Rgba } from "./palette";
+export { PALETTE, XRAY_RGB, hexToRgba, withAlpha, type Rgb, type Rgba } from "./palette";
 export { generateStarfieldData } from "./starfield";
 export { createVectorRenderer } from "./vectorRenderer";

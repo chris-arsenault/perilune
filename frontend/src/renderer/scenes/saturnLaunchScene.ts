@@ -1,0 +1,428 @@
+/**
+ * Saturn V Launch (`LAUNCH_TLI`) `SceneDriver` managing the 110.6 m SA-506
+ * launch vehicle, KSC Launch Complex 39A + 120 m LUT, curved Earth orbital
+ * sphere-cap occluder & lat/lon grid, receding detached spent stages
+ * (`CompanionDrawItem[]`), and ambient-pressure F-1/J-2 plumes + Max-Q cones.
+ */
+
+import {
+  IDENTITY_QUAT,
+  TRANQUILITY_TERRAIN_META,
+  type CameraState,
+  type MissionStageId,
+  type ObservatorySnapshot,
+  type Quat,
+  type RenderOverlayFlags,
+  type Vec3,
+} from "../../contracts";
+import { buildDynamicOverlays } from "../dynamicOverlay";
+import {
+  buildEarthOrbitalShell,
+  buildKscPadGeometry,
+  computeEarthOrbitalShellKey,
+  earthOrbitalShellKeysEqual,
+  type EarthOrbitalShell,
+  type KscPadGeometry,
+} from "../geometry/kscPadGeometry";
+import {
+  buildDetachedSubAssemblyGeometry,
+  buildSaturnVOccluderMesh,
+  buildSaturnVWireframe,
+  classifyCompanionSubAssembly,
+  createDefaultSaturnVGeometryState,
+  saturnVAttachmentKey,
+  type SaturnVGeometryState,
+  type SaturnVSubAssemblyId,
+} from "../geometry/saturnVGeometry";
+import { LineSegmentBatch, SolidMeshBuilder } from "../lineBuffer";
+import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
+import {
+  lmStructuralOriginEnu,
+  mat4CameraRelativeTranslation,
+  mat4ModelBodyToCamRel,
+  mat4Multiply,
+  type Mat4,
+} from "../math";
+import { XRAY_RGB } from "../palette";
+import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } from "./types";
+
+interface SaturnLaunchGpu {
+  readonly saturnVLineGpu: GpuLineBuffer;
+  readonly saturnVOccluderGpu: GpuSolidMesh;
+  readonly worldOverlayGpu: GpuLineBuffer;
+  readonly plumeGpu: GpuLineBuffer;
+  readonly kscPadLineGpu: GpuLineBuffer;
+  readonly kscCoastLineGpu: GpuLineBuffer;
+  readonly kscPadOccluderGpu: GpuSolidMesh;
+  readonly earthGridGpu: GpuLineBuffer;
+  readonly earthOccluderGpu: GpuSolidMesh;
+  readonly detachedSubAssemblies: Map<SaturnVSubAssemblyId, CompanionGpuEntry>;
+}
+
+const DEFAULT_LAUNCH_POS_ENU: Vec3 = [0, 0, 42];
+
+/**
+ * SceneDriver for Apollo 11 Saturn V Launch to Earth Parking Orbit (`LAUNCH_TLI`).
+ */
+export class SaturnLaunchScene implements SceneDriver {
+  readonly stageId: MissionStageId = "LAUNCH_TLI";
+
+  private gpu: SaturnLaunchGpu | null = null;
+  private kscPadGeo: KscPadGeometry | null = null;
+  private earthShell: EarthOrbitalShell | null = null;
+  private kscPadDirty = true;
+  private earthShellDirty = true;
+  private uploadedSvOccKey = "";
+
+  // Reusable CPU line batches (zero per-frame allocations once warmed up)
+  private readonly saturnVBatch = new LineSegmentBatch(4096);
+  private readonly worldOverlayBatch = new LineSegmentBatch(4096);
+  private readonly plumeBatch = new LineSegmentBatch(2048);
+
+  // Reusable mutable Saturn V state (zero per-frame allocations)
+  private readonly defaultSvState: SaturnVGeometryState = createDefaultSaturnVGeometryState();
+  private readonly svState: {
+    activeStage: SaturnVGeometryState["activeStage"];
+    enginesActive: number;
+    centerEngineCutoff: boolean;
+    interstageAttached: boolean;
+    lesAttached: boolean;
+    gimbalPitchRad: number;
+    gimbalYawRad: number;
+    engineThrustN: number;
+  } = { ...this.defaultSvState };
+
+  // Pre-allocated float32 matrices
+  private readonly vehicleModelMat = new Float32Array(16);
+  private readonly vehicleMvpMat = new Float32Array(16);
+  private readonly kscModelMat = new Float32Array(16);
+  private readonly kscMvpMat = new Float32Array(16);
+  private readonly earthModelMat = new Float32Array(16);
+  private readonly earthMvpMat = new Float32Array(16);
+  private readonly compModelMat = new Float32Array(16);
+
+  initGpu(ctx: SceneContext): void {
+    if (this.gpu) {
+      this.dispose();
+    }
+    const { linePipeline } = ctx;
+    const emptySolid = new SolidMeshBuilder().build();
+
+    this.gpu = {
+      saturnVLineGpu: linePipeline.createLineBuffer(),
+      saturnVOccluderGpu: linePipeline.createSolidMesh(emptySolid),
+      worldOverlayGpu: linePipeline.createLineBuffer(),
+      plumeGpu: linePipeline.createLineBuffer(),
+      kscPadLineGpu: linePipeline.createLineBuffer(),
+      kscCoastLineGpu: linePipeline.createLineBuffer(),
+      kscPadOccluderGpu: linePipeline.createSolidMesh(emptySolid),
+      earthGridGpu: linePipeline.createLineBuffer(),
+      earthOccluderGpu: linePipeline.createSolidMesh(emptySolid),
+      detachedSubAssemblies: new Map<SaturnVSubAssemblyId, CompanionGpuEntry>(),
+    };
+
+    this.uploadedSvOccKey = "";
+    this.kscPadDirty = true;
+    this.earthShellDirty = true;
+  }
+
+  onContextLost(): void {
+    this.gpu = null;
+    this.uploadedSvOccKey = "";
+    this.kscPadDirty = true;
+    this.earthShellDirty = true;
+  }
+
+  private syncEnvironmentToGpu(
+    gl: WebGL2RenderingContext,
+    res: SaturnLaunchGpu,
+    refPosEnu: Vec3
+  ): void {
+    if (!this.kscPadGeo) {
+      this.kscPadGeo = buildKscPadGeometry();
+      this.kscPadDirty = true;
+    }
+    if (this.kscPadDirty) {
+      res.kscPadLineGpu.upload(this.kscPadGeo.padBatch, gl.STATIC_DRAW);
+      res.kscCoastLineGpu.upload(this.kscPadGeo.coastAndCorridorBatch, gl.STATIC_DRAW);
+      res.kscPadOccluderGpu.upload(this.kscPadGeo.occluderMesh, gl.STATIC_DRAW);
+      this.kscPadDirty = false;
+    }
+
+    const nextEarthKey = computeEarthOrbitalShellKey(refPosEnu, this.earthShell?.key ?? null);
+    if (!this.earthShell || !earthOrbitalShellKeysEqual(this.earthShell.key, nextEarthKey)) {
+      this.earthShell = buildEarthOrbitalShell(refPosEnu, nextEarthKey);
+      this.earthShellDirty = true;
+    }
+    if (this.earthShellDirty && this.earthShell) {
+      res.earthGridGpu.upload(this.earthShell.gridBatch, gl.DYNAMIC_DRAW);
+      res.earthOccluderGpu.upload(this.earthShell.occluderMesh, gl.DYNAMIC_DRAW);
+      this.earthShellDirty = false;
+    }
+  }
+
+  private getOrCreateDetachedCompanionGpu(
+    ctx: SceneContext,
+    res: SaturnLaunchGpu,
+    part: SaturnVSubAssemblyId
+  ): CompanionGpuEntry {
+    const existing = res.detachedSubAssemblies.get(part);
+    if (existing) {
+      return existing;
+    }
+    const built = buildDetachedSubAssemblyGeometry(part);
+    const lineGpu = ctx.linePipeline.createLineBuffer();
+    lineGpu.upload(built.wireframe, ctx.gl.STATIC_DRAW);
+    const occluderGpu = ctx.linePipeline.createSolidMesh(built.occluder);
+    const entry: CompanionGpuEntry = { lineGpu, occluderGpu };
+    res.detachedSubAssemblies.set(part, entry);
+    return entry;
+  }
+
+  prepareFrame(
+    ctx: SceneContext,
+    snapshot: ObservatorySnapshot | null,
+    camera: CameraState,
+    overlays: RenderOverlayFlags,
+    viewProjMat: Mat4,
+    nowMs: number,
+    drawLists: SceneDrawLists
+  ): void {
+    const res = this.gpu;
+    if (!res) {
+      return;
+    }
+    const { gl } = ctx;
+
+    const refPosEnu = snapshot ? snapshot.vehicle.positionEnuM : DEFAULT_LAUNCH_POS_ENU;
+    this.syncEnvironmentToGpu(gl, res, refPosEnu);
+
+    const vehicleAtt: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
+    // Shift Saturn V structural origin by CG offset so rotation pivots cleanly about live CG
+    const svOriginEnu: Vec3 = snapshot
+      ? lmStructuralOriginEnu(
+          snapshot.vehicle.positionEnuM,
+          vehicleAtt,
+          snapshot.vehicle.mass.cgBodyM
+        )
+      : DEFAULT_LAUNCH_POS_ENU;
+    mat4ModelBodyToCamRel(svOriginEnu, vehicleAtt, camera.positionEnuM, this.vehicleModelMat);
+    mat4Multiply(viewProjMat, this.vehicleModelMat, this.vehicleMvpMat);
+
+    if (this.kscPadGeo) {
+      mat4CameraRelativeTranslation(
+        this.kscPadGeo.originEnuM,
+        camera.positionEnuM,
+        this.kscModelMat
+      );
+      mat4Multiply(viewProjMat, this.kscModelMat, this.kscMvpMat);
+    }
+    if (this.earthShell) {
+      mat4CameraRelativeTranslation(
+        this.earthShell.originEnuM,
+        camera.positionEnuM,
+        this.earthModelMat
+      );
+      mat4Multiply(viewProjMat, this.earthModelMat, this.earthMvpMat);
+    }
+
+    // Update reusable Saturn V state & rebuild per-frame articulated wireframe
+    const launch = snapshot?.launch;
+    if (launch) {
+      this.svState.activeStage = launch.activeStage;
+      this.svState.enginesActive = launch.enginesActive;
+      this.svState.centerEngineCutoff = launch.centerEngineCutoff;
+      this.svState.interstageAttached = launch.interstageAttached;
+      this.svState.lesAttached = launch.lesAttached;
+      this.svState.gimbalPitchRad = launch.gimbalPitchRad;
+      this.svState.gimbalYawRad = launch.gimbalYawRad;
+      this.svState.engineThrustN = launch.engineThrustN;
+    } else {
+      this.svState.activeStage = this.defaultSvState.activeStage;
+      this.svState.enginesActive = this.defaultSvState.enginesActive;
+      this.svState.centerEngineCutoff = this.defaultSvState.centerEngineCutoff;
+      this.svState.interstageAttached = this.defaultSvState.interstageAttached;
+      this.svState.lesAttached = this.defaultSvState.lesAttached;
+      this.svState.gimbalPitchRad = this.defaultSvState.gimbalPitchRad;
+      this.svState.gimbalYawRad = this.defaultSvState.gimbalYawRad;
+      this.svState.engineThrustN = this.defaultSvState.engineThrustN;
+    }
+
+    this.saturnVBatch.reset();
+    buildSaturnVWireframe(this.saturnVBatch, this.svState);
+    res.saturnVLineGpu.upload(this.saturnVBatch, gl.DYNAMIC_DRAW);
+
+    const nextOccKey = saturnVAttachmentKey(this.svState);
+    if (nextOccKey !== this.uploadedSvOccKey) {
+      res.saturnVOccluderGpu.upload(buildSaturnVOccluderMesh(this.svState), gl.DYNAMIC_DRAW);
+      this.uploadedSvOccKey = nextOccKey;
+    }
+
+    // Prepare receding detached spent-stage companion bodies (zero per-frame Float32Array allocations!)
+    const companions = snapshot?.companionBodies;
+    if (companions && companions.length > 0) {
+      for (let i = 0; i < companions.length; i++) {
+        const comp = companions[i];
+        if (comp.docked) {
+          continue;
+        }
+        const part = classifyCompanionSubAssembly(comp);
+        if (!part) {
+          continue;
+        }
+        const compGpu = this.getOrCreateDetachedCompanionGpu(ctx, res, part);
+        const slot = drawLists.acquireCompanionSlot(compGpu);
+        mat4ModelBodyToCamRel(
+          comp.positionM,
+          comp.attitude,
+          camera.positionEnuM,
+          this.compModelMat
+        );
+        mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+      }
+    }
+
+    // Rebuild dynamic launch overlays (Earth limb, atmo arcs, plumes, Max-Q cone, vectors, ribbon)
+    this.worldOverlayBatch.reset();
+    this.plumeBatch.reset();
+    if (snapshot) {
+      buildDynamicOverlays(
+        this.worldOverlayBatch,
+        this.plumeBatch,
+        snapshot,
+        camera.positionEnuM,
+        camera.mode,
+        overlays,
+        TRANQUILITY_TERRAIN_META,
+        nowMs
+      );
+    }
+    res.worldOverlayGpu.upload(this.worldOverlayBatch, gl.DYNAMIC_DRAW);
+    res.plumeGpu.upload(this.plumeBatch, gl.DYNAMIC_DRAW);
+
+    const isCockpit = camera.mode === "COCKPIT_LPD";
+    drawLists.bloomIntensity = 0.95;
+
+    // PASS 1 (+ Pass 4 depth pre-pass): Solid Matte-Void Depth Occluders
+    if (this.earthShell) {
+      drawLists.pushOccluder(res.earthOccluderGpu, this.earthMvpMat);
+    }
+    if (this.kscPadGeo) {
+      drawLists.pushOccluder(res.kscPadOccluderGpu, this.kscMvpMat);
+    }
+    if (!isCockpit) {
+      drawLists.pushOccluder(res.saturnVOccluderGpu, this.vehicleMvpMat);
+    }
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushOccluder(item.gpu.occluderGpu, item.mvp);
+      }
+    }
+
+    // PASS 2: Chimera X-Ray Back-Edges
+    if (this.kscPadGeo) {
+      drawLists.pushXrayLine(
+        res.kscPadLineGpu,
+        this.kscMvpMat,
+        0.78,
+        0.00008,
+        0.1,
+        XRAY_RGB.terrain,
+        0.82
+      );
+    }
+    if (!isCockpit) {
+      drawLists.pushXrayLine(
+        res.saturnVLineGpu,
+        this.vehicleMvpMat,
+        0.84,
+        0.00004,
+        0.14,
+        XRAY_RGB.saturnV,
+        0.78
+      );
+    }
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushXrayLine(
+          item.gpu.lineGpu,
+          item.mvp,
+          0.8,
+          0.00004,
+          0.12,
+          XRAY_RGB.saturnV,
+          0.78
+        );
+      }
+    }
+
+    // PASS 3: Front Primary Crisp Edges
+    if (overlays.terrainContours) {
+      if (this.earthShell) {
+        drawLists.pushFrontLine(res.earthGridGpu, this.earthMvpMat, 0.000002);
+      }
+      if (this.kscPadGeo) {
+        drawLists.pushFrontLine(res.kscCoastLineGpu, this.kscMvpMat, 0.000003);
+      }
+    }
+    if (this.kscPadGeo) {
+      drawLists.pushFrontLine(res.kscPadLineGpu, this.kscMvpMat, 0.00004);
+    }
+    drawLists.pushFrontLine(res.worldOverlayGpu, viewProjMat, 0.000006);
+    drawLists.pushFrontLine(res.saturnVLineGpu, this.vehicleMvpMat, 0.00003);
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushFrontLine(item.gpu.lineGpu, item.mvp, 0.00003);
+      }
+    }
+
+    // PASS 3b: Additive Plumes + Max-Q Mach Shock Cones
+    if (res.plumeGpu.segmentCount > 0) {
+      drawLists.pushAdditiveLine(res.plumeGpu, viewProjMat, 0.000015);
+    }
+
+    // PASS 4: Half-Res HDR Bloom Emissive Extraction
+    if (overlays.terrainContours && this.kscPadGeo) {
+      drawLists.pushBloomLine(res.kscCoastLineGpu, this.kscMvpMat);
+    }
+    if (this.kscPadGeo) {
+      drawLists.pushBloomLine(res.kscPadLineGpu, this.kscMvpMat);
+    }
+    drawLists.pushBloomLine(res.worldOverlayGpu, viewProjMat);
+    drawLists.pushBloomLine(res.saturnVLineGpu, this.vehicleMvpMat);
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushBloomLine(item.gpu.lineGpu, item.mvp);
+      }
+    }
+    if (res.plumeGpu.segmentCount > 0) {
+      drawLists.pushBloomLine(res.plumeGpu, viewProjMat);
+    }
+  }
+
+  dispose(): void {
+    if (!this.gpu) {
+      return;
+    }
+    this.gpu.saturnVLineGpu.dispose();
+    this.gpu.saturnVOccluderGpu.dispose();
+    this.gpu.worldOverlayGpu.dispose();
+    this.gpu.plumeGpu.dispose();
+    this.gpu.kscPadLineGpu.dispose();
+    this.gpu.kscCoastLineGpu.dispose();
+    this.gpu.kscPadOccluderGpu.dispose();
+    this.gpu.earthGridGpu.dispose();
+    this.gpu.earthOccluderGpu.dispose();
+    for (const comp of this.gpu.detachedSubAssemblies.values()) {
+      comp.lineGpu.dispose();
+      comp.occluderGpu.dispose();
+    }
+    this.gpu.detachedSubAssemblies.clear();
+    this.gpu = null;
+    this.uploadedSvOccKey = "";
+  }
+}

@@ -4,11 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import {
+  CISLUNAR_LOI_STAGE,
   DEFAULT_PERTURBATIONS,
+  LAUNCH_TLI_STAGE,
+  type LvdcSnapshot,
   type SimCommand,
   type VectorRendererHandle,
   type WorkerToUiMessage,
 } from "../contracts";
+import { createStageController } from "../sim/stageDirector";
 import { ControlPanel } from "./ControlPanel";
 import { hideIntroPermanently } from "./introPreference";
 import type { SimClient } from "./simClient";
@@ -180,6 +184,81 @@ describe("Phone layout", () => {
     touch("touchmove", button, { clientX: 5, clientY: 40 });
     act(() => vi.advanceTimersByTime(600));
     expect(find("observatory-popup")).toBeNull();
+  });
+
+  it("displays LVDC PRI, CMC BKUP, and CMC PRI authority badges in the phone header", () => {
+    let emit: (msg: WorkerToUiMessage) => void = () => {};
+    const liveClient: SimClient = {
+      send: (command) => sent.push(command),
+      subscribe: (listener) => {
+        emit = listener;
+        return () => {};
+      },
+      dispose: () => {},
+    };
+    const baseLaunch = createStageController("LAUNCH_TLI", "LAUNCH_FULL").getSnapshot();
+    const mkLvdc = (overrides: Partial<LvdcSnapshot> = {}): LvdcSnapshot => ({
+      mode: "S1C_BOOST",
+      authority: "LVDC_PRIMARY",
+      activeStage: 1,
+      cycleCount: 120,
+      majorModeLabel: "S-IC TILT",
+      igmPitchCmdDeg: 78,
+      igmYawCmdDeg: 0,
+      igmRollCmdDeg: 72,
+      gimbalPitchCmdRad: 0.01,
+      gimbalYawCmdRad: 0,
+      targetOrbitAltKm: 185.2,
+      velocityToGoMps: 7_200,
+      timeToCutoffSec: 140,
+      navSpeedMps: 450,
+      navAltitudeM: 12_000,
+      discreteFlags: {
+        holdDownRelease: true,
+        centerEngineCutoff: false,
+        stageSepArm: false,
+        interstageJettison: false,
+        lesJettison: false,
+        engineCutoff: false,
+      },
+      ...overrides,
+    });
+
+    act(() => root.render(<App simClient={liveClient} rendererFactory={createRenderer} />));
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: { ...baseLaunch, stage: LAUNCH_TLI_STAGE, lvdc: mkLvdc() },
+      })
+    );
+    expect(get("lvdc-authority-badge").textContent).toBe("LVDC PRI");
+
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseLaunch,
+          stage: LAUNCH_TLI_STAGE,
+          lvdc: mkLvdc({ authority: "CMC_BACKUP" }),
+        },
+      })
+    );
+    expect(get("lvdc-authority-badge").textContent).toBe("CMC BKUP");
+
+    act(() => get("phone-menu").click());
+    act(() => get("stage-toggle-CISLUNAR_LOI").click());
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseLaunch,
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "LOI_BURN",
+          lvdc: mkLvdc({ mode: "DETACHED", authority: "DETACHED" }),
+        },
+      })
+    );
+    expect(get("lvdc-authority-badge").textContent).toBe("CMC PRI");
   });
 });
 

@@ -34,7 +34,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "How real is it?",
         paragraphs: [
           "The computer's instructions, memory layout and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modelled on the originals, but they are not the 1969 code.",
-          "One thing is simplified. In 1969 a separate computer inside the rocket, the LVDC, steered the Saturn V, and the spacecraft's computer watched. That second computer is not simulated yet. Here the emulated AGC steers the rocket too, even where a note credits the LVDC.",
+          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15 and takes over as CMC BACKUP if you switch to MANUAL. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, and the lunar landing.",
         ],
       },
     ],
@@ -288,7 +288,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "AUTO and MANUAL",
         paragraphs: [
-          "In AUTO, the computer flies. During the landing, a scripted crew also presses buttons on the DSKY, as the astronauts did. The other two flights have no scripted crew yet, only the radio calls. The stick on screen moves to show what the autopilot is doing.",
+          "In AUTO, the flight computer flies while a scripted AutomatedCrew presses real DSKY keys across all three flights (V16/V06 N62 during launch, V16 N40/N62 during cislunar flight, and V16 N68 plus KEY REL alarm recovery during landing). The stick on screen moves to show what the active autopilot is doing.",
           "In MANUAL, the stick is yours. Drag it, or use the keyboard. In the landing you also control how fast you come down. The computer still helps, as it did for Neil Armstrong: you ask for a turn, and it works out which thrusters to fire.",
         ],
       },

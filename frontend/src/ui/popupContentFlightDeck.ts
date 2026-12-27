@@ -188,15 +188,15 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
 }
 
 const PROG_MEANINGS: Record<string, string> = {
-  "00": "P00 CMC Idling / Translunar Coast — spacecraft coasting in Passive Thermal Control (PTC) roll across Earth–Moon 3-body space.",
-  "11": "P11 Earth Orbit Insertion Monitor — CMC Colossus monitors Saturn V ascent inertial velocity, altitude rate, and altitude.",
-  "15": "P15 Translunar Injection (TLI) — S-IVB J-2 restart targeting the Apollo 11 cislunar transfer trajectory.",
-  "20": "P20 Universal Tracking / Lunar Orbit — CMC tracks lunar orbit and spacecraft rendezvous geometry.",
-  "23": "P23 Cislunar Midcourse Navigation — translunar coast tracking and Passive Thermal Control (PTC) roll.",
-  "40": "P40 SPS Thrusting — Service Propulsion System closed-loop burn guidance for MCC and far-side LOI-1 capture.",
-  "63": "P63 Powered Descent Braking — full-throttle orbital deceleration down to High Gate.",
+  "00": "P00 CMC Idling / Translunar Coast — Block II CMC Colossus primary coast mode with Passive Thermal Control (PTC) roll across Earth–Moon 3-body space.",
+  "11": "P11 Earth Orbit Insertion Monitor — Block II CMC Colossus monitors Saturn V ascent on its own IMU while IBM LVDC steers (and takes over as CMC BACKUP in MANUAL).",
+  "15": "P15 Translunar Injection Monitor — Block II CMC Colossus monitors the IBM LVDC-steered S-IVB J-2 burn (and takes over as CMC BACKUP in MANUAL).",
+  "20": "P20 Universal Tracking / TD&E & Lunar Orbit — Block II CMC Colossus primary tracking for TD&E docking and lunar orbit.",
+  "23": "P23 Cislunar Midcourse Navigation — translunar coast optical navigation and Passive Thermal Control (PTC) roll.",
+  "40": "P40 SPS Thrusting — Block II CMC Colossus primary Service Propulsion System guidance for MCC and far-side LOI-1 capture.",
+  "63": "P63 Powered Descent Braking — Block II LGC Luminary full-throttle orbital deceleration down to High Gate.",
   "64": "P64 Approach Phase — pitched upright for LPD visual target inspection toward Tranquility Base.",
-  "65": "P65 Automatic Landing — fully automated vertical descent and drift nulling.",
+  "65": "P65 Automatic Landing — fully automated LGC vertical descent and drift nulling.",
   "66": "P66 Terminal Manual ROD — crew controls lateral tilt and ±1 ft/s descent-rate clicks.",
   "68": "P68 Landing Confirmation — engine shut down on the lunar surface.",
   "70": "P70 DPS Abort — aborting descent back to lunar orbit.",
@@ -279,11 +279,11 @@ export function buildDskyDisplayPopup(
       title: "PROG (MAJOR PROGRAM NUMBER)",
       badge: { label: prog ? `P${prog}` : "IDLE", tone: "emerald" },
       what: isCislunar
-        ? "Two-digit electroluminescent code showing which CMC Colossus cislunar program is currently executing (P15 TLI, P20 TD&E / Lunar Orbit, P00/P23 Coast & PTC, P40 SPS LOI-1)."
-        : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 during Launch; P15/P20/P00/P40 during Cislunar; Luminary P63–P68 during Lunar Descent).",
+        ? "Two-digit electroluminescent code showing which CMC Colossus cislunar program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P40 SPS LOI-1)."
+        : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P40 during Cislunar; Luminary P63–P68 during Lunar Descent).",
       howToRead: isCislunar
-        ? "Cislunar flight progresses P15 (S-IVB TLI) → P20 (TD&E Docking) → P00 / P23 (Translunar Coast & PTC) → P40 (SPS MCC / LOI-1) → P20 (Lunar Orbit)."
-        : "Saturn V Launch runs P11 (EOI Monitor). Cislunar runs P15/P20/P00/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
+        ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (SPS MCC / LOI-1) → P20 (Lunar Orbit)."
+        : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:
         PROG_MEANINGS[prog] ??
@@ -476,7 +476,7 @@ export function buildDskyKeyPopup(
         : "READY FOR MANUAL INPUT",
     means:
       operationMode === "AUTO"
-        ? "In AUTO mode, keys light up automatically when the scripted crew acts — you can still click any key directly."
+        ? "In AUTO mode, keys light up automatically as AutomatedCrew keys real DSKY commands across Launch, Cislunar, and Descent — you can still click any key directly."
         : "Click to transmit this authentic 5-bit keycode into the AGC KEYRUPT1 interrupt.",
     tone: isHighlighted ? "emerald" : "cyan",
   };
@@ -629,13 +629,15 @@ export function buildAcaStickPopup(
     means: isAuto
       ? mag > 0.12
         ? capabilities.hasAero
-          ? "LVDC / Colossus autopilot is actively commanding TVC attitude torque along the ascent profile."
+          ? "IBM LVDC PRIMARY is actively commanding Saturn V TVC attitude torque along the ascent profile."
           : capabilities.hasCislunar
-            ? "CMC Colossus (P15 / P20 / P40) is actively commanding TVC & 16-jet SM RCS attitude torque."
-            : "AGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
+            ? "IBM LVDC (S-IVB TLI) or CMC Colossus (P20 / P00 / P40) is actively commanding TVC & 16-jet SM RCS attitude torque."
+            : "Block II LGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
         : "Attitude is inside the autopilot deadband — holding current steering vector."
       : mag > 0.05
-        ? "Transmitting your manual attitude rate command into the flight-computer hand-controller channel."
+        ? capabilities.hasAero
+          ? "CMC BACKUP override active — transmitting your manual attitude rate command into the Block II CMC hand-controller channel."
+          : "Transmitting your manual attitude rate command into the Block II AGC hand-controller channel."
         : "Stick centered — autopilot is holding current attitude.",
     tone: isAuto ? "cyan" : "amber",
     hint: isAuto ? "SWITCH TOP BAR TO MANUAL TO FLY" : "DRAG PUCK OR HOLD W/S (PITCH) · A/D (ROLL)",

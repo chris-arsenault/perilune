@@ -272,6 +272,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.cislunar?.dominantBody !== prev.cislunar?.dominantBody ||
             snap.cislunar?.losBehindMoon !== prev.cislunar?.losBehindMoon ||
             snap.cislunar?.lmDocked !== prev.cislunar?.lmDocked ||
+            snap.lvdc?.authority !== prev.lvdc?.authority ||
+            snap.lvdc?.mode !== prev.lvdc?.mode ||
             snap.controlMode !== prev.controlMode ||
             snap.agc.dsky.alarmCode !== prev.agc.dsky.alarmCode ||
             snap.crew.lastKeypress?.seq !== prev.crew.lastKeypress?.seq ||
@@ -572,6 +574,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const activeCislunar = activeStageMeta.capabilities.hasCislunar
     ? (snapshot?.cislunar ?? null)
     : null;
+  const activeLvdc =
+    activeStageMeta.capabilities.hasAero || activeStageMeta.capabilities.hasCislunar
+      ? (snapshot?.lvdc ?? null)
+      : null;
   const activeVehicle =
     snapshot?.stage.id === activeStage
       ? snapshot.stage.activeVehicle
@@ -649,6 +655,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       stageId={activeStage}
       launch={activeLaunch}
       cislunar={activeCislunar}
+      lvdc={activeLvdc}
     />
   );
   const vehicleInspector = (
@@ -658,6 +665,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       activeVehicle={activeVehicle}
       launch={activeLaunch}
       cislunar={activeCislunar}
+      lvdc={activeLvdc}
     />
   );
 

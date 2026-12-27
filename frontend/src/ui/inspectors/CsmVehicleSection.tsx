@@ -5,6 +5,7 @@ import {
   RAD_TO_DEG,
   SIVB_TLI_SPEC,
   type CislunarTelemetry,
+  type LvdcSnapshot,
   type MissionEvent,
   type RcsQuadId,
   type VehicleState6Dof,
@@ -25,12 +26,14 @@ import {
   buildCsmRcsJetPopup,
   buildCsmStackPopup,
 } from "../popupContentInspectors";
+import { buildLvdcAuthorityPopup } from "../popupContentTopBar";
 import { GimbalCrosshairSvg } from "./GimbalCrosshairSvg";
 import { MissionEventLog } from "./MissionEventLog";
 
 export interface CsmVehicleSectionProps {
   vehicle: VehicleState6Dof;
   cislunar: CislunarTelemetry;
+  lvdc?: LvdcSnapshot | null;
   events: readonly MissionEvent[];
 }
 
@@ -65,7 +68,12 @@ function formatStackConfigLabel(config: CislunarTelemetry["stackConfig"]): strin
   }
 }
 
-export function CsmVehicleSection({ vehicle, cislunar, events }: CsmVehicleSectionProps) {
+export function CsmVehicleSection({
+  vehicle,
+  cislunar,
+  lvdc = null,
+  events,
+}: CsmVehicleSectionProps) {
   const explain = useExplain();
   const { mass, rcsJets } = vehicle;
   const inMoonSoi = cislunar.dominantBody === "MOON";
@@ -73,6 +81,18 @@ export function CsmVehicleSection({ vehicle, cislunar, events }: CsmVehicleSecti
   const propulsion = resolveActivePropulsion(vehicle, null, bodyGravity, cislunar);
 
   const isSivb = cislunar.stackConfig === "SIVB_STACK";
+  const csmComputerLabel =
+    lvdc?.authority === "CMC_BACKUP"
+      ? "CMC BACKUP"
+      : lvdc?.authority === "LVDC_PRIMARY" || (lvdc === null && isSivb)
+        ? "LVDC (S-IVB TLI)"
+        : "CMC COLOSSUS";
+  const csmComputerTone =
+    lvdc?.authority === "CMC_BACKUP"
+      ? "amber"
+      : lvdc?.authority === "LVDC_PRIMARY" || (lvdc === null && isSivb)
+        ? "cyan"
+        : "emerald";
   const activeEngineTitle = isSivb ? "S-IVB J-2 (TLI)" : "AJ10-137 SPS";
   const gimbalMaxDeg =
     (isSivb ? SIVB_TLI_SPEC.gimbalMaxRad : CSM_SPEC.spsGimbalMaxRad) * RAD_TO_DEG;
@@ -123,14 +143,30 @@ export function CsmVehicleSection({ vehicle, cislunar, events }: CsmVehicleSecti
           </span>
         </header>
 
-        <div
-          className="obs-kv-group"
-          {...explain("csm-stack-cfg", () => buildCsmStackPopup(cislunar), "left")}
-        >
-          <div className="obs-kv">
+        <div className="obs-kv-group">
+          <div
+            className="obs-kv"
+            {...explain("csm-stack-cfg", () => buildCsmStackPopup(cislunar), "left")}
+          >
             <span>STACK CONFIG</span>
             <span className="obs-val obs-txt-cyan" data-testid="csm-stack-config">
               {formatStackConfigLabel(cislunar.stackConfig)}
+            </span>
+          </div>
+          <div
+            className="obs-kv"
+            {...explain(
+              "csm-flight-computer",
+              () => buildLvdcAuthorityPopup(lvdc, "CISLUNAR_LOI", cislunar),
+              "left"
+            )}
+          >
+            <span>FLIGHT COMPUTER</span>
+            <span
+              className={`obs-pill obs-pill--${csmComputerTone}`}
+              data-testid="csm-flight-computer-pill"
+            >
+              {csmComputerLabel}
             </span>
           </div>
         </div>

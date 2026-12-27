@@ -25,9 +25,10 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
           Apollo 11, flown by a working copy of its guidance computer.
         </p>
         <p>
-          Watch the Saturn V climb to orbit, follow Columbia to the Moon, or see Eagle land. It is
-          all steered by an emulated Apollo Guidance Computer, and the panels show what that
-          computer is doing as it happens. You can also take the controls yourself.
+          Watch the Saturn V climb to orbit, follow Columbia to the Moon, or see Eagle land. IBM's
+          Instrument Unit LVDC steers Saturn V boost and S-IVB TLI while an emulated Block II Apollo
+          Guidance Computer monitors, backs up, and takes full primary command from TD&amp;E through
+          lunar touchdown. You can also take the controls yourself.
         </p>
         <ul className="obs-splash-learn">
           <li>

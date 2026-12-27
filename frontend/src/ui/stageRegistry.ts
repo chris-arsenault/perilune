@@ -671,19 +671,19 @@ const LAUNCH_META: StageUiMeta = {
       "Simulating 3-stage Saturn V ascent with real atmosphere, wind shear, Max-Q aerodynamics, TVC gimbals, and Earth orbit insertion.",
     stageStandbyMeans:
       "Click to load Saturn V SA-506 on Kennedy Space Center Pad 39A (LAUNCH_FULL).",
-    computerTitle: "CMC COLOSSUS / LVDC FLIGHT ROM",
+    computerTitle: "IBM LVDC + CMC COLOSSUS",
     romWhat:
-      "Identifies the Block II Apollo Command Module Computer (Colossus) & Saturn V Instrument Unit LVDC flight software executing closed-loop during launch.",
+      "During Saturn V launch, IBM's Instrument Unit LVDC steers all 3 stages (S-IC tilt program, S-II/S-IVB IGM) and commands staging in AUTO, while the emulated Block II CMC (COLOSSUS-249-PERILUNE) executes real opcodes in P11 Ascent Monitor on its own IMU.",
     romActiveMeans:
-      "Saturn V Launch ascent guidance (P11 EOI Monitor, LVDC pitch program, IGM, and staging) is executing closed-loop in the worker.",
+      "IBM LVDC is steering TVC & staging as LVDC PRIMARY while Block II CMC Colossus monitors ascent in P11 (DSKY V16/V06 N62) and stands ready to take over as CMC BACKUP in MANUAL.",
     autoWhat:
-      "Lets the Saturn V Instrument Unit LVDC and CMC Colossus fly the entire 3-stage ascent end-to-end while mirroring steering commands on the HUD.",
+      "IBM LVDC flies all 3 Saturn V stages (S-IC tilt program, S-II/S-IVB IGM, cutoffs, and staging) as LVDC PRIMARY while Block II CMC monitors in P11 and scripted AutomatedCrew presses real DSKY keys (V16/V06 N62, KEY REL).",
     autoMeans:
-      "LVDC pitch program, IGM steering, center-engine cutoffs, and stage separations are flying hands-off.",
+      "LVDC PRIMARY is steering pitchover, IGM, center-engine cutoffs, and staging hands-off; CMC P11 monitors and AutomatedCrew keys the DSKY.",
     manualWhat:
-      "Hands Saturn V attitude override authority to the cockpit hand controller so you can command manual pitch/roll/yaw rates or engine cutoff.",
+      "Transfers Saturn V steering authority from LVDC PRIMARY to Block II CMC BACKUP (and yields DSKY control from AutomatedCrew) so your stick, keyboard, and DSKY inputs steer directly.",
     manualMeans:
-      "Your stick, keyboard, and DSKY inputs are active through the CMC/LVDC hand-controller channel.",
+      "CMC BACKUP is active — your stick, keyboard, and DSKY inputs command Saturn V through the Block II CMC hand-controller channel.",
     manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",
     getWhat:
       "Official Apollo 11 mission clock counting hours:minutes:seconds since Saturn V liftoff from KSC LC-39A at 13:32:00 UTC on July 16, 1969.",
@@ -698,24 +698,24 @@ const LAUNCH_META: StageUiMeta = {
     metCompletePrefix: "Earth Parking Orbit achieved at",
     metRunningSuffix: "seconds elapsed since Saturn V liftoff.",
     agcTabWhat:
-      "Exposes the live Block II CMC Colossus internals: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
+      "Exposes the live Block II CMC Colossus (COLOSSUS-249-PERILUNE) running P11 Ascent Monitor on its own IMU: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
     agcTabRead:
-      "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus P11 monitors Saturn V ascent.",
-    guidanceTabTitle: "P11 / IGM ASCENT GUIDANCE & IMU INSPECTOR",
+      "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus P11 monitors Saturn V ascent (and steers as CMC BACKUP in MANUAL).",
+    guidanceTabTitle: "LVDC / ST-124M & P11 / IGM ASCENT GUIDANCE",
     guidanceTabWhat:
-      "Visualizes the 3-axis TVC/attitude phase-plane response, Saturn V P11 / Iterative Guidance Mode (IGM) targets, and Instrument Unit IMU gimbals & PIPAs.",
+      "Inspects the Saturn V Instrument Unit IBM LVDC & ST-124M navigation (IGM steering, VG, TGO, IU discretes) alongside 3-axis TVC phase planes, Block II CMC P11 Ascent Monitor (Backup), and the CMC IMU.",
     guidanceTabRead:
-      "Use this tab to see how LVDC/IGM steers pitchover, nulls crossrange drift, and tracks the 185.2 km orbit insertion target.",
+      "Compare IBM LVDC primary steering and IU discretes against the Block II CMC P11 backup monitor and independent IMU.",
     guidanceTabMeans:
-      "Currently displaying live ascent phase planes, P11/IGM steering targets, and IU/CMC inertial platform sensors.",
+      "Currently displaying live IBM LVDC / ST-124M guidance, CMC P11 Ascent Monitor (Backup), phase planes, and CMC IMU sensors.",
     vehicleTabWhat:
-      "Shows Saturn V SA-506's 3-stage propulsion status, Max-Q aerodynamics, wind shear asymmetry torque, F-1/J-2 TVC gimbals, stack mass/CG, and event log.",
+      "Shows Saturn V SA-506's active flight computer authority, 3-stage propulsion status, Max-Q aerodynamics, wind shear asymmetry torque, F-1/J-2 TVC gimbals, stack mass/CG, and event log.",
     vehicleTabRead:
-      "Compare Saturn V physical 6-DOF truth here against what Colossus monitors inside AGC CORE and GUIDANCE.",
+      "Compare Saturn V physical 6-DOF truth here against IBM LVDC guidance and what Block II CMC Colossus monitors inside AGC CORE.",
     vehicleTabMeans:
       "Currently displaying live 6-DOF Saturn V staging, aerodynamics, TVC gimbal, and mass telemetry.",
     controlAutoNote:
-      "LVDC / Colossus steering via TVC & roll program. Switch to MANUAL for attitude override.",
+      "LVDC PRIMARY steering TVC & staging; CMC P11 monitoring + AutomatedCrew on DSKY. Switch to MANUAL for CMC BACKUP.",
     engineStopTitle: "MASTER STAGE ENGINE CUTOFF",
     engineStopWhat: "Commands immediate shutdown of the active Saturn V propulsion stage engines.",
     engineStopRead:
@@ -766,19 +766,19 @@ const CISLUNAR_META: StageUiMeta = {
       "Simulating Earth–Moon 3-body 6-DOF flight with S-IVB J-2 TLI, SM RCS TD&E docking, high-warp coast up to 4096×, and AJ10-137 SPS LOI-1 capture.",
     stageStandbyMeans:
       "Click to load CSM-107 Columbia + S-IVB in 185.2 km Earth Parking Orbit ready for TLI ignition (TLI_FULL).",
-    computerTitle: "CMC COLOSSUS 2A FLIGHT ROM",
+    computerTitle: "IBM LVDC (TLI) + CMC COLOSSUS",
     romWhat:
-      "Identifies the Block II Command Module Computer (Colossus 2A) flight software executing P15 TLI, P23 Coast/PTC, P40 SPS LOI-1, and P20 Lunar Orbit guidance.",
+      "During S-IVB TLI, IBM's Instrument Unit LVDC steers the J-2 burn (VG = 3,158.6 m/s) and commands SECO-2 while Block II CMC (COLOSSUS-249-CISLUNAR) monitors in P15. After SECO-2 detachment, CMC Colossus holds 100% primary command of P20 TD&E, P00 Coast/PTC, and P40 SPS LOI-1.",
     romActiveMeans:
-      "CMC Colossus cislunar guidance (P15 TLI, TD&E attitude control, P23 coast, and P40 LOI-1 retrograde capture) is executing closed-loop in the worker.",
+      "IBM LVDC guides S-IVB TLI (with CMC P15 monitoring / ready as CMC BACKUP in MANUAL); after SECO-2 separation, Block II CMC Colossus flies TD&E, coast, and LOI-1 as primary.",
     autoWhat:
-      "Lets CMC Colossus and the scripted Apollo 11 crew fly TLI ignition, TD&E docking, 3-day coast, and far-side LOI-1 capture end-to-end.",
+      "IBM LVDC steers the S-IVB J-2 TLI burn and commands SECO-2, then Block II CMC Colossus takes 100% primary command for P20 TD&E docking, P00 Coast/PTC, and P40 SPS LOI-1 while scripted AutomatedCrew presses real DSKY keys (V16 N40, V16 N62, KEY REL).",
     autoMeans:
-      "CMC Colossus is managing S-IVB J-2 TLI cutoff, SM RCS turnaround/docking, PTC roll, and SPS LOI-1 burn autonomously.",
+      "Autonomous cislunar flight active — LVDC steers S-IVB TLI until SECO-2, CMC Colossus flies TD&E, coast, and LOI-1, and AutomatedCrew keys the DSKY.",
     manualWhat:
-      "Hands CSM-107 Columbia attitude and engine cutoff authority to the cockpit hand controller so you can command manual pitch/roll/yaw rates via SM RCS or TVC.",
+      "Hands attitude and cutoff authority to Block II CMC (switching to CMC BACKUP during S-IVB TLI, or manual CSM-107 override after detachment) and yields DSKY control from AutomatedCrew to you.",
     manualMeans:
-      "Your stick, keyboard, and DSKY inputs are active through the CMC hand-controller channel.",
+      "Manual override active through Block II CMC — your stick, keyboard, and DSKY inputs command SM RCS / TVC directly.",
     manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",
     getWhat:
       "Official Apollo 11 Ground Elapsed Time counting hours:minutes:seconds since liftoff on July 16, 1969 (TLI ignites at 02:44:16 GET, LOI-1 at ~75:49 GET).",
@@ -794,24 +794,24 @@ const CISLUNAR_META: StageUiMeta = {
     metCompletePrefix: "Lunar Orbit Insertion (LOI-1) achieved at",
     metRunningSuffix: "seconds elapsed in the Apollo 11 cislunar mission.",
     agcTabWhat:
-      "Exposes the live Block II CMC Colossus internals: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
+      "Exposes the live Block II CMC Colossus (COLOSSUS-249-CISLUNAR) internals: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
     agcTabRead:
-      "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus executes P15 TLI, P23 Coast, and P40 LOI-1.",
-    guidanceTabTitle: "P15 / P40 CISLUNAR GUIDANCE & IMU INSPECTOR",
+      "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus monitors P15 TLI and commands P20 TD&E, P00 Coast/PTC, and P40 LOI-1.",
+    guidanceTabTitle: "LVDC (TLI) & CMC P15 / P40 CISLUNAR GUIDANCE",
     guidanceTabWhat:
-      "Visualizes the 3-axis CMC/SM RCS phase planes, P15 TLI / P40 LOI-1 burn guidance (Vgo, burn duration, SOI, predicted perilune), and CMC IMU gimbals & PIPAs.",
+      "Inspects IBM LVDC / ST-124M guidance during S-IVB TLI alongside 3-axis CMC/SM RCS phase planes, CMC P15 TLI Monitor / P20–P40 Primary Guidance, and CMC IMU gimbals & PIPAs.",
     guidanceTabRead:
-      "Use this tab to monitor Vgo countdown during TLI and LOI-1, lunar perilune arrival ETA, and IMU gimbal angles.",
+      "Use this tab to compare LVDC TLI steering against CMC P15 Monitor, then track CMC P20/P40 primary guidance through TD&E, coast, and far-side LOI-1.",
     guidanceTabMeans:
-      "Currently displaying live cislunar phase planes, P15/P40 burn targets, and CMC inertial platform sensors.",
+      "Currently displaying live cislunar phase planes, LVDC TLI / CMC P15–P40 guidance targets, and CMC inertial platform sensors.",
     vehicleTabWhat:
-      "Shows CSM-107 Columbia's stack configuration (S-IVB / TD&E / CSM+LM), Earth–Moon 3-body astrodynamics, far-side LOS status, J-2/SPS propulsion & gimbal, and 16-jet SM RCS.",
+      "Shows CSM-107 Columbia's active flight computer authority, stack configuration (S-IVB / TD&E / CSM+LM), Earth–Moon 3-body astrodynamics, far-side LOS status, J-2/SPS propulsion & gimbal, and 16-jet SM RCS.",
     vehicleTabRead:
       "Monitor Earth & Moon ranges, predicted lunar perilune, docking range/closure, and propellant reserves across S-IVB, SPS, and SM RCS.",
     vehicleTabMeans:
       "Currently displaying live 6-DOF CSM-107 Columbia stack, 3-body navigation, SPS/J-2 propulsion, and 16-jet SM RCS telemetry.",
     controlAutoNote:
-      "CMC Colossus steering via J-2/SPS TVC & 16-jet SM RCS. Switch to MANUAL for attitude override.",
+      "LVDC steers S-IVB TLI, then CMC Colossus commands TD&E, Coast & LOI-1 with AutomatedCrew on DSKY. Switch to MANUAL for CMC override.",
     engineStopTitle: "MASTER J-2 / SPS ENGINE CUTOFF",
     engineStopWhat:
       "Commands immediate shutdown of the currently firing cislunar main engine (S-IVB J-2 during TLI or AJ10-137 SPS during MCC/LOI-1).",
@@ -870,17 +870,17 @@ const DESCENT_META: StageUiMeta = {
     stageActiveMeans:
       "Simulating LM-5 Eagle powered descent with Block II AGC opcodes, 1202 alarms, 4-beam Landing Radar, and 4-leg touchdown physics.",
     stageStandbyMeans: "Click to load LM-5 Eagle at Powered Descent Initiation (PDI_FULL).",
-    computerTitle: "BLOCK II AGC FIXED ROM",
+    computerTitle: "BLOCK II LGC LUMINARY-099 ROM",
     romWhat:
-      "Identifies the clean-room Block II Apollo Guidance Computer flight software assembled into fixed rope memory and running live on the opcode emulator.",
+      "Identifies the Block II Lunar Guidance Computer (LGC LUMINARY-099-PERILUNE) fixed rope memory running 100% primary closed-loop guidance across P63–P68 on the opcode emulator.",
     romActiveMeans:
-      "Powered Descent software (P63–P68, SERVICER, Klumpp guidance, and 3-axis DAP) is executing closed-loop in the worker.",
+      "Block II LGC Luminary 099 is 100% primary across P63–P68 (SERVICER, Klumpp guidance, and 3-axis DAP) executing closed-loop in the worker.",
     autoWhat:
-      "Lets the Block II AGC and scripted Apollo 11 crew fly the entire descent end-to-end while mirroring computer inputs on the HUD.",
+      "Lets the Block II LGC (Luminary 099) fly 100% primary guidance across P63–P68 while scripted AutomatedCrew presses real DSKY keys (V16 N68 E and KEY REL to clear 1202/1201 alarms).",
     autoMeans:
-      "Onboard AGC guidance is flying Eagle hands-off and automatically clearing 1202/1201 alarms.",
+      "LGC Luminary 099 is flying Eagle hands-off; AutomatedCrew monitors V16 N68 and clears 1202/1201 alarms via KEY REL.",
     manualWhat:
-      "Switches Eagle into P66 manual Rate-of-Descent authority so you can steer via the vector stick, keyboard, or DSKY keypad.",
+      "Switches Eagle into P66 manual Rate-of-Descent authority (AutomatedCrew yields DSKY control to you) so you can steer via the vector stick, keyboard, or DSKY keypad.",
     manualMeans:
       "Your stick, keyboard, and DSKY inputs are active through the AGC hardware hand-controller channel.",
     manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",

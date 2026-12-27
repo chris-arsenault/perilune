@@ -92,7 +92,7 @@ export const LAUNCH_TLI_STAGE: MissionStageDescriptor = {
   primaryBody: "EARTH",
   frame: EARTH_KSC_FRAME_DESCRIPTOR,
   activeVehicle: "SATURN_V",
-  flightComputer: "CMC_COLOSSUS",
+  flightComputer: "LVDC",
   presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
   maxTimeScale: 16,
   defaultControlMode: {

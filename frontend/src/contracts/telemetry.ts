@@ -12,6 +12,7 @@ import type {
   LaunchVehicleTelemetry,
   PoweredDescentPreset,
 } from "./launch";
+import type { LvdcSnapshot } from "./lvdc";
 import type { Quat, Vec3 } from "./math";
 import type {
   CrewTapeEvent,
@@ -139,6 +140,8 @@ export interface ObservatorySnapshot {
   launch?: LaunchVehicleTelemetry;
   /** Cislunar 3-body navigation, propulsion, docking, and LOS telemetry (present during TLI/Coast/LOI). */
   readonly cislunar?: CislunarTelemetry;
+  /** IBM Saturn V LVDC + ST-124M flight computer telemetry (present during Saturn V Launch & S-IVB TLI). */
+  readonly lvdc?: LvdcSnapshot;
   /** Mission time since PDI (s). */
   simTimeSec: number;
   paused: boolean;

@@ -1,5 +1,12 @@
 import { useEffect, useRef } from "react";
-import type { DskyKey, DskyLamps, DskyState, OperationMode, SimCommand } from "../contracts";
+import type {
+  DskyKey,
+  DskyLamps,
+  DskyState,
+  MissionStageId,
+  OperationMode,
+  SimCommand,
+} from "../contracts";
 import { formatOctal } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import {
@@ -7,13 +14,14 @@ import {
   buildDskyDisplayPopup,
   buildDskyKeyPopup,
   buildDskyLampPopup,
-  buildDskyMacroPopup,
 } from "./popupContentFlightDeck";
+import { getStageUiMeta, type StageDskyMacro } from "./stageRegistry";
 
 export interface DskyPanelProps {
   dsky: DskyState | null;
   operationMode?: OperationMode;
   highlightedKey?: DskyKey | null;
+  stageId?: MissionStageId;
   onCommand: (command: SimCommand) => void;
 }
 
@@ -82,10 +90,12 @@ export function DskyPanel({
   dsky,
   operationMode = "MANUAL",
   highlightedKey = null,
+  stageId = "POWERED_DESCENT",
   onCommand,
 }: DskyPanelProps) {
   const state = dsky ?? EMPTY_DSKY;
   const isAuto = operationMode === "AUTO";
+  const stageMacros = getStageUiMeta(stageId).capabilities.dskyMacros;
   const explain = useExplain();
   const macroTimersRef = useRef<number[]>([]);
   const onCommandRef = useRef(onCommand);
@@ -105,7 +115,7 @@ export function DskyPanel({
       }
       macroTimersRef.current = [];
     };
-  }, []);
+  }, [stageId]);
 
   const pressKey = (key: DskyKey) => {
     onCommand({ type: "DSKY_KEY", key });
@@ -118,9 +128,8 @@ export function DskyPanel({
    * Real Block II CHAN_DSKY_IN (0o15) is a single 5-bit hardware register serviced
    * via KEYRUPT1, so multi-key macros must be paced rather than fired synchronously.
    */
-  const runV37E66E = () => {
+  const runKeySequence = (sequence: readonly DskyKey[]) => {
     clearMacroTimers();
-    const sequence: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"];
     const timers: number[] = [];
     sequence.forEach((key, index) => {
       const id = window.setTimeout(() => {
@@ -129,6 +138,20 @@ export function DskyPanel({
       timers.push(id);
     });
     macroTimersRef.current = timers;
+  };
+
+  const triggerMacro = (macro: StageDskyMacro) => {
+    switch (macro.action.type) {
+      case "KEY_SEQUENCE":
+        runKeySequence(macro.action.keys);
+        break;
+      case "SINGLE_KEY":
+        pressKey(macro.action.key);
+        break;
+      case "COMMAND":
+        onCommand(macro.action.command);
+        break;
+    }
   };
 
   return (
@@ -542,35 +565,34 @@ export function DskyPanel({
         </div>
       </div>
 
-      {/* Quick-macro strip shown in MANUAL mode only */}
+      {/* Stage-contextual quick-macro strip shown in MANUAL mode only */}
       {!isAuto && (
         <div className="obs-dsky-macros" aria-label="DSKY Quick Macros">
-          <button
-            type="button"
-            className="obs-btn obs-btn--xs"
-            onClick={runV37E66E}
-            data-testid="dsky-macro-v37e66e"
-            {...explain("macro-v37", () => buildDskyMacroPopup("V37E66E"), "right")}
-          >
-            V37E 66E
-          </button>
-          <button
-            type="button"
-            className="obs-btn obs-btn--xs"
-            onClick={() => pressKey("KEY_REL")}
-            {...explain("macro-keyrel", () => buildDskyMacroPopup("KEY_REL"), "right")}
-          >
-            KEY REL
-          </button>
-          <button
-            type="button"
-            className="obs-btn obs-btn--xs obs-btn--crimson-outline"
-            onClick={() => onCommand({ type: "INJECT_RR_OVERLOAD" })}
-            data-testid="dsky-macro-rr-overload"
-            {...explain("macro-rr-overload", () => buildDskyMacroPopup("RR_OVERLOAD"), "right")}
-          >
-            RR OVERLOAD
-          </button>
+          {stageMacros.map((macro) => (
+            <button
+              key={macro.id}
+              type="button"
+              className={`obs-btn obs-btn--xs${macro.tone === "crimson" ? " obs-btn--crimson-outline" : ""}`}
+              onClick={() => triggerMacro(macro)}
+              data-testid={macro.testId}
+              {...explain(
+                `macro-${macro.id}`,
+                () => ({
+                  category: "DSKY",
+                  title: macro.popup.title,
+                  badge: { label: macro.popup.badgeLabel, tone: macro.popup.badgeTone },
+                  what: macro.popup.what,
+                  howToRead: macro.popup.howToRead,
+                  now: macro.popup.now,
+                  means: macro.popup.means,
+                  tone: macro.popup.tone,
+                }),
+                "right"
+              )}
+            >
+              {macro.label}
+            </button>
+          ))}
         </div>
       )}
     </section>

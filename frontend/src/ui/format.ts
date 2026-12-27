@@ -124,6 +124,31 @@ export function formatSpeed(mps: number, signed = false): string {
   return `${num} m/s`;
 }
 
+/** Split formatted rocket thrust into `{ value, unit }` parts, auto-scaling between kN and MN. */
+export function formatThrustParts(thrustN: number): { value: string; unit: "MN" | "kN" } {
+  const kn = Math.max(0, safeFinite(thrustN, 0)) / 1000;
+  if (kn >= 1_000) {
+    const mn = kn / 1000;
+    return { value: mn.toFixed(mn >= 10 ? 1 : 2), unit: "MN" };
+  }
+  return { value: kn.toFixed(1), unit: "kN" };
+}
+
+/** Format rocket thrust magnitude in SI units, automatically switching between kN and MN. */
+export function formatThrust(thrustN: number): string {
+  const { value, unit } = formatThrustParts(thrustN);
+  return `${value} ${unit}`;
+}
+
+/** Format spacecraft mass in SI units, automatically switching between kg and metric tonnes (`t`). */
+export function formatMass(massKg: number): string {
+  const kg = Math.max(0, safeFinite(massKg, 0));
+  if (kg >= 100_000) {
+    return `${(kg / 1000).toFixed(1)} t`;
+  }
+  return `${kg.toFixed(kg >= 1_000 ? 0 : 1)} kg`;
+}
+
 /** Format radians as signed degrees. */
 export function formatRadAsDeg(rad: number, decimals = 1): string {
   return `${formatSigned(safeFinite(rad, 0) * RAD_TO_DEG, decimals)}°`;

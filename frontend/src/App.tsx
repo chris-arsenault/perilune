@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
 import {
   DEFAULT_PERTURBATIONS,
+  DEFAULT_STAGE_ID,
   ZERO_VEC3,
+  getDefaultPresetForStage,
   type CameraMode,
   type CameraState,
   type DskyKey,
@@ -32,6 +34,7 @@ import {
   VehicleInspector,
   ViewportCanvas,
   createWorkerSimClient,
+  getStageUiMeta,
   useExplain,
   usePhoneLayout,
   type PhonePanel,
@@ -68,9 +71,11 @@ const HUD_THROTTLE_MS = 80; // ~12.5 Hz React DOM telemetry updates (WebGL2 runs
 
 function InspectorTabBar({
   inspectorTab,
+  stageId,
   onSelect,
 }: {
   inspectorTab: InspectorTab;
+  stageId: MissionStageId;
   onSelect: (tab: InspectorTab) => void;
 }) {
   const explain = useExplain();
@@ -83,7 +88,7 @@ function InspectorTabBar({
         className={`obs-tab ${inspectorTab === "AGC" ? "is-active" : ""}`}
         onClick={() => onSelect("AGC")}
         data-testid="tab-agc"
-        {...explain("tab-agc", () => buildInspectorTabPopup("AGC", inspectorTab), "left")}
+        {...explain("tab-agc", () => buildInspectorTabPopup("AGC", inspectorTab, stageId), "left")}
       >
         AGC CORE
       </button>
@@ -94,7 +99,11 @@ function InspectorTabBar({
         className={`obs-tab ${inspectorTab === "GUIDANCE" ? "is-active" : ""}`}
         onClick={() => onSelect("GUIDANCE")}
         data-testid="tab-guidance"
-        {...explain("tab-guidance", () => buildInspectorTabPopup("GUIDANCE", inspectorTab), "left")}
+        {...explain(
+          "tab-guidance",
+          () => buildInspectorTabPopup("GUIDANCE", inspectorTab, stageId),
+          "left"
+        )}
       >
         DAP &amp; GUIDANCE
       </button>
@@ -105,13 +114,19 @@ function InspectorTabBar({
         className={`obs-tab ${inspectorTab === "VEHICLE" ? "is-active" : ""}`}
         onClick={() => onSelect("VEHICLE")}
         data-testid="tab-vehicle"
-        {...explain("tab-vehicle", () => buildInspectorTabPopup("VEHICLE", inspectorTab), "left")}
+        {...explain(
+          "tab-vehicle",
+          () => buildInspectorTabPopup("VEHICLE", inspectorTab, stageId),
+          "left"
+        )}
       >
         VEHICLE &amp; 6-DOF
       </button>
     </nav>
   );
 }
+
+const DEFAULT_STAGE_META = getStageUiMeta(DEFAULT_STAGE_ID);
 
 export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [romName, setRomName] = useState<string | null>(null);
@@ -120,8 +135,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [snapshot, setSnapshot] = useState<ObservatorySnapshot | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
 
-  const [activeStage, setActiveStage] = useState<MissionStageId>("LAUNCH_TLI");
-  const [activePreset, setActivePreset] = useState<SimScenarioPreset>("LAUNCH_FULL");
+  const [activeStage, setActiveStage] = useState<MissionStageId>(DEFAULT_STAGE_ID);
+  const [activePreset, setActivePreset] = useState<SimScenarioPreset>(() =>
+    getDefaultPresetForStage(DEFAULT_STAGE_ID)
+  );
   const [operationMode, setOperationMode] = useState<OperationMode>("AUTO");
   const [highlightedDskyKey, setHighlightedDskyKey] = useState<DskyKey | null>(null);
   const [soundState, setSoundState] = useState<SoundEngineState>({
@@ -129,8 +146,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     unlocked: false,
     musicEnabled: true,
     sfxEnabled: true,
-    activeStage: "launch-ascent",
-    activeTrackTitle: "Cape Ignition",
+    activeStage: DEFAULT_STAGE_META.initialSoundTrackId,
+    activeTrackTitle: DEFAULT_STAGE_META.initialSoundTrackTitle,
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>("CHASE_ORBIT");
   const [cameraHud, setCameraHud] = useState<{
@@ -263,7 +280,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       }
     });
 
-    client.send({ type: "INIT", stageId: "LAUNCH_TLI", preset: "LAUNCH_FULL" });
+    client.send({
+      type: "INIT",
+      stageId: DEFAULT_STAGE_ID,
+      preset: getDefaultPresetForStage(DEFAULT_STAGE_ID),
+    });
 
     return () => {
       if (hudFlushTimerRef.current !== null) {
@@ -357,7 +378,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const handleSelectStage = useCallback(
     (stageId: MissionStageId) => {
-      const preset: SimScenarioPreset = stageId === "LAUNCH_TLI" ? "LAUNCH_FULL" : "PDI_FULL";
+      const preset = getDefaultPresetForStage(stageId);
       setActiveStage(stageId);
       setActivePreset(preset);
       sendCommand({ type: "LOAD_STAGE", stageId, preset });
@@ -469,6 +490,13 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const perturbations = snapshot?.perturbations ?? DEFAULT_PERTURBATIONS;
   const controlMode = snapshot?.controlMode ?? "PGNS_AUTO";
 
+  const activeStageMeta = getStageUiMeta(activeStage);
+  const activeLaunch = activeStageMeta.capabilities.hasAero ? (snapshot?.launch ?? null) : null;
+  const activeVehicle =
+    snapshot?.stage.id === activeStage
+      ? snapshot.stage.activeVehicle
+      : activeStageMeta.descriptor.activeVehicle;
+
   const viewport = (
     <ViewportCanvas
       snapshot={snapshot}
@@ -485,6 +513,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       dsky={snapshot?.agc.dsky ?? null}
       operationMode={operationMode}
       highlightedKey={highlightedDskyKey}
+      stageId={activeStage}
       onCommand={sendCommand}
     />
   );
@@ -504,17 +533,17 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       stick={snapshot?.crew.stick ?? null}
       dps={snapshot?.vehicle.dps ?? null}
       klumpp={snapshot?.klumpp ?? null}
+      stageId={activeStage}
       onCommand={sendCommand}
     />
   );
-  const isLaunch = activeStage === "LAUNCH_TLI";
-  const activeLaunch = isLaunch ? (snapshot?.launch ?? null) : null;
   const flightStats = (
     <FlightStatsBar
       vehicle={snapshot?.vehicle ?? null}
       targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
       frame={snapshot?.stage?.frame}
       launch={activeLaunch}
+      stageId={activeStage}
     />
   );
   const scaleBar = (
@@ -522,7 +551,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       cameraState={cameraHud?.state ?? null}
       viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
       altitudeM={snapshot?.vehicle.altitudeM ?? null}
-      isLaunch={isLaunch}
+      stageId={activeStage}
     />
   );
   const agcInspector = (
@@ -536,12 +565,15 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       dap={snapshot?.dap ?? null}
       klumpp={snapshot?.klumpp ?? null}
       vehicle={snapshot?.vehicle ?? null}
+      stageId={activeStage}
+      launch={activeLaunch}
     />
   );
   const vehicleInspector = (
     <VehicleInspector
       vehicle={snapshot?.vehicle ?? null}
       events={snapshot?.events ?? []}
+      activeVehicle={activeVehicle}
       launch={activeLaunch}
     />
   );
@@ -658,7 +690,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             {rightDockOpen && (
               <aside className="obs-dock obs-dock--right" aria-label="Right Deep Process Inspector">
                 <div className="obs-panel obs-inspector-shell">
-                  <InspectorTabBar inspectorTab={inspectorTab} onSelect={setInspectorTab} />
+                  <InspectorTabBar
+                    inspectorTab={inspectorTab}
+                    stageId={activeStage}
+                    onSelect={setInspectorTab}
+                  />
 
                   <div className="obs-inspector-scroll" role="tabpanel">
                     {inspectorTab === "AGC" && agcInspector}

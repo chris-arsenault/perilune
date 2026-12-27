@@ -3,6 +3,7 @@ import type {
   ControlMode,
   DpsState,
   KlumppState,
+  MissionStageId,
   OperationMode,
   PerturbationConfig,
   SimCommand,
@@ -20,6 +21,7 @@ import {
   buildRodTargetPopup,
   buildYawAxisPopup,
 } from "./popupContentFlightDeck";
+import { getStageUiMeta } from "./stageRegistry";
 
 export interface ControlPanelProps {
   operationMode: OperationMode;
@@ -28,43 +30,21 @@ export interface ControlPanelProps {
   stick: StickDeflection | null;
   dps: DpsState | null;
   klumpp: KlumppState | null;
+  stageId?: MissionStageId;
   onCommand: (command: SimCommand) => void;
 }
-
-const MANUAL_MODES: readonly ControlMode[] = ["P66_ROD", "PGNS_ATT_HOLD", "MANUAL_DIRECT"];
 
 const PERTURBATION_TOGGLES: readonly {
   key: keyof PerturbationConfig;
   label: string;
-  title: string;
 }[] = [
-  { key: "j2Gravity", label: "J2 Gravity", title: "Lunar J2 oblateness harmonic gravity" },
-  {
-    key: "coriolisAndCentrifugal",
-    label: "Coriolis",
-    title: "Rotating-Moon Coriolis & centrifugal terms",
-  },
-  { key: "sloshDamping", label: "Prop Slosh", title: "DPS propellant slosh disturbance torque" },
-  {
-    key: "cgShiftWithBurn",
-    label: "CG Shift",
-    title: "Dynamic CG & inertia tensor shift with burn",
-  },
-  {
-    key: "radarNoise",
-    label: "Radar Noise",
-    title: "Landing Radar range/Doppler noise & off-angle dropout",
-  },
-  {
-    key: "rrSlewAlarm1202",
-    label: "RR SLEW 1202",
-    title: "Authentic Rendezvous Radar SLEW cycle-stealing (1202/1201)",
-  },
-  {
-    key: "boulderFieldAtLanding",
-    label: "Boulder Field",
-    title: "West Crater & Tranquility Base boulder hazard",
-  },
+  { key: "j2Gravity", label: "J2 Gravity" },
+  { key: "coriolisAndCentrifugal", label: "Coriolis" },
+  { key: "sloshDamping", label: "Prop Slosh" },
+  { key: "cgShiftWithBurn", label: "CG Shift" },
+  { key: "radarNoise", label: "Radar Noise" },
+  { key: "rrSlewAlarm1202", label: "RR SLEW 1202" },
+  { key: "boulderFieldAtLanding", label: "Boulder Field" },
 ];
 
 function clampUnit(v: number): number {
@@ -82,9 +62,15 @@ export function ControlPanel({
   stick,
   dps,
   klumpp,
+  stageId = "POWERED_DESCENT",
   onCommand,
 }: ControlPanelProps) {
   const isAuto = operationMode === "AUTO";
+  const stageMeta = getStageUiMeta(stageId);
+  const { capabilities, popupCopy } = stageMeta;
+  const visiblePerturbations = PERTURBATION_TOGGLES.filter((item) =>
+    capabilities.availablePerturbations.includes(item.key)
+  );
   const [physicsLabOpen, setPhysicsLabOpen] = useState(false);
   const explain = useExplain();
 
@@ -116,7 +102,7 @@ export function ControlPanel({
   );
   const offsetE = klumpp ? klumpp.redesignationOffsetEnuM[0] : 0;
   const offsetN = klumpp ? klumpp.redesignationOffsetEnuM[1] : 0;
-  const activePerturbCount = PERTURBATION_TOGGLES.reduce(
+  const activePerturbCount = visiblePerturbations.reduce(
     (acc, item) => acc + (perturbations[item.key] ? 1 : 0),
     0
   );
@@ -262,7 +248,7 @@ export function ControlPanel({
             data-testid="vector-aca-stick"
             {...explain(
               "aca-stick",
-              () => buildAcaStickPopup(isAuto, controlMode, dispPitch, dispRoll),
+              () => buildAcaStickPopup(isAuto, controlMode, dispPitch, dispRoll, stageId),
               "right"
             )}
           >
@@ -347,29 +333,36 @@ export function ControlPanel({
           </div>
         </div>
 
-        {/* Right Side: Vertical DPS Throttle / ROD Gauge + Yaw Axis Strip */}
+        {/* Right Side: Capability-Gated DPS Throttle / ROD Gauge + Yaw Axis Strip */}
         <div className="obs-aca-side">
           <div className="obs-aca-gauge-row">
-            <div
-              className="obs-vbar-wrap"
-              {...explain(
-                "dps-vbar",
-                () => buildDpsThrottleBarPopup(throttlePct, cmdThrottlePct, dps),
-                "right"
-              )}
-            >
-              <span className="obs-subhead">DPS</span>
-              <div className="obs-vbar-track">
-                <div className="obs-vbar-cmd" style={{ bottom: `${cmdThrottlePct.toFixed(1)}%` }} />
-                <div className="obs-vbar-fill" style={{ height: `${throttlePct.toFixed(1)}%` }} />
+            {capabilities.hasDpsThrottle && (
+              <div
+                className="obs-vbar-wrap"
+                data-testid="ctrl-dps-throttle"
+                {...explain(
+                  "dps-vbar",
+                  () => buildDpsThrottleBarPopup(throttlePct, cmdThrottlePct, dps),
+                  "right"
+                )}
+              >
+                <span className="obs-subhead">DPS</span>
+                <div className="obs-vbar-track">
+                  <div
+                    className="obs-vbar-cmd"
+                    style={{ bottom: `${cmdThrottlePct.toFixed(1)}%` }}
+                  />
+                  <div className="obs-vbar-fill" style={{ height: `${throttlePct.toFixed(1)}%` }} />
+                </div>
+                <span className="obs-mono-val">{throttlePct.toFixed(0)}%</span>
               </div>
-              <span className="obs-mono-val">{throttlePct.toFixed(0)}%</span>
-            </div>
+            )}
 
             <div className="obs-aca-metrics">
               <div
                 className="obs-aca-stat"
-                {...explain("yaw-axis", () => buildYawAxisPopup(isAuto, dispYaw), "right")}
+                data-testid="ctrl-yaw-axis"
+                {...explain("yaw-axis", () => buildYawAxisPopup(isAuto, dispYaw, stageId), "right")}
               >
                 <span className="obs-subhead">YAW</span>
                 <div
@@ -399,60 +392,65 @@ export function ControlPanel({
                 </div>
               </div>
 
-              <div
-                className="obs-aca-stat"
-                {...explain("rod-tgt", () => buildRodTargetPopup(klumpp), "right")}
-              >
-                <span className="obs-subhead">ROD TGT</span>
-                <span className="obs-mono-val">
-                  {klumpp ? `${klumpp.targetVelEnuMps[2].toFixed(1)} m/s` : "--"}
-                </span>
-              </div>
+              {capabilities.hasRod && (
+                <div
+                  className="obs-aca-stat"
+                  data-testid="ctrl-rod-tgt"
+                  {...explain("rod-tgt", () => buildRodTargetPopup(klumpp), "right")}
+                >
+                  <span className="obs-subhead">ROD TGT</span>
+                  <span className="obs-mono-val">
+                    {klumpp ? `${klumpp.targetVelEnuMps[2].toFixed(1)} m/s` : "--"}
+                  </span>
+                </div>
+              )}
 
-              <div
-                className="obs-aca-stat"
-                {...explain("lpd-delta", () => buildLpdOffsetPopup(offsetE, offsetN), "right")}
-              >
-                <span className="obs-subhead">LPD Δ</span>
-                <span className="obs-mono-dim">
-                  {formatSigned(offsetE, 0)}E / {formatSigned(offsetN, 0)}N
-                </span>
-              </div>
+              {capabilities.hasLpd && (
+                <div
+                  className="obs-aca-stat"
+                  data-testid="ctrl-lpd-delta"
+                  {...explain("lpd-delta", () => buildLpdOffsetPopup(offsetE, offsetN), "right")}
+                >
+                  <span className="obs-subhead">LPD Δ</span>
+                  <span className="obs-mono-dim">
+                    {formatSigned(offsetE, 0)}E / {formatSigned(offsetN, 0)}N
+                  </span>
+                </div>
+              )}
 
               {isAuto ? (
-                <div className="obs-auto-note">
-                  AGC steering via DAP &amp; Klumpp. Switch to <strong>MANUAL</strong> to grab
-                  stick.
-                </div>
+                <div className="obs-auto-note">{popupCopy.controlAutoNote}</div>
               ) : (
-                <div className="obs-manual-rod">
-                  <button
-                    type="button"
-                    className="obs-btn obs-btn--xxs"
-                    onClick={() => onCommand({ type: "ROD_CLICK", deltaClicks: -1 })}
-                    data-testid="btn-rod-minus"
-                    {...explain(
-                      "rod-minus",
-                      () => buildManualActionPopup("ROD_MINUS", controlMode),
-                      "right"
-                    )}
-                  >
-                    ROD −1
-                  </button>
-                  <button
-                    type="button"
-                    className="obs-btn obs-btn--xxs"
-                    onClick={() => onCommand({ type: "ROD_CLICK", deltaClicks: 1 })}
-                    data-testid="btn-rod-plus"
-                    {...explain(
-                      "rod-plus",
-                      () => buildManualActionPopup("ROD_PLUS", controlMode),
-                      "right"
-                    )}
-                  >
-                    ROD +1
-                  </button>
-                </div>
+                capabilities.hasRod && (
+                  <div className="obs-manual-rod">
+                    <button
+                      type="button"
+                      className="obs-btn obs-btn--xxs"
+                      onClick={() => onCommand({ type: "ROD_CLICK", deltaClicks: -1 })}
+                      data-testid="btn-rod-minus"
+                      {...explain(
+                        "rod-minus",
+                        () => buildManualActionPopup("ROD_MINUS", controlMode, stageId),
+                        "right"
+                      )}
+                    >
+                      ROD −1
+                    </button>
+                    <button
+                      type="button"
+                      className="obs-btn obs-btn--xxs"
+                      onClick={() => onCommand({ type: "ROD_CLICK", deltaClicks: 1 })}
+                      data-testid="btn-rod-plus"
+                      {...explain(
+                        "rod-plus",
+                        () => buildManualActionPopup("ROD_PLUS", controlMode, stageId),
+                        "right"
+                      )}
+                    >
+                      ROD +1
+                    </button>
+                  </div>
+                )
               )}
             </div>
           </div>
@@ -463,7 +461,7 @@ export function ControlPanel({
       {!isAuto && (
         <div className="obs-manual-strip" data-testid="manual-controls-strip">
           <div className="obs-seg" role="group" aria-label="Manual Authority Mode">
-            {MANUAL_MODES.map((mode) => (
+            {capabilities.manualControlModes.map((mode) => (
               <button
                 key={mode}
                 type="button"
@@ -473,7 +471,7 @@ export function ControlPanel({
                 data-testid={`ctrl-mode-${mode}`}
                 {...explain(
                   `ctrl-mode-${mode}`,
-                  () => buildManualActionPopup(mode, controlMode),
+                  () => buildManualActionPopup(mode, controlMode, stageId),
                   "right"
                 )}
               >
@@ -482,19 +480,21 @@ export function ControlPanel({
             ))}
           </div>
           <div className="obs-manual-actions">
-            <button
-              type="button"
-              className="obs-btn obs-btn--xxs obs-btn--amber"
-              onClick={() => onCommand({ type: "ENGAGE_P66" })}
-              data-testid="btn-engage-p66"
-              {...explain(
-                "btn-p66",
-                () => buildManualActionPopup("ENGAGE_P66", controlMode),
-                "right"
-              )}
-            >
-              P66
-            </button>
+            {capabilities.hasRod && (
+              <button
+                type="button"
+                className="obs-btn obs-btn--xxs obs-btn--amber"
+                onClick={() => onCommand({ type: "ENGAGE_P66" })}
+                data-testid="btn-engage-p66"
+                {...explain(
+                  "btn-p66",
+                  () => buildManualActionPopup("ENGAGE_P66", controlMode, stageId),
+                  "right"
+                )}
+              >
+                P66
+              </button>
+            )}
             <button
               type="button"
               className="obs-btn obs-btn--xxs obs-btn--crimson"
@@ -502,7 +502,7 @@ export function ControlPanel({
               data-testid="btn-engine-stop"
               {...explain(
                 "btn-eng-stop",
-                () => buildManualActionPopup("ENGINE_STOP", controlMode),
+                () => buildManualActionPopup("ENGINE_STOP", controlMode, stageId),
                 "right"
               )}
             >
@@ -526,25 +526,24 @@ export function ControlPanel({
               category: "PHYSICS LAB",
               title: "REALISM & PERTURBATION LAB",
               badge: {
-                label: `${activePerturbCount}/${PERTURBATION_TOGGLES.length} ON`,
+                label: `${activePerturbCount}/${visiblePerturbations.length} ON`,
                 tone: "cyan",
               },
-              what: "Expandable drawer to toggle individual Apollo 11 physical perturbations (J2 gravity, Coriolis, slosh, CG shift, radar noise, RR 1202 alarm, boulders) live.",
-              howToRead:
-                "Toggle any effect off to isolate how it impacts Eagle's trajectory and the AGC's control loops.",
+              what: `Expandable drawer to toggle physical perturbations active for ${stageMeta.vehicleFullName} live.`,
+              howToRead: `Toggle any effect off to isolate how it impacts ${stageMeta.vehicleFullName}'s trajectory and guidance control loops.`,
               now: physicsLabOpen
-                ? `OPEN (${activePerturbCount}/${PERTURBATION_TOGGLES.length} active)`
-                : `COLLAPSED (${activePerturbCount}/${PERTURBATION_TOGGLES.length} active)`,
+                ? `OPEN (${activePerturbCount}/${visiblePerturbations.length} active)`
+                : `COLLAPSED (${activePerturbCount}/${visiblePerturbations.length} active)`,
               means: physicsLabOpen
                 ? "Click any chip below to enable or bypass its physical perturbation in real time."
-                : "Click to expand the 7 physical perturbation switches and radar overload test.",
+                : `Click to expand the ${visiblePerturbations.length} physical perturbation switches for this stage.`,
               tone: "cyan",
             }),
             "right"
           )}
         >
           <span className="obs-subhead">
-            PHYSICS LAB ({activePerturbCount}/{PERTURBATION_TOGGLES.length})
+            PHYSICS LAB ({activePerturbCount}/{visiblePerturbations.length})
           </span>
           <span className="obs-mono-dim">{physicsLabOpen ? "▾ HIDE" : "▸ EXPAND"}</span>
         </button>
@@ -552,7 +551,7 @@ export function ControlPanel({
         {physicsLabOpen && (
           <div className="obs-perturb-drawer">
             <div className="obs-perturb-grid">
-              {PERTURBATION_TOGGLES.map((item) => {
+              {visiblePerturbations.map((item) => {
                 const active = perturbations[item.key];
                 return (
                   <button
@@ -571,7 +570,7 @@ export function ControlPanel({
                     data-testid={`perturb-${item.key}`}
                     {...explain(
                       `perturb-${item.key}`,
-                      () => buildPerturbationPopup(item.key, active),
+                      () => buildPerturbationPopup(item.key, active, stageId),
                       "right"
                     )}
                   >
@@ -580,16 +579,18 @@ export function ControlPanel({
                   </button>
                 );
               })}
-              <button
-                type="button"
-                className="obs-toggle-chip obs-toggle-chip--fault"
-                onClick={() => onCommand({ type: "INJECT_RR_OVERLOAD" })}
-                data-testid="lab-inject-rr-overload"
-                {...explain("lab-rr-overload", () => buildDskyMacroPopup("RR_OVERLOAD"), "right")}
-              >
-                <span className="obs-toggle-dot" aria-hidden="true" />
-                <span>TEST RR LOAD</span>
-              </button>
+              {capabilities.hasRrOverload && (
+                <button
+                  type="button"
+                  className="obs-toggle-chip obs-toggle-chip--fault"
+                  onClick={() => onCommand({ type: "INJECT_RR_OVERLOAD" })}
+                  data-testid="lab-inject-rr-overload"
+                  {...explain("lab-rr-overload", () => buildDskyMacroPopup("RR_OVERLOAD"), "right")}
+                >
+                  <span className="obs-toggle-dot" aria-hidden="true" />
+                  <span>TEST RR LOAD</span>
+                </button>
+              )}
             </div>
           </div>
         )}

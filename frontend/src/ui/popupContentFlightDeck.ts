@@ -7,12 +7,14 @@ import {
   type DskyState,
   type ImuState,
   type KlumppState,
+  type MissionStageId,
   type OperationMode,
   type PerturbationConfig,
   type Vec3,
 } from "../contracts";
 import { formatControlMode, formatOctal, formatRadAsDeg, formatSigned, safeFinite } from "./format";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
+import { getStageUiMeta } from "./stageRegistry";
 
 /* ============================================================================
  * DSKY Panel Popups
@@ -586,28 +588,32 @@ export function buildAcaStickPopup(
   isAuto: boolean,
   controlMode: ControlMode,
   pitch: number,
-  roll: number
+  roll: number,
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
+  const { vehicleFullName, capabilities } = getStageUiMeta(stageId);
   const mag = Math.hypot(pitch, roll);
   return {
     category: "CONTROL",
-    title: isAuto ? "AGC HAND CONTROLLER MIRROR" : "MANUAL ACA VECTOR STICK",
+    title: isAuto ? "GUIDANCE HAND CONTROLLER MIRROR" : "MANUAL ACA VECTOR STICK",
     badge: {
       label: isAuto ? "AUTO MIRROR" : formatControlMode(controlMode),
       tone: isAuto ? "cyan" : "amber",
     },
-    what: "2-axis Attitude Controller Assembly (ACA) representing the LM's right-hand rotational pistol grip for Pitch (+P/−P) and Roll (+R/−R).",
+    what: `2-axis rotational hand controller for ${vehicleFullName} Pitch (+P/−P) and Roll (+R/−R) steering.`,
     howToRead: isAuto
-      ? "In AUTO mode, the cyan reticle mirrors live DAP RCS torque commands in real time so you can see how the computer flies."
+      ? "In AUTO mode, the cyan reticle mirrors live autopilot torque commands in real time so you can see how the flight computer flies."
       : "Drag the amber puck inside the ring (or hold W/S/A/D) to command pitch & roll rates; releases smoothly back to center.",
     now: `PITCH ${formatSigned(pitch * 100, 0)}% · ROLL ${formatSigned(roll * 100, 0)}%`,
     means: isAuto
       ? mag > 0.12
-        ? "AGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
-        : "Attitude is inside the DAP deadband — coasting with minimal RCS impulse."
+        ? capabilities.hasAero
+          ? "LVDC / Colossus autopilot is actively commanding TVC attitude torque along the ascent profile."
+          : "AGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
+        : "Attitude is inside the autopilot deadband — holding current steering vector."
       : mag > 0.05
-        ? "Transmitting your manual attitude rate command into AGC hardware channel CH31."
-        : "Stick centered — AGC is holding current attitude.",
+        ? "Transmitting your manual attitude rate command into the flight-computer hand-controller channel."
+        : "Stick centered — autopilot is holding current attitude.",
     tone: isAuto ? "cyan" : "amber",
     hint: isAuto ? "SWITCH TOP BAR TO MANUAL TO FLY" : "DRAG PUCK OR HOLD W/S (PITCH) · A/D (ROLL)",
   };
@@ -641,19 +647,27 @@ export function buildDpsThrottleBarPopup(
   };
 }
 
-export function buildYawAxisPopup(isAuto: boolean, yaw: number): PopupContent {
+export function buildYawAxisPopup(
+  isAuto: boolean,
+  yaw: number,
+  stageId: MissionStageId = "POWERED_DESCENT"
+): PopupContent {
+  const { vehicleFullName, capabilities } = getStageUiMeta(stageId);
+  const actuatorLabel = capabilities.hasAero ? "TVC gimbal & attitude" : "DAP yaw thruster";
   return {
     category: "CONTROL",
     title: "YAW COMMAND AXIS",
     badge: { label: isAuto ? "AUTO" : "MANUAL", tone: isAuto ? "cyan" : "amber" },
-    what: "Controls rotation around Eagle's vertical thrust axis (Z-axis), twisting the windows left or right relative to the ground track.",
+    what: capabilities.hasAero
+      ? `Controls yaw steering for ${vehicleFullName} to hold the launch azimuth and counter crosswind shear.`
+      : `Controls rotation around ${vehicleFullName}'s vertical thrust axis (Z-axis), twisting the windows left or right relative to the ground track.`,
     howToRead: isAuto
-      ? "Cyan marker mirrors live DAP yaw thruster commands."
+      ? `Cyan marker mirrors live ${actuatorLabel} commands.`
       : "Drag left/right (or hold Q / E) to command manual yaw rate; springs back to center on release.",
     now: `YAW CMD ${formatSigned(yaw * 100, 0)}%`,
     means:
       Math.abs(yaw) > 0.1
-        ? "Commanding yaw torque to align Eagle's heading."
+        ? `Commanding yaw torque to steer ${vehicleFullName}'s heading.`
         : "Yaw axis centered — holding steady heading.",
     tone: isAuto ? "cyan" : "amber",
     hint: isAuto ? "AUTO MIRROR" : "DRAG BAR OR HOLD Q / E",
@@ -705,8 +719,10 @@ export function buildLpdOffsetPopup(offsetE: number, offsetN: number): PopupCont
 
 export function buildManualActionPopup(
   kind: "ROD_MINUS" | "ROD_PLUS" | "ENGAGE_P66" | "ENGINE_STOP" | ControlMode,
-  currentMode: ControlMode
+  currentMode: ControlMode,
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
+  const { popupCopy } = getStageUiMeta(stageId);
   if (kind === "ROD_MINUS" || kind === "ROD_PLUS") {
     const isMinus = kind === "ROD_MINUS";
     return {
@@ -739,13 +755,12 @@ export function buildManualActionPopup(
   if (kind === "ENGINE_STOP") {
     return {
       category: "CONTROL",
-      title: "DPS ENGINE STOP PUSHBUTTON",
+      title: popupCopy.engineStopTitle,
       badge: { label: "CUTOFF", tone: "crimson" },
-      what: "Master cockpit cutoff button that immediately shuts down the Descent Propulsion System engine.",
-      howToRead:
-        "Used right after CONTACT LIGHT (probes touching surface) or in an emergency. Do not press high above the Moon!",
+      what: popupCopy.engineStopWhat,
+      howToRead: popupCopy.engineStopRead,
       now: "ARMED",
-      means: "Click to command immediate DPS shutdown.",
+      means: popupCopy.engineStopMeans,
       tone: "crimson",
     };
   }
@@ -846,11 +861,49 @@ const PERTURB_DOCS: Record<
   },
 };
 
+const EARTH_PERTURB_OVERRIDES: Partial<
+  Record<
+    keyof PerturbationConfig,
+    { title: string; what: string; read: string; onMeans: string; offMeans: string }
+  >
+> = {
+  j2Gravity: {
+    title: "EARTH J2 OBLATENESS GRAVITY",
+    what: "Includes Earth's equatorial bulge (J₂ zonal harmonic) on top of point-mass Earth gravity.",
+    read: "Toggle off to compare pure spherical gravity against real oblate Earth gravitational perturbation.",
+    onMeans: "Real J₂ Earth gravity harmonics are acting on Saturn V's ascent trajectory.",
+    offMeans: "Simplified spherical point-mass Earth gravity only.",
+  },
+  coriolisAndCentrifugal: {
+    title: "EARTH ROTATION CORIOLIS & CENTRIFUGAL",
+    what: "Models rotating-Earth Coriolis and centrifugal accelerations in the KSC LC-39A local ENU frame (+409 m/s eastward boost).",
+    read: "Essential over a 1,800 km eastward ascent — accounts for Earth's 24-hour sidereal rotation.",
+    onMeans: "Rotating-Earth Coriolis and centrifugal accelerations are enabled.",
+    offMeans: "Inertial non-rotating Earth frame simplification.",
+  },
+  sloshDamping: {
+    title: "CRYOGENIC PROPELLANT SLOSH DYNAMICS",
+    what: "Simulates liquid RP-1/LOX and LH₂/LOX slosh disturbance torques inside the Saturn V stage propellant tanks.",
+    read: "Toggle off to isolate pure aerodynamic and gimbal dynamics without liquid slosh coupling.",
+    onMeans: "Live propellant slosh damping/disturbance terms are active.",
+    offMeans: "Frozen rigid propellant mass (no slosh disturbance).",
+  },
+  cgShiftWithBurn: {
+    title: "DYNAMIC STACK CG & INERTIA SHIFT",
+    what: "Recomputes Saturn V's center of mass and inertia tensor continuously as thousands of tonnes of propellant burn and stages separate.",
+    read: "Watch STACK MASS, CG & INERTIA in VEHICLE & 6-DOF shift continuously up the vehicle centerline.",
+    onMeans: "Mass, CG offset, and inertia tensor evolve continuously as fuel burns.",
+    offMeans: "Constant nominal CG offset within each stage.",
+  },
+};
+
 export function buildPerturbationPopup(
   key: keyof PerturbationConfig,
-  active: boolean
+  active: boolean,
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
-  const doc = PERTURB_DOCS[key];
+  const isEarth = getStageUiMeta(stageId).descriptor.primaryBody === "EARTH";
+  const doc = (isEarth ? EARTH_PERTURB_OVERRIDES[key] : undefined) ?? PERTURB_DOCS[key];
   const tone: PopupTone = key === "rrSlewAlarm1202" && active ? "amber" : active ? "cyan" : "muted";
   return {
     category: "PHYSICS LAB",

@@ -1,4 +1,4 @@
-import type { CameraState } from "../contracts";
+import type { CameraState, MissionStageId } from "../contracts";
 import { useExplain } from "./observatoryPopupContext";
 import { buildScaleBarPopup } from "./popupContentTopBar";
 import {
@@ -14,15 +14,15 @@ export interface ScaleBarProps {
   viewportHeightPx: number;
   /** Vehicle altitude above local terrain (m) for projected surface scale. */
   altitudeM?: number | null;
-  /** True when simulating Saturn V Launch at Earth / KSC LC-39A. */
-  isLaunch?: boolean;
+  /** Active mission stage ID for vehicle/surface plane labeling. */
+  stageId?: MissionStageId;
 }
 
 export function ScaleBar({
   cameraState,
   viewportHeightPx,
   altitudeM = null,
-  isLaunch = false,
+  stageId = "POWERED_DESCENT",
 }: ScaleBarProps) {
   const explain = useExplain();
   if (!cameraState) {
@@ -33,7 +33,7 @@ export function ScaleBar({
   const barWidthPx = Math.round(metrics.widthPx);
   const halfX = Math.round(barWidthPx / 2) + 0.5;
   const showMidLabel = barWidthPx >= 96;
-  const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM, isLaunch);
+  const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM, stageId);
   const surfaceSpanM =
     cameraState.mode === "COCKPIT_LPD"
       ? null
@@ -52,7 +52,7 @@ export function ScaleBar({
       data-testid="scale-bar"
       {...explain(
         "scale-bar",
-        () => buildScaleBarPopup(cameraState, metrics, refPlane, surfaceSpanM, isLaunch),
+        () => buildScaleBarPopup(cameraState, metrics, refPlane, surfaceSpanM, stageId),
         "top"
       )}
     >
@@ -85,7 +85,9 @@ export function ScaleBar({
       </svg>
 
       <div className="obs-scale-bar-caption" data-testid="scale-bar-caption">
-        <span className="obs-scale-bar-mode">{formatCameraModeCaption(cameraState.mode)}</span>
+        <span className="obs-scale-bar-mode">
+          {formatCameraModeCaption(cameraState.mode, stageId)}
+        </span>
         <span className="obs-scale-bar-sep" aria-hidden="true">
           ·
         </span>

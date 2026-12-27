@@ -1,14 +1,13 @@
 import { useMemo } from "react";
 import {
-  EARTH_KSC_FRAME_DESCRIPTOR,
-  MOON_TRANQUILITY_FRAME_DESCRIPTOR,
-  STANDARD_G0,
   ZERO_VEC3,
   type LaunchVehicleTelemetry,
+  type MissionStageId,
   type ReferenceFrameDescriptor,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
+import { formatThrustParts } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import {
   computeOrbitalFlightStats,
@@ -17,12 +16,14 @@ import {
   formatHudSpeed,
 } from "./orbitalStats";
 import { buildFlightStatPopup } from "./popupContentTopBar";
+import { getStageUiMeta } from "./stageRegistry";
 
 export interface FlightStatsBarProps {
   vehicle: VehicleState6Dof | null;
   targetSiteEnuM?: Vec3;
   frame?: ReferenceFrameDescriptor;
   launch?: LaunchVehicleTelemetry | null;
+  stageId?: MissionStageId;
 }
 
 export function FlightStatsBar({
@@ -30,13 +31,16 @@ export function FlightStatsBar({
   targetSiteEnuM = ZERO_VEC3,
   frame,
   launch = null,
+  stageId,
 }: FlightStatsBarProps) {
   const explain = useExplain();
-  const effectiveFrame =
-    frame ?? (launch ? EARTH_KSC_FRAME_DESCRIPTOR : MOON_TRANQUILITY_FRAME_DESCRIPTOR);
+  const resolvedStageId: MissionStageId = stageId ?? (launch ? "LAUNCH_TLI" : "POWERED_DESCENT");
+  const stageMeta = getStageUiMeta(resolvedStageId);
+  const effectiveFrame = frame ?? stageMeta.descriptor.frame;
   const stats = useMemo(
-    () => (vehicle ? computeOrbitalFlightStats(vehicle, targetSiteEnuM, effectiveFrame) : null),
-    [vehicle, targetSiteEnuM, effectiveFrame]
+    () =>
+      vehicle ? computeOrbitalFlightStats(vehicle, targetSiteEnuM, effectiveFrame, launch) : null,
+    [vehicle, targetSiteEnuM, effectiveFrame, launch]
   );
 
   if (!stats) {
@@ -62,37 +66,26 @@ export function FlightStatsBar({
             <span className="obs-fs-val">--- m</span>
           </div>
           <div className="obs-fs-sub">
-            <span>TERRAIN AGL</span>
+            <span>{stageMeta.altitudeStandbyLabel}</span>
           </div>
         </div>
         <div className="obs-fs-cell obs-fs-cell--tgt">
           <div className="obs-fs-row">
-            <span className="obs-fs-label">TGT</span>
+            <span className="obs-fs-label">{stageMeta.capabilities.hasAero ? "DNR" : "TGT"}</span>
             <span className="obs-fs-val obs-fs-val--cyan">--- m</span>
           </div>
           <div className="obs-fs-sub">
-            <span>TRANQUILITY</span>
+            <span>{stageMeta.siteStandbyLabel}</span>
           </div>
         </div>
       </section>
     );
   }
 
-  const effectiveThrustKn = launch ? launch.engineThrustN / 1000 : stats.thrustKn;
-  const thrustActive = effectiveThrustKn > 0.05;
-  const useMegaNewtons = effectiveThrustKn >= 1_000;
-  const thrustMn = effectiveThrustKn / 1_000;
-  const thrustDisplayVal = useMegaNewtons
-    ? thrustMn.toFixed(thrustMn >= 10 ? 1 : 2)
-    : effectiveThrustKn.toFixed(1);
-  const thrustDisplayUnit = useMegaNewtons ? "MN" : "kN";
-
-  const effectiveTwr =
-    launch && vehicle && vehicle.mass.totalMassKg > 0 && stats.localGravityMps2 > 0
-      ? launch.engineThrustN / (vehicle.mass.totalMassKg * stats.localGravityMps2)
-      : stats.lunarTwr;
-
-  const propPct = launch ? launch.stagePropellantPct : stats.dpsPropellantPct;
+  const { propulsion } = stats;
+  const thrustActive = propulsion.thrustN > 50;
+  const thrustDisplay = formatThrustParts(propulsion.thrustN);
+  const propPct = propulsion.propellantPct;
   const lowFuel = launch
     ? launch.activeStage < 4 && propPct < 15
     : Boolean(vehicle?.propellant.lowLevelLight) || propPct < 10;
@@ -103,21 +96,7 @@ export function FlightStatsBar({
       ? "obs-fs-val--amber"
       : "obs-fs-val--emerald";
 
-  const remainingDeltaVMps = launch
-    ? (() => {
-        const propKg = Number.isFinite(launch.stagePropellantKg) ? launch.stagePropellantKg : 0;
-        const ispSec = Number.isFinite(launch.engineIspSec) ? launch.engineIspSec : 0;
-        const mTotal =
-          vehicle && Number.isFinite(vehicle.mass.totalMassKg) ? vehicle.mass.totalMassKg : 0;
-        if (propKg <= 0 || ispSec <= 0 || mTotal <= 0) {
-          return 0;
-        }
-        const mBurnout = Math.max(1, mTotal - propKg);
-        return mTotal > mBurnout ? ispSec * STANDARD_G0 * Math.log(mTotal / mBurnout) : 0;
-      })()
-    : stats.remainingDeltaVMps;
-  const deltaVText = `${Math.round(remainingDeltaVMps)} m/s`;
-
+  const deltaVText = `${Math.round(propulsion.remainingDeltaVMps)} m/s`;
   const apText = formatApsisLabel(stats.apoapsisM, "Ap", stats.orbitRegime);
   const peText = formatApsisLabel(stats.periapsisM, "Pe", stats.orbitRegime);
 
@@ -254,14 +233,14 @@ export function FlightStatsBar({
           <span
             className={`obs-fs-val ${thrustActive ? "obs-fs-val--amber" : "obs-fs-val--muted"}`}
           >
-            {thrustDisplayVal} <span className="obs-fs-unit">{thrustDisplayUnit}</span>
+            {thrustDisplay.value} <span className="obs-fs-unit">{thrustDisplay.unit}</span>
           </span>
         </div>
         <div className="obs-fs-sub">
           <span className="obs-fs-sub-item">
             <span className="obs-fs-sub-key">TWR</span>{" "}
             <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
-              {effectiveTwr.toFixed(2)}
+              {propulsion.localTwr.toFixed(2)}
             </span>
           </span>
         </div>

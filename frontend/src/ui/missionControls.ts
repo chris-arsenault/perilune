@@ -1,15 +1,18 @@
 /** Choices and status colours shared by the desktop top bar and the phone controls. */
 
-import {
-  LAUNCH_TLI_STAGE,
-  POWERED_DESCENT_STAGE,
-  type CameraMode,
-  type GuidancePhase,
-  type MissionStageId,
-  type RenderOverlayFlags,
-  type SimScenarioPreset,
-  type VehicleState6Dof,
+import type {
+  GuidancePhase,
+  MissionStageId,
+  SimScenarioPreset,
+  VehicleState6Dof,
 } from "../contracts";
+import {
+  SELECTABLE_STAGE_IDS,
+  STAGE_UI_META,
+  getStageUiMeta,
+  type StageCameraMeta,
+  type StageOverlayMeta,
+} from "./stageRegistry";
 
 type StatusTone = "cyan" | "amber" | "emerald" | "crimson" | "muted";
 
@@ -17,20 +20,32 @@ export interface StageSwitchChoice {
   readonly id: MissionStageId;
   readonly label: string;
   readonly defaultPreset: SimScenarioPreset;
+  readonly accentClass: string;
 }
 
-export const MISSION_STAGES: readonly StageSwitchChoice[] = [
-  { id: "LAUNCH_TLI", label: "LAUNCH", defaultPreset: "LAUNCH_FULL" },
-  { id: "POWERED_DESCENT", label: "DESCENT", defaultPreset: "PDI_FULL" },
-];
+export const MISSION_STAGES: readonly StageSwitchChoice[] = SELECTABLE_STAGE_IDS.map((id) => {
+  const meta = STAGE_UI_META[id];
+  return {
+    id,
+    label: meta.descriptor.shortLabel,
+    defaultPreset: meta.defaultPreset,
+    accentClass: meta.stageAccentClass,
+  };
+});
 
-export const PRESETS: readonly SimScenarioPreset[] = POWERED_DESCENT_STAGE.presets;
+export const PRESETS: readonly SimScenarioPreset[] =
+  STAGE_UI_META.POWERED_DESCENT.descriptor.presets;
 
 export function presetsForStage(stageId: MissionStageId): readonly SimScenarioPreset[] {
-  if (stageId === "LAUNCH_TLI") {
-    return LAUNCH_TLI_STAGE.presets;
-  }
-  return POWERED_DESCENT_STAGE.presets;
+  return getStageUiMeta(stageId).descriptor.presets;
+}
+
+export function camerasForStage(stageId: MissionStageId): readonly StageCameraMeta[] {
+  return getStageUiMeta(stageId).cameras;
+}
+
+export function overlaysForStage(stageId: MissionStageId): readonly StageOverlayMeta[] {
+  return getStageUiMeta(stageId).overlays;
 }
 
 export const TIME_SCALES: readonly number[] = [0.25, 1, 2, 4, 8, 16];
@@ -49,27 +64,9 @@ export function formatAutoScale(scale: number): string {
   return `${Number(scale.toFixed(1))}×`;
 }
 
-export const CAMERAS: readonly { mode: CameraMode; label: string; keyHint: string }[] = [
-  { mode: "CHASE_ORBIT", label: "CHASE", keyHint: "1" },
-  { mode: "COCKPIT_LPD", label: "LPD", keyHint: "2" },
-  { mode: "SURFACE_TRACK", label: "SURFACE", keyHint: "3" },
-  { mode: "RADAR_BEAM", label: "RADAR", keyHint: "4" },
-  { mode: "FREE_ORBIT", label: "ORBIT", keyHint: "5" },
-];
+export const CAMERAS: readonly StageCameraMeta[] = STAGE_UI_META.POWERED_DESCENT.cameras;
 
-export const OVERLAY_ITEMS: readonly { key: keyof RenderOverlayFlags; label: string }[] = [
-  { key: "terrainContours", label: "Terrain Contours" },
-  { key: "craterLabels", label: "Crater Markers" },
-  { key: "radarBeams", label: "Landing Radar Beams" },
-  { key: "velocityVectors", label: "Vel / Accel Vectors" },
-  { key: "thrustAndRcsPlumes", label: "DPS & RCS Plumes" },
-  { key: "trajectoryRibbon", label: "Flight Path Ribbon" },
-  { key: "predictedPath", label: "Predicted Klumpp Arc" },
-  { key: "lpdReticle", label: "LPD Window Reticle" },
-  { key: "contactProbes", label: "Contact Probes" },
-  { key: "starfield", label: "Inertial Starfield" },
-  { key: "bloomGlow", label: "HDR Vector Bloom" },
-];
+export const OVERLAY_ITEMS: readonly StageOverlayMeta[] = STAGE_UI_META.POWERED_DESCENT.overlays;
 
 export function touchdownStatusTone(status: VehicleState6Dof["touchdownStatus"]): StatusTone {
   switch (status) {

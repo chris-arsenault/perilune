@@ -18,12 +18,12 @@ import {
   formatTouchdownStatus,
 } from "./format";
 import {
-  CAMERAS,
   MISSION_STAGES,
-  OVERLAY_ITEMS,
   TIME_SCALES,
+  camerasForStage,
   formatAutoScale,
   guidancePhaseTone,
+  overlaysForStage,
   presetsForStage,
   touchdownStatusTone,
 } from "./missionControls";
@@ -38,6 +38,7 @@ import {
   buildTouchdownStatusPopup,
   buildTransportPopup,
 } from "./popupContentTopBar";
+import { getStageUiMeta } from "./stageRegistry";
 
 export type PhonePanel = "DSKY" | "FLY" | "AGC" | "MORE" | "MENU";
 
@@ -147,9 +148,9 @@ export function PhoneShell(props: PhoneShellProps) {
 
 function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShellProps) {
   const explain = useExplain();
-  const isLaunch = activeStage === "LAUNCH_TLI";
-  const launch = isLaunch ? (snapshot?.launch ?? null) : null;
-  const phase = snapshot?.phase ?? (isLaunch ? "PRE_LAUNCH" : "PRE_PDI");
+  const stageMeta = getStageUiMeta(activeStage);
+  const launch = stageMeta.capabilities.hasAero ? (snapshot?.launch ?? null) : null;
+  const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
 
@@ -165,7 +166,7 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
       <span
         className="obs-clock-val"
         data-testid="clock-met"
-        {...explain("met", () => buildClockPopup("MET", snapshot), "bottom")}
+        {...explain("met", () => buildClockPopup("MET", snapshot, activeStage), "bottom")}
       >
         {snapshot ? formatMet(snapshot.vehicle.missionTimeSec) : "T+--:--.-"}
       </span>
@@ -210,11 +211,18 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
 }
 
 /** Pause, speed and camera. The pickers are native selects, which phones handle best. */
-function PhoneTransport({ snapshot, cameraMode, onCommand, onCameraModeChange }: PhoneShellProps) {
+function PhoneTransport({
+  snapshot,
+  activeStage,
+  cameraMode,
+  onCommand,
+  onCameraModeChange,
+}: PhoneShellProps) {
   const explain = useExplain();
   const paused = snapshot?.paused ?? true;
   const timeScale = snapshot?.timeScale ?? 1;
   const auto = snapshot?.autoTimeScale ?? true;
+  const stageCameras = camerasForStage(activeStage);
 
   return (
     <div className="obs-phone-transport" role="group" aria-label="Playback and Camera">
@@ -223,7 +231,11 @@ function PhoneTransport({ snapshot, cameraMode, onCommand, onCameraModeChange }:
         className={`obs-btn ${paused ? "obs-btn--emerald" : "obs-btn--amber"}`}
         onClick={() => onCommand({ type: "SET_PAUSED", paused: !paused })}
         data-testid="btn-play-pause"
-        {...explain("play-pause", () => buildTransportPopup("PLAY_PAUSE", snapshot), "top")}
+        {...explain(
+          "play-pause",
+          () => buildTransportPopup("PLAY_PAUSE", snapshot, activeStage),
+          "top"
+        )}
       >
         {paused ? "PLAY" : "PAUSE"}
       </button>
@@ -252,12 +264,12 @@ function PhoneTransport({ snapshot, cameraMode, onCommand, onCameraModeChange }:
         aria-label="Camera"
         value={cameraMode}
         onChange={(e) => {
-          const camera = CAMERAS.find((c) => c.mode === e.target.value);
+          const camera = stageCameras.find((c) => c.mode === e.target.value);
           if (camera) onCameraModeChange(camera.mode);
         }}
         data-testid="phone-camera"
       >
-        {CAMERAS.map((camera) => (
+        {stageCameras.map((camera) => (
           <option key={camera.mode} value={camera.mode}>
             {camera.label}
           </option>
@@ -267,7 +279,11 @@ function PhoneTransport({ snapshot, cameraMode, onCommand, onCameraModeChange }:
   );
 }
 
-function OperationModeSwitch({ operationMode, onOperationModeChange }: PhoneShellProps) {
+function OperationModeSwitch({
+  activeStage,
+  operationMode,
+  onOperationModeChange,
+}: PhoneShellProps) {
   const explain = useExplain();
   return (
     <div className="obs-phone-choices" role="group" aria-label="Automated or Manual Mode">
@@ -279,7 +295,11 @@ function OperationModeSwitch({ operationMode, onOperationModeChange }: PhoneShel
           onClick={() => onOperationModeChange(mode)}
           aria-pressed={operationMode === mode}
           data-testid={`mode-toggle-${mode.toLowerCase()}`}
-          {...explain(`mode-${mode}`, () => buildOperationModePopup(mode, operationMode), "top")}
+          {...explain(
+            `mode-${mode}`,
+            () => buildOperationModePopup(mode, operationMode, activeStage),
+            "top"
+          )}
         >
           {mode}
         </button>
@@ -328,8 +348,9 @@ function MenuPanel({
   onToggleOverlay,
 }: PhoneShellProps) {
   const explain = useExplain();
-  const isLaunch = activeStage === "LAUNCH_TLI";
+  const stageMeta = getStageUiMeta(activeStage);
   const stagePresets = presetsForStage(activeStage);
+  const stageOverlays = overlaysForStage(activeStage);
   const startPreset = (preset: SimScenarioPreset) => {
     onSelectPreset(preset);
     onOpenPanel(null);
@@ -347,13 +368,7 @@ function MenuPanel({
           <button
             key={stage.id}
             type="button"
-            className={`obs-btn ${
-              activeStage === stage.id
-                ? stage.id === "LAUNCH_TLI"
-                  ? "is-active-launch"
-                  : "is-active-auto"
-                : ""
-            }`}
+            className={`obs-btn ${activeStage === stage.id ? stage.accentClass : ""}`}
             aria-pressed={activeStage === stage.id}
             onClick={() => selectStage(stage.id)}
             data-testid={`stage-toggle-${stage.id}`}
@@ -445,7 +460,7 @@ function MenuPanel({
 
       <h2 className="obs-subhead">LAYERS</h2>
       <div className="obs-phone-layers" role="group" aria-label="Overlay Layer Toggles">
-        {OVERLAY_ITEMS.map((item) => (
+        {stageOverlays.map((item) => (
           <label key={item.key} className="obs-check-row">
             <input
               type="checkbox"
@@ -459,8 +474,7 @@ function MenuPanel({
       </div>
 
       <p className="obs-phone-about">
-        {isLaunch ? "PERILUNE // SA-506 SATURN V" : "PERILUNE // LM-5 EAGLE"} ·{" "}
-        {romName ?? "AGC ROM INIT"}
+        {stageMeta.brandTitle} · {romName ?? "AGC ROM INIT"}
         <br />
         GET {snapshot ? formatGet(snapshot.vehicle.getSec) : "---:--:--"} · Hold any readout or
         button for an explanation.

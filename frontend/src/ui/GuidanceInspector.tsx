@@ -4,6 +4,8 @@ import {
   type DapAxisPhasePlane,
   type DapPhasePlaneState,
   type KlumppState,
+  type LaunchVehicleTelemetry,
+  type MissionStageId,
   type VehicleState6Dof,
 } from "../contracts";
 import { formatDistance, formatRadAsDeg, formatSigned, safeFinite } from "./format";
@@ -15,11 +17,14 @@ import {
   buildRadarBeamPopup,
   buildSensorPopup,
 } from "./popupContentInspectors";
+import { getStageUiMeta } from "./stageRegistry";
 
 export interface GuidanceInspectorProps {
   dap: DapPhasePlaneState | null;
   klumpp: KlumppState | null;
   vehicle: VehicleState6Dof | null;
+  stageId?: MissionStageId;
+  launch?: LaunchVehicleTelemetry | null;
 }
 
 const PP_W = 120;
@@ -238,12 +243,23 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
   );
 }
 
-export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorProps) {
+export function GuidanceInspector({
+  dap,
+  klumpp,
+  vehicle,
+  stageId = "POWERED_DESCENT",
+  launch = null,
+}: GuidanceInspectorProps) {
   const explain = useExplain();
+  const { capabilities } = getStageUiMeta(stageId);
   if (!dap || !klumpp || !vehicle) {
     return (
       <div className="obs-empty-state">
-        <span>AWAITING DAP &amp; KLUMPP GUIDANCE TELEMETRY...</span>
+        <span>
+          {capabilities.hasLpd
+            ? "AWAITING DAP & KLUMPP GUIDANCE TELEMETRY..."
+            : "AWAITING P11 / IGM ASCENT GUIDANCE TELEMETRY..."}
+        </span>
       </div>
     );
   }
@@ -258,13 +274,16 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
 
   const { imu, radar } = vehicle;
   const sigPct = Math.max(0, Math.min(100, safeFinite(radar.signalStrength, 0) * 100));
+  const attErr = klumpp.attitudeErrorDeg;
 
   return (
     <div className="obs-inspector-stack" data-testid="guidance-inspector">
-      {/* 3-Axis DAP Phase-Plane Portraits */}
+      {/* 3-Axis DAP / TVC Phase-Plane Portraits */}
       <section className="obs-subpanel" aria-label="3-Axis Digital Autopilot Phase Planes">
         <header className="obs-subpanel-header">
-          <span className="obs-subhead">DAP PHASE-PLANE PORTRAITS</span>
+          <span className="obs-subhead">
+            {capabilities.hasAero ? "TVC / ATTITUDE PHASE PLANES" : "DAP PHASE-PLANE PORTRAITS"}
+          </span>
           <div className="obs-flag-strip">
             <span
               className={`obs-flag ${dap.wideDeadband ? "is-on obs-flag--amber" : ""}`}
@@ -288,57 +307,114 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
         </div>
       </section>
 
-      {/* Klumpp Powered Descent Guidance */}
-      <section className="obs-subpanel" aria-label="Klumpp Powered Descent Guidance">
+      {/* Guidance Section: Klumpp Powered Descent vs Saturn V P11 / IGM Ascent */}
+      <section
+        className="obs-subpanel"
+        aria-label={
+          capabilities.hasLpd
+            ? "Klumpp Powered Descent Guidance"
+            : "Saturn V P11 and IGM Ascent Guidance"
+        }
+        data-testid={capabilities.hasLpd ? "klumpp-guidance-panel" : "launch-igm-guidance"}
+      >
         <header
           className="obs-subpanel-header"
-          {...explain("klumpp-prog", () => buildKlumppPopup("PROGRAM", klumpp, vehicle), "left")}
+          data-testid="guidance-program-header"
+          {...explain(
+            "klumpp-prog",
+            () => buildKlumppPopup("PROGRAM", klumpp, vehicle, stageId),
+            "left"
+          )}
         >
-          <span className="obs-subhead">KLUMPP GUIDANCE</span>
+          <span className="obs-subhead">
+            {capabilities.hasLpd ? "KLUMPP GUIDANCE" : "P11 / IGM ASCENT GUIDANCE"}
+          </span>
           <div className="obs-panel-meta">
             <span className="obs-badge obs-badge--cyan">P{klumpp.program}</span>
             <span className="obs-micro-tag">TGO {safeFinite(klumpp.tgoSec, 0).toFixed(1)}s</span>
           </div>
         </header>
 
-        {/* Throttle Cmd vs Actual */}
-        <div
-          className="obs-dual-bar-block"
-          {...explain(
-            "klumpp-throttle",
-            () => buildKlumppPopup("THROTTLE", klumpp, vehicle),
-            "left"
-          )}
-        >
-          <div className="obs-kv-inline">
-            <span className="obs-micro-label">DPS THROTTLE CMD / ACT</span>
-            <span className="obs-mono-val">
-              <span className="obs-txt-cyan">{cmdThrottlePct.toFixed(1)}%</span>
-              {" / "}
-              <span className="obs-txt-amber">{actThrottlePct.toFixed(1)}%</span>
-            </span>
-          </div>
-          <div className="obs-dual-meter">
-            <div className="obs-meter obs-meter--thin">
-              <div
-                className="obs-meter-fill obs-meter-fill--cyan"
-                style={{ width: `${cmdThrottlePct.toFixed(1)}%` }}
-              />
+        {/* Throttle Cmd vs Actual (LM DPS only) */}
+        {capabilities.hasDpsThrottle && (
+          <div
+            className="obs-dual-bar-block"
+            data-testid="guidance-dps-throttle"
+            {...explain(
+              "klumpp-throttle",
+              () => buildKlumppPopup("THROTTLE", klumpp, vehicle),
+              "left"
+            )}
+          >
+            <div className="obs-kv-inline">
+              <span className="obs-micro-label">DPS THROTTLE CMD / ACT</span>
+              <span className="obs-mono-val">
+                <span className="obs-txt-cyan">{cmdThrottlePct.toFixed(1)}%</span>
+                {" / "}
+                <span className="obs-txt-amber">{actThrottlePct.toFixed(1)}%</span>
+              </span>
             </div>
-            <div className="obs-meter obs-meter--thin">
-              <div
-                className="obs-meter-fill obs-meter-fill--amber"
-                style={{ width: `${actThrottlePct.toFixed(1)}%` }}
-              />
+            <div className="obs-dual-meter">
+              <div className="obs-meter obs-meter--thin">
+                <div
+                  className="obs-meter-fill obs-meter-fill--cyan"
+                  style={{ width: `${cmdThrottlePct.toFixed(1)}%` }}
+                />
+              </div>
+              <div className="obs-meter obs-meter--thin">
+                <div
+                  className="obs-meter-fill obs-meter-fill--amber"
+                  style={{ width: `${actThrottlePct.toFixed(1)}%` }}
+                />
+              </div>
             </div>
           </div>
-        </div>
+        )}
+
+        {/* Saturn V P11 / IGM Ascent Guidance Summary */}
+        {!capabilities.hasLpd && (
+          <div className="obs-kv-group" data-testid="launch-igm-summary">
+            <div className="obs-kv">
+              <span>GUIDANCE MODE</span>
+              <span className="obs-val obs-txt-cyan">
+                {launch
+                  ? launch.activeStage === 1
+                    ? "S-IC PITCH PROGRAM"
+                    : launch.activeStage === 4
+                      ? "SECO-1 ORBIT MONITOR"
+                      : `IGM CLOSED-LOOP (${launch.stageName})`
+                  : "P11 EOI MONITOR"}
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>ATT ERR (R/P/Y)</span>
+              <span className="obs-val obs-txt-violet">
+                {formatSigned(attErr[0], 2)}° / {formatSigned(attErr[1], 2)}° /{" "}
+                {formatSigned(attErr[2], 2)}°
+              </span>
+            </div>
+            {launch && (
+              <div className="obs-kv">
+                <span>AZIMUTH / DOWNRANGE</span>
+                <span className="obs-val obs-txt-amber">
+                  {Math.round(launch.launchAzimuthDeg).toString().padStart(3, "0")}° ·{" "}
+                  {formatDistance(launch.downrangeM)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Target vs Actual State Vector Table */}
         <table
           className="obs-table obs-table--compact obs-table--klumpp"
-          aria-label="Klumpp Target vs Actual"
-          {...explain("klumpp-state", () => buildKlumppPopup("STATE", klumpp, vehicle), "left")}
+          aria-label="Guidance Target vs Actual"
+          data-testid="guidance-state-table"
+          {...explain(
+            "klumpp-state",
+            () => buildKlumppPopup("STATE", klumpp, vehicle, stageId),
+            "left"
+          )}
         >
           <colgroup>
             <col style={{ width: "18%" }} />
@@ -378,41 +454,57 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
           </tbody>
         </table>
 
-        {/* LPD Angle Gauge & Redesignation */}
-        <div
-          className="obs-lpd-gauge"
-          {...explain("klumpp-lpd", () => buildKlumppPopup("LPD", klumpp, vehicle), "left")}
-        >
-          <div className="obs-kv-inline">
-            <span className="obs-micro-label">LPD LOOK ANGLE (0°–45°)</span>
-            <span className="obs-mono-val obs-txt-cyan">{lpdAngle.toFixed(1)}°</span>
+        {/* LPD Angle Gauge & Redesignation (LM P64/P66 only) */}
+        {capabilities.hasLpd && (
+          <div
+            className="obs-lpd-gauge"
+            data-testid="guidance-lpd-gauge"
+            {...explain("klumpp-lpd", () => buildKlumppPopup("LPD", klumpp, vehicle), "left")}
+          >
+            <div className="obs-kv-inline">
+              <span className="obs-micro-label">LPD LOOK ANGLE (0°–45°)</span>
+              <span className="obs-mono-val obs-txt-cyan">{lpdAngle.toFixed(1)}°</span>
+            </div>
+            <div className="obs-gauge-track">
+              <div className="obs-gauge-fill" style={{ width: `${lpdPct.toFixed(1)}%` }} />
+              <div className="obs-gauge-tick" style={{ left: "33.3%" }} />
+              <div className="obs-gauge-tick" style={{ left: "66.6%" }} />
+            </div>
+            <div className="obs-kv-inline obs-kv-inline--dim">
+              <span>REDESIGNATION OFFSET</span>
+              <span>
+                E {formatSigned(klumpp.redesignationOffsetEnuM[0], 1)}m · N{" "}
+                {formatSigned(klumpp.redesignationOffsetEnuM[1], 1)}m
+              </span>
+            </div>
           </div>
-          <div className="obs-gauge-track">
-            <div className="obs-gauge-fill" style={{ width: `${lpdPct.toFixed(1)}%` }} />
-            <div className="obs-gauge-tick" style={{ left: "33.3%" }} />
-            <div className="obs-gauge-tick" style={{ left: "66.6%" }} />
-          </div>
-          <div className="obs-kv-inline obs-kv-inline--dim">
-            <span>REDESIGNATION OFFSET</span>
-            <span>
-              E {formatSigned(klumpp.redesignationOffsetEnuM[0], 1)}m · N{" "}
-              {formatSigned(klumpp.redesignationOffsetEnuM[1], 1)}m
-            </span>
-          </div>
-        </div>
+        )}
       </section>
 
-      {/* Sensor Signal Monitor: IMU + 4-Beam Landing Radar */}
-      <section className="obs-subpanel" aria-label="IMU and Landing Radar Sensors">
+      {/* Sensor Signal Monitor: IMU (+ 4-Beam Landing Radar when stage supports it) */}
+      <section
+        className="obs-subpanel"
+        aria-label={
+          capabilities.hasLandingRadar
+            ? "IMU and Landing Radar Sensors"
+            : "IU and CMC Inertial Platform Sensors"
+        }
+      >
         <header className="obs-subpanel-header">
-          <span className="obs-subhead">IMU &amp; LANDING RADAR</span>
+          <span className="obs-subhead">
+            {capabilities.hasLandingRadar
+              ? "IMU & LANDING RADAR"
+              : "IU / CMC INERTIAL PLATFORM (IMU)"}
+          </span>
           <div className="obs-flag-strip">
             <span className={`obs-flag ${imu.gimbalLockWarning ? "is-on obs-flag--crimson" : ""}`}>
               GIMBAL LOCK
             </span>
-            <span className={`obs-flag ${radar.dataGood ? "is-on obs-flag--emerald" : ""}`}>
-              LR DATA GOOD
-            </span>
+            {capabilities.hasLandingRadar && (
+              <span className={`obs-flag ${radar.dataGood ? "is-on obs-flag--emerald" : ""}`}>
+                LR DATA GOOD
+              </span>
+            )}
           </div>
         </header>
 
@@ -464,95 +556,97 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
           </div>
         </div>
 
-        {/* Landing Radar Telemetry & 4 Beams */}
-        <div className="obs-radar-block">
-          <div
-            className="obs-radar-flags"
-            {...explain("sensor-radar", () => buildSensorPopup("RADAR_STATUS", vehicle), "left")}
-          >
-            <span className={`obs-flag ${radar.powered ? "is-on obs-flag--cyan" : ""}`}>
-              PWR {radar.powered ? "ON" : "OFF"}
-            </span>
-            <span className="obs-flag is-on">ANT POS {radar.antennaPosition}</span>
-            <span className={`obs-flag ${radar.rangeLock ? "is-on obs-flag--emerald" : ""}`}>
-              RNG LOCK
-            </span>
-            <span className={`obs-flag ${radar.velocityLock ? "is-on obs-flag--emerald" : ""}`}>
-              VEL LOCK
-            </span>
-          </div>
-
-          <div
-            className="obs-radar-metrics"
-            {...explain(
-              "sensor-radar-metrics",
-              () => buildSensorPopup("RADAR_STATUS", vehicle),
-              "left"
-            )}
-          >
-            <div className="obs-kv">
-              <span>LR ALT</span>
-              <span className="obs-val obs-txt-emerald">
-                {radar.altitudeM !== null ? formatDistance(radar.altitudeM) : "UNLOCKED"}
+        {/* Landing Radar Telemetry & 4 Beams (LM Powered Descent only) */}
+        {capabilities.hasLandingRadar && (
+          <div className="obs-radar-block" data-testid="landing-radar-block">
+            <div
+              className="obs-radar-flags"
+              {...explain("sensor-radar", () => buildSensorPopup("RADAR_STATUS", vehicle), "left")}
+            >
+              <span className={`obs-flag ${radar.powered ? "is-on obs-flag--cyan" : ""}`}>
+                PWR {radar.powered ? "ON" : "OFF"}
+              </span>
+              <span className="obs-flag is-on">ANT POS {radar.antennaPosition}</span>
+              <span className={`obs-flag ${radar.rangeLock ? "is-on obs-flag--emerald" : ""}`}>
+                RNG LOCK
+              </span>
+              <span className={`obs-flag ${radar.velocityLock ? "is-on obs-flag--emerald" : ""}`}>
+                VEL LOCK
               </span>
             </div>
-            <div className="obs-kv">
-              <span>SLANT RNG</span>
-              <span className="obs-val">
-                {radar.slantRangeM !== null ? formatDistance(radar.slantRangeM) : "—"}
-              </span>
-            </div>
-            <div className="obs-kv">
-              <span>LR VEL (B)</span>
-              <span className="obs-val">
-                {radar.velocityBodyMps
-                  ? `${formatSigned(radar.velocityBodyMps[0], 1)}, ${formatSigned(radar.velocityBodyMps[1], 1)}, ${formatSigned(radar.velocityBodyMps[2], 1)}`
-                  : "—"}
-              </span>
-            </div>
-          </div>
 
-          <div
-            className="obs-exec-bar-row"
-            {...explain(
-              "sensor-radar-sig",
-              () => buildSensorPopup("RADAR_SIGNAL", vehicle),
-              "left"
-            )}
-          >
-            <span className="obs-micro-label">LR SIG</span>
-            <div className="obs-meter">
-              <div
-                className={`obs-meter-fill ${sigPct > 40 ? "obs-meter-fill--emerald" : "obs-meter-fill--amber"}`}
-                style={{ width: `${sigPct.toFixed(0)}%` }}
-              />
-            </div>
-            <span className="obs-mono-val">{sigPct.toFixed(0)}%</span>
-          </div>
-
-          <div className="obs-beam-grid">
-            {radar.beams.map((beam) => (
-              <div
-                key={beam.id}
-                className={`obs-beam-chip ${beam.locked ? "is-locked" : ""}`}
-                {...explain(`beam-${beam.id}`, () => buildRadarBeamPopup(beam), "left")}
-              >
-                <span className="obs-beam-name">
-                  B{beam.id} {beam.kind === "range" ? "RNG" : "VEL"}
-                </span>
-                <span className="obs-beam-val">
-                  {beam.locked
-                    ? beam.kind === "range" && beam.slantRangeM !== null
-                      ? formatDistance(beam.slantRangeM)
-                      : beam.dopplerVelMps !== null
-                        ? `${formatSigned(beam.dopplerVelMps, 1)} m/s`
-                        : "LOCK"
-                    : "NO LOCK"}
+            <div
+              className="obs-radar-metrics"
+              {...explain(
+                "sensor-radar-metrics",
+                () => buildSensorPopup("RADAR_STATUS", vehicle),
+                "left"
+              )}
+            >
+              <div className="obs-kv">
+                <span>LR ALT</span>
+                <span className="obs-val obs-txt-emerald">
+                  {radar.altitudeM !== null ? formatDistance(radar.altitudeM) : "UNLOCKED"}
                 </span>
               </div>
-            ))}
+              <div className="obs-kv">
+                <span>SLANT RNG</span>
+                <span className="obs-val">
+                  {radar.slantRangeM !== null ? formatDistance(radar.slantRangeM) : "—"}
+                </span>
+              </div>
+              <div className="obs-kv">
+                <span>LR VEL (B)</span>
+                <span className="obs-val">
+                  {radar.velocityBodyMps
+                    ? `${formatSigned(radar.velocityBodyMps[0], 1)}, ${formatSigned(radar.velocityBodyMps[1], 1)}, ${formatSigned(radar.velocityBodyMps[2], 1)}`
+                    : "—"}
+                </span>
+              </div>
+            </div>
+
+            <div
+              className="obs-exec-bar-row"
+              {...explain(
+                "sensor-radar-sig",
+                () => buildSensorPopup("RADAR_SIGNAL", vehicle),
+                "left"
+              )}
+            >
+              <span className="obs-micro-label">LR SIG</span>
+              <div className="obs-meter">
+                <div
+                  className={`obs-meter-fill ${sigPct > 40 ? "obs-meter-fill--emerald" : "obs-meter-fill--amber"}`}
+                  style={{ width: `${sigPct.toFixed(0)}%` }}
+                />
+              </div>
+              <span className="obs-mono-val">{sigPct.toFixed(0)}%</span>
+            </div>
+
+            <div className="obs-beam-grid">
+              {radar.beams.map((beam) => (
+                <div
+                  key={beam.id}
+                  className={`obs-beam-chip ${beam.locked ? "is-locked" : ""}`}
+                  {...explain(`beam-${beam.id}`, () => buildRadarBeamPopup(beam), "left")}
+                >
+                  <span className="obs-beam-name">
+                    B{beam.id} {beam.kind === "range" ? "RNG" : "VEL"}
+                  </span>
+                  <span className="obs-beam-val">
+                    {beam.locked
+                      ? beam.kind === "range" && beam.slantRangeM !== null
+                        ? formatDistance(beam.slantRangeM)
+                        : beam.dopplerVelMps !== null
+                          ? `${formatSigned(beam.dopplerVelMps, 1)} m/s`
+                          : "LOCK"
+                      : "NO LOCK"}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </section>
     </div>
   );

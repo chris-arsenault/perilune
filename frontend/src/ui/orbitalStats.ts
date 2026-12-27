@@ -16,9 +16,11 @@
 import {
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   RAD_TO_DEG,
+  SATURN_V_STAGES,
   STANDARD_G0,
   ZERO_VEC3,
   localEnuToBodyInertial,
+  type LaunchVehicleTelemetry,
   type ReferenceFrameDescriptor,
   type Vec3,
   type VehicleState6Dof,
@@ -26,6 +28,28 @@ import {
 
 /** High-level orbital trajectory regime for HUD display. */
 export type OrbitRegime = "ORBITAL" | "SUBORBITAL" | "ESCAPE" | "SURFACE";
+
+/** Unified propulsion, thrust-to-weight, and Tsiolkovsky ΔV summary for the active vehicle stage. */
+export interface ActivePropulsionSummary {
+  /** Active engine thrust magnitude (N). */
+  thrustN: number;
+  /** Effective specific impulse of the active propulsion stage (s). */
+  ispSec: number;
+  /** Remaining usable propellant in the active propulsion stage (kg). */
+  propellantKg: number;
+  /** Initial usable propellant of the active propulsion stage (kg). */
+  propellantInitialKg: number;
+  /** Remaining usable propellant percentage (`0..100`). */
+  propellantPct: number;
+  /** Remaining Tsiolkovsky delta-V `Isp * g0 * ln(m_total / m_burnout)` (m / s). */
+  remainingDeltaVMps: number;
+  /** Live Thrust-to-Weight Ratio `thrustN / (totalMassKg * g_local)`. */
+  localTwr: number;
+  /** Compact engine status badge (`"S-IC BURN"`, `"SECO-1"`, `"PAD IDLE"`, `"COAST"`, `"IGNITED"`, `"CUTOFF"`). */
+  statusTag: string;
+  /** Active engine cluster label (`"S-IC · 5×F-1"`, `"S-II · 4×J-2"`, `"SECO-1"`, `"TRW LMDE (DPS)"`). */
+  engineLabel: string;
+}
 
 /** Computed flight, propulsion, target, and Keplerian orbital telemetry. */
 export interface OrbitalFlightStats {
@@ -45,17 +69,19 @@ export interface OrbitalFlightStats {
   targetBearingDeg: number;
   /** 8-point cardinal direction from vehicle to target (`"N"`, `"NE"`, ..., `"W"`, `"NW"`). */
   targetCardinal: string;
-  /** Active DPS thrust magnitude (N). */
+  /** Unified active-stage propulsion, TWR, and Tsiolkovsky ΔV summary. */
+  propulsion: ActivePropulsionSummary;
+  /** Active thrust magnitude (N) — mirrors `propulsion.thrustN`. */
   thrustN: number;
-  /** Active DPS thrust magnitude (kN). */
+  /** Active thrust magnitude (kN) — mirrors `propulsion.thrustN / 1000`. */
   thrustKn: number;
-  /** Local lunar gravitational acceleration `MOON_MU / r^2` (m / s^2). */
+  /** Local gravitational acceleration `body.mu / r^2` (m / s^2). */
   localGravityMps2: number;
-  /** Live lunar Thrust-to-Weight Ratio `thrustN / (totalMassKg * g_local)`. */
+  /** Live local-body Thrust-to-Weight Ratio — mirrors `propulsion.localTwr`. */
   lunarTwr: number;
-  /** Usable DPS propellant remaining percentage (`0..100`). */
+  /** Usable active-stage propellant remaining percentage (`0..100`) — mirrors `propulsion.propellantPct`. */
   dpsPropellantPct: number;
-  /** Remaining usable DPS Tsiolkovsky delta-V `Isp * g0 * ln(m_total / m_burnout)` (m / s). */
+  /** Remaining Tsiolkovsky delta-V (m / s) — mirrors `propulsion.remainingDeltaVMps`. */
   remainingDeltaVMps: number;
   /** Classified orbital regime. */
   orbitRegime: OrbitRegime;
@@ -103,13 +129,106 @@ export function bearingToCardinal(bearingDeg: number): string {
 }
 
 /**
+ * Resolve unified propulsion, local TWR, and Tsiolkovsky ΔV telemetry for either
+ * the active Saturn V launch stage or LM-5 Eagle's Descent Propulsion System.
+ */
+export function resolveActivePropulsion(
+  vehicle: VehicleState6Dof,
+  launch: LaunchVehicleTelemetry | null | undefined,
+  localGravityMps2: number
+): ActivePropulsionSummary {
+  const totalMassKg = Math.max(0, finiteOr(vehicle.mass.totalMassKg, 0));
+  const safeG = Math.max(0, finiteOr(localGravityMps2, 0));
+
+  if (launch) {
+    const thrustN = Math.max(0, finiteOr(launch.engineThrustN, 0));
+    const stageSpec =
+      SATURN_V_STAGES[Math.min(2, Math.max(0, launch.activeStage - 1))] ?? SATURN_V_STAGES[2];
+    const fallbackIspSec =
+      launch.activeStage === 1 && !launch.holdDownReleased
+        ? stageSpec.ispSeaLevelSec
+        : stageSpec.ispVacSec;
+    const rawIsp = finiteOr(launch.engineIspSec, 0);
+    const ispSec = rawIsp > 0 ? rawIsp : fallbackIspSec;
+    const propellantKg = Math.max(0, finiteOr(launch.stagePropellantKg, 0));
+    const propellantInitialKg = Math.max(0, finiteOr(launch.stagePropellantInitialKg, 0));
+    const propellantPct = clamp(finiteOr(launch.stagePropellantPct, 0), 0, 100);
+    const dryMassKg = Math.max(0, finiteOr(vehicle.mass.dryMassKg, 0));
+    const localTwr = totalMassKg > 0 && safeG > 0 ? thrustN / (totalMassKg * safeG) : 0;
+    const burnoutMassKg = Math.max(dryMassKg, totalMassKg - propellantKg, 1);
+    const remainingDeltaVMps =
+      propellantKg > 0 && ispSec > 0 && totalMassKg > burnoutMassKg
+        ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
+        : 0;
+    const thrustActive = thrustN > 500;
+    const statusTag = thrustActive
+      ? `${launch.stageName} BURN`
+      : launch.activeStage === 4
+        ? "SECO-1"
+        : launch.activeStage === 1 && !launch.holdDownReleased
+          ? "PAD IDLE"
+          : "COAST";
+    const engineLabel =
+      launch.activeStage === 1
+        ? `S-IC · ${launch.enginesActive}×F-1`
+        : launch.activeStage === 2
+          ? `S-II · ${launch.enginesActive}×J-2`
+          : launch.activeStage === 3
+            ? `S-IVB · ${launch.enginesActive}×J-2`
+            : "SECO-1";
+
+    return {
+      thrustN,
+      ispSec,
+      propellantKg,
+      propellantInitialKg,
+      propellantPct,
+      remainingDeltaVMps,
+      localTwr,
+      statusTag,
+      engineLabel,
+    };
+  }
+
+  const thrustN = Math.max(0, finiteOr(vehicle.dps.thrustN, 0));
+  const rawIsp = finiteOr(vehicle.dps.ispSec, FALLBACK_DPS_ISP_SEC);
+  const ispSec = rawIsp > 0 ? rawIsp : FALLBACK_DPS_ISP_SEC;
+  const propellantKg = Math.max(0, finiteOr(vehicle.propellant.dpsPropellantTotalKg, 0));
+  const propellantInitialKg = Math.max(0, finiteOr(vehicle.propellant.dpsPropellantInitialKg, 0));
+  const propellantPct = clamp(finiteOr(vehicle.propellant.dpsPropellantPct, 0), 0, 100);
+  const dryMassKg = Math.max(0, finiteOr(vehicle.mass.dryMassKg, 0));
+  const localTwr = totalMassKg > 0 && safeG > 0 ? thrustN / (totalMassKg * safeG) : 0;
+  // Using burnoutMass = max(dryMass, totalMass - usableDpsProp) equals dryMass when RCS mass is
+  // excluded, and cleanly reaches 0 m/s when DPS propellant is exhausted.
+  const burnoutMassKg = Math.max(dryMassKg, totalMassKg - propellantKg);
+  const remainingDeltaVMps =
+    propellantKg > 0 && totalMassKg > burnoutMassKg && burnoutMassKg > 0
+      ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
+      : 0;
+  const statusTag = vehicle.dps.ignited && thrustN > 50 ? "IGNITED" : "CUTOFF";
+
+  return {
+    thrustN,
+    ispSec,
+    propellantKg,
+    propellantInitialKg,
+    propellantPct,
+    remainingDeltaVMps,
+    localTwr,
+    statusTag,
+    engineLabel: "TRW LMDE (DPS)",
+  };
+}
+
+/**
  * Compute Kerbal-style flight, propulsion, target, and Keplerian orbital telemetry
  * around the active celestial body (`frame.bodyId`, defaulting to Moon / Tranquility Base ENU).
  */
 export function computeOrbitalFlightStats(
   vehicle: VehicleState6Dof,
   targetSiteEnuM: Vec3 = ZERO_VEC3,
-  frame: ReferenceFrameDescriptor = MOON_TRANQUILITY_FRAME_DESCRIPTOR
+  frame: ReferenceFrameDescriptor = MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  launch: LaunchVehicleTelemetry | null = null
 ): OrbitalFlightStats {
   const px = finiteOr(vehicle.positionEnuM[0], 0);
   const py = finiteOr(vehicle.positionEnuM[1], 0);
@@ -154,26 +273,13 @@ export function computeOrbitalFlightStats(
   // Local gravitational acceleration g_local = mu / r^2 (m / s^2)
   const localGravityMps2 = rSq > 1 ? bodyMu / rSq : body.surfaceGravityMps2;
 
-  // Active DPS thrust and live local-body TWR
-  const thrustN = Math.max(0, finiteOr(vehicle.dps.thrustN, 0));
+  // Unified active-stage propulsion, TWR, and Tsiolkovsky delta-V summary
+  const propulsion = resolveActivePropulsion(vehicle, launch, localGravityMps2);
+  const thrustN = propulsion.thrustN;
   const thrustKn = thrustN / 1000;
-  const totalMassKg = Math.max(0, finiteOr(vehicle.mass.totalMassKg, 0));
-  const dryMassKg = Math.max(0, finiteOr(vehicle.mass.dryMassKg, 0));
-  const lunarTwr =
-    totalMassKg > 0 && localGravityMps2 > 0 ? thrustN / (totalMassKg * localGravityMps2) : 0;
-
-  // Usable DPS propellant % and exact Tsiolkovsky delta-V: Isp * g0 * ln(m_total / m_burnout)
-  // Using burnoutMass = max(dryMass, totalMass - usableDpsProp) equals dryMass when RCS mass is
-  // excluded, and cleanly reaches 0 m/s when DPS propellant is exhausted.
-  const dpsPropKg = Math.max(0, finiteOr(vehicle.propellant.dpsPropellantTotalKg, 0));
-  const dpsPropellantPct = clamp(finiteOr(vehicle.propellant.dpsPropellantPct, 0), 0, 100);
-  const rawIsp = finiteOr(vehicle.dps.ispSec, FALLBACK_DPS_ISP_SEC);
-  const ispSec = rawIsp > 0 ? rawIsp : FALLBACK_DPS_ISP_SEC;
-  const burnoutMassKg = Math.max(dryMassKg, totalMassKg - dpsPropKg);
-  const remainingDeltaVMps =
-    dpsPropKg > 0 && totalMassKg > burnoutMassKg && burnoutMassKg > 0
-      ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
-      : 0;
+  const lunarTwr = propulsion.localTwr;
+  const dpsPropellantPct = propulsion.propellantPct;
+  const remainingDeltaVMps = propulsion.remainingDeltaVMps;
 
   const vInertialSq = vix * vix + viy * viy + viz * viz;
   const inertialSpeedMps = Math.sqrt(vInertialSq);
@@ -197,6 +303,7 @@ export function computeOrbitalFlightStats(
       targetDistanceM,
       targetBearingDeg,
       targetCardinal,
+      propulsion,
       thrustN,
       thrustKn,
       localGravityMps2,
@@ -271,6 +378,7 @@ export function computeOrbitalFlightStats(
     targetDistanceM,
     targetBearingDeg,
     targetCardinal,
+    propulsion,
     thrustN,
     thrustKn,
     localGravityMps2,

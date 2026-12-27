@@ -181,7 +181,11 @@ export function TopBar({
             className={`obs-btn obs-btn--dock ${leftDockOpen ? "is-active" : ""}`}
             onClick={onToggleLeftDock}
             aria-pressed={leftDockOpen}
-            {...explain("dock-left", () => buildDockTogglePopup("left", leftDockOpen), "bottom")}
+            {...explain(
+              "dock-left",
+              () => buildDockTogglePopup("left", leftDockOpen, activeStage),
+              "bottom"
+            )}
           >
             DECK
           </button>
@@ -419,7 +423,11 @@ export function TopBar({
             className={`obs-btn obs-btn--dock ${rightDockOpen ? "is-active" : ""}`}
             onClick={onToggleRightDock}
             aria-pressed={rightDockOpen}
-            {...explain("dock-right", () => buildDockTogglePopup("right", rightDockOpen), "bottom")}
+            {...explain(
+              "dock-right",
+              () => buildDockTogglePopup("right", rightDockOpen, activeStage),
+              "bottom"
+            )}
           >
             CORE
           </button>
@@ -459,7 +467,7 @@ export function TopBar({
             data-testid="btn-play-pause"
             {...explain(
               "btn-play-pause",
-              () => buildTransportPopup("PLAY_PAUSE", snapshot),
+              () => buildTransportPopup("PLAY_PAUSE", snapshot, activeStage),
               "bottom"
             )}
           >
@@ -538,7 +546,11 @@ export function TopBar({
             className="obs-btn obs-btn--crimson-outline"
             onClick={() => onSelectPreset(activePreset)}
             data-testid="btn-reset"
-            {...explain("btn-reset", () => buildTransportPopup("RESET", snapshot), "bottom")}
+            {...explain(
+              "btn-reset",
+              () => buildTransportPopup("RESET", snapshot, activeStage),
+              "bottom"
+            )}
           >
             RESET
           </button>

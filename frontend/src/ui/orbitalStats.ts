@@ -16,6 +16,7 @@
 import {
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   RAD_TO_DEG,
+  SATURN_V_STAGES,
   STANDARD_G0,
   ZERO_VEC3,
   localEnuToBodyInertial,
@@ -141,12 +142,20 @@ export function resolveActivePropulsion(
 
   if (launch) {
     const thrustN = Math.max(0, finiteOr(launch.engineThrustN, 0));
-    const ispSec = Math.max(0, finiteOr(launch.engineIspSec, 0));
+    const stageSpec =
+      SATURN_V_STAGES[Math.min(2, Math.max(0, launch.activeStage - 1))] ?? SATURN_V_STAGES[2];
+    const fallbackIspSec =
+      launch.activeStage === 1 && !launch.holdDownReleased
+        ? stageSpec.ispSeaLevelSec
+        : stageSpec.ispVacSec;
+    const rawIsp = finiteOr(launch.engineIspSec, 0);
+    const ispSec = rawIsp > 0 ? rawIsp : fallbackIspSec;
     const propellantKg = Math.max(0, finiteOr(launch.stagePropellantKg, 0));
     const propellantInitialKg = Math.max(0, finiteOr(launch.stagePropellantInitialKg, 0));
     const propellantPct = clamp(finiteOr(launch.stagePropellantPct, 0), 0, 100);
+    const dryMassKg = Math.max(0, finiteOr(vehicle.mass.dryMassKg, 0));
     const localTwr = totalMassKg > 0 && safeG > 0 ? thrustN / (totalMassKg * safeG) : 0;
-    const burnoutMassKg = Math.max(1, totalMassKg - propellantKg);
+    const burnoutMassKg = Math.max(dryMassKg, totalMassKg - propellantKg, 1);
     const remainingDeltaVMps =
       propellantKg > 0 && ispSec > 0 && totalMassKg > burnoutMassKg
         ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)

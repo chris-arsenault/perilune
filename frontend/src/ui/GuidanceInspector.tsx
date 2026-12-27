@@ -319,7 +319,12 @@ export function GuidanceInspector({
       >
         <header
           className="obs-subpanel-header"
-          {...explain("klumpp-prog", () => buildKlumppPopup("PROGRAM", klumpp, vehicle), "left")}
+          data-testid="guidance-program-header"
+          {...explain(
+            "klumpp-prog",
+            () => buildKlumppPopup("PROGRAM", klumpp, vehicle, stageId),
+            "left"
+          )}
         >
           <span className="obs-subhead">
             {capabilities.hasLpd ? "KLUMPP GUIDANCE" : "P11 / IGM ASCENT GUIDANCE"}
@@ -404,7 +409,12 @@ export function GuidanceInspector({
         <table
           className="obs-table obs-table--compact obs-table--klumpp"
           aria-label="Guidance Target vs Actual"
-          {...explain("klumpp-state", () => buildKlumppPopup("STATE", klumpp, vehicle), "left")}
+          data-testid="guidance-state-table"
+          {...explain(
+            "klumpp-state",
+            () => buildKlumppPopup("STATE", klumpp, vehicle, stageId),
+            "left"
+          )}
         >
           <colgroup>
             <col style={{ width: "18%" }} />

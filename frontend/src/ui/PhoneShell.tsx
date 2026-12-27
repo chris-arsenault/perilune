@@ -231,7 +231,11 @@ function PhoneTransport({
         className={`obs-btn ${paused ? "obs-btn--emerald" : "obs-btn--amber"}`}
         onClick={() => onCommand({ type: "SET_PAUSED", paused: !paused })}
         data-testid="btn-play-pause"
-        {...explain("play-pause", () => buildTransportPopup("PLAY_PAUSE", snapshot), "top")}
+        {...explain(
+          "play-pause",
+          () => buildTransportPopup("PLAY_PAUSE", snapshot, activeStage),
+          "top"
+        )}
       >
         {paused ? "PLAY" : "PAUSE"}
       </button>

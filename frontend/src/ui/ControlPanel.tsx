@@ -37,35 +37,14 @@ export interface ControlPanelProps {
 const PERTURBATION_TOGGLES: readonly {
   key: keyof PerturbationConfig;
   label: string;
-  title: string;
 }[] = [
-  { key: "j2Gravity", label: "J2 Gravity", title: "Lunar J2 oblateness harmonic gravity" },
-  {
-    key: "coriolisAndCentrifugal",
-    label: "Coriolis",
-    title: "Rotating-Moon Coriolis & centrifugal terms",
-  },
-  { key: "sloshDamping", label: "Prop Slosh", title: "DPS propellant slosh disturbance torque" },
-  {
-    key: "cgShiftWithBurn",
-    label: "CG Shift",
-    title: "Dynamic CG & inertia tensor shift with burn",
-  },
-  {
-    key: "radarNoise",
-    label: "Radar Noise",
-    title: "Landing Radar range/Doppler noise & off-angle dropout",
-  },
-  {
-    key: "rrSlewAlarm1202",
-    label: "RR SLEW 1202",
-    title: "Authentic Rendezvous Radar SLEW cycle-stealing (1202/1201)",
-  },
-  {
-    key: "boulderFieldAtLanding",
-    label: "Boulder Field",
-    title: "West Crater & Tranquility Base boulder hazard",
-  },
+  { key: "j2Gravity", label: "J2 Gravity" },
+  { key: "coriolisAndCentrifugal", label: "Coriolis" },
+  { key: "sloshDamping", label: "Prop Slosh" },
+  { key: "cgShiftWithBurn", label: "CG Shift" },
+  { key: "radarNoise", label: "Radar Noise" },
+  { key: "rrSlewAlarm1202", label: "RR SLEW 1202" },
+  { key: "boulderFieldAtLanding", label: "Boulder Field" },
 ];
 
 function clampUnit(v: number): number {
@@ -382,7 +361,8 @@ export function ControlPanel({
             <div className="obs-aca-metrics">
               <div
                 className="obs-aca-stat"
-                {...explain("yaw-axis", () => buildYawAxisPopup(isAuto, dispYaw), "right")}
+                data-testid="ctrl-yaw-axis"
+                {...explain("yaw-axis", () => buildYawAxisPopup(isAuto, dispYaw, stageId), "right")}
               >
                 <span className="obs-subhead">YAW</span>
                 <div

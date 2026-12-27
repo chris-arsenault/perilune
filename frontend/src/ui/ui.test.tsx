@@ -2665,9 +2665,61 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     expect(lmProp.statusTag).toBe("IGNITED");
     expect(lmProp.engineLabel).toBe("TRW LMDE (DPS)");
     expect(lmProp.localTwr).toBeCloseTo(19820 / (8210 * 1.62), 5);
+
+    // SECO-1 (Stage 4): engine off (thrust=0, isp=0) with ~65 t S-IVB TLI reserve still computes positive ΔV at 421 s Isp
+    const secoVehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      altitudeM: 185_200,
+      mass: { ...makeMockVehicle().mass, totalMassKg: 124_030, dryMassKg: 59_030 },
+    };
+    const secoLaunch = makeMockLaunch({
+      activeStage: 4,
+      stageName: "ORBIT",
+      enginesActive: 0,
+      enginesTotal: 1,
+      engineThrustN: 0,
+      engineIspSec: 0,
+      stagePropellantKg: 65_000,
+      stagePropellantInitialKg: 108_600,
+      stagePropellantPct: 59.9,
+    });
+    const secoProp = resolveActivePropulsion(secoVehicle, secoLaunch, 9.25);
+    expect(secoProp.statusTag).toBe("SECO-1");
+    expect(secoProp.localTwr).toBe(0);
+    expect(secoProp.ispSec).toBe(421);
+    expect(secoProp.remainingDeltaVMps).toBeCloseTo(
+      421 * STANDARD_G0 * Math.log(124_030 / 59_030),
+      3
+    );
+
+    // Pad Idle (Stage 1 before hold-down release, thrust=0, isp=0): uses S-IC sea-level Isp (263 s) with TWR === 0
+    const padVehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      altitudeM: 0,
+      mass: { ...makeMockVehicle().mass, totalMassKg: 2_948_300, dryMassKg: 799_300 },
+    };
+    const padLaunch = makeMockLaunch({
+      activeStage: 1,
+      stageName: "S-IC",
+      holdDownReleased: false,
+      towerCleared: false,
+      engineThrustN: 0,
+      engineIspSec: 0,
+      stagePropellantKg: 2_149_000,
+      stagePropellantInitialKg: 2_149_000,
+      stagePropellantPct: 100,
+    });
+    const padProp = resolveActivePropulsion(padVehicle, padLaunch, 9.81);
+    expect(padProp.statusTag).toBe("PAD IDLE");
+    expect(padProp.localTwr).toBe(0);
+    expect(padProp.ispSec).toBe(263);
+    expect(padProp.remainingDeltaVMps).toBeCloseTo(
+      263 * STANDARD_G0 * Math.log(2_948_300 / 799_300),
+      3
+    );
   });
 
-  it("renders stage-accurate Saturn V popups for camera, layers, and inspector tabs without LM-5 Eagle copy", () => {
+  it("renders stage-accurate Saturn V popups for camera, layers, inspector tabs, P11/IGM guidance, and yaw axis without LM-5 Eagle copy", () => {
     const mock = createMockSimClient();
     const mockRenderer = createMockRenderer();
 
@@ -2675,7 +2727,6 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
     });
 
-    // Hover VEHICLE tab while in LAUNCH_TLI (note: ObservatoryPopupProvider defaults to 380ms delay; test with direct timers)
     vi.useFakeTimers();
     try {
       const vehicleTab = container.querySelector('[data-testid="tab-vehicle"]') as HTMLElement;
@@ -2696,6 +2747,25 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       expect(guidPopup?.textContent).toContain("P11 / IGM ASCENT GUIDANCE");
       expect(guidPopup?.textContent).not.toContain("4-beam Landing Radar");
 
+      // Hover PLAY/PAUSE & RESET buttons in LAUNCH_TLI -> no lunar/Eagle copy
+      const resetBtn = container.querySelector('[data-testid="btn-reset"]') as HTMLElement;
+      act(() => {
+        resetBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      const resetPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(resetPopup?.textContent).toContain("Saturn V SA-506");
+      expect(resetPopup?.textContent).not.toContain("Eagle");
+
+      // Hover Yaw axis in LAUNCH_TLI -> Saturn V TVC copy, no Eagle copy
+      const yawAxis = container.querySelector('[data-testid="ctrl-yaw-axis"]') as HTMLElement;
+      act(() => {
+        yawAxis.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      const yawPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(yawPopup?.textContent).toContain("Saturn V SA-506");
+      expect(yawPopup?.textContent).toContain("TVC");
+      expect(yawPopup?.textContent).not.toContain("Eagle");
+
       // Open LAYERS popover in LAUNCH_TLI: shows 7 launch layers, no Crater Markers / Landing Radar
       const layersBtn = Array.from(container.querySelectorAll("button")).find((b) =>
         b.textContent?.startsWith("LAYERS")
@@ -2708,6 +2778,73 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       expect(popoverText).toContain("F-1 / J-2 Exhaust Plumes");
       expect(popoverText).not.toContain("Crater Markers");
       expect(popoverText).not.toContain("Landing Radar Beams");
+
+      // GuidanceInspector in LAUNCH_TLI: hovering program header & state table explains P11/IGM, not Klumpp
+      act(() => {
+        root.render(
+          <ObservatoryPopupProvider openDelayMs={0}>
+            <GuidanceInspector
+              dap={makeMockDap()}
+              klumpp={{ ...makeMockKlumpp(), program: 11 }}
+              vehicle={makeMockVehicle()}
+              stageId="LAUNCH_TLI"
+              launch={makeMockLaunch()}
+            />
+          </ObservatoryPopupProvider>
+        );
+      });
+      const progHdr = container.querySelector(
+        '[data-testid="guidance-program-header"]'
+      ) as HTMLElement;
+      act(() => {
+        progHdr.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      const progPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(progPopup?.textContent).toContain("P11 / IGM ASCENT GUIDANCE");
+      expect(progPopup?.textContent).not.toContain("Klumpp");
+
+      const stateTbl = container.querySelector(
+        '[data-testid="guidance-state-table"]'
+      ) as HTMLElement;
+      act(() => {
+        stateTbl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      });
+      const statePopup = document.body.querySelector('[data-testid="observatory-popup"]');
+      expect(statePopup?.textContent).toContain("P11 / IGM TARGET vs ACTUAL STATE");
+      expect(statePopup?.textContent).not.toContain("Klumpp");
+      expect(statePopup?.textContent).not.toContain("Eagle");
+
+      // Switching stageId on DskyPanel mid-macro cancels remaining queued keystrokes cleanly
+      const onCmd = vi.fn();
+      act(() => {
+        root.render(
+          <DskyPanel
+            dsky={makeMockDsky({ prog: "11", verb: "06", noun: "62", alarmCode: null })}
+            operationMode="MANUAL"
+            stageId="LAUNCH_TLI"
+            onCommand={onCmd}
+          />
+        );
+      });
+      act(() => {
+        (container.querySelector('[data-testid="dsky-macro-v06n62"]') as HTMLButtonElement).click();
+        vi.advanceTimersByTime(70);
+      });
+      expect(onCmd).toHaveBeenCalledTimes(2);
+      act(() => {
+        root.render(
+          <DskyPanel
+            dsky={makeMockDsky()}
+            operationMode="MANUAL"
+            stageId="POWERED_DESCENT"
+            onCommand={onCmd}
+          />
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(onCmd).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

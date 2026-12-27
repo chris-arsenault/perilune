@@ -178,7 +178,7 @@ const LAUNCH_DSKY_MACROS: readonly StageDskyMacro[] = [
       badgeTone: "cyan",
       what: "Types the paced 7-key Apollo 11 Launch sequence (V-0-6-N-6-2-E) through CH15 to display P11 Earth Orbit Insertion telemetry: Inertial Velocity (Vi), Altitude Rate (Hdot), and Altitude (H).",
       howToRead:
-        "Watch R1 (Vi ft/s), R2 (Hdot ft/s), and R3 (H 0.1 nmi) populate as Colossus monitors the Saturn V ascent.",
+        "Watch R1 (Vi m/s), R2 (H_dot m/s), and R3 (Alt 0.1 km) populate as Colossus monitors the Saturn V ascent.",
       now: "READY — 7-KEY SEQUENCE",
       means: "Click to display P11 Ascent Monitor telemetry via genuine DSKY keystrokes.",
       tone: "cyan",
@@ -241,9 +241,8 @@ const DESCENT_DSKY_MACROS: readonly StageDskyMacro[] = [
       title: "MACRO: VERB 06 NOUN 68 (LANDING TELEMETRY)",
       badgeLabel: "N68",
       badgeTone: "cyan",
-      what: "Types the paced 7-key sequence (V-0-6-N-6-8-E) through CH15 to display Luminary Noun 68 landing telemetry (slant range, TGO, velocity/altitude).",
-      howToRead:
-        "Displays R1 slant range to target, R2 time-to-go / vertical rate, and R3 altitude / residual velocity.",
+      what: "Types the paced 7-key sequence (V-0-6-N-6-8-E) through CH15 to display Luminary Noun 68 landing telemetry (downrange, TGO, speed).",
+      howToRead: "Displays R1 Downrange ×100 m, R2 TGO s, and R3 Speed m/s.",
       now: "READY — 7-KEY SEQUENCE",
       means: "Click to inspect live Powered Descent Noun 68 guidance readouts.",
       tone: "cyan",

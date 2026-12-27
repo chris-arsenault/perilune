@@ -647,19 +647,27 @@ export function buildDpsThrottleBarPopup(
   };
 }
 
-export function buildYawAxisPopup(isAuto: boolean, yaw: number): PopupContent {
+export function buildYawAxisPopup(
+  isAuto: boolean,
+  yaw: number,
+  stageId: MissionStageId = "POWERED_DESCENT"
+): PopupContent {
+  const { vehicleFullName, capabilities } = getStageUiMeta(stageId);
+  const actuatorLabel = capabilities.hasAero ? "TVC gimbal & attitude" : "DAP yaw thruster";
   return {
     category: "CONTROL",
     title: "YAW COMMAND AXIS",
     badge: { label: isAuto ? "AUTO" : "MANUAL", tone: isAuto ? "cyan" : "amber" },
-    what: "Controls rotation around Eagle's vertical thrust axis (Z-axis), twisting the windows left or right relative to the ground track.",
+    what: capabilities.hasAero
+      ? `Controls yaw steering for ${vehicleFullName} to hold the launch azimuth and counter crosswind shear.`
+      : `Controls rotation around ${vehicleFullName}'s vertical thrust axis (Z-axis), twisting the windows left or right relative to the ground track.`,
     howToRead: isAuto
-      ? "Cyan marker mirrors live DAP yaw thruster commands."
+      ? `Cyan marker mirrors live ${actuatorLabel} commands.`
       : "Drag left/right (or hold Q / E) to command manual yaw rate; springs back to center on release.",
     now: `YAW CMD ${formatSigned(yaw * 100, 0)}%`,
     means:
       Math.abs(yaw) > 0.1
-        ? "Commanding yaw torque to align Eagle's heading."
+        ? `Commanding yaw torque to steer ${vehicleFullName}'s heading.`
         : "Yaw axis centered — holding steady heading.",
     tone: isAuto ? "cyan" : "amber",
     hint: isAuto ? "AUTO MIRROR" : "DRAG BAR OR HOLD Q / E",

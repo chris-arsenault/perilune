@@ -40,17 +40,24 @@ import { STAGE_UI_META, getStageUiMeta, type StageCameraMeta } from "./stageRegi
  * TopBar Popups
  * ============================================================================ */
 
-export function buildDockTogglePopup(side: "left" | "right", open: boolean): PopupContent {
+export function buildDockTogglePopup(
+  side: "left" | "right",
+  open: boolean,
+  stageId: MissionStageId = "POWERED_DESCENT"
+): PopupContent {
   const isLeft = side === "left";
+  const { capabilities } = getStageUiMeta(stageId);
   return {
     category: "VIEWPORT",
     title: isLeft ? "FLIGHT DECK DOCK" : "DEEP INSPECTOR DOCK",
     badge: { label: open ? "OPEN" : "HIDDEN", tone: open ? "cyan" : "muted" },
     what: isLeft
-      ? "Shows or hides the left Flight Deck console (Block II DSKY, FDAI 8-Ball, and ACA Hand Controller / Physics Lab)."
-      : "Shows or hides the right Deep Process Inspector (Block II AGC core, DAP & Klumpp guidance, and 6-DOF vehicle telemetry).",
+      ? "Shows or hides the left Flight Deck console (Block II DSKY, FDAI 8-Ball, and Hand Controller / Physics Lab)."
+      : capabilities.hasLpd
+        ? "Shows or hides the right Deep Process Inspector (Block II AGC core, DAP & Klumpp guidance, and 6-DOF vehicle telemetry)."
+        : "Shows or hides the right Deep Process Inspector (Block II CMC core, P11 / IGM ascent guidance, and 6-DOF Saturn V telemetry).",
     howToRead:
-      "Highlighted cyan means the dock is visible. Collapse either dock to widen the 3D lunar wireframe viewport.",
+      "Highlighted cyan means the dock is visible. Collapse either dock to widen the 3D vector wireframe viewport.",
     now: open ? "VISIBLE" : "COLLAPSED",
     means: open
       ? isLeft
@@ -596,24 +603,27 @@ export function buildPresetPopup(
 
 export function buildTransportPopup(
   kind: "PLAY_PAUSE" | "STEP_CYCLE" | "STEP_FRAME" | "AUTO_WARP" | "RESET",
-  snapshot: ObservatorySnapshot | null
+  snapshot: ObservatorySnapshot | null,
+  stageId?: MissionStageId
 ): PopupContent {
   const paused = snapshot?.paused ?? true;
   const timeScale = snapshot?.timeScale ?? 1;
   const autoWarp = snapshot?.autoTimeScale ?? true;
+  const effectiveStageId: MissionStageId = stageId ?? snapshot?.stage.id ?? "POWERED_DESCENT";
+  const stageMeta = getStageUiMeta(effectiveStageId);
 
   if (kind === "PLAY_PAUSE") {
     return {
       category: "TRANSPORT",
       title: "SIMULATION PLAY / PAUSE",
       badge: { label: paused ? "PAUSED" : "RUNNING", tone: paused ? "amber" : "emerald" },
-      what: "Starts or freezes both the Block II AGC opcode emulator and the 6-DOF lunar physics integrator in lockstep.",
+      what: "Starts or freezes both the Block II flight-computer opcode emulator and the 6-DOF spacecraft physics integrator in lockstep.",
       howToRead:
         "Pause at any instant to inspect registers, phase planes, or single-step individual AGC instructions.",
       now: paused ? "SIMULATION PAUSED" : `RUNNING AT ${timeScale}× REAL TIME`,
       means: paused
         ? "Time is frozen — click PLAY or press Space to resume closed-loop flight."
-        : "Closed-loop AGC and physics worker are advancing continuously.",
+        : "Closed-loop flight computer and 6-DOF physics worker are advancing continuously.",
       tone: paused ? "amber" : "emerald",
       hint: "SHORTCUT: SPACEBAR",
     };
@@ -640,7 +650,7 @@ export function buildTransportPopup(
       badge: { label: "16.7 ms", tone: "cyan" },
       what: "Advances the simulation by one 60 Hz visual frame (~16.7 ms of mission time, ~1,422 AGC cycles).",
       howToRead:
-        "Useful for inspecting rapid events like RCS jet pulses, 1202 restarts, or landing-strut compression frame by frame.",
+        "Useful for inspecting rapid events like thruster pulses, stage separations, alarms, or landing-strut compression frame by frame.",
       now: snapshot ? `MET ${formatMet(snapshot.vehicle.missionTimeSec)}` : "STANDBY",
       means: "Click to step forward one visual frame while keeping the simulation paused.",
       tone: "cyan",
@@ -654,14 +664,14 @@ export function buildTransportPopup(
         label: autoWarp ? `AUTO ${timeScale}×` : "MANUAL",
         tone: autoWarp ? "cyan" : "muted",
       },
-      what: "Automatically speeds up during long steady braking stretches and smoothly slows down to 1×–2× near alarms, gate transitions, and landing.",
+      what: "Automatically speeds up during long steady burn stretches and smoothly slows down to 1×–2× near staging, alarms, gate transitions, and insertion or landing.",
       howToRead:
         "Clicking any fixed speed (0.25×–16×) switches to fixed warp; click AUTO anytime to re-engage adaptive pacing.",
       now: autoWarp ? `ACTIVE — CURRENTLY ${timeScale}×` : `OFF — FIXED AT ${timeScale}×`,
       means: autoWarp
         ? timeScale >= 4
           ? "Cruise segment with no imminent mission event — accelerating time smoothly."
-          : "Approaching an alarm, phase transition, or landing — automatically slowed for clear observation."
+          : "Approaching a staging event, alarm, phase transition, or landing — automatically slowed for clear observation."
         : "Time warp is locked to your manual speed selection.",
       tone: autoWarp ? "cyan" : "muted",
     };
@@ -670,11 +680,11 @@ export function buildTransportPopup(
     category: "TRANSPORT",
     title: "RESET SCENARIO",
     badge: { label: "RELOAD", tone: "crimson" },
-    what: "Cleanly reboots the Block II AGC, reloads erasable RAM, and resets Eagle's 6-DOF state to the beginning of the active scenario.",
+    what: `Cleanly reboots the Block II flight computer, reloads erasable RAM, and resets ${stageMeta.vehicleFullName}'s 6-DOF state to the beginning of the active scenario.`,
     howToRead:
       "Use after experimenting with manual flight, fault injections, or Physics Lab perturbations.",
     now: snapshot ? `MET ${formatMet(snapshot.vehicle.missionTimeSec)}` : "READY",
-    means: "Click to restart the active scenario cleanly from its initial orbital checkpoint.",
+    means: "Click to restart the active scenario cleanly from its initial mission checkpoint.",
     tone: "crimson",
   };
 }
@@ -722,7 +732,7 @@ export function buildAudioPopup(
       },
       what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2 & DPS engine shudders) and a 7-track stage-adaptive Voltaflora soundtrack.",
       howToRead:
-        "Music crossfades automatically across P63 Braking, P64 Approach, P65/P66 Terminal, and P68 Tranquility Base.",
+        "Music crossfades automatically across all 7 mission cues: Saturn V Launch (Ascent, Upper Atmosphere, Earth Horizon) and Lunar Powered Descent (P63 Braking, P64 Approach, P65/P66 Terminal, P68 Tranquility Base).",
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked

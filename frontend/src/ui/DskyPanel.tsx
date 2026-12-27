@@ -115,7 +115,7 @@ export function DskyPanel({
       }
       macroTimersRef.current = [];
     };
-  }, []);
+  }, [stageId]);
 
   const pressKey = (key: DskyKey) => {
     onCommand({ type: "DSKY_KEY", key });

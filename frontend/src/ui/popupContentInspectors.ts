@@ -9,6 +9,7 @@ import {
   type LandingLegState,
   type LandingRadarBeam,
   type LaunchVehicleTelemetry,
+  type MissionStageId,
   type RcsJetState,
   type VehicleState6Dof,
 } from "../contracts";
@@ -23,6 +24,7 @@ import {
   safeFinite,
 } from "./format";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
+import { getStageUiMeta } from "./stageRegistry";
 
 /* ============================================================================
  * AGC Core Inspector Popups
@@ -659,9 +661,30 @@ export function buildPhasePlanePopup(plane: DapAxisPhasePlane): PopupContent {
 export function buildKlumppPopup(
   kind: "PROGRAM" | "THROTTLE" | "STATE" | "LPD",
   klumpp: KlumppState,
-  vehicle: VehicleState6Dof
+  vehicle: VehicleState6Dof,
+  stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
+  const isAscent = !getStageUiMeta(stageId).capabilities.hasLpd;
   if (kind === "PROGRAM") {
+    if (isAscent) {
+      return {
+        category: "GUIDANCE",
+        title: "P11 / IGM ASCENT GUIDANCE",
+        badge: {
+          label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+          tone: "cyan",
+        },
+        what: "Saturn V Instrument Unit LVDC pitch program and Iterative Guidance Mode (IGM) monitored by CMC Colossus Program 11 to steer into a 185.2 km Earth parking orbit.",
+        howToRead:
+          "During S-IC, LVDC flies a time-indexed tilt-arrest pitch program through Max-Q; on S-II and S-IVB, closed-loop IGM solves steering to SECO-1.",
+        now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s`,
+        means:
+          klumpp.tgoSec > 10
+            ? `Actively guiding Saturn V ascent with ${klumpp.tgoSec.toFixed(0)} s remaining to the active insertion target.`
+            : "Closing on orbital insertion cutoff (SECO-1) or staging milestone.",
+        tone: "cyan",
+      };
+    }
     return {
       category: "GUIDANCE",
       title: "KLUMPP POLYNOMIAL GUIDANCE",
@@ -703,6 +726,20 @@ export function buildKlumppPopup(
     const eErr = vehicle.positionEnuM[0] - klumpp.targetPosEnuM[0];
     const nErr = vehicle.positionEnuM[1] - klumpp.targetPosEnuM[1];
     const horizErr = Math.hypot(eErr, nErr);
+    if (isAscent) {
+      return {
+        category: "GUIDANCE",
+        title: "P11 / IGM TARGET vs ACTUAL STATE",
+        badge: { label: `Δ ${formatDistance(horizErr)}`, tone: "cyan" },
+        what: "Side-by-side East/North/Up position and velocity comparing Saturn V's live Earth-relative state against the active ascent guidance target and commanded acceleration (CMD ACC).",
+        howToRead:
+          "CMD ACC (violet) shows the net 3D acceleration commanded by LVDC/IGM; TVC gimbals align the active engine cluster along this steering vector.",
+        now: `Horiz offset ${formatDistance(horizErr)} · Vz ${formatSigned(vehicle.velocityEnuMps[2], 1)} vs tgt ${formatSigned(klumpp.targetVelEnuMps[2], 1)} m/s`,
+        means:
+          "LVDC and Colossus P11 continuously track ascent position, velocity, and steering error through orbit insertion.",
+        tone: "cyan",
+      };
+    }
     return {
       category: "GUIDANCE",
       title: "KLUMPP TARGET vs ACTUAL STATE",

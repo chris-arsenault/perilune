@@ -186,6 +186,8 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
 }
 
 const PROG_MEANINGS: Record<string, string> = {
+  "11": "P11 Earth Orbit Insertion Monitor — CMC Colossus monitors Saturn V ascent inertial velocity, altitude rate, and altitude.",
+  "15": "P15 Translunar Injection (TLI) — S-IVB restart targeting cislunar transfer trajectory.",
   "63": "P63 Powered Descent Braking — full-throttle orbital deceleration down to High Gate.",
   "64": "P64 Approach Phase — pitched upright for LPD visual target inspection toward Tranquility Base.",
   "65": "P65 Automatic Landing — fully automated vertical descent and drift nulling.",
@@ -209,6 +211,12 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r1: "Forward/Horizontal Speed",
     r2: "Altitude Rate (sink speed)",
     r3: "Computed Altitude AGL",
+  },
+  "62": {
+    desc: "N62 — Earth Orbit Insertion (P11) telemetry: Inertial Speed Vi, Altitude Rate Hdot, and Altitude H.",
+    r1: "Inertial Speed Vi (ft/s)",
+    r2: "Altitude Rate Hdot (ft/s)",
+    r3: "Altitude H (0.1 nmi)",
   },
   "63": {
     desc: "N63 — Braking Phase telemetry (TGO / altitude rate / altitude).",
@@ -250,9 +258,9 @@ export function buildDskyDisplayPopup(
       category: "DSKY",
       title: "PROG (MAJOR PROGRAM NUMBER)",
       badge: { label: prog ? `P${prog}` : "IDLE", tone: "emerald" },
-      what: "Two-digit electroluminescent code showing which Luminary major flight program is currently executing.",
+      what: "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 during Launch; Luminary P63–P68 during Lunar Descent).",
       howToRead:
-        "Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
+        "Saturn V Launch runs P11 (EOI Monitor). Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:
         PROG_MEANINGS[prog] ??

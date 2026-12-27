@@ -7,8 +7,10 @@ import { App } from "../App";
 import {
   AgcChannelIds,
   EARTH_BODY,
+  EARTH_KSC_FRAME_DESCRIPTOR,
   IDENTITY_QUAT,
   KSC_LC39A_FRAME,
+  LAUNCH_TLI_STAGE,
   MOON_MU,
   MOON_OMEGA,
   MOON_RADIUS,
@@ -20,6 +22,7 @@ import {
   type DapPhasePlaneState,
   type DskyState,
   type KlumppState,
+  type LaunchVehicleTelemetry,
   type ObservatorySnapshot,
   type SimCommand,
   type TerrainPatchMeta,
@@ -36,6 +39,7 @@ import { GuidanceInspector } from "./GuidanceInspector";
 import { ObservatoryPopupProvider } from "./ObservatoryPopup";
 import { ScaleBar } from "./ScaleBar";
 import { SCALE_STEPS_M, computeScaleBar } from "./scaleBarMath";
+import { VehicleInspector } from "./VehicleInspector";
 import { ViewportCanvas } from "./ViewportCanvas";
 import {
   agc15ToSigned,
@@ -1987,5 +1991,322 @@ describe("Custom Observatory Explanatory Popups", () => {
     expect(
       document.body.querySelector('[data-testid="observatory-popup-now"]')?.textContent
     ).toContain("OFF");
+  });
+});
+
+function makeMockLaunch(overrides?: Partial<LaunchVehicleTelemetry>): LaunchVehicleTelemetry {
+  return {
+    activeStage: 1,
+    stageName: "S-IC",
+    enginesActive: 5,
+    enginesTotal: 5,
+    centerEngineCutoff: false,
+    interstageAttached: true,
+    lesAttached: true,
+    holdDownReleased: true,
+    towerCleared: true,
+    axialGLoad: 2.4,
+    stagePropellantKg: 1_240_000,
+    stagePropellantInitialKg: 2_149_000,
+    stagePropellantPct: 57.7,
+    aero: {
+      machNumber: 1.72,
+      dynamicPressurePa: 34_100,
+      maxQPa: 34_100,
+      angleOfAttackDeg: 0.65,
+      sideslipDeg: -0.22,
+      dragN: 1_480_000,
+      normalForceN: 215_000,
+      aeroAsymmetryTorqueBodyNm: [142_000, -88_500, 19_200],
+      windSpeedEnuMps: [24.0, -7.5, 0],
+    },
+    atmosphere: {
+      altitudeM: 13_200,
+      densityKgM3: 0.256,
+      pressurePa: 16_000,
+      temperatureK: 216.65,
+      speedOfSoundMps: 295.1,
+    },
+    launchAzimuthDeg: 72,
+    downrangeM: 12_450,
+    gimbalPitchRad: 0.022,
+    gimbalYawRad: -0.011,
+    engineThrustN: 33_820_000,
+    engineIspSec: 288,
+    ...overrides,
+  };
+}
+
+describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("clicking stage-toggle-LAUNCH_TLI dispatches LOAD_STAGE and swaps TopBar presets & launch badges", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    // Starts in Powered Descent with LM-5 Eagle branding
+    expect(container.querySelector('[data-testid="brand-mark"]')?.textContent).toBe(
+      "PERILUNE // LM-5 EAGLE"
+    );
+    expect(container.querySelector('[data-testid="contact-light"]')).not.toBeNull();
+
+    // Click LAUNCH stage switcher button
+    const launchBtn = container.querySelector(
+      '[data-testid="stage-toggle-LAUNCH_TLI"]'
+    ) as HTMLButtonElement;
+    expect(launchBtn).not.toBeNull();
+
+    act(() => {
+      launchBtn.click();
+    });
+
+    expect(mock.sent).toContainEqual({
+      type: "LOAD_STAGE",
+      stageId: "LAUNCH_TLI",
+      preset: "LAUNCH_FULL",
+    });
+
+    // TopBar brand & presets swap cleanly to Saturn V Launch
+    expect(container.querySelector('[data-testid="brand-mark"]')?.textContent).toBe(
+      "PERILUNE // SA-506 SATURN V"
+    );
+    expect(container.querySelector('[data-testid="preset-LAUNCH_FULL"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="preset-MAX_Q"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="preset-STAGING_S1C"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="preset-SII_BURN"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="preset-ORBIT_INSERT"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="preset-PDI_FULL"]')).toBeNull();
+
+    // Emit READY + Launch SNAPSHOT and verify Launch stage & G-load badges replace CONTACT LIGHT
+    const launch = makeMockLaunch();
+    const launchSnap = makeMockSnapshot({
+      stage: LAUNCH_TLI_STAGE,
+      phase: "S1C_BOOST",
+      launch,
+      vehicle: {
+        ...makeMockVehicle(),
+        altitudeM: 13_200,
+        positionEnuM: [11_800, 3_850, 13_200],
+        velocityEnuMps: [410, 135, 315],
+      },
+    });
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "COLOSSUS-249-SATURN",
+        romVersion: "2.49",
+        terrainMeta: makeMockTerrainMeta(),
+        stage: LAUNCH_TLI_STAGE,
+      });
+      mock.emit({ type: "SNAPSHOT", snapshot: launchSnap });
+    });
+
+    expect(container.querySelector('[data-testid="contact-light"]')).toBeNull();
+    expect(container.querySelector('[data-testid="launch-stage-badge"]')?.textContent).toContain(
+      "S-IC · 5×F-1"
+    );
+    expect(container.querySelector('[data-testid="launch-gload-badge"]')?.textContent).toContain(
+      "2.4 G"
+    );
+
+    // Switching back to DESCENT sends LOAD_STAGE for POWERED_DESCENT
+    const descentBtn = container.querySelector(
+      '[data-testid="stage-toggle-POWERED_DESCENT"]'
+    ) as HTMLButtonElement;
+    act(() => {
+      descentBtn.click();
+    });
+    expect(mock.sent).toContainEqual({
+      type: "LOAD_STAGE",
+      stageId: "POWERED_DESCENT",
+      preset: "PDI_FULL",
+    });
+  });
+
+  it("FlightStatsBar formats MN thrust (33.8 MN), Mach/q (M 1.7), VACUUM, and DNR downrange cleanly", () => {
+    const launch = makeMockLaunch({
+      engineThrustN: 33_820_000,
+      downrangeM: 12_450,
+      launchAzimuthDeg: 72,
+      axialGLoad: 2.4,
+      aero: {
+        ...makeMockLaunch().aero,
+        machNumber: 1.72,
+        dynamicPressurePa: 34_100,
+      },
+    });
+    const vehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      altitudeM: 13_200,
+      positionEnuM: [11_800, 3_850, 13_200],
+      velocityEnuMps: [410, 135, 315],
+      mass: { ...makeMockVehicle().mass, totalMassKg: 2_039_000, dryMassKg: 799_000 },
+    };
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <FlightStatsBar vehicle={vehicle} frame={EARTH_KSC_FRAME_DESCRIPTOR} launch={launch} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    const thrustCell = container.querySelector('[data-testid="fs-thrust"]');
+    expect(thrustCell?.textContent).toContain("33.8 MN");
+    expect(thrustCell?.textContent).not.toContain("kN");
+
+    const altCell = container.querySelector('[data-testid="fs-altitude"]');
+    expect(altCell?.textContent).toContain("M 1.7");
+    expect(altCell?.textContent).toContain("34 kPa");
+
+    const tgtCell = container.querySelector('[data-testid="fs-target"]');
+    expect(tgtCell?.textContent).toContain("DNR");
+    expect(tgtCell?.textContent).toContain("12.45 km");
+    expect(tgtCell?.textContent).toContain("AZM 072°");
+
+    // Above 100 km switches ALT sub-row to VACUUM and S-II thrust to 5.12 MN
+    const s2Launch = makeMockLaunch({
+      activeStage: 2,
+      stageName: "S-II",
+      enginesActive: 5,
+      enginesTotal: 5,
+      engineThrustN: 5_115_000,
+      aero: { ...launch.aero, machNumber: 9.4, dynamicPressurePa: 2 },
+    });
+    const highVehicle: VehicleState6Dof = {
+      ...vehicle,
+      altitudeM: 142_000,
+      positionEnuM: [240_000, 78_000, 142_000],
+    };
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <FlightStatsBar
+            vehicle={highVehicle}
+            frame={EARTH_KSC_FRAME_DESCRIPTOR}
+            launch={s2Launch}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    expect(container.querySelector('[data-testid="fs-aero-sub"]')?.textContent).toBe("VACUUM");
+    expect(container.querySelector('[data-testid="fs-thrust"]')?.textContent).toContain("5.12 MN");
+  });
+
+  it("VehicleInspector renders Saturn V staging, aerodynamics, Max-Q, AERO ASYM, TVC gimbal, and custom popups", () => {
+    const launch = makeMockLaunch();
+    const vehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      altitudeM: 13_200,
+      mass: { ...makeMockVehicle().mass, totalMassKg: 2_039_000, dryMassKg: 799_000 },
+    };
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector vehicle={vehicle} events={[]} launch={launch} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    const inspector = container.querySelector('[data-testid="vehicle-inspector"]');
+    expect(inspector?.textContent).toContain("S-IC");
+    expect(inspector?.textContent).toContain("S-II");
+    expect(inspector?.textContent).toContain("S-IVB");
+    expect(inspector?.textContent).toContain("MACH");
+    expect(inspector?.textContent).toContain("MAX-Q");
+    expect(inspector?.textContent).toContain("AERO ASYM TORQUE");
+    expect(inspector?.textContent).toContain("33.8 MN");
+    expect(inspector?.textContent).toContain("TOWER CLEAR");
+    expect(inspector?.textContent).not.toContain("LANDING GEAR (4 LEGS)");
+
+    // TVC Gimbal crosshair SVG renders cleanly with zero NaN
+    const tvcSvg = container.querySelector('[data-testid="saturn-tvc-crosshair"] svg');
+    expect(tvcSvg).not.toBeNull();
+    expect(tvcSvg?.innerHTML).not.toContain("NaN");
+
+    // Hover AERO ASYM TORQUE block -> structured 4-part popup appears
+    const asymBox = container.querySelector('[data-testid="saturn-aero-asym"]') as HTMLElement;
+    act(() => {
+      asymBox.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const popup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(popup).not.toBeNull();
+    expect(popup?.textContent).toContain("AERODYNAMIC ASYMMETRY DISTURBANCE TORQUE");
+    expect(popup?.textContent).toContain("WHAT");
+    expect(popup?.textContent).toContain("READ");
+    expect(popup?.textContent).toContain("NOW");
+    expect(popup?.textContent).toContain("MEANS");
+  });
+
+  it("ScaleBar labels AT SATURN V / EARTH SURF and DskyPanel popup decodes PROG 11 / NOUN 62", () => {
+    const cam: CameraState = {
+      mode: "CHASE_ORBIT",
+      azimuthRad: 0.4,
+      elevationRad: 0.2,
+      distanceM: 180,
+      fovDeg: 46,
+      targetEnuM: [0, 0, 5000],
+      positionEnuM: [180, 0, 5040],
+    };
+    const launchDsky = makeMockDsky({
+      prog: "11",
+      verb: "06",
+      noun: "62",
+      r1: { sign: "+", digits: "07824" },
+      r2: { sign: "+", digits: "01240" },
+      r3: { sign: "+", digits: "00421" },
+      alarmCode: null,
+    });
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <ScaleBar cameraState={cam} viewportHeightPx={900} altitudeM={5000} isLaunch />
+          <DskyPanel dsky={launchDsky} operationMode="AUTO" onCommand={() => {}} />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    expect(container.querySelector('[data-testid="scale-bar-plane"]')?.textContent).toContain(
+      "AT SATURN V"
+    );
+
+    // Hover NOUN 62 -> decodes Vi, Hdot, H
+    const nounEl = container.querySelector('[data-testid="dsky-noun"]') as HTMLElement;
+    act(() => {
+      nounEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const nounPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(nounPopup?.textContent).toContain("Earth Orbit Insertion");
+    expect(nounPopup?.textContent).toContain("Inertial Speed Vi");
+
+    // Hover PROG 11 -> decodes P11 EOI Monitor
+    const progEl = container.querySelector('[data-testid="dsky-prog"]') as HTMLElement;
+    act(() => {
+      progEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const progPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(progPopup?.textContent).toContain("P11 Earth Orbit Insertion Monitor");
   });
 });

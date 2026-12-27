@@ -154,6 +154,7 @@ export class PeriluneSoundEngine {
 
   // Snapshot edge detectors for procedural SFX triggers
   private prevPhase: GuidancePhase | null = null;
+  private prevLaunchStage: number | null = null;
   private prevRadarGood = false;
   private prevContactLight = false;
   private prevAnyFootpad = false;
@@ -615,6 +616,69 @@ export class PeriluneSoundEngine {
     src.start(now, Math.random() * 0.6, 0.065);
   }
 
+  /** Play crisp pyrotechnic stage-separation shudder + staging confirmation chime. */
+  public playStageSeparation(newStage: number): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    // Pyrotechnic separation thump
+    const thump = ctx.createOscillator();
+    thump.type = "triangle";
+    thump.frequency.setValueAtTime(110, now);
+    thump.frequency.exponentialRampToValueAtTime(28, now + 0.24);
+
+    const thumpEnv = ctx.createGain();
+    thumpEnv.gain.setValueAtTime(0.0001, now);
+    thumpEnv.gain.linearRampToValueAtTime(0.28, now + 0.006);
+    thumpEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+
+    thump.connect(thumpEnv);
+    thumpEnv.connect(out);
+    thump.start(now);
+    thump.stop(now + 0.3);
+
+    // Ullage / interstage separation noise burst
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(620, now);
+    bp.frequency.exponentialRampToValueAtTime(180, now + 0.22);
+    bp.Q.value = 1.1;
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now);
+    nEnv.gain.linearRampToValueAtTime(0.22, now + 0.008);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+
+    src.connect(bp);
+    bp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now, 0, 0.28);
+
+    // Clean confirmation chime (3-note orbital chord at SECO-1, 2-note staging chime otherwise)
+    const notes = newStage >= 4 ? [659.25, 880.0, 1318.51] : [523.25, 783.99];
+    notes.forEach((freq, idx) => {
+      const t0 = now + 0.09 + idx * 0.075;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.11, t0 + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.26);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.28);
+    });
+  }
+
   /** Play low-frequency metallic strut & regolith touchdown shudder. */
   private playTouchdownShudder(impactSpeedMps: number): void {
     if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
@@ -709,24 +773,50 @@ export class PeriluneSoundEngine {
       this.emitState();
     }
 
-    // 2. Continuous DPS engine shudder (scaled by throttle & slosh, silent when paused/cutoff)
+    // 2. Continuous main engine shudder (Saturn V F-1/J-2 + Max-Q rumble OR lunar DPS shudder)
     if (this.ctx && this.dpsGain && this.dpsNoiseFilter && this.dpsShudderLfoGain) {
       const now = this.ctx.currentTime;
-      const throttle =
-        !snapshot.paused && snapshot.vehicle.dps.ignited
-          ? Math.max(0, Math.min(1, snapshot.vehicle.dps.throttleActual))
-          : 0;
-      const sloshMag = Math.hypot(
-        snapshot.vehicle.propellant.sloshAngleRad[0],
-        snapshot.vehicle.propellant.sloshAngleRad[1]
-      );
-      const targetGain = throttle > 0.01 ? 0.05 + 0.24 * Math.pow(throttle, 0.85) : 0;
-      const targetCutoff = 95 + 165 * throttle + Math.min(45, sloshMag * 280);
-      const targetLfoDepth = 14 + 34 * throttle + Math.min(24, sloshMag * 200);
+      if (snapshot.launch) {
+        const launch = snapshot.launch;
+        if (snapshot.paused) {
+          this.dpsGain.gain.setTargetAtTime(0, now, 0.06);
+        } else {
+          // Normalize thrust drive: deep thunderous roar for S-IC 5xF-1 (~34 MN), smoother for J-2
+          const thrustFactor =
+            launch.engineThrustN > 500
+              ? Math.min(1, Math.pow(launch.engineThrustN / 34_000_000, 0.42))
+              : 0;
+          const qFactor = Math.max(0, Math.min(1, launch.aero.dynamicPressurePa / 35_000));
+          const combinedDrive = Math.min(1, thrustFactor * 0.85 + qFactor * 0.25);
 
-      this.dpsGain.gain.setTargetAtTime(targetGain, now, 0.07);
-      this.dpsNoiseFilter.frequency.setTargetAtTime(targetCutoff, now, 0.08);
-      this.dpsShudderLfoGain.gain.setTargetAtTime(targetLfoDepth, now, 0.1);
+          const targetGain = combinedDrive > 0.01 ? 0.04 + 0.3 * Math.pow(combinedDrive, 0.85) : 0;
+          const targetCutoff = 85 + 210 * thrustFactor + 140 * qFactor;
+          const targetLfoDepth = 12 + 42 * thrustFactor + 36 * qFactor;
+          const subFreq = launch.activeStage === 1 ? 26 : 36;
+
+          this.dpsGain.gain.setTargetAtTime(targetGain, now, 0.07);
+          this.dpsNoiseFilter.frequency.setTargetAtTime(targetCutoff, now, 0.08);
+          this.dpsShudderLfoGain.gain.setTargetAtTime(targetLfoDepth, now, 0.1);
+          this.dpsSubOsc1?.frequency.setTargetAtTime(subFreq, now, 0.12);
+        }
+      } else {
+        const throttle =
+          !snapshot.paused && snapshot.vehicle.dps.ignited
+            ? Math.max(0, Math.min(1, snapshot.vehicle.dps.throttleActual))
+            : 0;
+        const sloshMag = Math.hypot(
+          snapshot.vehicle.propellant.sloshAngleRad[0],
+          snapshot.vehicle.propellant.sloshAngleRad[1]
+        );
+        const targetGain = throttle > 0.01 ? 0.05 + 0.24 * Math.pow(throttle, 0.85) : 0;
+        const targetCutoff = 95 + 165 * throttle + Math.min(45, sloshMag * 280);
+        const targetLfoDepth = 14 + 34 * throttle + Math.min(24, sloshMag * 200);
+
+        this.dpsGain.gain.setTargetAtTime(targetGain, now, 0.07);
+        this.dpsNoiseFilter.frequency.setTargetAtTime(targetCutoff, now, 0.08);
+        this.dpsShudderLfoGain.gain.setTargetAtTime(targetLfoDepth, now, 0.1);
+        this.dpsSubOsc1?.frequency.setTargetAtTime(34, now, 0.12);
+      }
     }
 
     // Build RCS firing bitmask
@@ -737,10 +827,18 @@ export class PeriluneSoundEngine {
       }
     }
     const anyFootpad = snapshot.vehicle.legs.some((leg) => leg.footpadContact);
+    const launchStage = snapshot.launch?.activeStage ?? null;
 
     if (!isReset && !snapshot.paused) {
-      // Phase transition chime
-      if (this.prevPhase !== snapshot.phase) {
+      // Saturn V stage separation shudder + chime
+      if (
+        launchStage !== null &&
+        this.prevLaunchStage !== null &&
+        launchStage > this.prevLaunchStage
+      ) {
+        this.playStageSeparation(launchStage);
+      } else if (this.prevPhase !== snapshot.phase) {
+        // Phase transition chime
         this.playPhaseTransition(snapshot.phase);
       }
 
@@ -778,6 +876,7 @@ export class PeriluneSoundEngine {
     }
 
     this.prevPhase = snapshot.phase;
+    this.prevLaunchStage = launchStage;
     this.prevRadarGood = snapshot.vehicle.radar.dataGood;
     this.prevContactLight = snapshot.vehicle.contactLight;
     this.prevAnyFootpad = anyFootpad;

@@ -1,12 +1,14 @@
 import {
   AgcChannelIds,
   RAD_TO_DEG,
+  SATURN_V_STAGES,
   type AgcSnapshot,
   type DapAxisPhasePlane,
   type DapPhasePlaneState,
   type KlumppState,
   type LandingLegState,
   type LandingRadarBeam,
+  type LaunchVehicleTelemetry,
   type RcsJetState,
   type VehicleState6Dof,
 } from "../contracts";
@@ -1119,5 +1121,160 @@ export function buildEventLogPopup(count: number): PopupContent {
         ? "Scroll inside the log to review every milestone and alarm from PDI onward."
         : "Events will populate automatically as the mission progresses.",
     tone: "cyan",
+  };
+}
+
+/* ============================================================================
+ * Saturn V Launch Vehicle Inspector Popups
+ * ============================================================================ */
+
+export function buildSaturnStagingPopup(launch: LaunchVehicleTelemetry): PopupContent {
+  const stageLabel =
+    launch.activeStage === 1
+      ? `S-IC (${launch.enginesActive}/5 F-1)`
+      : launch.activeStage === 2
+        ? `S-II (${launch.enginesActive}/5 J-2)`
+        : launch.activeStage === 3
+          ? `S-IVB (${launch.enginesActive}/1 J-2)`
+          : "EARTH PARKING ORBIT (SECO-1)";
+  const tone: PopupTone = launch.activeStage === 4 ? "emerald" : "amber";
+  return {
+    category: "VEHICLE",
+    title: "SATURN V 3-STAGE STACK & SEPARATION STATUS",
+    badge: { label: launch.stageName, tone },
+    what: "Tracks the three-stage Saturn V SA-506 configuration from LC-39A hold-down release through S-IC/S-II/S-IVB staging, center engine cutoff (CECO), interstage skirt drop, and Launch Escape System (LES) jettison.",
+    howToRead:
+      "Amber highlights the currently burning stage; muted stages are already jettisoned; badges show live CECO, Interstage, LES, Hold-Down, and Tower Clear discretes.",
+    now: `${stageLabel} · Prop ${launch.stagePropellantPct.toFixed(1)}% · ${launch.holdDownReleased ? "RELEASED" : "HOLD-DOWN"} · ${launch.towerCleared ? "TOWER CLEAR" : "ON PAD"}`,
+    means:
+      launch.activeStage === 4
+        ? "All booster stages separated and S-IVB Burn 1 shut down cleanly in 185 km Earth parking orbit."
+        : launch.centerEngineCutoff
+          ? `${launch.stageName} inboard center engine shut down (CECO) to cap G-load & suppress pogo while outboard engines complete the burn.`
+          : `${launch.stageName} burning nominally with ${launch.enginesActive} of ${launch.enginesTotal} engines active (${(launch.stagePropellantKg / 1000).toFixed(1)} t propellant remaining).`,
+    tone,
+  };
+}
+
+export function buildSaturnAeroPopup(
+  kind: "MAX_Q" | "INCIDENCE" | "ASYM_TORQUE",
+  launch: LaunchVehicleTelemetry
+): PopupContent {
+  const { aero } = launch;
+  const qKpa = aero.dynamicPressurePa / 1000;
+  const maxQKpa = aero.maxQPa / 1000;
+  const windMps = Math.hypot(
+    aero.windSpeedEnuMps[0],
+    aero.windSpeedEnuMps[1],
+    aero.windSpeedEnuMps[2]
+  );
+
+  if (kind === "MAX_Q") {
+    const highQ = qKpa >= 25;
+    const tone: PopupTone = highQ ? "amber" : qKpa < 0.05 ? "emerald" : "cyan";
+    return {
+      category: "VEHICLE",
+      title: "MACH, DYNAMIC PRESSURE (q) & MAX-Q",
+      badge: { label: highQ ? "MAX-Q ZONE" : `M ${aero.machNumber.toFixed(2)}`, tone },
+      what: "Real-time aerodynamic Mach number, dynamic pressure q = ½ρv², peak encountered Max-Q, axial aerodynamic drag, and felt axial G-load.",
+      howToRead:
+        "Dynamic pressure turns amber above 25 kPa (Apollo 11 peaked near ~34 kPa at T+80 s, ~13 km altitude, Mach 1.7) before tapering smoothly to 0 kPa in vacuum.",
+      now: `M ${aero.machNumber.toFixed(2)} · q ${qKpa.toFixed(2)} kPa (Peak ${maxQKpa.toFixed(2)} kPa) · Drag ${(aero.dragN / 1000).toFixed(1)} kN · ${launch.axialGLoad.toFixed(2)} G`,
+      means: highQ
+        ? "Peak aerodynamic loading regime (Max-Q) — vehicle structure and TVC gimbals are working hardest against transonic/supersonic air loads."
+        : qKpa < 0.05
+          ? "Above the sensible atmosphere — negligible aerodynamic pressure and drag."
+          : "Ascending through Earth's US Standard Atmosphere with manageable aerodynamic pressure.",
+      tone,
+    };
+  }
+
+  if (kind === "INCIDENCE") {
+    const totalInc = Math.hypot(aero.angleOfAttackDeg, aero.sideslipDeg);
+    const tone: PopupTone = totalInc > 4 && qKpa > 10 ? "amber" : "cyan";
+    return {
+      category: "VEHICLE",
+      title: "AERODYNAMIC INCIDENCE (α / β) & JET-STREAM WIND",
+      badge: { label: `α ${formatSigned(aero.angleOfAttackDeg, 1)}°`, tone },
+      what: "Measures pitch Angle of Attack (α) and lateral Sideslip (β) relative to the air-relative velocity vector, plus ambient KSC wind shear speed.",
+      howToRead:
+        "During atmospheric flight, the LVDC gravity turn keeps α and β near 0° so aerodynamic bending moments (q·α) stay safely inside structural limits even through the ~12 km jet stream.",
+      now: `α ${formatSigned(aero.angleOfAttackDeg, 2)}° · β ${formatSigned(aero.sideslipDeg, 2)}° · Wind ${windMps.toFixed(1)} m/s · Normal ${(aero.normalForceN / 1000).toFixed(1)} kN`,
+      means:
+        qKpa < 0.05
+          ? "In vacuum — aerodynamic incidence produces zero bending load."
+          : totalInc > 4
+            ? "Elevated incidence angle in atmosphere — TVC gimbals actively steering back into the relative wind."
+            : "Clean gravity-turn alignment keeping aerodynamic bending loads well within Saturn V margins.",
+      tone,
+    };
+  }
+
+  const txKnM = aero.aeroAsymmetryTorqueBodyNm[0] / 1000;
+  const tyKnM = aero.aeroAsymmetryTorqueBodyNm[1] / 1000;
+  const tzKnM = aero.aeroAsymmetryTorqueBodyNm[2] / 1000;
+  const magKnM = Math.hypot(txKnM, tyKnM, tzKnM);
+  const tone: PopupTone = magKnM > 250 ? "amber" : magKnM > 1 ? "cyan" : "muted";
+  return {
+    category: "VEHICLE",
+    title: "AERODYNAMIC ASYMMETRY DISTURBANCE TORQUE",
+    badge: { label: `${magKnM.toFixed(0)} kN·m`, tone },
+    what: "3-axis body-frame disturbance torque [Tx, Ty, Tz] arising from realistic external cable tunnels, instrumentation fairings, and wind-shear normal force acting aft/forward of CG.",
+    howToRead:
+      "Peaks near Max-Q (~q × asymmetry lever arm) and vanishes in vacuum. Watch the TVC gimbals deflect slightly to trim out this real aerodynamic torque.",
+    now: `[${formatSigned(txKnM, 1)}, ${formatSigned(tyKnM, 1)}, ${formatSigned(tzKnM, 1)}] kN·m (|T| ${magKnM.toFixed(1)} kN·m)`,
+    means:
+      magKnM < 1
+        ? "Zero aerodynamic disturbance torque in vacuum — vehicle flying cleanly on inertial guidance."
+        : `Aerodynamic fairing/wind asymmetry imparting ${magKnM.toFixed(1)} kN·m torque, actively trimmed out by the outboard engine TVC gimbals.`,
+    tone,
+  };
+}
+
+export function buildSaturnTvcPopup(
+  kind: "METRICS" | "GIMBAL",
+  launch: LaunchVehicleTelemetry
+): PopupContent {
+  const stageSpec =
+    launch.activeStage <= 3 ? SATURN_V_STAGES[launch.activeStage - 1] : SATURN_V_STAGES[2];
+  const maxGimbalDeg = stageSpec.gimbalMaxRad * RAD_TO_DEG;
+  const pitchDeg = safeFinite(launch.gimbalPitchRad, 0) * RAD_TO_DEG;
+  const yawDeg = safeFinite(launch.gimbalYawRad, 0) * RAD_TO_DEG;
+  const thrustKn = launch.engineThrustN / 1000;
+  const thrustText =
+    thrustKn >= 1_000
+      ? `${(thrustKn / 1000).toFixed(thrustKn >= 10_000 ? 1 : 2)} MN`
+      : `${thrustKn.toFixed(1)} kN`;
+
+  if (kind === "METRICS") {
+    const active = thrustKn > 0.5;
+    return {
+      category: "VEHICLE",
+      title: `${launch.stageName} PROPULSION & ENGINE METRICS`,
+      badge: { label: active ? thrustText : "SECO-1", tone: active ? "amber" : "emerald" },
+      what: "Live propulsion telemetry for the active Saturn V stage: combined thrust (MN/kN), altitude-compensated Specific Impulse (Isp), burning engine count, and stage propellant reserve.",
+      howToRead:
+        "F-1 engines climb from 33.85 MN (263 s Isp) at sea level to 38.7 MN (304 s Isp) near vacuum; J-2 cryogenic engines deliver 421 s vacuum Isp.",
+      now: `${thrustText} · Isp ${launch.engineIspSec.toFixed(0)} s · ${launch.enginesActive}/${launch.enginesTotal} eng · Prop ${launch.stagePropellantPct.toFixed(1)}%`,
+      means: active
+        ? `${launch.stageName} engines firing cleanly at ${launch.engineIspSec.toFixed(0)} s Isp.`
+        : "Main propulsion shut down cleanly after Earth Orbit Insertion (SECO-1).",
+      tone: active ? "amber" : "emerald",
+    };
+  }
+
+  return {
+    category: "VEHICLE",
+    title: `HYDRAULIC TVC ENGINE GIMBAL (±${maxGimbalDeg.toFixed(1)}°)`,
+    badge: { label: `${formatSigned(pitchDeg, 2)}° / ${formatSigned(yawDeg, 2)}°`, tone: "violet" },
+    what: "Hydraulic Thrust Vector Control (TVC) actuators swiveling the outboard F-1 (±5.1°) or J-2 (±7.0°) engine bells to steer the pitch program and cancel wind-shear & asymmetry torques.",
+    howToRead:
+      "Crosshair plots instantaneous Pitch (vertical) and Yaw (horizontal) nozzle deflection normalized to the active stage's mechanical gimbal stop.",
+    now: `PITCH ${formatSigned(pitchDeg, 2)}° · YAW ${formatSigned(yawDeg, 2)}°  (Limit ±${maxGimbalDeg.toFixed(1)}°)`,
+    means:
+      Math.hypot(pitchDeg, yawDeg) > 0.1
+        ? "Outboard engine nozzles actively gimballing under LVDC closed-loop attitude control."
+        : "Engine nozzles centered along the Saturn V longitudinal thrust axis.",
+    tone: "violet",
   };
 }

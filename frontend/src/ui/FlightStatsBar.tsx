@@ -1,7 +1,10 @@
 import { useMemo } from "react";
 import {
+  EARTH_KSC_FRAME_DESCRIPTOR,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  STANDARD_G0,
   ZERO_VEC3,
+  type LaunchVehicleTelemetry,
   type ReferenceFrameDescriptor,
   type Vec3,
   type VehicleState6Dof,
@@ -19,17 +22,21 @@ export interface FlightStatsBarProps {
   vehicle: VehicleState6Dof | null;
   targetSiteEnuM?: Vec3;
   frame?: ReferenceFrameDescriptor;
+  launch?: LaunchVehicleTelemetry | null;
 }
 
 export function FlightStatsBar({
   vehicle,
   targetSiteEnuM = ZERO_VEC3,
-  frame = MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  frame,
+  launch = null,
 }: FlightStatsBarProps) {
   const explain = useExplain();
+  const effectiveFrame =
+    frame ?? (launch ? EARTH_KSC_FRAME_DESCRIPTOR : MOON_TRANQUILITY_FRAME_DESCRIPTOR);
   const stats = useMemo(
-    () => (vehicle ? computeOrbitalFlightStats(vehicle, targetSiteEnuM, frame) : null),
-    [vehicle, targetSiteEnuM, frame]
+    () => (vehicle ? computeOrbitalFlightStats(vehicle, targetSiteEnuM, effectiveFrame) : null),
+    [vehicle, targetSiteEnuM, effectiveFrame]
   );
 
   if (!stats) {
@@ -71,13 +78,42 @@ export function FlightStatsBar({
     );
   }
 
-  const lowFuel = vehicle?.propellant.lowLevelLight || stats.dpsPropellantPct < 10;
-  const criticalFuel = stats.dpsPropellantPct < 3;
+  const effectiveThrustKn = launch ? launch.engineThrustN / 1000 : stats.thrustKn;
+  const thrustActive = effectiveThrustKn > 0.05;
+  const useMegaNewtons = effectiveThrustKn >= 1_000;
+  const thrustMn = effectiveThrustKn / 1_000;
+  const thrustDisplayVal = useMegaNewtons
+    ? thrustMn.toFixed(thrustMn >= 10 ? 1 : 2)
+    : effectiveThrustKn.toFixed(1);
+  const thrustDisplayUnit = useMegaNewtons ? "MN" : "kN";
+
+  const effectiveTwr =
+    launch && vehicle && vehicle.mass.totalMassKg > 0 && stats.localGravityMps2 > 0
+      ? launch.engineThrustN / (vehicle.mass.totalMassKg * stats.localGravityMps2)
+      : stats.lunarTwr;
+
+  const propPct = launch ? launch.stagePropellantPct : stats.dpsPropellantPct;
+  const lowFuel = launch
+    ? launch.activeStage < 4 && propPct < 15
+    : Boolean(vehicle?.propellant.lowLevelLight) || propPct < 10;
+  const criticalFuel = launch ? launch.activeStage < 4 && propPct < 5 : propPct < 3;
   const fuelColorClass = criticalFuel
     ? "obs-fs-val--crimson"
     : lowFuel
       ? "obs-fs-val--amber"
       : "obs-fs-val--emerald";
+
+  const launchStageDeltaV =
+    launch && vehicle && launch.stagePropellantKg > 0 && launch.engineIspSec > 0
+      ? (() => {
+          const mTotal = vehicle.mass.totalMassKg;
+          const mBurnout = Math.max(1, mTotal - launch.stagePropellantKg);
+          return mTotal > mBurnout
+            ? launch.engineIspSec * STANDARD_G0 * Math.log(mTotal / mBurnout)
+            : 0;
+        })()
+      : null;
+  const deltaVText = `${Math.round(launchStageDeltaV ?? stats.remainingDeltaVMps)} m/s`;
 
   const apText = formatApsisLabel(stats.apoapsisM, "Ap", stats.orbitRegime);
   const peText = formatApsisLabel(stats.periapsisM, "Pe", stats.orbitRegime);
@@ -92,8 +128,12 @@ export function FlightStatsBar({
       ? "ON SITE"
       : `${Math.round(stats.targetBearingDeg).toString().padStart(3, "0")}° ${stats.targetCardinal}`;
 
-  const deltaVText = `${Math.round(stats.remainingDeltaVMps)} m/s`;
-  const thrustActive = stats.thrustKn > 0.05;
+  const qKpa = launch ? launch.aero.dynamicPressurePa / 1000 : 0;
+  const launchInVacuum = launch !== null && stats.altitudeM >= 100_000;
+  const highQ = launch !== null && !launchInVacuum && qKpa >= 25;
+  const launchAzmText = launch
+    ? `${Math.round(launch.launchAzimuthDeg).toString().padStart(3, "0")}°`
+    : "072°";
 
   return (
     <section
@@ -105,7 +145,7 @@ export function FlightStatsBar({
       <div
         className="obs-fs-cell obs-fs-cell--vel"
         data-testid="fs-velocity"
-        {...explain("fs-vel", () => buildFlightStatPopup("VEL", stats, vehicle), "bottom")}
+        {...explain("fs-vel", () => buildFlightStatPopup("VEL", stats, vehicle, launch), "bottom")}
       >
         <div className="obs-fs-row">
           <span className="obs-fs-label">VEL</span>
@@ -128,58 +168,97 @@ export function FlightStatsBar({
       <div
         className="obs-fs-cell obs-fs-cell--alt"
         data-testid="fs-altitude"
-        {...explain("fs-alt", () => buildFlightStatPopup("ALT", stats, vehicle), "bottom")}
+        {...explain("fs-alt", () => buildFlightStatPopup("ALT", stats, vehicle, launch), "bottom")}
       >
         <div className="obs-fs-row">
           <span className="obs-fs-label">ALT</span>
           <span className="obs-fs-val">{formatHudDistance(stats.altitudeM)}</span>
         </div>
         <div className="obs-fs-sub">
-          <span className="obs-fs-sub-item">
-            <span className="obs-fs-sub-key">AGL</span>{" "}
-            {stats.isSurface ? "CONTACT" : vehicle?.radar.rangeLock ? "LR LOCK" : "INERTIAL"}
-          </span>
+          {launch ? (
+            launchInVacuum ? (
+              <span className="obs-fs-sub-item obs-fs-val--emerald" data-testid="fs-aero-sub">
+                VACUUM
+              </span>
+            ) : (
+              <span
+                className={`obs-fs-sub-item ${highQ ? "obs-fs-accent--amber" : ""}`}
+                data-testid="fs-aero-sub"
+              >
+                M {launch.aero.machNumber.toFixed(1)} ·{" "}
+                {qKpa >= 10 ? Math.round(qKpa) : qKpa.toFixed(1)} kPa
+              </span>
+            )
+          ) : (
+            <span className="obs-fs-sub-item">
+              <span className="obs-fs-sub-key">AGL</span>{" "}
+              {stats.isSurface ? "CONTACT" : vehicle?.radar.rangeLock ? "LR LOCK" : "INERTIAL"}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* TARGET */}
+      {/* TARGET / DOWNRANGE */}
       <div
         className="obs-fs-cell obs-fs-cell--tgt"
         data-testid="fs-target"
-        {...explain("fs-tgt", () => buildFlightStatPopup("TGT", stats, vehicle), "bottom")}
+        {...explain("fs-tgt", () => buildFlightStatPopup("TGT", stats, vehicle, launch), "bottom")}
       >
-        <div className="obs-fs-row">
-          <span className="obs-fs-label">TGT</span>
-          <span className="obs-fs-val obs-fs-val--cyan">
-            {formatHudDistance(stats.targetDistanceM)}
-          </span>
-        </div>
-        <div className="obs-fs-sub">
-          <span className="obs-fs-sub-item">
-            <span className="obs-fs-sub-key">BRG</span> {targetCue}
-          </span>
-        </div>
+        {launch ? (
+          <>
+            <div className="obs-fs-row">
+              <span className="obs-fs-label">DNR</span>
+              <span className="obs-fs-val obs-fs-val--cyan">
+                {formatHudDistance(launch.downrangeM)}
+              </span>
+            </div>
+            <div className="obs-fs-sub">
+              <span className="obs-fs-sub-item">
+                <span className="obs-fs-sub-key">AZM</span> {launchAzmText}
+              </span>
+              <span
+                className={`obs-fs-sub-item ${launch.axialGLoad >= 3.5 ? "obs-fs-accent--amber" : ""}`}
+              >
+                {launch.axialGLoad.toFixed(1)}G
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="obs-fs-row">
+              <span className="obs-fs-label">TGT</span>
+              <span className="obs-fs-val obs-fs-val--cyan">
+                {formatHudDistance(stats.targetDistanceM)}
+              </span>
+            </div>
+            <div className="obs-fs-sub">
+              <span className="obs-fs-sub-item">
+                <span className="obs-fs-sub-key">BRG</span> {targetCue}
+              </span>
+            </div>
+          </>
+        )}
       </div>
 
       {/* THRUST / TWR */}
       <div
         className="obs-fs-cell obs-fs-cell--thrust"
         data-testid="fs-thrust"
-        {...explain("fs-thr", () => buildFlightStatPopup("THR", stats, vehicle), "bottom")}
+        {...explain("fs-thr", () => buildFlightStatPopup("THR", stats, vehicle, launch), "bottom")}
       >
         <div className="obs-fs-row">
           <span className="obs-fs-label">THR</span>
           <span
             className={`obs-fs-val ${thrustActive ? "obs-fs-val--amber" : "obs-fs-val--muted"}`}
           >
-            {stats.thrustKn.toFixed(1)} <span className="obs-fs-unit">kN</span>
+            {thrustDisplayVal} <span className="obs-fs-unit">{thrustDisplayUnit}</span>
           </span>
         </div>
         <div className="obs-fs-sub">
           <span className="obs-fs-sub-item">
             <span className="obs-fs-sub-key">TWR</span>{" "}
             <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
-              {stats.lunarTwr.toFixed(2)}
+              {effectiveTwr.toFixed(2)}
             </span>
           </span>
         </div>
@@ -189,12 +268,16 @@ export function FlightStatsBar({
       <div
         className="obs-fs-cell obs-fs-cell--fuel"
         data-testid="fs-fuel"
-        {...explain("fs-fuel", () => buildFlightStatPopup("FUEL", stats, vehicle), "bottom")}
+        {...explain(
+          "fs-fuel",
+          () => buildFlightStatPopup("FUEL", stats, vehicle, launch),
+          "bottom"
+        )}
       >
         <div className="obs-fs-row">
           <span className="obs-fs-label">FUEL</span>
           <span className={`obs-fs-val ${fuelColorClass}`}>
-            {stats.dpsPropellantPct.toFixed(1)}
+            {propPct.toFixed(1)}
             <span className="obs-fs-unit">%</span>
           </span>
         </div>
@@ -210,18 +293,18 @@ export function FlightStatsBar({
       <div
         className="obs-fs-cell obs-fs-cell--orbit"
         data-testid="fs-orbit"
-        {...explain("fs-orb", () => buildFlightStatPopup("ORB", stats, vehicle), "bottom")}
+        {...explain("fs-orb", () => buildFlightStatPopup("ORB", stats, vehicle, launch), "bottom")}
       >
         {stats.isSurface ? (
           <>
             <div className="obs-fs-row">
               <span className="obs-fs-label">ORB</span>
               <span className="obs-fs-val obs-fs-val--emerald" data-testid="fs-orbit-regime">
-                SURFACE
+                {launch ? "PAD 39A" : "SURFACE"}
               </span>
             </div>
             <div className="obs-fs-sub">
-              <span className="obs-fs-sub-item">TRANQUILITY BASE</span>
+              <span className="obs-fs-sub-item">{launch ? "KSC LC-39A" : "TRANQUILITY BASE"}</span>
             </div>
           </>
         ) : (

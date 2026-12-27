@@ -2,9 +2,12 @@ import {
   DPS_GIMBAL_MAX_RAD,
   MAX_STRUT_COMPRESSION_M,
   RAD_TO_DEG,
+  SATURN_V_STAGES,
   SLOSH_MAX_ANGLE_RAD,
+  type LaunchVehicleTelemetry,
   type MissionEvent,
   type RcsQuadId,
+  type SaturnVStageIndex,
   type VehicleState6Dof,
 } from "../contracts";
 import {
@@ -22,22 +25,435 @@ import {
   buildMassPropPopup,
   buildProfileTilePopup,
   buildPropulsionPopup,
+  buildSaturnAeroPopup,
+  buildSaturnStagingPopup,
+  buildSaturnTvcPopup,
 } from "./popupContentInspectors";
 
 export interface VehicleInspectorProps {
   vehicle: VehicleState6Dof | null;
   events: readonly MissionEvent[];
+  launch?: LaunchVehicleTelemetry | null;
 }
 
 const GIMBAL_MAX_DEG = DPS_GIMBAL_MAX_RAD * RAD_TO_DEG;
 const SLOSH_MAX_DEG = SLOSH_MAX_ANGLE_RAD * RAD_TO_DEG;
 
-export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
+const SATURN_STAGE_STEPS: readonly {
+  index: SaturnVStageIndex;
+  name: string;
+  engines: string;
+}[] = [
+  { index: 1, name: "S-IC", engines: "5×F-1" },
+  { index: 2, name: "S-II", engines: "5×J-2" },
+  { index: 3, name: "S-IVB", engines: "1×J-2" },
+  { index: 4, name: "ORBIT", engines: "SECO-1" },
+];
+
+function formatSaturnThrust(thrustN: number): string {
+  const kn = Math.max(0, safeFinite(thrustN, 0)) / 1000;
+  if (kn >= 1_000) {
+    const mn = kn / 1000;
+    return `${mn.toFixed(mn >= 10 ? 1 : 2)} MN`;
+  }
+  return `${kn.toFixed(1)} kN`;
+}
+
+function formatSaturnMass(massKg: number): string {
+  const kg = Math.max(0, safeFinite(massKg, 0));
+  if (kg >= 100_000) {
+    return `${(kg / 1000).toFixed(1)} t`;
+  }
+  return `${kg.toFixed(0)} kg`;
+}
+
+export function VehicleInspector({ vehicle, events, launch = null }: VehicleInspectorProps) {
   const explain = useExplain();
   if (!vehicle) {
     return (
       <div className="obs-empty-state">
         <span>AWAITING 6-DOF VEHICLE TELEMETRY...</span>
+      </div>
+    );
+  }
+
+  if (launch) {
+    const { mass } = vehicle;
+    const { aero } = launch;
+    const stagePropPct = Math.max(0, Math.min(100, safeFinite(launch.stagePropellantPct, 0)));
+    const qKpa = safeFinite(aero.dynamicPressurePa, 0) / 1000;
+    const maxQKpa = safeFinite(aero.maxQPa, 0) / 1000;
+    const highQ = qKpa > 25;
+    const windSpeedMps = Math.hypot(
+      safeFinite(aero.windSpeedEnuMps[0], 0),
+      safeFinite(aero.windSpeedEnuMps[1], 0),
+      safeFinite(aero.windSpeedEnuMps[2], 0)
+    );
+    const txKnM = safeFinite(aero.aeroAsymmetryTorqueBodyNm[0], 0) / 1000;
+    const tyKnM = safeFinite(aero.aeroAsymmetryTorqueBodyNm[1], 0) / 1000;
+    const tzKnM = safeFinite(aero.aeroAsymmetryTorqueBodyNm[2], 0) / 1000;
+
+    const stageSpec =
+      launch.activeStage <= 3 ? SATURN_V_STAGES[launch.activeStage - 1] : SATURN_V_STAGES[2];
+    const tvcMaxDeg = stageSpec.gimbalMaxRad * RAD_TO_DEG;
+    const tvcPitchDeg = safeFinite(launch.gimbalPitchRad, 0) * RAD_TO_DEG;
+    const tvcYawDeg = safeFinite(launch.gimbalYawRad, 0) * RAD_TO_DEG;
+    const tvcX = 36 + Math.max(-1, Math.min(1, tvcYawDeg / tvcMaxDeg)) * 26;
+    const tvcY = 36 - Math.max(-1, Math.min(1, tvcPitchDeg / tvcMaxDeg)) * 26;
+    const thrustActive = launch.engineThrustN > 500;
+
+    return (
+      <div className="obs-inspector-stack" data-testid="vehicle-inspector">
+        {/* Saturn V 3-Stage Staging & Stack Configuration */}
+        <section
+          className="obs-subpanel"
+          aria-label="Saturn V Staging and Configuration"
+          data-testid="saturn-staging-panel"
+        >
+          <header
+            className="obs-subpanel-header"
+            {...explain("saturn-staging", () => buildSaturnStagingPopup(launch), "left")}
+          >
+            <span className="obs-subhead">SATURN V STAGING</span>
+            <span
+              className={`obs-micro-tag ${launch.activeStage === 4 ? "obs-micro-tag--emerald" : "obs-micro-tag--amber"}`}
+            >
+              {launch.stageName} · {launch.enginesActive}/{launch.enginesTotal}
+            </span>
+          </header>
+
+          <div
+            className="obs-saturn-stage-strip"
+            role="list"
+            aria-label="Saturn V Stage Sequence"
+            {...explain("saturn-stage-strip", () => buildSaturnStagingPopup(launch), "left")}
+          >
+            {SATURN_STAGE_STEPS.map((step) => {
+              const isCurrent = launch.activeStage === step.index;
+              const isSpent = launch.activeStage > step.index;
+              return (
+                <div
+                  key={step.name}
+                  role="listitem"
+                  className={`obs-saturn-stage-cell ${
+                    isCurrent
+                      ? step.index === 4
+                        ? "is-orbit"
+                        : "is-active"
+                      : isSpent
+                        ? "is-spent"
+                        : ""
+                  }`}
+                  data-testid={`saturn-stage-${step.name}`}
+                >
+                  <strong className="obs-saturn-stage-name">{step.name}</strong>
+                  <span className="obs-saturn-stage-eng">{step.engines}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div
+            className="obs-saturn-discrete-strip"
+            aria-label="Staging and Pad Discretes"
+            {...explain("saturn-discretes", () => buildSaturnStagingPopup(launch), "left")}
+          >
+            <span
+              className={`obs-flag ${launch.holdDownReleased ? "is-on obs-flag--emerald" : "is-on obs-flag--amber"}`}
+            >
+              {launch.holdDownReleased ? "HOLD-DOWN REL" : "HOLD-DOWN"}
+            </span>
+            <span className={`obs-flag ${launch.towerCleared ? "is-on obs-flag--cyan" : ""}`}>
+              {launch.towerCleared ? "TOWER CLEAR" : "ON PAD"}
+            </span>
+            <span
+              className={`obs-flag ${launch.centerEngineCutoff ? "is-on obs-flag--amber" : ""}`}
+            >
+              {launch.centerEngineCutoff ? "CECO" : "ALL ENG"}
+            </span>
+            <span className={`obs-flag ${launch.interstageAttached ? "is-on obs-flag--cyan" : ""}`}>
+              INTERSTAGE {launch.interstageAttached ? "ATT" : "JETT"}
+            </span>
+            <span className={`obs-flag ${launch.lesAttached ? "is-on obs-flag--cyan" : ""}`}>
+              LES {launch.lesAttached ? "ATT" : "JETT"}
+            </span>
+          </div>
+
+          <div
+            className="obs-exec-bar-row"
+            {...explain("saturn-stage-prop", () => buildSaturnTvcPopup("METRICS", launch), "left")}
+          >
+            <span className="obs-micro-label">STAGE PROP</span>
+            <div className="obs-meter">
+              <div
+                className={`obs-meter-fill ${
+                  launch.activeStage < 4 && stagePropPct < 8
+                    ? "obs-meter-fill--crimson"
+                    : launch.activeStage < 4 && stagePropPct < 20
+                      ? "obs-meter-fill--amber"
+                      : "obs-meter-fill--emerald"
+                }`}
+                style={{ width: `${stagePropPct.toFixed(1)}%` }}
+              />
+            </div>
+            <span className="obs-mono-val">{stagePropPct.toFixed(1)}%</span>
+          </div>
+        </section>
+
+        {/* Aerodynamics & Max-Q Block */}
+        <section
+          className="obs-subpanel"
+          aria-label="Saturn V Aerodynamics and Max-Q"
+          data-testid="saturn-aero-panel"
+        >
+          <header
+            className="obs-subpanel-header"
+            {...explain("saturn-aero-hdr", () => buildSaturnAeroPopup("MAX_Q", launch), "left")}
+          >
+            <span className="obs-subhead">AERODYNAMICS &amp; MAX-Q</span>
+            <span
+              className={`obs-micro-tag ${highQ ? "obs-micro-tag--amber" : "obs-micro-tag--cyan"}`}
+              data-testid="saturn-maxq-tag"
+            >
+              MAX-Q {maxQKpa.toFixed(1)} kPa
+            </span>
+          </header>
+
+          <div className="obs-profile-grid">
+            <div
+              className="obs-metric-tile"
+              data-testid="saturn-mach-tile"
+              {...explain("saturn-mach", () => buildSaturnAeroPopup("MAX_Q", launch), "left")}
+            >
+              <span>MACH</span>
+              <strong className="obs-txt-cyan">
+                M {safeFinite(aero.machNumber, 0).toFixed(2)}
+              </strong>
+            </div>
+            <div
+              className="obs-metric-tile"
+              data-testid="saturn-dynpress-tile"
+              {...explain("saturn-dynpress", () => buildSaturnAeroPopup("MAX_Q", launch), "left")}
+            >
+              <span>DYN PRESS (q)</span>
+              <strong className={highQ ? "obs-txt-amber" : "obs-txt-primary"}>
+                {qKpa.toFixed(2)} kPa
+              </strong>
+            </div>
+            <div
+              className="obs-metric-tile"
+              {...explain("saturn-axial-g", () => buildSaturnAeroPopup("MAX_Q", launch), "left")}
+            >
+              <span>AXIAL G</span>
+              <strong className={launch.axialGLoad >= 3.5 ? "obs-txt-amber" : "obs-txt-emerald"}>
+                {safeFinite(launch.axialGLoad, 0).toFixed(2)} G
+              </strong>
+            </div>
+            <div
+              className="obs-metric-tile"
+              {...explain("saturn-aoa", () => buildSaturnAeroPopup("INCIDENCE", launch), "left")}
+            >
+              <span>AoA (α) / β</span>
+              <strong>
+                {formatSigned(aero.angleOfAttackDeg, 1)}° / {formatSigned(aero.sideslipDeg, 1)}°
+              </strong>
+            </div>
+            <div
+              className="obs-metric-tile"
+              {...explain("saturn-drag", () => buildSaturnAeroPopup("MAX_Q", launch), "left")}
+            >
+              <span>DRAG</span>
+              <strong>{(safeFinite(aero.dragN, 0) / 1000).toFixed(1)} kN</strong>
+            </div>
+            <div
+              className="obs-metric-tile"
+              {...explain("saturn-wind", () => buildSaturnAeroPopup("INCIDENCE", launch), "left")}
+            >
+              <span>WIND</span>
+              <strong>{windSpeedMps.toFixed(1)} m/s</strong>
+            </div>
+          </div>
+
+          <div
+            className="obs-kv-group obs-saturn-asym-box"
+            data-testid="saturn-aero-asym"
+            {...explain(
+              "saturn-asym-torque",
+              () => buildSaturnAeroPopup("ASYM_TORQUE", launch),
+              "left"
+            )}
+          >
+            <div className="obs-kv">
+              <span>AERO ASYM TORQUE</span>
+              <span className="obs-val obs-txt-violet">
+                [{formatSigned(txKnM, 1)}, {formatSigned(tyKnM, 1)}, {formatSigned(tzKnM, 1)}] kN·m
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>PEAK MAX-Q / NORM F</span>
+              <span className="obs-val">
+                {maxQKpa.toFixed(1)} kPa · {(safeFinite(aero.normalForceN, 0) / 1000).toFixed(1)} kN
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Stage Engine & TVC Gimbal Metrics */}
+        <section
+          className="obs-subpanel"
+          aria-label="Saturn V Stage Propulsion and TVC Gimbal"
+          data-testid="saturn-tvc-panel"
+        >
+          <header className="obs-subpanel-header">
+            <span className="obs-subhead">STAGE ENGINE &amp; TVC GIMBAL</span>
+            <span className={`obs-flag ${thrustActive ? "is-on obs-flag--amber" : ""}`}>
+              {thrustActive ? `${launch.stageName} BURN` : "SECO-1"}
+            </span>
+          </header>
+
+          <div className="obs-mass-split">
+            <div
+              className="obs-kv-group"
+              {...explain(
+                "saturn-tvc-metrics",
+                () => buildSaturnTvcPopup("METRICS", launch),
+                "left"
+              )}
+            >
+              <div className="obs-kv">
+                <span>THRUST</span>
+                <span className="obs-val obs-txt-amber">
+                  {formatSaturnThrust(launch.engineThrustN)}
+                </span>
+              </div>
+              <div className="obs-kv">
+                <span>Isp</span>
+                <span className="obs-val">{safeFinite(launch.engineIspSec, 0).toFixed(0)} s</span>
+              </div>
+              <div className="obs-kv">
+                <span>STAGE PROP</span>
+                <span className="obs-val obs-txt-emerald">
+                  {stagePropPct.toFixed(1)}% ({formatSaturnMass(launch.stagePropellantKg)})
+                </span>
+              </div>
+              <div className="obs-kv">
+                <span>GIMBAL P/Y</span>
+                <span className="obs-val obs-txt-violet">
+                  {formatSigned(tvcPitchDeg, 2)}° / {formatSigned(tvcYawDeg, 2)}°
+                </span>
+              </div>
+              <div className="obs-kv">
+                <span>DOWNRANGE / AZM</span>
+                <span className="obs-val obs-txt-cyan">
+                  {formatDistance(launch.downrangeM)} · {Math.round(launch.launchAzimuthDeg)}°
+                </span>
+              </div>
+            </div>
+
+            {/* 2D Saturn V TVC Gimbal Crosshair */}
+            <div
+              className="obs-reticle-box"
+              data-testid="saturn-tvc-crosshair"
+              {...explain("saturn-tvc-gimbal", () => buildSaturnTvcPopup("GIMBAL", launch), "left")}
+            >
+              <span className="obs-micro-label">TVC ±{tvcMaxDeg.toFixed(1)}°</span>
+              <svg
+                viewBox="0 0 72 72"
+                className="obs-mini-svg"
+                role="img"
+                aria-label="Saturn V TVC Gimbal Crosshair"
+              >
+                <rect
+                  x="8"
+                  y="8"
+                  width="56"
+                  height="56"
+                  fill="#04070d"
+                  stroke="#1e2d45"
+                  strokeWidth="1"
+                />
+                <circle cx="36" cy="36" r="26" fill="none" stroke="#1a263b" strokeWidth="0.7" />
+                <line x1="8" y1="36" x2="64" y2="36" stroke="#1e2d45" strokeWidth="0.7" />
+                <line x1="36" y1="8" x2="36" y2="64" stroke="#1e2d45" strokeWidth="0.7" />
+                <line
+                  x1="36"
+                  y1="36"
+                  x2={tvcX.toFixed(1)}
+                  y2={tvcY.toFixed(1)}
+                  stroke="#a78bfa"
+                  strokeWidth="1.2"
+                />
+                <circle cx={tvcX.toFixed(1)} cy={tvcY.toFixed(1)} r="3" fill="#ff9e2c" />
+              </svg>
+              <span className="obs-mono-tiny">
+                {formatSigned(tvcPitchDeg, 1)}°,{formatSigned(tvcYawDeg, 1)}°
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Stack Mass, CG & Inertia Tensor */}
+        <section className="obs-subpanel" aria-label="Saturn V Mass, CG and Inertia Tensor">
+          <header className="obs-subpanel-header">
+            <span className="obs-subhead">STACK MASS, CG &amp; INERTIA</span>
+            <span className="obs-micro-tag">{formatSaturnMass(mass.totalMassKg)}</span>
+          </header>
+
+          <div
+            className="obs-kv-group"
+            {...explain("mass-cg", () => buildMassPropPopup("MASS_CG", vehicle), "left")}
+          >
+            <div className="obs-kv">
+              <span>TOTAL STACK MASS</span>
+              <span className="obs-val">{formatSaturnMass(mass.totalMassKg)}</span>
+            </div>
+            <div className="obs-kv">
+              <span>STAGE DRY + UPPER</span>
+              <span className="obs-val">{formatSaturnMass(mass.dryMassKg)}</span>
+            </div>
+            <div className="obs-kv">
+              <span>CG (BODY) m</span>
+              <span className="obs-val obs-txt-cyan">
+                [{formatSigned(mass.cgBodyM[0], 2)}, {formatSigned(mass.cgBodyM[1], 2)},{" "}
+                {formatSigned(mass.cgBodyM[2], 2)}]
+              </span>
+            </div>
+            <div className="obs-kv">
+              <span>ALT / V↓ / V→</span>
+              <span className="obs-val">
+                {formatDistance(vehicle.altitudeM)} · {formatSpeed(vehicle.verticalSpeedMps, true)}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Mission Event Log */}
+        <section className="obs-subpanel" aria-label="Mission Event Log">
+          <header
+            className="obs-subpanel-header"
+            {...explain("event-log-hdr", () => buildEventLogPopup(events.length), "left")}
+          >
+            <span className="obs-subhead">MISSION EVENT LOG</span>
+            <span className="obs-micro-tag">{events.length} EVT</span>
+          </header>
+
+          <div className="obs-event-log">
+            {events.length === 0 ? (
+              <div className="obs-table-empty">NO MISSION EVENTS RECORDED</div>
+            ) : (
+              [...events].reverse().map((ev) => (
+                <div key={ev.id} className={`obs-event-row obs-event-row--${ev.severity}`}>
+                  <div className="obs-event-top">
+                    <span className="obs-event-time">{formatMet(ev.missionTimeSec)}</span>
+                    <span className="obs-event-kind">{ev.kind}</span>
+                    <strong className="obs-event-title">{ev.title}</strong>
+                  </div>
+                  <div className="obs-event-detail">{ev.detail}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
       </div>
     );
   }

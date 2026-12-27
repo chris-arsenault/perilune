@@ -6,6 +6,7 @@ import {
   type CameraMode,
   type CameraState,
   type DskyKey,
+  type MissionStageId,
   type ObservatorySnapshot,
   type OperationMode,
   type RenderOverlayFlags,
@@ -119,6 +120,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [snapshot, setSnapshot] = useState<ObservatorySnapshot | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
 
+  const [activeStage, setActiveStage] = useState<MissionStageId>("POWERED_DESCENT");
   const [activePreset, setActivePreset] = useState<SimScenarioPreset>("PDI_FULL");
   const [operationMode, setOperationMode] = useState<OperationMode>("AUTO");
   const [highlightedDskyKey, setHighlightedDskyKey] = useState<DskyKey | null>(null);
@@ -199,6 +201,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           setRomName(msg.romName);
           setRomVersion(msg.romVersion);
           setTerrainMeta(msg.terrainMeta);
+          if (msg.stage?.id) {
+            setActiveStage(msg.stage.id);
+          }
           setWorkerError(null);
           break;
         case "SNAPSHOT": {
@@ -217,6 +222,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.timeScale !== prev.timeScale ||
             snap.autoTimeScale !== prev.autoTimeScale ||
             snap.phase !== prev.phase ||
+            snap.stage?.id !== prev.stage?.id ||
+            snap.launch?.activeStage !== prev.launch?.activeStage ||
             snap.controlMode !== prev.controlMode ||
             snap.agc.dsky.alarmCode !== prev.agc.dsky.alarmCode ||
             snap.crew.lastKeypress?.seq !== prev.crew.lastKeypress?.seq ||
@@ -343,6 +350,16 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     flashDskyKey(crewKey);
     soundRef.current?.playDskyKey(crewKey);
   }, [crewKey, crewKeySeq, flashDskyKey]);
+
+  const handleSelectStage = useCallback(
+    (stageId: MissionStageId) => {
+      const preset: SimScenarioPreset = stageId === "LAUNCH_TLI" ? "LAUNCH_FULL" : "PDI_FULL";
+      setActiveStage(stageId);
+      setActivePreset(preset);
+      sendCommand({ type: "LOAD_STAGE", stageId, preset });
+    },
+    [sendCommand]
+  );
 
   const handleSelectPreset = useCallback(
     (preset: SimScenarioPreset) => {
@@ -486,11 +503,13 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       onCommand={sendCommand}
     />
   );
+  const isLaunch = activeStage === "LAUNCH_TLI" || Boolean(snapshot?.launch);
   const flightStats = (
     <FlightStatsBar
       vehicle={snapshot?.vehicle ?? null}
       targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
       frame={snapshot?.stage?.frame}
+      launch={snapshot?.launch ?? null}
     />
   );
   const scaleBar = (
@@ -498,6 +517,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       cameraState={cameraHud?.state ?? null}
       viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
       altitudeM={snapshot?.vehicle.altitudeM ?? null}
+      isLaunch={isLaunch}
     />
   );
   const agcInspector = (
@@ -514,7 +534,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     />
   );
   const vehicleInspector = (
-    <VehicleInspector vehicle={snapshot?.vehicle ?? null} events={snapshot?.events ?? []} />
+    <VehicleInspector
+      vehicle={snapshot?.vehicle ?? null}
+      events={snapshot?.events ?? []}
+      launch={snapshot?.launch ?? null}
+    />
   );
 
   if (phone) {
@@ -529,6 +553,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           <PhoneShell
             romName={romName}
             snapshot={snapshot}
+            activeStage={activeStage}
             activePreset={activePreset}
             operationMode={operationMode}
             soundState={soundState}
@@ -539,6 +564,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             onOpenPanel={setPhonePanel}
             onDismissError={() => setWorkerError(null)}
             onCommand={sendCommand}
+            onSelectStage={handleSelectStage}
             onSelectPreset={handleSelectPreset}
             onOperationModeChange={handleOperationModeChange}
             onToggleMute={handleToggleMute}
@@ -572,6 +598,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             romName={romName}
             romVersion={romVersion}
             snapshot={snapshot}
+            activeStage={activeStage}
             activePreset={activePreset}
             operationMode={operationMode}
             soundState={soundState}
@@ -580,6 +607,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             leftDockOpen={leftDockOpen}
             rightDockOpen={rightDockOpen}
             onCommand={sendCommand}
+            onSelectStage={handleSelectStage}
             onSelectPreset={handleSelectPreset}
             onOperationModeChange={handleOperationModeChange}
             onToggleMute={handleToggleMute}

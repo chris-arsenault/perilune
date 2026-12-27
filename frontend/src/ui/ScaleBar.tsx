@@ -12,11 +12,18 @@ import {
 export interface ScaleBarProps {
   cameraState: CameraState | null;
   viewportHeightPx: number;
-  /** Vehicle altitude above local lunar terrain (m) for projected lunar-surface scale. */
+  /** Vehicle altitude above local terrain (m) for projected surface scale. */
   altitudeM?: number | null;
+  /** True when simulating Saturn V Launch at Earth / KSC LC-39A. */
+  isLaunch?: boolean;
 }
 
-export function ScaleBar({ cameraState, viewportHeightPx, altitudeM = null }: ScaleBarProps) {
+export function ScaleBar({
+  cameraState,
+  viewportHeightPx,
+  altitudeM = null,
+  isLaunch = false,
+}: ScaleBarProps) {
   const explain = useExplain();
   if (!cameraState) {
     return null;
@@ -26,7 +33,7 @@ export function ScaleBar({ cameraState, viewportHeightPx, altitudeM = null }: Sc
   const barWidthPx = Math.round(metrics.widthPx);
   const halfX = Math.round(barWidthPx / 2) + 0.5;
   const showMidLabel = barWidthPx >= 96;
-  const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM);
+  const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM, isLaunch);
   const surfaceSpanM =
     cameraState.mode === "COCKPIT_LPD"
       ? null
@@ -45,7 +52,7 @@ export function ScaleBar({ cameraState, viewportHeightPx, altitudeM = null }: Sc
       data-testid="scale-bar"
       {...explain(
         "scale-bar",
-        () => buildScaleBarPopup(cameraState, metrics, refPlane, surfaceSpanM),
+        () => buildScaleBarPopup(cameraState, metrics, refPlane, surfaceSpanM, isLaunch),
         "top"
       )}
     >

@@ -1,15 +1,18 @@
 import type { SoundEngineState } from "../audio";
-import type {
-  CameraMode,
-  CameraState,
-  CrewTapeEvent,
-  GuidancePhase,
-  ObservatorySnapshot,
-  OperationMode,
-  RenderOverlayFlags,
-  SimScenarioPreset,
-  TouchdownStatus,
-  VehicleState6Dof,
+import {
+  STANDARD_G0,
+  type CameraMode,
+  type CameraState,
+  type CrewTapeEvent,
+  type GuidancePhase,
+  type LaunchVehicleTelemetry,
+  type MissionStageId,
+  type ObservatorySnapshot,
+  type OperationMode,
+  type RenderOverlayFlags,
+  type SimScenarioPreset,
+  type TouchdownStatus,
+  type VehicleState6Dof,
 } from "../contracts";
 import {
   formatGet,
@@ -59,20 +62,155 @@ export function buildDockTogglePopup(side: "left" | "right", open: boolean): Pop
 
 export function buildRomBadgePopup(
   romName: string | null,
-  romVersion: string | null
+  romVersion: string | null,
+  isLaunch = false
 ): PopupContent {
   return {
     category: "MISSION",
-    title: "BLOCK II AGC FIXED ROM",
+    title: isLaunch ? "CMC COLOSSUS / LVDC FLIGHT ROM" : "BLOCK II AGC FIXED ROM",
     badge: { label: romName ? "LOADED" : "BOOTING", tone: romName ? "cyan" : "amber" },
-    what: "Identifies the clean-room Block II Apollo Guidance Computer flight software assembled into fixed rope memory and running live on the opcode emulator.",
+    what: isLaunch
+      ? "Identifies the Block II Apollo Command Module Computer (Colossus) & Saturn V Instrument Unit LVDC flight software executing closed-loop during launch."
+      : "Identifies the clean-room Block II Apollo Guidance Computer flight software assembled into fixed rope memory and running live on the opcode emulator.",
     howToRead:
-      "Every steering command, throttle change, and DSKY update comes strictly from this ROM executing 15-bit AGC instructions over hardware channels.",
+      "Every steering command, throttle/staging event, and DSKY update comes strictly from this flight computer executing over hardware channels.",
     now: romName ? `${romName}${romVersion ? ` (v${romVersion})` : ""}` : "INITIALIZING",
     means: romName
-      ? "Powered Descent software (P63–P68, SERVICER, Klumpp guidance, and 3-axis DAP) is executing closed-loop in the worker."
+      ? isLaunch
+        ? "Saturn V Launch ascent guidance (P11 EOI Monitor, LVDC pitch program, IGM, and staging) is executing closed-loop in the worker."
+        : "Powered Descent software (P63–P68, SERVICER, Klumpp guidance, and 3-axis DAP) is executing closed-loop in the worker."
       : "Assembling rope memory image and booting the Block II CPU.",
     tone: romName ? "cyan" : "amber",
+  };
+}
+
+export function buildStageSwitchPopup(
+  targetStage: MissionStageId,
+  activeStage: MissionStageId
+): PopupContent {
+  const isLaunchTarget = targetStage === "LAUNCH_TLI";
+  const isActive = targetStage === activeStage;
+  return {
+    category: "MISSION",
+    title: isLaunchTarget ? "STAGE: APOLLO 11 SATURN V LAUNCH" : "STAGE: LUNAR POWERED DESCENT",
+    badge: {
+      label: isActive ? "ACTIVE" : isLaunchTarget ? "LAUNCH" : "DESCENT",
+      tone: isActive ? (isLaunchTarget ? "amber" : "cyan") : "muted",
+    },
+    what: isLaunchTarget
+      ? "Switches the Observatory to July 16, 1969 — Saturn V SA-506 launching Apollo 11 from KSC Launch Complex 39A to a 185.2 km Earth parking orbit."
+      : "Switches the Observatory to July 20, 1969 — LM-5 Eagle executing Powered Descent from 15.2 km lunar perilune down to Tranquility Base.",
+    howToRead:
+      "Swaps the 6-DOF physics body (Earth vs Moon), flight computer ROM (Colossus P11 vs Luminary P63–P68), 3D vehicle wireframe, and scenario presets.",
+    now: isActive
+      ? isLaunchTarget
+        ? "SATURN V LAUNCH STAGE ACTIVE"
+        : "LUNAR DESCENT STAGE ACTIVE"
+      : isLaunchTarget
+        ? "STANDBY — CLICK TO LAUNCH FROM LC-39A"
+        : "STANDBY — CLICK FOR TRANQUILITY DESCENT",
+    means: isActive
+      ? isLaunchTarget
+        ? "Simulating 3-stage Saturn V ascent with real atmosphere, wind shear, Max-Q aerodynamics, TVC gimbals, and Earth orbit insertion."
+        : "Simulating LM-5 Eagle powered descent with Block II AGC opcodes, 1202 alarms, 4-beam Landing Radar, and 4-leg touchdown physics."
+      : isLaunchTarget
+        ? "Click to load Saturn V SA-506 on Kennedy Space Center Pad 39A (LAUNCH_FULL)."
+        : "Click to load LM-5 Eagle at Powered Descent Initiation (PDI_FULL).",
+    tone: isActive ? (isLaunchTarget ? "amber" : "cyan") : "muted",
+  };
+}
+
+export function buildLaunchStageBadgePopup(
+  launch: LaunchVehicleTelemetry | null,
+  snapshot: ObservatorySnapshot | null
+): PopupContent {
+  if (!launch) {
+    return {
+      category: "VEHICLE",
+      title: "SATURN V ACTIVE PROPULSION STAGE",
+      badge: { label: "PAD 39A", tone: "muted" },
+      what: "Displays which of the Saturn V SA-506's three propulsion stages is currently firing (S-IC 5×F-1, S-II 5×J-2, S-IVB 1×J-2) or Earth Parking Orbit status.",
+      howToRead:
+        "Tracks engine count through inboard center engine cutoff (CECO: 5→4 engines on S-IC & S-II) and staging separation into orbit.",
+      now: "INITIALIZING LAUNCH STACK",
+      means: "Loading Saturn V SA-506 at KSC Launch Complex 39A.",
+      tone: "muted",
+    };
+  }
+  const engineLabel =
+    launch.activeStage === 1
+      ? `${launch.enginesActive}×F-1`
+      : launch.activeStage === 4
+        ? "SECO-1"
+        : `${launch.enginesActive}×J-2`;
+  const altKm = snapshot ? (snapshot.vehicle.altitudeM / 1000).toFixed(1) : "0.0";
+  const tone: PopupTone = launch.activeStage === 4 ? "emerald" : "amber";
+  const stageMeans =
+    launch.activeStage === 1
+      ? launch.centerEngineCutoff
+        ? "S-IC center F-1 shut down at T+135.2 s (CECO) to cap axial acceleration under 4 G while four outboard F-1s finish first-stage boost."
+        : "Five Rocketdyne F-1 RP-1/LOX engines lifting the 2,948-tonne Saturn V stack off LC-39A."
+      : launch.activeStage === 2
+        ? launch.centerEngineCutoff
+          ? "S-II inboard J-2 shut down early to suppress pogo oscillations while four outboard J-2s accelerate toward staging."
+          : "Five LH₂/LOX J-2 engines driving the stack into vacuum; interstage & LES jettison cleanly early in S-II burn."
+        : launch.activeStage === 3
+          ? "Single S-IVB J-2 engine executing final orbital insertion toward the 185.2 km circular Earth parking orbit."
+          : `S-IVB Burn 1 complete (SECO-1) — Apollo 11 stack coasting in ${altKm} km Earth parking orbit ready for TLI.`;
+
+  return {
+    category: "VEHICLE",
+    title: "SATURN V STAGE & ENGINE CLUSTER",
+    badge: { label: `${launch.stageName} · ${engineLabel}`, tone },
+    what: "Identifies the active Saturn V propulsion stage, live burning engine count, and major staging milestones (CECO, Interstage, LES jettison).",
+    howToRead:
+      "Progresses S-IC (5→4 F-1) → S-II (5→4 J-2) → S-IVB (1 J-2) → ORBIT (SECO-1). Interstage drops at T+191.6 s, LES at T+197.9 s.",
+    now: `${launch.stageName} (${engineLabel}) · Prop ${launch.stagePropellantPct.toFixed(1)}% · ${launch.interstageAttached ? "INT ATT" : "INT SEP"} · ${launch.lesAttached ? "LES ATT" : "LES SEP"}`,
+    means: stageMeans,
+    tone,
+  };
+}
+
+export function buildLaunchGLoadPopup(launch: LaunchVehicleTelemetry | null): PopupContent {
+  if (!launch) {
+    return {
+      category: "TELEMETRY",
+      title: "AXIAL G-LOAD & MAX-Q MONITOR",
+      badge: { label: "1.0 G", tone: "muted" },
+      what: "Measures felt axial acceleration along the Saturn V centerline (in Earth g's) alongside aerodynamic dynamic pressure q (kPa).",
+      howToRead:
+        "S-IC rises from ~1.2 G at liftoff to ~3.9 G before CECO, then drops sharply on staging. Turns amber near Max-Q (>25 kPa) or high G (>3.5 G).",
+      now: "PAD STANDBY",
+      means: "Waiting for Saturn V launch telemetry.",
+      tone: "muted",
+    };
+  }
+  const g = launch.axialGLoad;
+  const qKpa = launch.aero.dynamicPressurePa / 1000;
+  const maxQKpa = launch.aero.maxQPa / 1000;
+  const highQ = qKpa >= 25;
+  const highG = g >= 3.5;
+  const tone: PopupTone = highQ || highG ? "amber" : launch.activeStage === 4 ? "emerald" : "cyan";
+  let means: string;
+  if (launch.activeStage === 4) {
+    means = "Zero thrust in Earth parking orbit — crew experiencing 0.0 G microgravity.";
+  } else if (highQ) {
+    means = `Passing through Maximum Dynamic Pressure (q = ${qKpa.toFixed(1)} kPa, peak ${maxQKpa.toFixed(1)} kPa) — peak aerodynamic stress on the vehicle structure.`;
+  } else if (highG) {
+    means = `High axial acceleration (${g.toFixed(2)} G) as propellant drains; inboard center engine cutoff limits peak load under 4 G.`;
+  } else {
+    means = `Nominal ascent acceleration (${g.toFixed(2)} G) with dynamic pressure ${qKpa.toFixed(1)} kPa (peak Max-Q ${maxQKpa.toFixed(1)} kPa).`;
+  }
+  return {
+    category: "TELEMETRY",
+    title: "AXIAL G-LOAD & DYNAMIC PRESSURE",
+    badge: { label: highQ ? `MAX-Q · ${g.toFixed(1)} G` : `${g.toFixed(2)} G`, tone },
+    what: "Live felt axial acceleration (thrust minus aerodynamic drag divided by mass × g₀) and atmospheric dynamic pressure q = ½ρv².",
+    howToRead:
+      "Liftoff starts ~1.17 G and climbs to ~3.9 G near S-IC burnout. Max-Q peaks near ~34 kPa around T+80 s (Mach 1.7, ~13 km altitude).",
+    now: `${g.toFixed(2)} G · q = ${qKpa.toFixed(1)} kPa (Peak ${maxQKpa.toFixed(1)} kPa) · Mach ${launch.aero.machNumber.toFixed(2)}`,
+    means,
+    tone,
   };
 }
 
@@ -152,13 +290,22 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     },
   };
   const info = details[phase];
+  const isLaunchPhase =
+    phase === "PRE_LAUNCH" ||
+    phase === "S1C_BOOST" ||
+    phase === "S2_BOOST" ||
+    phase === "S4B_BOOST" ||
+    phase === "EARTH_ORBIT";
   return {
     category: "MISSION",
     title: "ACTIVE MISSION PHASE",
     badge: { label: formatPhaseLabel(phase), tone: info.tone },
-    what: "Displays the current Apollo 11 Powered Descent program executing inside the Block II AGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
-    howToRead:
-      "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
+    what: isLaunchPhase
+      ? "Displays the active Apollo 11 Saturn V launch phase monitored by CMC Colossus Program 11 (Pre-Launch → S-IC → S-II → S-IVB → Earth Parking Orbit)."
+      : "Displays the current Apollo 11 Powered Descent program executing inside the Block II AGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
+    howToRead: isLaunchPhase
+      ? "Muted on pad, cyan during active S-IC/S-II/S-IVB powered ascent, emerald upon SECO-1 Earth Parking Orbit insertion."
+      : "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
     now: `${formatPhaseLabel(phase)} — ${info.prog}`,
     means: info.summary,
     tone: info.tone,
@@ -203,6 +350,7 @@ export function buildClockPopup(
   snapshot: ObservatorySnapshot | null
 ): PopupContent {
   const isGet = kind === "GET";
+  const isLaunch = Boolean(snapshot?.launch);
   const val = snapshot
     ? isGet
       ? formatGet(snapshot.vehicle.getSec)
@@ -217,18 +365,32 @@ export function buildClockPopup(
       tone: snapshot?.paused ? "amber" : "cyan",
     },
     what: isGet
-      ? "Official Apollo 11 mission clock counting hours:minutes:seconds since Saturn V liftoff on July 16, 1969 (PDI starts at 102:33:05)."
-      : "Local countdown/elapsed timer measured relative to Powered Descent Initiation (T+00:00.0 = DPS ignition).",
+      ? isLaunch
+        ? "Official Apollo 11 mission clock counting hours:minutes:seconds since Saturn V liftoff from KSC LC-39A at 13:32:00 UTC on July 16, 1969."
+        : "Official Apollo 11 mission clock counting hours:minutes:seconds since Saturn V liftoff on July 16, 1969 (PDI starts at 102:33:05)."
+      : isLaunch
+        ? "Launch elapsed time measured from T+00:00.0 liftoff (hold-down arm release at LC-39A)."
+        : "Local countdown/elapsed timer measured relative to Powered Descent Initiation (T+00:00.0 = DPS ignition).",
     howToRead: isGet
-      ? "Matches historical Apollo 11 Air-to-Ground transcripts: 102:38:22 = 1202 Alarm, 102:42:19 = High Gate, 102:45:40 = Touchdown."
-      : "Compare MET against the ~12-minute (~720 s) powered descent timeline from orbit to Tranquility Base.",
+      ? isLaunch
+        ? "Matches Apollo 11 Launch milestones: 000:01:20 Max-Q, 000:02:42 S-IC Sep, 000:09:08 S-II Sep, 000:11:39 SECO-1 Orbit."
+        : "Matches historical Apollo 11 Air-to-Ground transcripts: 102:38:22 = 1202 Alarm, 102:42:19 = High Gate, 102:45:40 = Touchdown."
+      : isLaunch
+        ? "Compare MET against the ~11 min 40 s (~700 s) Saturn V ascent timeline to Earth Parking Orbit."
+        : "Compare MET against the ~12-minute (~720 s) powered descent timeline from orbit to Tranquility Base.",
     now: val,
     means: snapshot
-      ? metSec < 1
-        ? "At Powered Descent Initiation — descent engine burn is just starting."
-        : snapshot.phase === "P68_LANDED"
-          ? `Descent completed at ${formatMet(metSec)} after PDI.`
-          : `${Math.round(metSec)} seconds elapsed into the powered descent burn.`
+      ? isLaunch
+        ? metSec < 1
+          ? "At T+0 liftoff — five F-1 engines building full thrust on Pad 39A."
+          : snapshot.phase === "EARTH_ORBIT"
+            ? `Earth Parking Orbit achieved at ${formatMet(metSec)} after liftoff.`
+            : `${Math.round(metSec)} seconds elapsed since Saturn V liftoff.`
+        : metSec < 1
+          ? "At Powered Descent Initiation — descent engine burn is just starting."
+          : snapshot.phase === "P68_LANDED"
+            ? `Descent completed at ${formatMet(metSec)} after PDI.`
+            : `${Math.round(metSec)} seconds elapsed into the powered descent burn.`
       : "Waiting for simulation worker clock.",
     tone: "cyan",
   };
@@ -732,18 +894,189 @@ export function buildPerfPopup(snapshot: ObservatorySnapshot): PopupContent {
 export function buildFlightStatPopup(
   cell: "VEL" | "ALT" | "TGT" | "THR" | "FUEL" | "ORB",
   stats: OrbitalFlightStats | null,
-  vehicle: VehicleState6Dof | null
+  vehicle: VehicleState6Dof | null,
+  launch: LaunchVehicleTelemetry | null = null
 ): PopupContent {
   if (!stats || !vehicle) {
     return {
       category: "TELEMETRY",
       title: `${cell} TELEMETRY`,
       badge: { label: "STANDBY", tone: "muted" },
-      what: "Real-time computed flight telemetry derived from Eagle's 6-DOF lunar state vector.",
+      what: launch
+        ? "Real-time computed ascent telemetry derived from Saturn V SA-506's 6-DOF Earth-centered state vector."
+        : "Real-time computed flight telemetry derived from Eagle's 6-DOF lunar state vector.",
       howToRead: "Populates automatically once the simulation worker initializes.",
       now: "AWAITING TELEMETRY",
-      means: "Worker is initializing the powered descent state.",
+      means: launch
+        ? "Worker is initializing the Saturn V launch state."
+        : "Worker is initializing the powered descent state.",
       tone: "muted",
+    };
+  }
+
+  if (launch) {
+    if (cell === "VEL") {
+      const spd = stats.surfaceSpeedMps;
+      const vVert = stats.verticalSpeedMps;
+      const vHoriz = stats.horizontalSpeedMps;
+      const inOrbit = launch.activeStage === 4;
+      const tone: PopupTone = inOrbit ? "emerald" : "cyan";
+      return {
+        category: "TELEMETRY",
+        title: "EARTH-RELATIVE & INERTIAL VELOCITY",
+        badge: {
+          label: inOrbit ? "ORBITAL" : `M ${launch.aero.machNumber.toFixed(1)}`,
+          tone,
+        },
+        what: "Total Earth-relative speed split into climb rate (V↓ positive = ascending) and horizontal downrange speed (V→); Earth orbital velocity requires ~7,793 m/s inertial.",
+        howToRead:
+          "Starts at 0 m/s on LC-39A (already carrying +409 m/s eastward Earth rotation), accelerates past Mach 1 (~320 m/s) during S-IC and reaches ~7,385 m/s surface (~7,793 m/s inertial) at SECO-1.",
+        now: `${formatHudSpeed(spd)} m/s surface · ${formatHudSpeed(stats.inertialSpeedMps)} m/s inertial (V↓ ${formatHudSpeed(vVert, true)} · V→ ${formatHudSpeed(vHoriz)})`,
+        means: inOrbit
+          ? "Achieved Earth Parking Orbit velocity (~7.79 km/s inertial) — S-IVB engine shut down."
+          : spd < 340
+            ? "Subsonic initial liftoff & pitchover climb clearing KSC Launch Complex 39A."
+            : spd < 2400
+              ? "Supersonic S-IC first-stage acceleration building altitude and downrange speed."
+              : "Hypersonic vacuum acceleration on J-2 engines building horizontal orbital velocity.",
+        tone,
+      };
+    }
+
+    if (cell === "ALT") {
+      const alt = stats.altitudeM;
+      const qKpa = launch.aero.dynamicPressurePa / 1000;
+      const maxQKpa = launch.aero.maxQPa / 1000;
+      const isVacuum = alt >= 100_000;
+      const tone: PopupTone = isVacuum ? "emerald" : qKpa >= 25 ? "amber" : "cyan";
+      return {
+        category: "TELEMETRY",
+        title: "GEODETIC ALTITUDE · MACH · DYNAMIC PRESSURE",
+        badge: {
+          label: isVacuum ? "VACUUM" : `M ${launch.aero.machNumber.toFixed(1)}`,
+          tone,
+        },
+        what: "Geodetic altitude above Earth's sea-level datum paired with flight Mach number and aerodynamic dynamic pressure q = ½ρv² (kPa) inside the atmosphere.",
+        howToRead:
+          "Below 100 km (Kármán line) displays Mach & q in kPa (amber near Max-Q ~34 kPa at ~13 km); above 100 km switches to VACUUM.",
+        now: isVacuum
+          ? `${formatHudDistance(alt)} · VACUUM (Peak Max-Q ${maxQKpa.toFixed(1)} kPa)`
+          : `${formatHudDistance(alt)} · M ${launch.aero.machNumber.toFixed(2)} · q ${qKpa.toFixed(1)} kPa`,
+        means: isVacuum
+          ? "Above the 100 km Kármán line — negligible aerodynamic drag; pure vacuum rocket flight toward 185.2 km parking orbit."
+          : qKpa >= 25
+            ? "Near Maximum Dynamic Pressure (Max-Q) — aerodynamic loads and wind-shear torque are at peak intensity."
+            : "Climbing through Earth's US Standard Atmosphere toward staging altitude.",
+        tone,
+      };
+    }
+
+    if (cell === "TGT") {
+      const dnr = launch.downrangeM;
+      const azm = Math.round(launch.launchAzimuthDeg).toString().padStart(3, "0");
+      const g = launch.axialGLoad;
+      const tone: PopupTone = g >= 3.5 ? "amber" : "cyan";
+      return {
+        category: "TELEMETRY",
+        title: "DOWNRANGE DISTANCE, AZIMUTH & AXIAL G",
+        badge: { label: `AZM ${azm}° · ${g.toFixed(1)}G`, tone },
+        what: "Horizontal ground-track distance traveled downrange over the Atlantic from KSC LC-39A along the 72° Apollo 11 launch azimuth, plus felt axial G-load.",
+        howToRead:
+          "After clearing the LUT tower, the roll program aligns Saturn V onto 072° East-Northeast azimuth to inject into a 32.5° prograde orbit.",
+        now: `DNR ${formatHudDistance(dnr)} · AZM ${azm}° · ${g.toFixed(2)} G`,
+        means:
+          dnr < 500
+            ? "Vertical rise and tower clearance immediately above KSC Pad 39A."
+            : `Tracking ${formatHudDistance(dnr)} downrange over the Atlantic along ${azm}° azimuth at ${g.toFixed(2)} G.`,
+        tone,
+      };
+    }
+
+    if (cell === "THR") {
+      const thrustN = launch.engineThrustN;
+      const thrustKn = thrustN / 1000;
+      const active = thrustKn > 0.5;
+      const thrustText =
+        thrustKn >= 1_000
+          ? `${(thrustKn / 1000).toFixed(thrustKn >= 10_000 ? 1 : 2)} MN`
+          : `${thrustKn.toFixed(1)} kN`;
+      const twr =
+        vehicle.mass.totalMassKg > 0 && stats.localGravityMps2 > 0
+          ? thrustN / (vehicle.mass.totalMassKg * stats.localGravityMps2)
+          : 0;
+      const tone: PopupTone = active ? "amber" : "muted";
+      return {
+        category: "TELEMETRY",
+        title: "SATURN V THRUST & EARTH TWR",
+        badge: { label: active ? `TWR ${twr.toFixed(2)}` : "SECO", tone },
+        what: "Combined instantaneous thrust of all burning engines on the active Saturn V stage (MN/kN) and live Earth Thrust-to-Weight Ratio.",
+        howToRead:
+          "S-IC lifts off at 33.85 MN (TWR ~1.17) rising to ~38.7 MN in vacuum; S-II fires at 5.12 MN; S-IVB fires at 1.00 MN until SECO-1.",
+        now: `${thrustText} (${launch.stageName} · ${launch.enginesActive}/${launch.enginesTotal} eng) · Earth TWR ${twr.toFixed(2)}`,
+        means: !active
+          ? "All main engines cut off (SECO-1) — spacecraft stack coasting in Earth orbit."
+          : `Active ${launch.stageName} cluster generating ${thrustText} at Isp ${launch.engineIspSec.toFixed(0)} s (Earth TWR ${twr.toFixed(2)}).`,
+        tone,
+      };
+    }
+
+    if (cell === "FUEL") {
+      const pct = launch.stagePropellantPct;
+      const mTotal = vehicle.mass.totalMassKg;
+      const mBurnout = Math.max(1, mTotal - launch.stagePropellantKg);
+      const stageDv =
+        launch.stagePropellantKg > 0 && mTotal > mBurnout && launch.engineIspSec > 0
+          ? launch.engineIspSec * STANDARD_G0 * Math.log(mTotal / mBurnout)
+          : 0;
+      const low = launch.activeStage < 4 && pct < 15;
+      const crit = launch.activeStage < 4 && pct < 5;
+      const tone: PopupTone = crit ? "crimson" : low ? "amber" : "emerald";
+      return {
+        category: "TELEMETRY",
+        title: `${launch.stageName} STAGE PROPELLANT & ΔV`,
+        badge: { label: `${pct.toFixed(1)}%`, tone },
+        what: "Remaining propellant percentage and Tsiolkovsky ΔV budget for the currently active Saturn V propulsion stage.",
+        howToRead:
+          "Depletes from 100% down to staging cutoff on S-IC (RP-1/LOX) and S-II (LH₂/LOX). S-IVB retains ~60% propellant in orbit for Translunar Injection (TLI).",
+        now: `${launch.stageName}: ${pct.toFixed(1)}% (${(launch.stagePropellantKg / 1000).toFixed(1)} t) · ΔV ${Math.round(stageDv)} m/s`,
+        means:
+          launch.activeStage === 4
+            ? `S-IVB parked in Earth orbit with ${(launch.stagePropellantKg / 1000).toFixed(1)} t LH₂/LOX reserved for the TLI burn.`
+            : crit
+              ? `Approaching ${launch.stageName} propellant depletion — stage separation imminent.`
+              : `${(launch.stagePropellantKg / 1000).toFixed(1)} tonnes of ${launch.stageName} propellant remaining (~${Math.round(stageDv)} m/s ΔV).`,
+        tone,
+      };
+    }
+
+    // ORB in Launch mode
+    const apText = formatApsisLabel(stats.apoapsisM, "Ap", stats.orbitRegime);
+    const peText = formatApsisLabel(stats.periapsisM, "Pe", stats.orbitRegime);
+    const incText =
+      stats.inclinationDeg !== null
+        ? `${stats.inclinationDeg.toFixed(1)}° ${stats.isRetrograde ? "RET" : "PRO"}`
+        : "---";
+    const onPad = stats.isSurface;
+    const tone: PopupTone = onPad ? "muted" : stats.isSuborbital ? "amber" : "emerald";
+    return {
+      category: "TELEMETRY",
+      title: "OSCULATING EARTH ORBIT (Ap / Pe / INC)",
+      badge: {
+        label: onPad ? "PAD 39A" : stats.isSuborbital ? "SUBORBITAL" : "ORBITAL",
+        tone,
+      },
+      what: "Instantaneous two-body Keplerian Earth orbit computed from Saturn V's geocentric inertial position and velocity: Apoapsis (Ap), Periapsis (Pe), and equatorial Inclination (INC).",
+      howToRead:
+        "During ascent Pe starts SUB (below Earth's surface) while Ap climbs toward 185 km. At S-IVB SECO-1 both Ap and Pe converge near 185 km at 32.5° PRO.",
+      now: onPad
+        ? "KSC PAD LC-39A · 28.608° N, 80.604° W"
+        : `Ap ${apText} · Pe ${peText} · INC ${incText}`,
+      means: onPad
+        ? "Saturn V standing on KSC Launch Complex 39A hold-down arms prior to liftoff."
+        : stats.isSuborbital
+          ? "Powered ascent trajectory still suborbital — J-2 stages continue raising periapsis above Earth's atmosphere."
+          : `Closed Earth parking orbit established (${incText}) — periapsis clear of Earth's atmosphere!`,
+      tone,
     };
   }
 
@@ -950,23 +1283,25 @@ export function buildScaleBarPopup(
   cameraState: CameraState,
   metrics: ScaleBarMetrics,
   refPlane = "AT LM",
-  surfaceSpanM: number | null = null
+  surfaceSpanM: number | null = null,
+  isLaunch = false
 ): PopupContent {
   const distText = formatCameraDistance(cameraState.distanceM);
   const modeText = formatCameraModeCaption(cameraState.mode);
   const surfText = surfaceSpanM !== null ? formatCameraDistance(surfaceSpanM) : null;
+  const vehicleName = isLaunch ? "Saturn V SA-506" : "LM-5 Eagle";
+  const surfaceName = isLaunch ? "Earth's surface" : "the lunar surface";
   return {
     category: "VIEWPORT",
     title: "DYNAMIC 3D VIEWPORT SCALE BAR",
     badge: { label: `${metrics.label} ${refPlane}`, tone: "cyan" },
-    what: "Visual ruler showing the exact real-world length of the cyan bracket at the camera's focus plane (at LM-5 Eagle or on the lunar surface), plus its projected span on the lunar terrain below.",
-    howToRead:
-      "CAM shows how far the camera sits from the focused target. When Eagle is high above the Moon, SURF ≈ tells you how wide the exact same bracket spans down on the lunar surface.",
+    what: `Visual ruler showing the exact real-world length of the cyan bracket at the camera's focus plane (at ${vehicleName} or on ${surfaceName}), plus its projected span on the surface below.`,
+    howToRead: `CAM shows how far the camera sits from the focused target. When ${vehicleName} is airborne, SURF ≈ tells you how wide the exact same bracket spans down on ${surfaceName}.`,
     now: surfText
       ? `${metrics.label} (${refPlane}) · CAM ${distText} · SURF ≈${surfText}`
       : `${metrics.label} (${refPlane}) · ${modeText} CAM ${distText}`,
     means: surfText
-      ? `One bracket width measures ${metrics.label} at Eagle (${distText} from camera), and projects to ≈${surfText} down on the lunar surface below.`
+      ? `One bracket width measures ${metrics.label} at ${vehicleName} (${distText} from camera), and projects to ≈${surfText} down on ${surfaceName} below.`
       : `At ${distText} camera distance (${cameraState.fovDeg.toFixed(0)}° FOV), one bracket width spans exactly ${metrics.label} at ${refPlane.toLowerCase()}.`,
     tone: "cyan",
   };

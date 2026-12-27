@@ -43,4 +43,18 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     engine.dispose();
     expect(seen).toContain(true);
   });
+
+  it("maps Saturn V launch phases and handles playStageSeparation cleanly in headless Node", () => {
+    expect(phaseToSoundtrackStage("PRE_LAUNCH")).toBe("p63-braking");
+    expect(phaseToSoundtrackStage("S1C_BOOST")).toBe("p63-braking");
+    expect(phaseToSoundtrackStage("S2_BOOST")).toBe("p64-approach");
+    expect(phaseToSoundtrackStage("S4B_BOOST")).toBe("p65-terminal");
+    expect(phaseToSoundtrackStage("EARTH_ORBIT")).toBe("p68-tranquility");
+
+    const engine = new PeriluneSoundEngine();
+    engine.playStageSeparation(2);
+    engine.playStageSeparation(3);
+    engine.playStageSeparation(4);
+    engine.dispose();
+  });
 });

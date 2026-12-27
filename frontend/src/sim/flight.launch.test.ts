@@ -62,12 +62,12 @@ function computeEarthOrbitElements(snap: ObservatorySnapshot): EarthOrbitElement
   };
 }
 
-describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUNE)", () => {
-  it("flies LAUNCH_FULL 100% autonomously under Block II .agc opcodes from LC-39A to circular 100 nmi Earth Parking Orbit", async () => {
+describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (IBM LVDC Primary + Block II AGC Monitor)", () => {
+  it("flies LAUNCH_FULL end-to-end under LVDC_PRIMARY into circular 160–235 km Earth Parking Orbit while AGC monitors P11 and AutomatedCrew presses V16 N62 E", async () => {
     const sim = new LaunchSimulation("LAUNCH_FULL");
     let snap = sim.getSnapshot();
 
-    // Verify clean GOJAM + full DSKYMON bootstrap before first step (R1/R2/R3 populated, RELINT active)
+    // Verify clean GOJAM + full DSKYMON bootstrap and initial LVDC_PRIMARY state
     expect(snap.agc.registers.inhint).toBe(false);
     expect(snap.agc.dsky.prog).toBe("11");
     expect(snap.agc.dsky.verb).toBe("06");
@@ -75,6 +75,9 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     expect(snap.agc.dsky.r1.digits).toMatch(/^\d{5}$/);
     expect(snap.agc.dsky.r2.digits).toMatch(/^\d{5}$/);
     expect(snap.agc.dsky.r3.digits).toMatch(/^\d{5}$/);
+    expect(snap.lvdc).toBeDefined();
+    expect(snap.lvdc!.authority).toBe("LVDC_PRIMARY");
+    expect(snap.lvdc!.mode).toBe("PRE_LAUNCH");
 
     let altAtT15 = 0;
     let maxQPa = 0;
@@ -86,6 +89,11 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     let sawLesJett = false;
     let sawCeco = false;
     let sawS2Sep = false;
+    let sawLvdcS1cBoost = false;
+    let sawLvdcS2Igm = false;
+    let sawLvdcS4bIgm = false;
+    let sawCrewV16AfterLiftoff = false;
+    let sawCrewV06AtStaging = false;
     let checkedEarlyAscentArc = false;
     let secoSnap: ObservatorySnapshot | null = null;
 
@@ -94,6 +102,28 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
       snap = sim.step(1.0);
       const t = snap.simTimeSec;
       const l = snap.launch!;
+
+      expect(snap.lvdc!.authority).toBe("LVDC_PRIMARY");
+      if (snap.lvdc!.mode === "S1C_BOOST") sawLvdcS1cBoost = true;
+      if (snap.lvdc!.mode === "S2_IGM") sawLvdcS2Igm = true;
+      if (snap.lvdc!.mode === "S4B_IGM") sawLvdcS4bIgm = true;
+
+      if (
+        t >= 7 &&
+        t <= 12 &&
+        snap.agc.dsky.verb === "16" &&
+        snap.crew.lastKeypress?.by === "CREW"
+      ) {
+        sawCrewV16AfterLiftoff = true;
+      }
+      if (
+        t >= 168 &&
+        t <= 175 &&
+        snap.agc.dsky.verb === "06" &&
+        snap.crew.lastKeypress?.by === "CREW"
+      ) {
+        sawCrewV06AtStaging = true;
+      }
 
       if (Math.abs(t - 15) < 0.6) {
         altAtT15 = snap.vehicle.altitudeM;
@@ -165,22 +195,31 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     expect(companionIds).toContain("les-tower");
     expect(companionIds).toContain("s2-spent");
 
-    // 4. Automatic SECO-1 into stable circular Earth Parking Orbit with TLI propellant margin
+    // 4. Automatic LVDC SECO-1 into stable circular 160–235 km EPO with > 50,000 kg S-IVB margin
+    expect(sawLvdcS1cBoost).toBe(true);
+    expect(sawLvdcS2Igm).toBe(true);
+    expect(sawLvdcS4bIgm).toBe(true);
+    expect(secoSnap!.lvdc!.authority).toBe("LVDC_PRIMARY");
+    expect(secoSnap!.lvdc!.mode).toBe("ORBIT_HOLD");
     expect(secoSnap!.phase).toBe("EARTH_ORBIT");
     expect(lFinal.activeStage).toBe(4);
     expect(lFinal.enginesActive).toBe(0);
     expect(snap.launch!.enginesActive).toBe(0); // Remains off during orbital coast
-    expect(orbit.peKm).toBeGreaterThanOrEqual(150);
-    expect(orbit.apKm).toBeLessThanOrEqual(240);
-    expect(orbit.inclinationDeg).toBeGreaterThanOrEqual(29);
-    expect(orbit.inclinationDeg).toBeLessThanOrEqual(36);
-    expect(lFinal.stagePropellantKg).toBeGreaterThan(40_000);
+    expect(orbit.peKm).toBeGreaterThanOrEqual(160);
+    expect(orbit.apKm).toBeLessThanOrEqual(235);
+    expect(orbit.inclinationDeg).toBeGreaterThanOrEqual(30);
+    expect(orbit.inclinationDeg).toBeLessThanOrEqual(35);
+    expect(lFinal.stagePropellantKg).toBeGreaterThan(50_000);
 
-    // 5. DSKY displays PROG 11 / V06 N62 & zero alarms; early ascent arc climbed smoothly
+    // 5. Block II AGC monitors P11 with zero restarts & AutomatedCrew typed V16 N62 E / V06 N62 E
     expect(checkedEarlyAscentArc).toBe(true);
+    expect(sawCrewV16AfterLiftoff).toBe(true);
+    expect(sawCrewV06AtStaging).toBe(true);
+    expect(secoSnap!.crew.lastKeypress).toMatchObject({ by: "CREW", key: "ENTR" });
     expect(secoSnap!.agc.dsky.prog).toBe("11");
-    expect(secoSnap!.agc.dsky.verb).toBe("06");
+    expect(secoSnap!.agc.dsky.verb).toBe("16");
     expect(secoSnap!.agc.dsky.noun).toBe("62");
+    expect(secoSnap!.agc.dsky.lamps.oprErr).toBe(false);
     expect(secoSnap!.agc.restartCount).toBe(0);
     expect(secoSnap!.trajectoryHistoryEnuM.length).toBeGreaterThan(10);
     expect(secoSnap!.predictedTrajectoryEnuM.length).toBe(65);
@@ -269,10 +308,12 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     }
   }, 30_000);
 
-  it("supports live DSKY keypad interaction, MANUAL_DIRECT stick override, and ENGINE_STOP via hardware channels", () => {
+  it("supports live DSKY keypad interaction, LVDC_PRIMARY -> CMC_BACKUP manual stick handoff, and ENGINE_STOP via hardware channels", () => {
     const sim = new LaunchSimulation("SII_BURN");
     const init = sim.getSnapshot();
     expect(init.timeScale).toBe(2); // Early S-II settling under AUTO time warp
+    expect(init.lvdc!.authority).toBe("LVDC_PRIMARY");
+    expect(init.lvdc!.mode).toBe("S2_IGM");
 
     // Live DSKY V16 N62 E switches monitor verb during flight
     for (const key of ["VERB", "1", "6", "NOUN", "6", "2", "ENTR"] as const) {
@@ -280,12 +321,17 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     }
     expect(sim.getSnapshot().agc.dsky.verb).toBe("16");
     expect(sim.getSnapshot().agc.dsky.noun).toBe("62");
+    expect(sim.getSnapshot().crew.lastKeypress).toMatchObject({ by: "USER", key: "ENTR" });
 
-    // MANUAL_DIRECT pitch stick deflects TVC gimbal through RHC counter -> LDAPDAP -> Channel 0o12
-    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    // MANUAL flips LVDC authority to CMC_BACKUP and routes stick through RHC -> LDAPDAP -> CH12
+    const afterManual = sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    expect(afterManual.lvdc!.authority).toBe("CMC_BACKUP");
+    expect(afterManual.events.some((e) => e.title === "CMC BACKUP AUTHORITY")).toBe(true);
+
     sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { pitchRateCmd: 0.75 } });
     const afterStick = sim.step(0.25);
     expect(afterStick.controlMode).toBe("MANUAL_DIRECT");
+    expect(afterStick.lvdc!.authority).toBe("CMC_BACKUP");
     expect(afterStick.launch!.gimbalPitchRad).toBeGreaterThan(0.02);
 
     // ENGINE_STOP cuts engines strictly via Channel 0o30 -> LGUID -> Channel 0o14
@@ -293,5 +339,11 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     const afterStop = sim.step(0.3);
     expect(afterStop.launch!.enginesActive).toBe(0);
     expect(afterStop.launch!.engineThrustN).toBe(0);
+
+    // Switching back to AUTO restores LVDC_PRIMARY authority while ENGINE_STOP stays latched
+    const backToAuto = sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    expect(backToAuto.lvdc!.authority).toBe("LVDC_PRIMARY");
+    const afterAutoStep = sim.step(0.1);
+    expect(afterAutoStep.launch!.enginesActive).toBe(0);
   });
 });

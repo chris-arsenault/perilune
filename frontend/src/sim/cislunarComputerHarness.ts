@@ -362,7 +362,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
     uplinkCislunarInitialState(this.cpu, preset as CislunarScenarioPreset, vehicle, cislunar);
-    this.io.pushSensors(vehicle, initialDeltaPulses, cislunar);
+    this.io.pushSensors(vehicle, initialDeltaPulses, cislunar, false);
     this.cpu.advanceMcts(2_000); // Execute GOJAM + full initial DSKYMON + RELINT into EXEC_START
     this.resetTelemetryMonitors();
     return this.readProgramState();
@@ -381,9 +381,10 @@ export class CislunarComputerHarness extends BaseAgcHarness<
   public pushSensors(
     vehicle: VehicleState6Dof,
     pipaDeltaPulses: Vec3,
-    cislunar: CislunarTelemetry
+    cislunar: CislunarTelemetry,
+    lvdcSeco2Discrete = false
   ): void {
-    this.io.pushSensors(vehicle, pipaDeltaPulses, cislunar);
+    this.io.pushSensors(vehicle, pipaDeltaPulses, cislunar, lvdcSeco2Discrete);
   }
 
   public pushDiscretes(vehicle: VehicleState6Dof): void {

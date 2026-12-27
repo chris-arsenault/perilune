@@ -97,6 +97,9 @@ export const LAUNCH_MODE_BITS = {
   GIMBAL_LOCK: 0o00020, // 0 = middle gimbal > 70 deg warning
   HOLD_DOWN_REL: 0o00040, // 0 = LC-39A hold-down clamps released
   TOWER_CLEARED: 0o00100, // 0 = 120 m LUT cleared
+  STAGE_S2: 0o00200, // 0 = IU/LVDC discrete: Stage 2 (S-II) active / S-IC separated
+  STAGE_S4B: 0o00400, // 0 = IU/LVDC discrete: Stage 3 (S-IVB) active / S-II separated
+  SECO1_CUTOFF: 0o01000, // 0 = IU/LVDC discrete: S-IVB SECO-1 cutoff / Earth Parking Orbit
 } as const;
 
 /** Executive resource pools for Colossus 249. */
@@ -1669,6 +1672,10 @@ LG_STG1_SEQ:
         CA      G_ONE
         TS      CECO_FLG
 LG_STG1_CHK_SEP:
+        # Check IU/LVDC Stage 2 discrete on Channel 0o30 bit 7 (active-low = 0)
+        CA      M_TMP9
+        MASK    G_BIT7_S2
+        BZF     LG_DO_S1_SEP
         # Stage S-IC -> S-II at MET >= 808 (161.6 s) OR burnout (MET >= 720 & M_PZ < 10)
         CA      MET_TICKS
         AD      GM_T_S1SEP
@@ -1721,6 +1728,10 @@ LG_STG2_CHK_CECO:
         CA      G_ONE
         TS      CECO_FLG
 LG_STG2_CHK_SEP:
+        # Check IU/LVDC Stage 3 discrete on Channel 0o30 bit 8 (active-low = 0)
+        CA      M_TMP9
+        MASK    G_BIT8_S4B
+        BZF     LG_DO_S2_SEP
         # Stage S-II -> S-IVB at MET >= 2738 (547.6 s) OR S-II burnout (STAGE_TICKS >= 1600 & M_PZ < 8)
         CA      MET_TICKS
         AD      GM_T_S2SEP
@@ -1757,6 +1768,10 @@ LG_STG3_SEQ:
         TS      JETT_LES_FLG
         CA      G_THROT_FULL
         TS      THROT_CMD
+        # Check IU/LVDC SECO-1 cutoff discrete on Channel 0o30 bit 9 (active-low = 0)
+        CA      M_TMP9
+        MASK    G_BIT9_SECO1
+        BZF     LG_DO_SECO1
         # Compute target circular speed V_circ(H) = 7798 - (H - 185200) * 0.0006
         # In NAV_ALT_16 (16 m/LSB): dH_16 = NAV_ALT_16 - 11575; correction = dH_16 * 157 / 16384 (~0.0096 m/s per 16 m)
         CA      NAV_ALT_16
@@ -1769,6 +1784,7 @@ LG_STG3_SEQ:
         CA      NAV_VH
         SU      M_TMP0
         BZMF    LG_EMIT_CH14            # Keep burning S-IVB J-2
+LG_DO_SECO1:
         # SECO-1 ACHIEVED -> Stage 4 (EARTH_ORBIT)!
         CA      G_FOUR
         TS      ACTIVE_STAGE
@@ -2212,6 +2228,9 @@ G_BIT_JLES:     OCT     20000           # Bit 13: JETT_LES
 G_SHL10:        DEC     1024            # << 10 (in L after MP)
 G_BIT1_STOP:    OCT     00002           # CHAN_MODE_FLAGS bit 1 (ENG_STOP)
 G_MODE_MASK:    OCT     00014           # CHAN_MODE_FLAGS bits 3..2
+G_BIT7_S2:      OCT     00200           # CHAN_MODE_FLAGS bit 7 (IU/LVDC STAGE_S2 active-low)
+G_BIT8_S4B:     OCT     00400           # CHAN_MODE_FLAGS bit 8 (IU/LVDC STAGE_S4B active-low)
+G_BIT9_SECO1:   OCT     01000           # CHAN_MODE_FLAGS bit 9 (IU/LVDC SECO1_CUTOFF active-low)
 G_K1024:        DEC     1024
 G_K02:          DEC     3277            # 0.2 * 16384
 G_T_SECO_NOM:   DEC     695

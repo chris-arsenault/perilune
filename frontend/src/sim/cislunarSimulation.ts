@@ -18,8 +18,11 @@
 import type { AgcCpu } from "../agc";
 import {
   CISLUNAR_LOI_STAGE,
+  CSM_SPEC,
   DEFAULT_PERTURBATIONS,
   LUNAR_SOI_RADIUS_M,
+  SIVB_TLI_SPEC,
+  ZERO_VEC3,
   type AgcRomImage,
   type CelestialBodyId,
   type CislunarEngineId,
@@ -27,21 +30,31 @@ import {
   type CislunarStackConfig,
   type CompanionBodyState,
   type GuidancePhase,
+  type LvdcAuthority,
   type MissionEvent,
   type MissionStageDescriptor,
   type ObservatorySnapshot,
+  type OperationMode,
   type PerturbationConfig,
   type SimScenarioPreset,
   type TerrainPatchMeta,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
-import { getActiveCislunarCrewCallout } from "../crew";
+import {
+  AutomatedCrew,
+  CISLUNAR_PROCEDURES,
+  dapEquivalentStick,
+  getActiveCislunarCrewCallout,
+  gimbalEquivalentStick,
+} from "../crew";
+import { SaturnVLvdc, type LvdcTliSensors } from "../lvdc";
 import {
   CislunarPhysicsEngine,
-  clamp,
+  NOMINAL_TLI_DV_MPS,
   vecDistance,
   vecNorm,
+  type CislunarActuatorCommand,
   type CislunarStepResult,
 } from "../physics";
 import { BaseStageSimulation, FIXED_TICK_SEC, type StageComputerHandle } from "./baseSimulation";
@@ -94,6 +107,8 @@ export class CislunarSimulation extends BaseStageSimulation {
   public readonly terrainMeta: TerrainPatchMeta | null = null;
 
   private readonly computer: CislunarComputerHarness;
+  private readonly lvdc = new SaturnVLvdc();
+  private readonly crew = new AutomatedCrew(CISLUNAR_PROCEDURES);
   private readonly recorder = new FlightRecorder({
     idPrefix: "cislunar-evt",
     maxEvents: 80,
@@ -111,6 +126,7 @@ export class CislunarSimulation extends BaseStageSimulation {
   private cachedPredictedArc: readonly Vec3[] = [];
   private simTimeSincePredictSec = 0;
   private coastAgcAccumSec = 0;
+  private lvdcSeco2HandedOff = false;
 
   // Mission event transition observers
   private prevPhase: GuidancePhase = "TLI_BURN";
@@ -148,6 +164,15 @@ export class CislunarSimulation extends BaseStageSimulation {
     const stepRes = this.physics.loadPreset(cislunarPreset);
     this.latestStep = stepRes;
     this.cachedPredictedArc = this.physics.predictTrajectory(80).pointsEciM;
+
+    this.lvdc.resetForTli(
+      cislunarPreset,
+      stepRes.state.positionEnuM,
+      stepRes.state.velocityEnuMps,
+      NOMINAL_TLI_DV_MPS
+    );
+    this.lvdcSeco2HandedOff = stepRes.cislunar.stackConfig !== "SIVB_STACK";
+    this.crew.takeOver(stepRes.state.missionTimeSec);
 
     const { progId, phase } = this.computer.resetWithUplink(
       cislunarPreset,
@@ -284,17 +309,29 @@ export class CislunarSimulation extends BaseStageSimulation {
     const klumpp = this.computer.readGuidance(vehicle, cislunar);
     const dap = this.computer.readDap();
     const { controlMode, input } = this.computer.switches;
+    const authority = this.getLvdcAuthority();
 
-    const autoStick = {
-      pitch: clamp(dap.pitch.current.angleErrorDeg / 10, -1, 1),
-      roll: clamp(dap.roll.current.angleErrorDeg / 10, -1, 1),
-      yaw: clamp(dap.yaw.current.angleErrorDeg / 10, -1, 1),
-    };
+    const gimbalMaxRad =
+      cislunar.activeEngine === "J2_TLI"
+        ? SIVB_TLI_SPEC.gimbalMaxRad
+        : cislunar.activeEngine === "SPS"
+          ? CSM_SPEC.spsGimbalMaxRad
+          : 0;
+    const autoStick =
+      cislunar.engineIgnited && gimbalMaxRad > 0
+        ? gimbalEquivalentStick(
+            cislunar.gimbalPitchRad,
+            cislunar.gimbalYawRad,
+            gimbalMaxRad,
+            dap.roll
+          )
+        : dapEquivalentStick(dap);
 
     return {
       stage: this.stage,
       companionBodies,
       cislunar,
+      lvdc: this.lvdc.getSnapshot(authority),
       simTimeSec: vehicle.missionTimeSec,
       paused: this.paused,
       timeScale: this.timeScale,
@@ -348,25 +385,112 @@ export class CislunarSimulation extends BaseStageSimulation {
     this.recorder.addEvent(this.latestStep.state.missionTimeSec, kind, severity, title, detail);
   }
 
+  protected override onOperationModeChanged(mode: OperationMode): void {
+    if (mode === "AUTO") {
+      this.crew.takeOver(this.latestStep.state.missionTimeSec);
+    }
+    if (this.latestStep.cislunar.stackConfig === "SIVB_STACK") {
+      if (mode === "AUTO") {
+        this.recordEvent(
+          "PHASE",
+          "info",
+          "LVDC PRIMARY AUTHORITY",
+          "S-IVB TLI steering authority returned to IBM Saturn V LVDC."
+        );
+      } else {
+        this.recordEvent(
+          "PHASE",
+          "warn",
+          "CMC BACKUP AUTHORITY",
+          "S-IVB TLI steering authority switched to Block II AGC (CMC) manual backup."
+        );
+      }
+    }
+  }
+
   protected stepClosedLoopTick(dtSec: number): number {
-    // 1. Read Cislunar actuators strictly from AGC output channels & step 6-DOF physics
-    const result = this.physics.step(dtSec, this.computer.readActuators());
+    // 1. Scripted Apollo 11 crew operates the CMC DSKY in AUTO
+    if (this.operationMode === "AUTO") {
+      const seen = {
+        missionTimeSec: this.latestStep.state.missionTimeSec,
+        progLampLit: this.computer.isProgLampLit(),
+      };
+      for (const action of this.crew.step(seen)) {
+        this.executeCommand(action, "CREW");
+      }
+    }
+
+    // 2. IBM LVDC + ST-124M runs while attached to S-IVB (sticky DETACHED once CSM separates)
+    const authority = this.getLvdcAuthority();
+    const curState = this.latestStep.state;
+    const curCislunar = this.latestStep.cislunar;
+    const tliSensors: LvdcTliSensors = {
+      missionTimeSec: curState.missionTimeSec,
+      stackConfig: curCislunar.stackConfig,
+      s4bPropellantKg: curCislunar.s4bPropellantKg,
+      attitude: curState.attitude,
+      angularVelocityBodyRadPerSec: curState.angularVelocityBodyRadPerSec,
+      sensedSpecificForceBodyMps2: curState.imu.sensedAccelBodyMps2,
+      engineStopDiscrete: this.computer.switches.input.engineStop,
+    };
+    const lvdcCmd = this.lvdc.stepTli(dtSec, tliSensors, authority);
+    const lvdcSnap = this.lvdc.getSnapshot(authority);
+
+    if (authority === "LVDC_PRIMARY" && lvdcCmd.seco2Complete) {
+      this.lvdcSeco2HandedOff = true;
+    }
+
+    // 3. Authentic S-IVB -> CSM handoff mux:
+    //    - LVDC_PRIMARY prior to SECO-2: IBM LVDC commands J-2 ignition, prograde TVC & VG cutoff.
+    //    - Brief <= 100 ms SECO-2 handoff window: hold J-2 off until AGC P15 sees CH33 LVDC_SECO2 -> P20.
+    //    - CMC_BACKUP (MANUAL) or DETACHED / P20+: 100% Block II AGC command.
+    const agcActuator = this.computer.readActuators();
+    const agcPhase = this.computer.readProgramState().phase;
+    let actuatorCmd: CislunarActuatorCommand;
+
+    if (authority === "LVDC_PRIMARY" && !this.lvdcSeco2HandedOff) {
+      actuatorCmd = {
+        engineId: lvdcCmd.engineId,
+        ignited: lvdcCmd.ignited,
+        gimbalPitchRad: lvdcCmd.gimbalPitchRad,
+        gimbalYawRad: lvdcCmd.gimbalYawRad,
+        rcsTorqueCmdBodyNm: lvdcCmd.rcsTorqueCmdBodyNm,
+        rcsTranslationCmdBodyN: ZERO_VEC3,
+        vgoMps: lvdcSnap.velocityToGoMps,
+      };
+    } else if (authority === "LVDC_PRIMARY" && this.lvdcSeco2HandedOff && agcPhase === "TLI_BURN") {
+      actuatorCmd = {
+        engineId: "NONE",
+        ignited: false,
+        gimbalPitchRad: 0,
+        gimbalYawRad: 0,
+        rcsTorqueCmdBodyNm: ZERO_VEC3,
+        rcsTranslationCmdBodyN: ZERO_VEC3,
+        vgoMps: 0,
+      };
+    } else {
+      actuatorCmd = agcActuator;
+    }
+
+    // 4. Step 6-DOF 3-body cislunar physics
+    const result = this.physics.step(dtSec, actuatorCmd);
     this.latestStep = result;
 
-    // 2. Refresh 3-body perilune prediction at deterministic sim-time intervals
+    // 5. Refresh 3-body perilune prediction at deterministic sim-time intervals
     this.simTimeSincePredictSec += dtSec;
     if (this.simTimeSincePredictSec >= ACTIVE_PREDICT_INTERVAL_SEC - 1e-9) {
       this.refreshPredictedTrajectory(false);
     }
 
-    // 3. Push PIPA pulses, CMC orbital-plane CDU angles & discretes strictly to AGC hardware
+    // 6. Push PIPA pulses, CMC orbital-plane CDU angles & discretes (including IU LVDC_SECO2) to AGC
     this.computer.pushSensors(
       this.latestStep.state,
       result.pipaDeltaPulses,
-      this.latestStep.cislunar
+      this.latestStep.cislunar,
+      this.lvdcSeco2HandedOff
     );
 
-    // 4. Advance Block II AGC CPU by exact matching MCTs with fractional carry
+    // 7. Advance Block II AGC CPU by exact matching MCTs with fractional carry
     const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
 
     this.observe();
@@ -375,11 +499,44 @@ export class CislunarSimulation extends BaseStageSimulation {
     return mctsAdvanced;
   }
 
+  private getLvdcAuthority(): LvdcAuthority {
+    if (this.latestStep.cislunar.stackConfig !== "SIVB_STACK") {
+      return "DETACHED";
+    }
+    return this.operationMode === "AUTO" ? "LVDC_PRIMARY" : "CMC_BACKUP";
+  }
+
   /** Step a single deterministic high-warp 3-body coast substep with periodic AGC monitoring. */
   private stepHighWarpCoastSubstep(hSec: number): number {
     const ptcActive = this.latestStep.cislunar.moonDistanceM > LUNAR_SOI_RADIUS_M;
     const result = this.physics.stepCoast(hSec, { ptcRollActive: ptcActive });
     this.latestStep = result;
+
+    // Ensure IBM LVDC remains cleanly DETACHED during Translunar Coast
+    if (this.lvdc.getSnapshot("DETACHED").mode !== "DETACHED") {
+      this.lvdc.stepTli(
+        0,
+        {
+          missionTimeSec: result.state.missionTimeSec,
+          stackConfig: result.cislunar.stackConfig,
+          s4bPropellantKg: result.cislunar.s4bPropellantKg,
+          attitude: result.state.attitude,
+          angularVelocityBodyRadPerSec: result.state.angularVelocityBodyRadPerSec,
+          sensedSpecificForceBodyMps2: result.state.imu.sensedAccelBodyMps2,
+          engineStopDiscrete: this.computer.switches.input.engineStop,
+        },
+        "DETACHED"
+      );
+    }
+
+    // Skip deep-coast preset procedures (e.g. T+1802 s TD&E preset monitor) while preserving
+    // the pre-LOI V16 N40 E procedure at T+267,560 s well before exiting high-warp coast.
+    if (this.operationMode === "AUTO") {
+      const tLoiIgn = computeTimeToLoiIgnitionSec(result.cislunar);
+      if (tLoiIgn === null || tLoiIgn > 600) {
+        this.crew.takeOver(result.state.missionTimeSec);
+      }
+    }
 
     // Refresh 3-body trajectory predictor deterministically by sim time
     this.simTimeSincePredictSec += hSec;
@@ -396,7 +553,12 @@ export class CislunarSimulation extends BaseStageSimulation {
     this.coastAgcAccumSec += hSec;
     if (this.coastAgcAccumSec >= COAST_AGC_MONITOR_INTERVAL_SEC - 1e-9) {
       this.coastAgcAccumSec = 0;
-      this.computer.pushSensors(this.latestStep.state, [0, 0, 0], this.latestStep.cislunar);
+      this.computer.pushSensors(
+        this.latestStep.state,
+        [0, 0, 0],
+        this.latestStep.cislunar,
+        this.lvdcSeco2HandedOff
+      );
       mctsAdvanced = this.computer.advanceMcts(COAST_AGC_MONITOR_MCTS).mctsAdvanced;
       this.computer.recordTelemetry(mctsAdvanced);
     }

@@ -1,0 +1,218 @@
+Voltaflora project 1 "Perilune Horizon"
+Master volume 0.72
+Instruments 3
+
+Patch "Lunar Pad"
+Voices 6
+Voice glide 20
+Add osc3 as pad
+Set pad.Wave1 to Tri
+Set pad.Tune1 to 0
+Set pad.Fine1 to -6
+Set pad.Level1 to 0.72
+Set pad.Wave2 to Sine
+Set pad.Tune2 to 12
+Set pad.Fine2 to 5
+Set pad.Level2 to 0.42
+Set pad.Wave3 to Tri
+Set pad.Tune3 to 0
+Set pad.Fine3 to 8
+Set pad.Level3 to 0.48
+Configure pad.analog {"on":true,"tol":0.15,"drift":0.25,"warmth":0.65}
+Add filter as lp
+Set lp.Mode to LP12
+Set lp.Cutoff to 780 Hz
+Set lp.Res to 0.16
+Set lp.Amount to 0.35
+Configure lp.analog {"on":true,"circuit":"OTA","tol":0.1,"drift":0.2,"warmth":0.55,"track":0.4}
+Add lfo as breath
+Configure breath.mode "Sine"
+Set breath.Rate to 0.09 Hz
+Set breath.Depth to 0.55
+Add env
+Set env.Attack to 380 ms
+Set env.Decay to 850 ms
+Set env.Sustain to 0.82
+Set env.Release to 980 ms
+Add vca
+Set vca.Level to 0.28
+Add tape
+Set tape.Drive to 0.22
+Set tape.Bump to 0.3
+Set tape.Flutter to 0.14
+Set tape.Glue to 0.35
+Connect note.Pitch to pad.Pitch
+Connect note.Pitch to lp.Pitch
+Connect pad.Out to lp.In
+Connect lp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to tape.In
+Connect tape.Out to instrument
+Map breath.Out to lp.Cutoff by 0.22
+Map note.Velocity to vca.Level by 0.22
+
+Send A
+Add shimmer as shim in A
+Set shim.Size to 0.82
+Set shim.Decay to 8.5 s
+Set shim.Shimmer to 0.42
+Set shim.Shift to 12
+Set shim.Damp to 0.52
+Set shim.Mix to 100%
+Connect Ain.Stereo to shim.In
+Connect shim.Out to Aout.In
+
+Send B
+Add delay as tapeDly in B
+Configure tapeDly.sync true
+Set tapeDly.Type to Tape
+Set tapeDly.Division to 1/4.
+Set tapeDly.DivisionR to 1/2
+Set tapeDly.Feedback to 0.48
+Set tapeDly.Cross to 0.55
+Set tapeDly.PingPong to 1
+Set tapeDly.Tone to 2600 Hz
+Set tapeDly.Age to 0.35
+Set tapeDly.Mix to 100%
+Connect Bin.Stereo to tapeDly.In
+Connect tapeDly.Pair to Bout.In
+
+Set strips.MainVol to 0.92
+Set strips.MainSendA to 0.52
+Set strips.MainSendB to 0.18
+Set strips.Inst2Vol to 0.74
+Set strips.Inst2SendA to 0.12
+Set strips.Inst3Vol to 0.58
+Set strips.Inst3SendA to 0.65
+Set strips.Inst3SendB to 0.55
+Set summer.AVol to 0.85
+Set summer.BVol to 0.62
+
+Instrument 2 "Orbit Sub"
+Voices 2
+Add osc3 as sub
+Set sub.Wave1 to Sine
+Set sub.Tune1 to 0
+Set sub.Level1 to 0.85
+Set sub.Wave2 to Tri
+Set sub.Tune2 to 0
+Set sub.Fine2 to 4
+Set sub.Level2 to 0.25
+Set sub.Wave3 to Sine
+Set sub.Tune3 to 12
+Set sub.Level3 to 0.12
+Add filter as sublp
+Set sublp.Mode to LP12
+Set sublp.Cutoff to 260 Hz
+Set sublp.Res to 0.08
+Add env
+Set env.Attack to 320 ms
+Set env.Decay to 600 ms
+Set env.Sustain to 0.88
+Set env.Release to 850 ms
+Add vca
+Set vca.Level to 0.42
+Connect note.Pitch to sub.Pitch
+Connect sub.Out to sublp.In
+Connect sublp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to instrument
+
+Instrument 3 "Telemetry Glass"
+Voices 4
+Add osc as bell
+Set bell.Wave to Sine
+Add osc as overtone
+Set overtone.Wave to Tri
+Set overtone.Tune to 12
+Set overtone.Fine to 6
+Add mix as bellmix
+Set bellmix.A to 0.78
+Set bellmix.B to 0.18
+Add lpg
+Set lpg.Mode to Both
+Set lpg.Decay to 950 ms
+Set lpg.Res to 0.12
+Set lpg.Color to 0.36
+Set lpg.Offset to 0.0
+Add vca
+Set vca.Level to 0.36
+Connect note.Pitch to bell.Pitch
+Connect note.Pitch to overtone.Pitch
+Connect bell.Out to bellmix.A
+Connect overtone.Out to bellmix.B
+Connect bellmix.Out to lpg.In
+Connect note.Trigger to lpg.Strike
+Connect lpg.Out to vca.In
+Connect vca.Out to instrument
+Map note.Velocity to vca.Level by 0.45
+
+Sketch "Perilune Horizon"
+Bars 8
+Tempo 72
+Meter 4/4
+
+Notes "Lunar Pad"
+Instrument order 1 2 3 4 1 2 5 6
+Pattern 1
+Play D3 at 0 for 15 velocity 0.72
+Play A3 at 0 for 15 velocity 0.68
+Play C4 at 0 for 15 velocity 0.64
+Play E4 at 0 for 15 velocity 0.62
+Pattern 2
+Play D3 at 0 for 15 velocity 0.68
+Play A3 at 0 for 15 velocity 0.64
+Play F4 at 0 for 15 velocity 0.62
+Play E4 at 8 for 7 velocity 0.56
+Pattern 3
+Play G3 at 0 for 15 velocity 0.70
+Play B3 at 0 for 15 velocity 0.62
+Play D4 at 0 for 15 velocity 0.66
+Play E4 at 0 for 15 velocity 0.60
+Pattern 4
+Play F3 at 0 for 15 velocity 0.70
+Play A3 at 0 for 15 velocity 0.65
+Play C4 at 0 for 15 velocity 0.64
+Play G4 at 0 for 15 velocity 0.58
+Pattern 5
+Play C3 at 0 for 15 velocity 0.70
+Play G3 at 0 for 15 velocity 0.66
+Play D4 at 0 for 15 velocity 0.64
+Play E4 at 0 for 15 velocity 0.60
+Pattern 6
+Play A2 at 0 for 15 velocity 0.68
+Play E3 at 0 for 15 velocity 0.64
+Play G3 at 0 for 15 velocity 0.62
+Play C4 at 0 for 15 velocity 0.58
+
+Instrument 2 notes
+Instrument order 1 1 2 3 1 1 4 5
+Pattern 1
+Play D2 at 0 for 15 velocity 0.75
+Pattern 2
+Play G1 at 0 for 15 velocity 0.72
+Pattern 3
+Play F1 at 0 for 15 velocity 0.72
+Pattern 4
+Play C2 at 0 for 15 velocity 0.72
+Pattern 5
+Play A1 at 0 for 15 velocity 0.70
+
+Instrument 3 notes
+Instrument order 1 2 3 2 1 4 3 5
+Pattern 1
+Play A5 at 4 for 2 velocity 0.52
+Play E5 at 12 for 2 velocity 0.44
+Pattern 2
+Play D5 at 8 for 2 velocity 0.46
+Pattern 3
+Play G5 at 2 for 2 velocity 0.50
+Play E5 at 10 for 2 velocity 0.42
+Pattern 4
+Play C6 at 6 for 2 velocity 0.46
+Play A5 at 14 for 2 velocity 0.40
+Pattern 5
+Play E5 at 4 for 2 velocity 0.44
+Play D5 at 12 for 2 velocity 0.38

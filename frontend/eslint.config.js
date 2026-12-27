@@ -23,7 +23,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["**/*.tsx", "src/{ui,renderer}/**/*.{ts,tsx}", "src/main.tsx", "src/App.tsx"],
+    files: ["**/*.tsx", "src/{ui,renderer,audio}/**/*.{ts,tsx}", "src/main.tsx", "src/App.tsx"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.browser,

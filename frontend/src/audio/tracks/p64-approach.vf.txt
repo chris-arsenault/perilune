@@ -1,0 +1,282 @@
+Voltaflora project 1 "High Gate Descent"
+Master volume 0.72
+Instruments 3
+
+Patch "Approach Pad"
+Voices 6
+Add osc3 as pad
+Set pad.Wave1 to Tri
+Set pad.Tune1 to 0
+Set pad.Fine1 to -7
+Set pad.Level1 to 0.70
+Set pad.Wave2 to Saw
+Set pad.Tune2 to 0
+Set pad.Fine2 to 7
+Set pad.Level2 to 0.24
+Set pad.Wave3 to Sine
+Set pad.Tune3 to 12
+Set pad.Level3 to 0.40
+Configure pad.analog {"on":true,"tol":0.16,"drift":0.22,"warmth":0.62}
+Add filter as lp
+Set lp.Mode to LP12
+Set lp.Cutoff to 940 Hz
+Set lp.Res to 0.20
+Configure lp.analog {"on":true,"circuit":"OTA","tol":0.12,"drift":0.18,"warmth":0.55,"track":0.45}
+Add lfo as breath
+Configure breath.mode "Sine"
+Set breath.Rate to 0.16 Hz
+Set breath.Depth to 0.60
+Add env
+Set env.Attack to 280 ms
+Set env.Decay to 750 ms
+Set env.Sustain to 0.78
+Set env.Release to 850 ms
+Add vca
+Set vca.Level to 0.26
+Add tape
+Set tape.Drive to 0.25
+Set tape.Bump to 0.28
+Set tape.Flutter to 0.12
+Set tape.Glue to 0.36
+Connect note.Pitch to pad.Pitch
+Connect note.Pitch to lp.Pitch
+Connect pad.Out to lp.In
+Connect lp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to tape.In
+Connect tape.Out to instrument
+Map breath.Out to lp.Cutoff by 0.24
+Map note.Velocity to vca.Level by 0.24
+
+Send A
+Add shimmer as shim in A
+Set shim.Size to 0.72
+Set shim.Decay to 6.5 s
+Set shim.Shimmer to 0.36
+Set shim.Shift to 12
+Set shim.Damp to 0.54
+Set shim.Mix to 100%
+Connect Ain.Stereo to shim.In
+Connect shim.Out to Aout.In
+
+Send B
+Add delay as tapeDly in B
+Configure tapeDly.sync true
+Set tapeDly.Type to Tape
+Set tapeDly.Division to 1/8.
+Set tapeDly.DivisionR to 1/4
+Set tapeDly.Feedback to 0.46
+Set tapeDly.Cross to 0.62
+Set tapeDly.PingPong to 1
+Set tapeDly.Tone to 3100 Hz
+Set tapeDly.Age to 0.32
+Set tapeDly.Mix to 100%
+Connect Bin.Stereo to tapeDly.In
+Connect tapeDly.Pair to Bout.In
+
+Set strips.MainVol to 0.86
+Set strips.MainSendA to 0.44
+Set strips.MainSendB to 0.16
+Set strips.Inst2Vol to 0.72
+Set strips.Inst2SendA to 0.38
+Set strips.Inst2SendB to 0.56
+Set strips.Inst3Vol to 0.78
+Set strips.Inst3SendA to 0.10
+Set strips.DrumsVol to 0.34
+Set strips.DrumsSendA to 0.18
+Set strips.DrumsSendB to 0.20
+Set summer.AVol to 0.80
+Set summer.BVol to 0.68
+
+Instrument 2 "Pitchover Pulse"
+Voices 4
+Add osc as pluck
+Set pluck.Wave to Tri
+Add osc as body
+Set body.Wave to Sine
+Set body.Tune to -12
+Add mix as pmix
+Set pmix.A to 0.72
+Set pmix.B to 0.28
+Add lpg
+Set lpg.Mode to Both
+Set lpg.Decay to 390 ms
+Set lpg.Res to 0.18
+Set lpg.Color to 0.44
+Set lpg.Offset to 0.02
+Add vca
+Set vca.Level to 0.40
+Connect note.Pitch to pluck.Pitch
+Connect note.Pitch to body.Pitch
+Connect pluck.Out to pmix.A
+Connect body.Out to pmix.B
+Connect pmix.Out to lpg.In
+Connect note.Trigger to lpg.Strike
+Connect lpg.Out to vca.In
+Connect vca.Out to instrument
+Map note.Velocity to vca.Level by 0.45
+
+Instrument 3 "Descent Bass"
+Voices 2
+Add osc3 as bass
+Set bass.Wave1 to Sine
+Set bass.Tune1 to 0
+Set bass.Level1 to 0.82
+Set bass.Wave2 to Tri
+Set bass.Tune2 to 0
+Set bass.Fine2 to 5
+Set bass.Level2 to 0.35
+Set bass.Wave3 to Saw
+Set bass.Tune3 to 0
+Set bass.Fine3 to -5
+Set bass.Level3 to 0.14
+Add filter as blp
+Set blp.Mode to LP12
+Set blp.Cutoff to 320 Hz
+Set blp.Res to 0.12
+Add env
+Set env.Attack to 90 ms
+Set env.Decay to 420 ms
+Set env.Sustain to 0.72
+Set env.Release to 450 ms
+Add vca
+Set vca.Level to 0.44
+Connect note.Pitch to bass.Pitch
+Connect bass.Out to blp.In
+Connect blp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to instrument
+
+Sketch "High Gate Descent"
+Bars 8
+Tempo 82
+Meter 4/4
+
+Notes "Approach Pad"
+Instrument order 1 2 3 4 1 2 5 6
+Pattern 1
+Play D3 at 0 for 15 velocity 0.70
+Play A3 at 0 for 15 velocity 0.65
+Play C4 at 0 for 15 velocity 0.62
+Play E4 at 0 for 15 velocity 0.60
+Pattern 2
+Play C3 at 0 for 15 velocity 0.68
+Play G3 at 0 for 15 velocity 0.64
+Play D4 at 0 for 15 velocity 0.62
+Play E4 at 0 for 15 velocity 0.58
+Pattern 3
+Play F3 at 0 for 15 velocity 0.70
+Play A3 at 0 for 15 velocity 0.64
+Play C4 at 0 for 15 velocity 0.62
+Play G4 at 0 for 15 velocity 0.58
+Pattern 4
+Play G3 at 0 for 15 velocity 0.68
+Play B3 at 0 for 15 velocity 0.62
+Play D4 at 0 for 15 velocity 0.62
+Play E4 at 0 for 15 velocity 0.58
+Pattern 5
+Play Bb2 at 0 for 15 velocity 0.68
+Play F3 at 0 for 15 velocity 0.64
+Play A3 at 0 for 15 velocity 0.62
+Play D4 at 0 for 15 velocity 0.58
+Pattern 6
+Play A2 at 0 for 15 velocity 0.68
+Play E3 at 0 for 15 velocity 0.64
+Play G3 at 0 for 15 velocity 0.60
+Play D4 at 0 for 15 velocity 0.58
+
+Instrument 2 notes
+Instrument order 1 2 3 4 1 2 5 6
+Pattern 1
+Play D4 at 0 for 2 velocity 0.58
+Play A4 at 2 for 2 velocity 0.48
+Play E5 at 4 for 2 velocity 0.54
+Play F5 at 6 for 2 velocity 0.46
+Play D4 at 8 for 2 velocity 0.56
+Play A4 at 10 for 2 velocity 0.46
+Play C5 at 12 for 2 velocity 0.52
+Play E5 at 14 for 2 velocity 0.44
+Pattern 2
+Play C4 at 0 for 2 velocity 0.56
+Play G4 at 2 for 2 velocity 0.46
+Play D5 at 4 for 2 velocity 0.52
+Play E5 at 6 for 2 velocity 0.44
+Play C4 at 8 for 2 velocity 0.54
+Play G4 at 10 for 2 velocity 0.44
+Play B4 at 12 for 2 velocity 0.48
+Play D5 at 14 for 2 velocity 0.42
+Pattern 3
+Play F4 at 0 for 2 velocity 0.58
+Play C5 at 2 for 2 velocity 0.48
+Play G5 at 4 for 2 velocity 0.54
+Play A5 at 6 for 2 velocity 0.46
+Play F4 at 8 for 2 velocity 0.54
+Play C5 at 10 for 2 velocity 0.46
+Play E5 at 12 for 2 velocity 0.50
+Play G5 at 14 for 2 velocity 0.44
+Pattern 4
+Play G4 at 0 for 2 velocity 0.56
+Play D5 at 2 for 2 velocity 0.46
+Play E5 at 4 for 2 velocity 0.52
+Play A5 at 6 for 2 velocity 0.46
+Play G4 at 8 for 2 velocity 0.54
+Play D5 at 10 for 2 velocity 0.46
+Play B4 at 12 for 2 velocity 0.48
+Play E5 at 14 for 2 velocity 0.42
+Pattern 5
+Play Bb3 at 0 for 2 velocity 0.56
+Play F4 at 2 for 2 velocity 0.48
+Play A4 at 4 for 2 velocity 0.52
+Play D5 at 6 for 2 velocity 0.46
+Play Bb3 at 8 for 2 velocity 0.54
+Play F4 at 10 for 2 velocity 0.46
+Play C5 at 12 for 2 velocity 0.50
+Play A4 at 14 for 2 velocity 0.44
+Pattern 6
+Play A3 at 0 for 2 velocity 0.56
+Play E4 at 2 for 2 velocity 0.46
+Play G4 at 4 for 2 velocity 0.50
+Play D5 at 6 for 2 velocity 0.46
+Play A3 at 8 for 2 velocity 0.54
+Play E4 at 10 for 2 velocity 0.46
+Play C5 at 12 for 2 velocity 0.48
+Play G4 at 14 for 2 velocity 0.42
+
+Instrument 3 notes
+Instrument order 1 2 3 4 1 2 5 6
+Pattern 1
+Play D2 at 0 for 7 velocity 0.72
+Play D2 at 8 for 7 velocity 0.62
+Pattern 2
+Play C2 at 0 for 7 velocity 0.70
+Play C2 at 8 for 7 velocity 0.60
+Pattern 3
+Play F1 at 0 for 7 velocity 0.72
+Play F1 at 8 for 7 velocity 0.62
+Pattern 4
+Play G1 at 0 for 7 velocity 0.70
+Play G1 at 8 for 7 velocity 0.60
+Pattern 5
+Play Bb1 at 0 for 7 velocity 0.70
+Play Bb1 at 8 for 7 velocity 0.60
+Pattern 6
+Play A1 at 0 for 7 velocity 0.70
+Play A1 at 8 for 7 velocity 0.58
+
+Drums "Gentle Heartbeat"
+Pad 1 plays kick on 1/16 with {"level":0.52,"human":18}
+Pad 2 plays snare on 1/16 with {"level":0.0}
+Pad 3 plays hat on 1/16 with {"level":0.28,"human":26}
+Drum order 1 2 1 2 1 2 1 2
+Beat 1
+Hit 1 at 0 velocity 0.56
+Hit 1 at 10 velocity 0.34
+Hit 3 at 4 velocity 0.32
+Hit 3 at 12 velocity 0.36
+Beat 2
+Hit 1 at 0 velocity 0.52
+Hit 3 at 4 velocity 0.28
+Hit 3 at 12 velocity 0.34
+Hit 3 at 14 velocity 0.22 chance 70

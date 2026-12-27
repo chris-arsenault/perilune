@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
 import type {
   CameraMode,
   DskyKey,
@@ -72,6 +73,14 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [activePreset, setActivePreset] = useState<SimScenarioPreset>("PDI_FULL");
   const [operationMode, setOperationMode] = useState<OperationMode>("AUTO");
   const [highlightedDskyKey, setHighlightedDskyKey] = useState<DskyKey | null>(null);
+  const [soundState, setSoundState] = useState<SoundEngineState>({
+    muted: false,
+    unlocked: false,
+    musicEnabled: true,
+    sfxEnabled: true,
+    activeStage: "p63-braking",
+    activeTrackTitle: "Perilune Horizon",
+  });
   const [cameraMode, setCameraMode] = useState<CameraMode>("CHASE_ORBIT");
   const [overlays, setOverlays] = useState<RenderOverlayFlags>(() => createDefaultOverlayFlags());
   const [leftDockOpen, setLeftDockOpen] = useState(true);
@@ -79,11 +88,33 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("AGC");
 
   const clientRef = useRef<SimClient | null>(null);
+  const soundRef = useRef<PeriluneSoundEngine | null>(null);
   const pausedRef = useRef(true);
   const operationModeRef = useRef<OperationMode>("AUTO");
   const keyFlashTimerRef = useRef<number | null>(null);
   pausedRef.current = snapshot?.paused ?? true;
   operationModeRef.current = operationMode;
+
+  // Mount procedural SFX + Voltaflora stage-reactive soundtrack engine
+  useEffect(() => {
+    const engine = new PeriluneSoundEngine();
+    soundRef.current = engine;
+    const unsub = engine.subscribe(setSoundState);
+
+    const onFirstGesture = () => {
+      engine.unlock();
+    };
+    window.addEventListener("pointerdown", onFirstGesture, { passive: true });
+    window.addEventListener("keydown", onFirstGesture, { passive: true });
+
+    return () => {
+      window.removeEventListener("pointerdown", onFirstGesture);
+      window.removeEventListener("keydown", onFirstGesture);
+      unsub();
+      engine.dispose();
+      soundRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const ownClient = !injectedClient;
@@ -100,6 +131,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           break;
         case "SNAPSHOT":
           setSnapshot(msg.snapshot);
+          soundRef.current?.updateFromSnapshot(msg.snapshot);
           break;
         case "ERROR":
           setWorkerError(msg.message);
@@ -141,11 +173,37 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     (command: SimCommand) => {
       if (command.type === "DSKY_KEY") {
         flashDskyKey(command.key);
+        soundRef.current?.playDskyKey(command.key);
       }
       clientRef.current?.send(command);
     },
     [flashDskyKey]
   );
+
+  const handleToggleMute = useCallback(() => {
+    const engine = soundRef.current;
+    if (!engine) return;
+    if (!engine.getState().unlocked) {
+      engine.unlock();
+      if (engine.getState().muted) {
+        engine.setMuted(false);
+      }
+      return;
+    }
+    engine.toggleMuted();
+  }, []);
+
+  const handleToggleMusic = useCallback(() => {
+    const engine = soundRef.current;
+    if (!engine) return;
+    engine.setMusicEnabled(!engine.getState().musicEnabled);
+  }, []);
+
+  const handleToggleSfx = useCallback(() => {
+    const engine = soundRef.current;
+    if (!engine) return;
+    engine.setSfxEnabled(!engine.getState().sfxEnabled);
+  }, []);
 
   const handleOperationModeChange = useCallback(
     (mode: OperationMode) => {
@@ -174,6 +232,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     const timer = window.setTimeout(() => {
       if (operationModeRef.current === "AUTO") {
         flashDskyKey("KEY_REL");
+        soundRef.current?.playDskyKey("KEY_REL");
         clientRef.current?.send({ type: "DSKY_KEY", key: "KEY_REL" });
       }
     }, 1600);
@@ -305,6 +364,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           snapshot={snapshot}
           activePreset={activePreset}
           operationMode={operationMode}
+          soundState={soundState}
           cameraMode={cameraMode}
           overlays={overlays}
           leftDockOpen={leftDockOpen}
@@ -312,6 +372,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           onCommand={sendCommand}
           onSelectPreset={handleSelectPreset}
           onOperationModeChange={handleOperationModeChange}
+          onToggleMute={handleToggleMute}
+          onToggleMusic={handleToggleMusic}
+          onToggleSfx={handleToggleSfx}
           onCameraModeChange={setCameraMode}
           onToggleOverlay={handleToggleOverlay}
           onToggleLeftDock={() => setLeftDockOpen((prev) => !prev)}

@@ -1,0 +1,815 @@
+/**
+ * Perilune Procedural Web Audio SFX & Stage-Reactive Voltaflora Soundtrack Engine.
+ *
+ * - Plays 4 stage-reactive soothing ambient soundtrack loops rendered via Voltaflora MCP
+ *   (`./audio/p63-braking.mp3`, `./audio/p64-approach.mp3`, `./audio/p65-terminal.mp3`,
+ *    `./audio/p68-tranquility.mp3`) with smooth equal-power crossfades across mission stages.
+ * - Synthesizes authentic boops & beeps (DSKY keypad tones, radar lock chirp, phase chimes,
+ *   1202/1201 caution warble, Contact Light chime) and physical shudders (continuous DPS
+ *   sub-bass & low-pass rumble modulated by throttle/slosh, rising-edge RCS cold-gas puffs,
+ *   and damped honeycomb-strut touchdown thud).
+ * - Gracefully handles browser autoplay restrictions by unlocking `AudioContext` on the
+ *   first user pointer/keyboard gesture.
+ */
+
+import type { DskyKey, GuidancePhase, ObservatorySnapshot } from "../contracts";
+
+export type SoundtrackStageId = "p63-braking" | "p64-approach" | "p65-terminal" | "p68-tranquility";
+
+export interface SoundtrackMeta {
+  readonly id: SoundtrackStageId;
+  readonly title: string;
+  readonly url: string;
+}
+
+export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackStageId, SoundtrackMeta>> = {
+  "p63-braking": {
+    id: "p63-braking",
+    title: "Perilune Horizon",
+    url: "./audio/p63-braking.mp3",
+  },
+  "p64-approach": {
+    id: "p64-approach",
+    title: "High Gate Descent",
+    url: "./audio/p64-approach.mp3",
+  },
+  "p65-terminal": {
+    id: "p65-terminal",
+    title: "Low Gate Hover",
+    url: "./audio/p65-terminal.mp3",
+  },
+  "p68-tranquility": {
+    id: "p68-tranquility",
+    title: "Statio Tranquillitatis",
+    url: "./audio/p68-tranquility.mp3",
+  },
+};
+
+/** Map Apollo 11 Powered Descent phase to its cohesive soothing Voltaflora soundtrack stage. */
+export function phaseToSoundtrackStage(phase: GuidancePhase): SoundtrackStageId {
+  switch (phase) {
+    case "PRE_PDI":
+    case "P63_BRAKING":
+      return "p63-braking";
+    case "P64_APPROACH":
+      return "p64-approach";
+    case "P65_AUTO_LAND":
+    case "P66_TERMINAL":
+    case "ABORT":
+      return "p65-terminal";
+    case "P68_LANDED":
+      return "p68-tranquility";
+  }
+}
+
+export interface SoundEngineState {
+  muted: boolean;
+  unlocked: boolean;
+  musicEnabled: boolean;
+  sfxEnabled: boolean;
+  activeStage: SoundtrackStageId;
+  activeTrackTitle: string;
+}
+
+interface TrackDeck {
+  id: SoundtrackStageId;
+  audio: HTMLAudioElement;
+  gain: GainNode | null;
+  started: boolean;
+  currentGain: number;
+}
+
+const CROSSFADE_SEC = 2.8;
+const MUSIC_BASE_GAIN = 0.44;
+const SFX_BASE_GAIN = 0.56;
+
+/** Pitch map for crisp retro-telemetry DSKY keypad boops (Hz). */
+const DSKY_KEY_FREQ: Readonly<Record<DskyKey, number>> = {
+  "0": 587.33,
+  "1": 659.25,
+  "2": 698.46,
+  "3": 783.99,
+  "4": 880.0,
+  "5": 932.33,
+  "6": 987.77,
+  "7": 1046.5,
+  "8": 1174.66,
+  "9": 1318.51,
+  PLUS: 739.99,
+  MINUS: 622.25,
+  VERB: 880.0,
+  NOUN: 783.99,
+  ENTR: 1174.66,
+  PRO: 1046.5,
+  CLR: 523.25,
+  KEY_REL: 659.25,
+  RSET: 493.88,
+};
+
+function createNoiseBuffer(ctx: AudioContext, durationSec: number, brown: boolean): AudioBuffer {
+  const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const white = Math.random() * 2 - 1;
+    if (brown) {
+      last = (last + 0.04 * white) / 1.04;
+      data[i] = Math.max(-1, Math.min(1, last * 3.2));
+    } else {
+      data[i] = white;
+    }
+  }
+  return buffer;
+}
+
+export class PeriluneSoundEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+
+  // Continuous DPS engine shudder nodes
+  private dpsNoiseSrc: AudioBufferSourceNode | null = null;
+  private dpsNoiseFilter: BiquadFilterNode | null = null;
+  private dpsSubOsc1: OscillatorNode | null = null;
+  private dpsSubOsc2: OscillatorNode | null = null;
+  private dpsShudderLfo: OscillatorNode | null = null;
+  private dpsShudderLfoGain: GainNode | null = null;
+  private dpsGain: GainNode | null = null;
+  private whiteNoiseBuf: AudioBuffer | null = null;
+
+  private decks = new Map<SoundtrackStageId, TrackDeck>();
+  private activeStage: SoundtrackStageId = "p63-braking";
+  private muted = false;
+  private musicEnabled = true;
+  private sfxEnabled = true;
+  private unlocked = false;
+  private disposed = false;
+
+  // Snapshot edge detectors for procedural SFX triggers
+  private prevPhase: GuidancePhase | null = null;
+  private prevRadarGood = false;
+  private prevContactLight = false;
+  private prevAnyFootpad = false;
+  private prevAlarmCount = 0;
+  private prevRcsMask = 0;
+  private lastRcsPuffMs = 0;
+  private prevSimTime = -1;
+
+  private listeners = new Set<(state: SoundEngineState) => void>();
+
+  public subscribe(listener: (state: SoundEngineState) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public getState(): SoundEngineState {
+    return {
+      muted: this.muted,
+      unlocked: this.unlocked,
+      musicEnabled: this.musicEnabled,
+      sfxEnabled: this.sfxEnabled,
+      activeStage: this.activeStage,
+      activeTrackTitle: SOUNDTRACK_TRACKS[this.activeStage].title,
+    };
+  }
+
+  private emitState(): void {
+    const st = this.getState();
+    for (const listener of this.listeners) {
+      listener(st);
+    }
+  }
+
+  /**
+   * Initialize and resume the Web Audio graph. Safe to call repeatedly from
+   * user click/keydown gesture handlers.
+   */
+  public unlock(): void {
+    if (this.disposed) return;
+    if (typeof window === "undefined") return;
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (!this.ctx) {
+      try {
+        this.ctx = new AudioCtx();
+        this.setupAudioGraph(this.ctx);
+      } catch {
+        return;
+      }
+    }
+
+    if (this.ctx.state === "suspended") {
+      void this.ctx
+        .resume()
+        .then(() => {
+          this.unlocked = true;
+          this.syncSoundtrackPlayback();
+          this.emitState();
+        })
+        .catch(() => undefined);
+    } else {
+      const wasUnlocked = this.unlocked;
+      this.unlocked = true;
+      this.syncSoundtrackPlayback();
+      if (!wasUnlocked) {
+        this.emitState();
+      }
+    }
+  }
+
+  private setupAudioGraph(ctx: AudioContext): void {
+    const master = ctx.createGain();
+    master.gain.value = this.muted ? 0 : 1;
+    master.connect(ctx.destination);
+
+    const music = ctx.createGain();
+    music.gain.value = this.musicEnabled ? MUSIC_BASE_GAIN : 0;
+    music.connect(master);
+
+    const sfx = ctx.createGain();
+    sfx.gain.value = this.sfxEnabled ? SFX_BASE_GAIN : 0;
+    sfx.connect(master);
+
+    this.masterGain = master;
+    this.musicGain = music;
+    this.sfxGain = sfx;
+
+    this.whiteNoiseBuf = createNoiseBuffer(ctx, 1.5, false);
+
+    // Continuous DPS engine shudder: brown noise + dual low-frequency structural oscillators
+    const dpsGain = ctx.createGain();
+    dpsGain.gain.value = 0;
+    dpsGain.connect(sfx);
+
+    const brownBuf = createNoiseBuffer(ctx, 3.0, true);
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = brownBuf;
+    noiseSrc.loop = true;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 135;
+    lp.Q.value = 1.4;
+
+    const sub1 = ctx.createOscillator();
+    sub1.type = "triangle";
+    sub1.frequency.value = 34;
+
+    const sub1Gain = ctx.createGain();
+    sub1Gain.gain.value = 0.24;
+
+    const sub2 = ctx.createOscillator();
+    sub2.type = "sine";
+    sub2.frequency.value = 51;
+
+    const sub2Gain = ctx.createGain();
+    sub2Gain.gain.value = 0.16;
+
+    // Gentle hull-shudder LFO modulating filter cutoff
+    const lfo = ctx.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.value = 7.4;
+
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 28;
+
+    lfo.connect(lfoGain);
+    lfoGain.connect(lp.frequency);
+
+    noiseSrc.connect(lp);
+    lp.connect(dpsGain);
+    sub1.connect(sub1Gain);
+    sub1Gain.connect(dpsGain);
+    sub2.connect(sub2Gain);
+    sub2Gain.connect(dpsGain);
+
+    noiseSrc.start();
+    sub1.start();
+    sub2.start();
+    lfo.start();
+
+    this.dpsNoiseSrc = noiseSrc;
+    this.dpsNoiseFilter = lp;
+    this.dpsSubOsc1 = sub1;
+    this.dpsSubOsc2 = sub2;
+    this.dpsShudderLfo = lfo;
+    this.dpsShudderLfoGain = lfoGain;
+    this.dpsGain = dpsGain;
+  }
+
+  private ensureTrackDeck(stage: SoundtrackStageId): TrackDeck | null {
+    if (this.disposed || typeof Audio === "undefined") return null;
+    const existing = this.decks.get(stage);
+    if (existing) return existing;
+
+    const meta = SOUNDTRACK_TRACKS[stage];
+    const audio = new Audio(meta.url);
+    audio.loop = true;
+    audio.preload = "auto";
+    audio.crossOrigin = "anonymous";
+
+    let gain: GainNode | null = null;
+    if (this.ctx && this.musicGain) {
+      try {
+        const src = this.ctx.createMediaElementSource(audio);
+        gain = this.ctx.createGain();
+        gain.gain.value = 0;
+        src.connect(gain);
+        gain.connect(this.musicGain);
+      } catch {
+        // Fallback to direct HTMLAudioElement volume if media-element source fails
+        audio.volume = 0;
+      }
+    } else {
+      audio.volume = 0;
+    }
+
+    const deck: TrackDeck = {
+      id: stage,
+      audio,
+      gain,
+      started: false,
+      currentGain: 0,
+    };
+    this.decks.set(stage, deck);
+    return deck;
+  }
+
+  private syncSoundtrackPlayback(): void {
+    if (this.disposed || !this.unlocked) return;
+
+    const now = this.ctx ? this.ctx.currentTime : 0;
+    const shouldPlayMusic = !this.muted && this.musicEnabled;
+
+    if (shouldPlayMusic) {
+      const targetDeck = this.ensureTrackDeck(this.activeStage);
+      if (targetDeck && !targetDeck.started) {
+        targetDeck.started = true;
+        void targetDeck.audio.play().catch(() => {
+          targetDeck.started = false;
+        });
+      }
+    }
+
+    for (const deck of this.decks.values()) {
+      const target = shouldPlayMusic && deck.id === this.activeStage ? 1 : 0;
+      deck.currentGain = target;
+      if (deck.gain && this.ctx) {
+        deck.gain.gain.cancelScheduledValues(now);
+        deck.gain.gain.setTargetAtTime(target, now, CROSSFADE_SEC / 3);
+      } else {
+        deck.audio.volume = target * MUSIC_BASE_GAIN;
+      }
+      if (target > 0 && deck.audio.paused) {
+        void deck.audio.play().catch(() => undefined);
+      }
+    }
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (!muted) {
+      this.unlock();
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.04);
+    }
+    this.syncSoundtrackPlayback();
+    this.emitState();
+  }
+
+  public toggleMuted(): void {
+    this.setMuted(!this.muted);
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+    if (enabled) {
+      this.unlock();
+    }
+    if (this.musicGain && this.ctx) {
+      this.musicGain.gain.setTargetAtTime(
+        enabled ? MUSIC_BASE_GAIN : 0,
+        this.ctx.currentTime,
+        0.15
+      );
+    }
+    this.syncSoundtrackPlayback();
+    this.emitState();
+  }
+
+  public setSfxEnabled(enabled: boolean): void {
+    this.sfxEnabled = enabled;
+    if (enabled) {
+      this.unlock();
+    }
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setTargetAtTime(enabled ? SFX_BASE_GAIN : 0, this.ctx.currentTime, 0.05);
+    }
+    this.emitState();
+  }
+
+  /** Play crisp retro-telemetry DSKY keypad boop + relay click. */
+  public playDskyKey(key: DskyKey): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const baseFreq = DSKY_KEY_FREQ[key] ?? 880;
+    const isRelease = key === "CLR" || key === "RSET" || key === "KEY_REL";
+    const isConfirm = key === "ENTR" || key === "PRO" || key === "VERB" || key === "NOUN";
+
+    // Crisp mechanical relay click
+    this.triggerClick(ctx, out, now, 0.12);
+
+    // Primary boop tone
+    const osc = ctx.createOscillator();
+    osc.type = isConfirm ? "triangle" : "sine";
+    osc.frequency.setValueAtTime(baseFreq, now);
+    if (isRelease) {
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.76, now + 0.065);
+    }
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.14, now + 0.005);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + (isConfirm ? 0.08 : 0.055));
+
+    osc.connect(env);
+    env.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.09);
+
+    // Harmonic confirm ping for VERB/NOUN/ENTR/PRO
+    if (isConfirm) {
+      const osc2 = ctx.createOscillator();
+      osc2.type = "sine";
+      osc2.frequency.setValueAtTime(baseFreq * 1.5, now + 0.025);
+      const env2 = ctx.createGain();
+      env2.gain.setValueAtTime(0.0001, now + 0.025);
+      env2.gain.linearRampToValueAtTime(0.09, now + 0.032);
+      env2.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      osc2.connect(env2);
+      env2.connect(out);
+      osc2.start(now + 0.025);
+      osc2.stop(now + 0.12);
+    }
+  }
+
+  /** Play gentle crystalline 2-note telemetry chime on Powered Descent phase transitions. */
+  public playPhaseTransition(phase: GuidancePhase): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const notes =
+      phase === "P68_LANDED"
+        ? [587.33, 880.0, 1174.66]
+        : phase === "ABORT"
+          ? [622.25, 466.16]
+          : [587.33, 880.0];
+
+    notes.forEach((freq, idx) => {
+      const t0 = now + idx * 0.085;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.11, t0 + 0.01);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.26);
+    });
+  }
+
+  /** Play 3-step rising Doppler acquisition chirp when Landing Radar locks onto terrain. */
+  public playRadarLock(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    [783.99, 987.77, 1174.66].forEach((freq, i) => {
+      const t0 = now + i * 0.055;
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.085, t0 + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.085);
+    });
+  }
+
+  /** Play authentic soft cockpit caution warble on 1202 / 1201 Executive Overflow alarms. */
+  public playAlarm(code: number | null): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const hi = code === 0o1201 ? 932.33 : 880.0;
+    const lo = code === 0o1201 ? 698.46 : 659.25;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 1800;
+    lp.connect(out);
+
+    for (let i = 0; i < 3; i++) {
+      const t0 = now + i * 0.14;
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(hi, t0);
+      osc.frequency.setValueAtTime(lo, t0 + 0.06);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.14, t0 + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
+
+      osc.connect(env);
+      env.connect(lp);
+      osc.start(t0);
+      osc.stop(t0 + 0.13);
+    }
+  }
+
+  /** Play bright electric confirmation ping when the 1.7 m lunar contact probe trips. */
+  public playContactLight(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    for (const [freq, gainPeak] of [
+      [1046.5, 0.14],
+      [1567.98, 0.08],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(gainPeak, now + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(now);
+      osc.stop(now + 0.38);
+    }
+  }
+
+  /** Play crisp short cold-gas RCS thruster puff. */
+  private playRcsPuff(): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.value = 1150 + Math.random() * 450;
+    bp.Q.value = 1.6;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.07, now + 0.004);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+
+    src.connect(bp);
+    bp.connect(env);
+    env.connect(out);
+    src.start(now, Math.random() * 0.6, 0.065);
+  }
+
+  /** Play low-frequency metallic strut & regolith touchdown shudder. */
+  private playTouchdownShudder(impactSpeedMps: number): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+    const intensity = Math.max(0.35, Math.min(1.0, Math.abs(impactSpeedMps) / 3.0));
+
+    // Damped sub-bass metallic thump
+    const osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(86, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.32);
+
+    const oscEnv = ctx.createGain();
+    oscEnv.gain.setValueAtTime(0.0001, now);
+    oscEnv.gain.linearRampToValueAtTime(0.32 * intensity, now + 0.008);
+    oscEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    osc.connect(oscEnv);
+    oscEnv.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.4);
+
+    // Honeycomb strut & regolith crunch shudder
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(380, now);
+    lp.frequency.exponentialRampToValueAtTime(95, now + 0.28);
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now);
+    nEnv.gain.linearRampToValueAtTime(0.24 * intensity, now + 0.01);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+    src.connect(lp);
+    lp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now, 0, 0.35);
+  }
+
+  private triggerClick(ctx: AudioContext, out: AudioNode, now: number, level: number): void {
+    if (!this.whiteNoiseBuf) return;
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = "bandpass";
+    hp.frequency.value = 2600;
+    hp.Q.value = 2.2;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(level, now);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.008);
+
+    src.connect(hp);
+    hp.connect(env);
+    env.connect(out);
+    src.start(now, 0, 0.012);
+  }
+
+  private canPlaySfx(): boolean {
+    return (
+      !this.disposed &&
+      !this.muted &&
+      this.sfxEnabled &&
+      this.unlocked &&
+      this.ctx !== null &&
+      this.sfxGain !== null
+    );
+  }
+
+  /**
+   * Drive continuous shudders, event-triggered boops/beeps, and stage-reactive
+   * soundtrack crossfades from each incoming `ObservatorySnapshot`.
+   */
+  public updateFromSnapshot(snapshot: ObservatorySnapshot): void {
+    if (this.disposed) return;
+
+    // Detect scenario reset (simTime jumped backwards) to reset edge trackers cleanly
+    const isReset = this.prevSimTime > snapshot.simTimeSec + 0.5 || this.prevPhase === null;
+    this.prevSimTime = snapshot.simTimeSec;
+
+    // 1. Update active soundtrack stage
+    const desiredStage = phaseToSoundtrackStage(snapshot.phase);
+    if (desiredStage !== this.activeStage) {
+      this.activeStage = desiredStage;
+      this.syncSoundtrackPlayback();
+      this.emitState();
+    }
+
+    // 2. Continuous DPS engine shudder (scaled by throttle & slosh, silent when paused/cutoff)
+    if (this.ctx && this.dpsGain && this.dpsNoiseFilter && this.dpsShudderLfoGain) {
+      const now = this.ctx.currentTime;
+      const throttle =
+        !snapshot.paused && snapshot.vehicle.dps.ignited
+          ? Math.max(0, Math.min(1, snapshot.vehicle.dps.throttleActual))
+          : 0;
+      const sloshMag = Math.hypot(
+        snapshot.vehicle.propellant.sloshAngleRad[0],
+        snapshot.vehicle.propellant.sloshAngleRad[1]
+      );
+      const targetGain = throttle > 0.01 ? 0.05 + 0.24 * Math.pow(throttle, 0.85) : 0;
+      const targetCutoff = 95 + 165 * throttle + Math.min(45, sloshMag * 280);
+      const targetLfoDepth = 14 + 34 * throttle + Math.min(24, sloshMag * 200);
+
+      this.dpsGain.gain.setTargetAtTime(targetGain, now, 0.07);
+      this.dpsNoiseFilter.frequency.setTargetAtTime(targetCutoff, now, 0.08);
+      this.dpsShudderLfoGain.gain.setTargetAtTime(targetLfoDepth, now, 0.1);
+    }
+
+    // Build RCS firing bitmask
+    let rcsMask = 0;
+    for (let i = 0; i < snapshot.vehicle.rcsJets.length; i++) {
+      if (snapshot.vehicle.rcsJets[i].firing) {
+        rcsMask |= 1 << i;
+      }
+    }
+    const anyFootpad = snapshot.vehicle.legs.some((leg) => leg.footpadContact);
+
+    if (!isReset && !snapshot.paused) {
+      // Phase transition chime
+      if (this.prevPhase !== snapshot.phase) {
+        this.playPhaseTransition(snapshot.phase);
+      }
+
+      // Landing Radar acquisition chime
+      if (snapshot.vehicle.radar.dataGood && !this.prevRadarGood) {
+        this.playRadarLock();
+      }
+
+      // 1202 / 1201 Executive Overflow caution warble
+      if (snapshot.agc.dsky.alarmCount > this.prevAlarmCount) {
+        this.playAlarm(snapshot.agc.dsky.alarmCode);
+      }
+
+      // Blue CONTACT LIGHT electric ping
+      if (snapshot.vehicle.contactLight && !this.prevContactLight) {
+        this.playContactLight();
+      }
+
+      // Touchdown honeycomb-strut shudder
+      if (anyFootpad && !this.prevAnyFootpad) {
+        this.playTouchdownShudder(
+          snapshot.vehicle.touchdownVerticalSpeedMps ?? snapshot.vehicle.verticalSpeedMps
+        );
+      }
+
+      // Rising-edge RCS cold-gas puffs (rate-limited so rapid limit-cycles stay subtle)
+      const newlyFiring = rcsMask & ~this.prevRcsMask;
+      if (newlyFiring !== 0) {
+        const nowMs = performance.now();
+        if (nowMs - this.lastRcsPuffMs >= 85) {
+          this.lastRcsPuffMs = nowMs;
+          this.playRcsPuff();
+        }
+      }
+    }
+
+    this.prevPhase = snapshot.phase;
+    this.prevRadarGood = snapshot.vehicle.radar.dataGood;
+    this.prevContactLight = snapshot.vehicle.contactLight;
+    this.prevAnyFootpad = anyFootpad;
+    this.prevAlarmCount = snapshot.agc.dsky.alarmCount;
+    this.prevRcsMask = rcsMask;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.listeners.clear();
+
+    for (const deck of this.decks.values()) {
+      deck.audio.pause();
+      deck.audio.src = "";
+    }
+    this.decks.clear();
+
+    try {
+      this.dpsNoiseSrc?.stop();
+      this.dpsSubOsc1?.stop();
+      this.dpsSubOsc2?.stop();
+      this.dpsShudderLfo?.stop();
+    } catch {
+      // Ignore already-stopped source nodes
+    }
+    this.dpsNoiseSrc = null;
+    this.dpsSubOsc1 = null;
+    this.dpsSubOsc2 = null;
+    this.dpsShudderLfo = null;
+    this.dpsShudderLfoGain = null;
+    this.dpsNoiseFilter = null;
+    this.dpsGain = null;
+
+    if (this.ctx) {
+      void this.ctx.close().catch(() => undefined);
+      this.ctx = null;
+    }
+  }
+}

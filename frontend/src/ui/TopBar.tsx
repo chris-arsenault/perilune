@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { SoundEngineState } from "../audio";
 import type {
   CameraMode,
   ObservatorySnapshot,
@@ -22,6 +23,7 @@ export interface TopBarProps {
   snapshot: ObservatorySnapshot | null;
   activePreset: SimScenarioPreset;
   operationMode: OperationMode;
+  soundState: SoundEngineState;
   cameraMode: CameraMode;
   overlays: RenderOverlayFlags;
   leftDockOpen: boolean;
@@ -29,6 +31,9 @@ export interface TopBarProps {
   onCommand: (command: SimCommand) => void;
   onSelectPreset: (preset: SimScenarioPreset) => void;
   onOperationModeChange: (mode: OperationMode) => void;
+  onToggleMute: () => void;
+  onToggleMusic: () => void;
+  onToggleSfx: () => void;
   onCameraModeChange: (mode: CameraMode) => void;
   onToggleOverlay: (key: keyof RenderOverlayFlags) => void;
   onToggleLeftDock: () => void;
@@ -73,6 +78,7 @@ export function TopBar({
   snapshot,
   activePreset,
   operationMode,
+  soundState,
   cameraMode,
   overlays,
   leftDockOpen,
@@ -80,6 +86,9 @@ export function TopBar({
   onCommand,
   onSelectPreset,
   onOperationModeChange,
+  onToggleMute,
+  onToggleMusic,
+  onToggleSfx,
   onCameraModeChange,
   onToggleOverlay,
   onToggleLeftDock,
@@ -357,6 +366,48 @@ export function TopBar({
             data-testid="btn-reset"
           >
             RESET
+          </button>
+        </div>
+
+        <div className="obs-topbar-group obs-audio-group" role="group" aria-label="Audio Controls">
+          <button
+            type="button"
+            className={`obs-btn obs-btn--xs ${!soundState.muted && soundState.unlocked ? "is-active" : ""}`}
+            onClick={onToggleMute}
+            title={
+              soundState.muted
+                ? "Unmute Observatory Audio"
+                : soundState.unlocked
+                  ? `Now Playing: ${soundState.activeTrackTitle} (Click to mute)`
+                  : "Click to enable Web Audio SFX & Voltaflora Soundtrack"
+            }
+            data-testid="btn-audio-mute"
+          >
+            {soundState.muted
+              ? "✕ MUTED"
+              : soundState.unlocked
+                ? `♪ ${soundState.activeTrackTitle.toUpperCase()}`
+                : "♪ ENABLE AUDIO"}
+          </button>
+          <button
+            type="button"
+            className={`obs-btn obs-btn--xxs ${soundState.musicEnabled && !soundState.muted ? "is-active" : ""}`}
+            onClick={onToggleMusic}
+            aria-pressed={soundState.musicEnabled}
+            title="Toggle Voltaflora Stage Soundtrack"
+            data-testid="btn-audio-music"
+          >
+            BGM
+          </button>
+          <button
+            type="button"
+            className={`obs-btn obs-btn--xxs ${soundState.sfxEnabled && !soundState.muted ? "is-active" : ""}`}
+            onClick={onToggleSfx}
+            aria-pressed={soundState.sfxEnabled}
+            title="Toggle Boops, Beeps & Engine Shudders"
+            data-testid="btn-audio-sfx"
+          >
+            SFX
           </button>
         </div>
 

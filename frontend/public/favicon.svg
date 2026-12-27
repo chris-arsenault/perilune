@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="10" fill="#05070b" />
+  <!-- Subtle orbital perilune arc -->
+  <path
+    d="M 8 50 A 38 22 -14 0 1 56 44"
+    fill="none"
+    stroke="#38e8ff"
+    stroke-width="1.6"
+    stroke-dasharray="3 2.5"
+    stroke-opacity="0.7"
+  />
+  <!-- Lunar horizon curve -->
+  <path d="M 6 54 Q 32 45 58 54" fill="none" stroke="#4f7aa8" stroke-width="1.8" />
+  <!-- DPS exhaust vector diamond -->
+  <polygon
+    points="32,48 28.5,39.5 32,42 35.5,39.5"
+    fill="#ff9e2c"
+    fill-opacity="0.85"
+    stroke="#fff3d6"
+    stroke-width="0.9"
+  />
+  <!-- Landing gear struts (wireframe CAD) -->
+  <g stroke="#7d93b5" stroke-width="1.7" stroke-linecap="round" fill="none">
+    <line x1="21" y1="35" x2="12" y2="48" />
+    <line x1="23" y1="38" x2="15" y2="43" />
+    <line x1="43" y1="35" x2="52" y2="48" />
+    <line x1="41" y1="38" x2="49" y2="43" />
+    <line x1="9" y1="48" x2="15" y2="48" stroke="#38e8ff" stroke-width="1.8" />
+    <line x1="49" y1="48" x2="55" y2="48" stroke="#38e8ff" stroke-width="1.8" />
+  </g>
+  <!-- LM Descent Stage octagon -->
+  <polygon
+    points="22,30 42,30 45,38 19,38"
+    fill="#0a0f18"
+    stroke="#eef4ff"
+    stroke-width="1.8"
+    stroke-linejoin="round"
+  />
+  <!-- LM Ascent Stage faceted cabin -->
+  <polygon
+    points="24,14 40,14 44,22 41,30 23,30 20,22"
+    fill="#0a0f18"
+    stroke="#eef4ff"
+    stroke-width="1.9"
+    stroke-linejoin="round"
+  />
+  <!-- Commander & LMP triangular windows -->
+  <polygon points="24,20 30,20 27,25" fill="none" stroke="#38e8ff" stroke-width="1.4" />
+  <polygon points="34,20 40,20 37,25" fill="none" stroke="#38e8ff" stroke-width="1.4" />
+  <!-- Top rendezvous radar dish -->
+  <line x1="32" y1="14" x2="32" y2="9" stroke="#eef4ff" stroke-width="1.5" />
+  <path d="M 28 9 Q 32 6 36 9" fill="none" stroke="#32f59a" stroke-width="1.6" stroke-linecap="round" />
+</svg>

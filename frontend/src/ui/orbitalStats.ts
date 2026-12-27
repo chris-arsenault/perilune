@@ -14,12 +14,17 @@
  */
 
 import {
+  CSM_SPEC,
+  EARTH_BODY,
+  MOON_BODY,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   RAD_TO_DEG,
   SATURN_V_STAGES,
+  SIVB_TLI_SPEC,
   STANDARD_G0,
   ZERO_VEC3,
   localEnuToBodyInertial,
+  type CislunarTelemetry,
   type LaunchVehicleTelemetry,
   type ReferenceFrameDescriptor,
   type Vec3,
@@ -95,6 +100,8 @@ export interface OrbitalFlightStats {
   apoapsisM: number | null;
   /** Periapsis altitude above `MOON_RADIUS`: `a * (1 - e) - R_moon` (m), or `null` if surface. */
   periapsisM: number | null;
+  /** Orbital period `2 * pi * sqrt(a^3 / mu)` (s), or `null` if escape / surface. */
+  periodSec: number | null;
   /** Orbital inclination relative to lunar spin pole (deg in `[0, 180]`), or `null` if surface / pure vertical. */
   inclinationDeg: number | null;
   /** True when inclination > 90 deg (retrograde / westward lunar orbit). */
@@ -129,16 +136,62 @@ export function bearingToCardinal(bearingDeg: number): string {
 }
 
 /**
- * Resolve unified propulsion, local TWR, and Tsiolkovsky ΔV telemetry for either
- * the active Saturn V launch stage or LM-5 Eagle's Descent Propulsion System.
+ * Resolve unified propulsion, local TWR, and Tsiolkovsky ΔV telemetry for Saturn V launch,
+ * Cislunar (S-IVB J-2 TLI / CSM AJ10-137 SPS), or LM-5 Eagle's Descent Propulsion System.
  */
 export function resolveActivePropulsion(
   vehicle: VehicleState6Dof,
   launch: LaunchVehicleTelemetry | null | undefined,
-  localGravityMps2: number
+  localGravityMps2: number,
+  cislunar?: CislunarTelemetry | null
 ): ActivePropulsionSummary {
   const totalMassKg = Math.max(0, finiteOr(vehicle.mass.totalMassKg, 0));
   const safeG = Math.max(0, finiteOr(localGravityMps2, 0));
+
+  if (cislunar) {
+    const isSivb = cislunar.stackConfig === "SIVB_STACK";
+    const ignited = Boolean(cislunar.engineIgnited);
+    const thrustN = ignited ? Math.max(0, finiteOr(cislunar.engineThrustN, 0)) : 0;
+    const fallbackIspSec = isSivb ? SIVB_TLI_SPEC.ispVacSec : CSM_SPEC.spsIspVacSec;
+    const rawIsp = finiteOr(cislunar.engineIspSec, 0);
+    const ispSec = rawIsp > 0 ? rawIsp : fallbackIspSec;
+    const propellantKg = Math.max(
+      0,
+      finiteOr(isSivb ? cislunar.s4bPropellantKg : cislunar.spsPropellantKg, 0)
+    );
+    const propellantInitialKg = Math.max(
+      0,
+      finiteOr(isSivb ? cislunar.s4bPropellantInitialKg : cislunar.spsPropellantInitialKg, 0)
+    );
+    const propellantPct =
+      propellantInitialKg > 0 ? clamp((propellantKg / propellantInitialKg) * 100, 0, 100) : 0;
+    const dryMassKg = Math.max(0, finiteOr(vehicle.mass.dryMassKg, 0));
+    const localTwr = ignited && totalMassKg > 0 && safeG > 0 ? thrustN / (totalMassKg * safeG) : 0;
+    const burnoutMassKg = Math.max(dryMassKg, totalMassKg - propellantKg, 1);
+    const remainingDeltaVMps =
+      propellantKg > 0 && ispSec > 0 && totalMassKg > burnoutMassKg
+        ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
+        : 0;
+    const thrustActive = ignited && thrustN > 50;
+    const statusTag = thrustActive
+      ? cislunar.activeEngine === "J2_TLI"
+        ? "TLI BURN"
+        : "SPS BURN"
+      : "COAST";
+    const engineLabel = isSivb ? "S-IVB J-2" : "CSM SPS";
+
+    return {
+      thrustN,
+      ispSec,
+      propellantKg,
+      propellantInitialKg,
+      propellantPct,
+      remainingDeltaVMps,
+      localTwr,
+      statusTag,
+      engineLabel,
+    };
+  }
 
   if (launch) {
     const thrustN = Math.max(0, finiteOr(launch.engineThrustN, 0));
@@ -222,13 +275,15 @@ export function resolveActivePropulsion(
 
 /**
  * Compute Kerbal-style flight, propulsion, target, and Keplerian orbital telemetry
- * around the active celestial body (`frame.bodyId`, defaulting to Moon / Tranquility Base ENU).
+ * around the active celestial body (`cislunar.dominantBody` when cislunar telemetry
+ * is present, otherwise `frame.bodyId`, defaulting to Moon / Tranquility Base ENU).
  */
 export function computeOrbitalFlightStats(
   vehicle: VehicleState6Dof,
   targetSiteEnuM: Vec3 = ZERO_VEC3,
   frame: ReferenceFrameDescriptor = MOON_TRANQUILITY_FRAME_DESCRIPTOR,
-  launch: LaunchVehicleTelemetry | null = null
+  launch: LaunchVehicleTelemetry | null = null,
+  cislunar: CislunarTelemetry | null = null
 ): OrbitalFlightStats {
   const px = finiteOr(vehicle.positionEnuM[0], 0);
   const py = finiteOr(vehicle.positionEnuM[1], 0);
@@ -238,60 +293,100 @@ export function computeOrbitalFlightStats(
   const vy = finiteOr(vehicle.velocityEnuMps[1], 0);
   const vz = finiteOr(vehicle.velocityEnuMps[2], 0);
 
-  const surfaceSpeedMps = Math.hypot(vx, vy, vz);
-  const verticalSpeedMps = finiteOr(vehicle.verticalSpeedMps, vz);
-  const horizontalSpeedMps = Math.max(0, finiteOr(vehicle.horizontalSpeedMps, Math.hypot(vx, vy)));
-  const altitudeM = finiteOr(vehicle.altitudeM, 0);
-
   // Target horizontal range and bearing from vehicle -> landing site in ENU plane
   const siteX = finiteOr(targetSiteEnuM[0], 0);
   const siteY = finiteOr(targetSiteEnuM[1], 0);
   const toTargetEast = siteX - px;
   const toTargetNorth = siteY - py;
-  const targetDistanceM = Math.hypot(toTargetEast, toTargetNorth);
+  const targetDistanceM = cislunar
+    ? Math.max(0, finiteOr(cislunar.moonDistanceM, 0))
+    : Math.hypot(toTargetEast, toTargetNorth);
   const targetBearingDeg =
-    targetDistanceM > 1e-3
+    !cislunar && targetDistanceM > 1e-3
       ? (((Math.atan2(toTargetEast, toTargetNorth) * RAD_TO_DEG) % 360) + 360) % 360
       : 0;
   const targetCardinal = bearingToCardinal(targetBearingDeg);
 
-  // Body-centered inertial position/velocity & spin pole from active reference frame
-  const { rInertialM, vInertialMps, spinPoleUnit, body } = localEnuToBodyInertial(
-    [px, py, pz],
-    [vx, vy, vz],
-    frame
-  );
-  const [rx, ry, rz] = rInertialM;
-  const [vix, viy, viz] = vInertialMps;
-  const [poleX, poleY, poleZ] = spinPoleUnit;
-  const bodyMu = body.muM3PerS2;
-  const bodyRadius = body.radiusM;
+  // Body-centered inertial position/velocity & spin pole from active SOI or reference frame
+  const inertialFrame = cislunar
+    ? cislunar.dominantBody === "MOON"
+      ? {
+          rInertialM: [
+            px - finiteOr(cislunar.moonPositionEciM[0], 0),
+            py - finiteOr(cislunar.moonPositionEciM[1], 0),
+            pz - finiteOr(cislunar.moonPositionEciM[2], 0),
+          ] as Vec3,
+          vInertialMps: [
+            vx - finiteOr(cislunar.moonVelocityEciMps[0], 0),
+            vy - finiteOr(cislunar.moonVelocityEciMps[1], 0),
+            vz - finiteOr(cislunar.moonVelocityEciMps[2], 0),
+          ] as Vec3,
+          spinPoleUnit: [0, 0, 1] as Vec3,
+          body: MOON_BODY,
+        }
+      : {
+          rInertialM: [px, py, pz] as Vec3,
+          vInertialMps: [vx, vy, vz] as Vec3,
+          spinPoleUnit: [0, 0, 1] as Vec3,
+          body: EARTH_BODY,
+        }
+    : localEnuToBodyInertial([px, py, pz], [vx, vy, vz], frame);
+
+  const [rx, ry, rz] = inertialFrame.rInertialM;
+  const [vix, viy, viz] = inertialFrame.vInertialMps;
+  const [poleX, poleY, poleZ] = inertialFrame.spinPoleUnit;
+  const bodyMu = inertialFrame.body.muM3PerS2;
+  const bodyRadius = inertialFrame.body.radiusM;
 
   const rSq = rx * rx + ry * ry + rz * rz;
   const r = Math.sqrt(rSq);
 
+  const vInertialSq = vix * vix + viy * viy + viz * viz;
+  const inertialSpeedMps = Math.sqrt(vInertialSq);
+
+  const radialSpeedMps = r > 1 ? (rx * vix + ry * viy + rz * viz) / r : 0;
+  const tangentialSpeedMps = Math.sqrt(Math.max(0, vInertialSq - radialSpeedMps * radialSpeedMps));
+
+  const surfaceSpeedMps = cislunar
+    ? cislunar.dominantBody === "MOON"
+      ? finiteOr(cislunar.moonRelativeSpeedMps, inertialSpeedMps)
+      : finiteOr(cislunar.earthSpeedMps, inertialSpeedMps)
+    : Math.hypot(vx, vy, vz);
+  const verticalSpeedMps = cislunar ? radialSpeedMps : finiteOr(vehicle.verticalSpeedMps, vz);
+  const horizontalSpeedMps = cislunar
+    ? tangentialSpeedMps
+    : Math.max(0, finiteOr(vehicle.horizontalSpeedMps, Math.hypot(vx, vy)));
+  const altitudeM = cislunar
+    ? cislunar.dominantBody === "MOON"
+      ? finiteOr(cislunar.moonAltitudeM, r - bodyRadius)
+      : finiteOr(cislunar.earthAltitudeM, r - bodyRadius)
+    : finiteOr(vehicle.altitudeM, 0);
+
   // Local gravitational acceleration g_local = mu / r^2 (m / s^2)
-  const localGravityMps2 = rSq > 1 ? bodyMu / rSq : body.surfaceGravityMps2;
+  const localGravityMps2 = rSq > 1 ? bodyMu / rSq : inertialFrame.body.surfaceGravityMps2;
 
   // Unified active-stage propulsion, TWR, and Tsiolkovsky delta-V summary
-  const propulsion = resolveActivePropulsion(vehicle, launch, localGravityMps2);
+  const propulsion = resolveActivePropulsion(
+    vehicle,
+    cislunar ? null : launch,
+    localGravityMps2,
+    cislunar
+  );
   const thrustN = propulsion.thrustN;
   const thrustKn = thrustN / 1000;
   const lunarTwr = propulsion.localTwr;
   const dpsPropellantPct = propulsion.propellantPct;
   const remainingDeltaVMps = propulsion.remainingDeltaVMps;
 
-  const vInertialSq = vix * vix + viy * viy + viz * viz;
-  const inertialSpeedMps = Math.sqrt(vInertialSq);
-
   // Specific orbital mechanical energy eps = v^2 / 2 - mu / r (m^2 / s^2)
   const specificEnergyM2PerS2 = r > 1 ? 0.5 * vInertialSq - bodyMu / r : 0;
 
-  const isSurface =
-    vehicle.touchdownStatus === "LANDED_NOMINAL" ||
-    vehicle.touchdownStatus === "LANDED_HARD" ||
-    vehicle.touchdownStatus === "CRASHED" ||
-    (altitudeM <= 0.5 && surfaceSpeedMps < 0.25);
+  const isSurface = cislunar
+    ? false
+    : vehicle.touchdownStatus === "LANDED_NOMINAL" ||
+      vehicle.touchdownStatus === "LANDED_HARD" ||
+      vehicle.touchdownStatus === "CRASHED" ||
+      (altitudeM <= 0.5 && surfaceSpeedMps < 0.25);
 
   if (isSurface || r <= 1) {
     return {
@@ -316,6 +411,7 @@ export function computeOrbitalFlightStats(
       eccentricity: null,
       apoapsisM: null,
       periapsisM: null,
+      periodSec: null,
       inclinationDeg: null,
       isRetrograde: false,
       isSurface: true,
@@ -346,6 +442,7 @@ export function computeOrbitalFlightStats(
   let semiMajorAxisM: number | null = null;
   let apoapsisM: number | null = null;
   let periapsisM: number | null = null;
+  let periodSec: number | null = null;
   let orbitRegime: OrbitRegime;
 
   if (specificEnergyM2PerS2 < -1e-6) {
@@ -356,6 +453,7 @@ export function computeOrbitalFlightStats(
     const rPe = a * (1 - eccentricity);
     apoapsisM = rAp - bodyRadius;
     periapsisM = rPe - bodyRadius;
+    periodSec = a > 0 ? 2 * Math.PI * Math.sqrt((a * a * a) / bodyMu) : null;
     orbitRegime = periapsisM < 0 ? "SUBORBITAL" : "ORBITAL";
   } else {
     // Parabolic or hyperbolic escape trajectory
@@ -366,6 +464,7 @@ export function computeOrbitalFlightStats(
     const rPe = semiLatusRectum / (1 + eccentricity);
     periapsisM = rPe - bodyRadius;
     apoapsisM = null;
+    periodSec = null;
     orbitRegime = "ESCAPE";
   }
 
@@ -391,6 +490,7 @@ export function computeOrbitalFlightStats(
     eccentricity,
     apoapsisM,
     periapsisM,
+    periodSec,
     inclinationDeg,
     isRetrograde,
     isSurface: false,
@@ -417,6 +517,9 @@ export function formatApsisLabel(
     return "SUB";
   }
   const abs = Math.abs(meters);
+  if (abs >= 10_000_000) {
+    return `${(meters / 1_000_000).toFixed(1)} Mm`;
+  }
   if (abs >= 100_000) {
     return `${(meters / 1000).toFixed(0)} km`;
   }
@@ -429,10 +532,13 @@ export function formatApsisLabel(
   return `${Math.round(meters)} m`;
 }
 
-/** Format compact HUD range/altitude distance (m / km) with high-contrast precision. */
+/** Format compact HUD range/altitude distance (m / km / Mm) with high-contrast precision. */
 export function formatHudDistance(meters: number): string {
   const m = finiteOr(meters, 0);
   const abs = Math.abs(m);
+  if (abs >= 10_000_000) {
+    return `${(m / 1_000_000).toFixed(1)} Mm`;
+  }
   if (abs >= 100_000) {
     return `${(m / 1000).toFixed(1)} km`;
   }

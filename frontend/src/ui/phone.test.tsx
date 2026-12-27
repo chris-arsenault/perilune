@@ -116,6 +116,25 @@ describe("Phone layout", () => {
     expect(find("phone-sheet")).toBeNull();
   });
 
+  it("switches to CISLUNAR_LOI from the phone menu and exposes high-warp options (64×, 512×, 4096×)", () => {
+    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+    act(() => get("phone-menu").click());
+    act(() => get("stage-toggle-CISLUNAR_LOI").click());
+    expect(sent).toContainEqual({
+      type: "LOAD_STAGE",
+      stageId: "CISLUNAR_LOI",
+      preset: "TLI_FULL",
+    });
+    expect(find("phone-sheet")).toBeNull();
+    expect(find("cislunar-soi-badge")).not.toBeNull();
+
+    const select = get("phone-time-scale") as HTMLSelectElement;
+    const values = Array.from(select.options).map((o) => o.value);
+    expect(values).toContain("64");
+    expect(values).toContain("512");
+    expect(values).toContain("4096");
+  });
+
   it("keeps the renderer when the screen switches between layouts", () => {
     const factory = vi.fn(createRenderer);
     act(() => root.render(<App simClient={client} rendererFactory={factory} />));

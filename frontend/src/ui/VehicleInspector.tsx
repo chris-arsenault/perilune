@@ -1,9 +1,11 @@
 import type {
+  CislunarTelemetry,
   LaunchVehicleTelemetry,
   MissionEvent,
   VehicleModelId,
   VehicleState6Dof,
 } from "../contracts";
+import { CsmVehicleSection } from "./inspectors/CsmVehicleSection";
 import { LmVehicleSection } from "./inspectors/LmVehicleSection";
 import { SaturnVVehicleSection } from "./inspectors/SaturnVVehicleSection";
 
@@ -12,6 +14,7 @@ export interface VehicleInspectorProps {
   events: readonly MissionEvent[];
   activeVehicle?: VehicleModelId;
   launch?: LaunchVehicleTelemetry | null;
+  cislunar?: CislunarTelemetry | null;
 }
 
 export function VehicleInspector({
@@ -19,6 +22,7 @@ export function VehicleInspector({
   events,
   activeVehicle,
   launch = null,
+  cislunar = null,
 }: VehicleInspectorProps) {
   if (!vehicle) {
     return (
@@ -29,7 +33,7 @@ export function VehicleInspector({
   }
 
   const resolvedVehicle: VehicleModelId =
-    activeVehicle ?? (launch ? "SATURN_V" : "LM_EAGLE_DESCENT");
+    activeVehicle ?? (cislunar ? "CSM_COLUMBIA" : launch ? "SATURN_V" : "LM_EAGLE_DESCENT");
 
   if (resolvedVehicle === "SATURN_V") {
     if (!launch) {
@@ -40,6 +44,17 @@ export function VehicleInspector({
       );
     }
     return <SaturnVVehicleSection vehicle={vehicle} launch={launch} events={events} />;
+  }
+
+  if (resolvedVehicle === "CSM_COLUMBIA") {
+    if (!cislunar) {
+      return (
+        <div className="obs-empty-state">
+          <span>AWAITING CSM-107 CISLUNAR TELEMETRY...</span>
+        </div>
+      );
+    }
+    return <CsmVehicleSection vehicle={vehicle} cislunar={cislunar} events={events} />;
   }
 
   return <LmVehicleSection vehicle={vehicle} events={events} />;

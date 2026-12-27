@@ -2,6 +2,7 @@ import type { SoundEngineState } from "../audio";
 import type {
   CameraMode,
   CameraState,
+  CislunarTelemetry,
   CrewTapeEvent,
   GuidancePhase,
   LaunchVehicleTelemetry,
@@ -55,7 +56,9 @@ export function buildDockTogglePopup(
       ? "Shows or hides the left Flight Deck console (Block II DSKY, FDAI 8-Ball, and Hand Controller / Physics Lab)."
       : capabilities.hasLpd
         ? "Shows or hides the right Deep Process Inspector (Block II AGC core, DAP & Klumpp guidance, and 6-DOF vehicle telemetry)."
-        : "Shows or hides the right Deep Process Inspector (Block II CMC core, P11 / IGM ascent guidance, and 6-DOF Saturn V telemetry).",
+        : capabilities.hasCislunar
+          ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P15 / P40 cislunar guidance, and 6-DOF CSM-107 Columbia telemetry)."
+          : "Shows or hides the right Deep Process Inspector (Block II CMC core, P11 / IGM ascent guidance, and 6-DOF Saturn V telemetry).",
     howToRead:
       "Highlighted cyan means the dock is visible. Collapse either dock to widen the 3D vector wireframe viewport.",
     now: open ? "VISIBLE" : "COLLAPSED",
@@ -107,7 +110,7 @@ export function buildStageSwitchPopup(
     },
     what: popupCopy.stageWhat,
     howToRead:
-      "Swaps the 6-DOF physics body (Earth vs Moon), flight computer ROM (Colossus P11 vs Luminary P63–P68), 3D vehicle wireframe, and scenario presets.",
+      "Swaps the 6-DOF physics body (Earth Launch, Earth–Moon 3-Body Cislunar, or Lunar Surface), flight computer ROM (Colossus P11/P15/P40 vs Luminary P63–P68), 3D vehicle wireframe, and scenario presets.",
     now: isActive ? popupCopy.stageActiveNow : popupCopy.stageStandbyNow,
     means: isActive ? popupCopy.stageActiveMeans : popupCopy.stageStandbyMeans,
     tone: activeTone,
@@ -203,6 +206,97 @@ export function buildLaunchGLoadPopup(launch: LaunchVehicleTelemetry | null): Po
     howToRead:
       "Liftoff starts ~1.17 G and climbs to ~3.9 G near S-IC burnout. Max-Q peaks near ~34 kPa around T+80 s (Mach 1.7, ~13 km altitude).",
     now: `${g.toFixed(2)} G · q = ${qKpa.toFixed(1)} kPa (Peak ${maxQKpa.toFixed(1)} kPa) · Mach ${launch.aero.machNumber.toFixed(2)}`,
+    means,
+    tone,
+  };
+}
+
+export function buildCislunarStatusBadgePopup(
+  phase: GuidancePhase,
+  cislunar: CislunarTelemetry | null
+): PopupContent {
+  if (!cislunar) {
+    return {
+      category: "MISSION",
+      title: "CISLUNAR FLIGHT & STACK STATUS",
+      badge: { label: "STANDBY", tone: "muted" },
+      what: "Summarizes CSM-107 Columbia's active cislunar mission segment (TLI, TD&E, Translunar Coast, MCC, LOI-1, or Lunar Orbit) and spacecraft stack configuration.",
+      howToRead:
+        "Tracks the transition from S-IVB TLI stack → CSM free TD&E docking → docked CSM+LM translunar transfer → closed retrograde lunar orbit.",
+      now: "INITIALIZING CISLUNAR STATE",
+      means: "Loading CSM-107 Columbia in 185.2 km Earth Parking Orbit prior to TLI.",
+      tone: "muted",
+    };
+  }
+  const stackLabel =
+    cislunar.stackConfig === "SIVB_STACK"
+      ? "S-IVB + CSM + LM"
+      : cislunar.stackConfig === "CSM_FREE_TDE"
+        ? "CSM FREE · TD&E"
+        : "CSM + LM DOCKED";
+  const tone: PopupTone =
+    phase === "LUNAR_ORBIT"
+      ? "emerald"
+      : cislunar.engineIgnited
+        ? "amber"
+        : phase === "TDE_DOCKING"
+          ? "amber"
+          : "cyan";
+  const means = cislunar.engineIgnited
+    ? `${cislunar.activeEngine === "J2_TLI" ? "S-IVB J-2" : "CSM AJ10-137 SPS"} firing at ${formatThrust(cislunar.engineThrustN)} with ${Math.round(cislunar.vgoMps)} m/s Vgo remaining.`
+    : phase === "LUNAR_ORBIT"
+      ? "LOI-1 capture complete — CSM-107 Columbia and LM-5 Eagle are orbiting the Moon."
+      : phase === "TDE_DOCKING"
+        ? cislunar.lmDocked
+          ? "Hard dock confirmed — extracting LM-5 Eagle from the S-IVB SLA petals."
+          : `Closing on LM-5 Eagle inside the S-IVB SLA (${cislunar.dockingRangeM.toFixed(1)} m range, ${cislunar.dockingClosureMps.toFixed(2)} m/s closure).`
+        : cislunar.ptcRollActive
+          ? "Coasting across Earth–Moon 3-body space in slow Passive Thermal Control (PTC) barbecue roll."
+          : "Coasting on the cislunar transfer trajectory.";
+  return {
+    category: "MISSION",
+    title: "CISLUNAR STACK & BURN STATUS",
+    badge: { label: stackLabel, tone },
+    what: "Displays CSM-107 Columbia's live stack configuration, active main engine (S-IVB J-2 or CSM SPS), and cislunar mission phase.",
+    howToRead:
+      "Amber during active TLI/SPS burns or TD&E docking; cyan during coast; emerald once captured in lunar orbit.",
+    now: `${formatPhaseLabel(phase)} · ${stackLabel}${cislunar.ptcRollActive ? " · PTC ROLL" : ""}`,
+    means,
+    tone,
+  };
+}
+
+export function buildCislunarSoiBadgePopup(cislunar: CislunarTelemetry | null): PopupContent {
+  if (!cislunar) {
+    return {
+      category: "TELEMETRY",
+      title: "SPHERE OF INFLUENCE & EARTH LOS",
+      badge: { label: "EARTH SOI", tone: "cyan" },
+      what: "Indicates whether Earth or the Moon is currently the dominant gravitational body (Lunar SOI radius ≈ 66,183 km) and alerts when Earth radio line-of-sight is occulted behind the Moon (LOS).",
+      howToRead:
+        "Switches from EARTH SOI (cyan) to LUNAR SOI (emerald) inside 66,183 km of the Moon, and flashes FAR-SIDE LOS (crimson) behind the lunar limb during LOI-1.",
+      now: "EARTH SOI",
+      means: "Awaiting live Earth–Moon 3-body state vector.",
+      tone: "cyan",
+    };
+  }
+  const inMoonSoi = cislunar.dominantBody === "MOON";
+  const los = cislunar.losBehindMoon;
+  const tone: PopupTone = los ? "crimson" : inMoonSoi ? "emerald" : "cyan";
+  const badgeLabel = los ? "FAR-SIDE LOS" : inMoonSoi ? "LUNAR SOI" : "EARTH SOI";
+  const means = los
+    ? "CSM-107 Columbia is behind the lunar far side — Earth S-band radio is occulted (Loss of Signal) during the critical LOI-1 capture burn!"
+    : inMoonSoi
+      ? `Inside the Moon's 66,183 km Sphere of Influence (${formatHudDistance(cislunar.moonDistanceM)} from Moon center) — orbital elements are Moon-centered.`
+      : `Dominated by Earth's gravity (${formatHudDistance(cislunar.earthDistanceM)} from Earth, ${formatHudDistance(cislunar.moonDistanceM)} to Moon) — orbital elements are Earth-centered.`;
+  return {
+    category: "TELEMETRY",
+    title: "ACTIVE SOI & EARTH RADIO LINE-OF-SIGHT",
+    badge: { label: badgeLabel, tone },
+    what: "Tracks the dominant gravitational Sphere of Influence (Earth vs Moon at 66,183 km) and geometric Earth radio occultation behind the Moon's far side.",
+    howToRead:
+      "EARTH SOI = geocentric orbit/transfer; LUNAR SOI = selenocentric approach/orbit; FAR-SIDE LOS = behind the Moon with no direct Houston radio link.",
+    now: `${inMoonSoi ? "LUNAR SOI" : "EARTH SOI"} · ${los ? "RADIO OCCULTED (LOS)" : "EARTH AOS"} · Moon ${formatHudDistance(cislunar.moonDistanceM)}`,
     means,
     tone,
   };
@@ -326,16 +420,27 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     phase === "S2_BOOST" ||
     phase === "S4B_BOOST" ||
     phase === "EARTH_ORBIT";
+  const isCislunarPhase =
+    phase === "TLI_BURN" ||
+    phase === "TDE_DOCKING" ||
+    phase === "TRANSLUNAR_COAST" ||
+    phase === "MCC_BURN" ||
+    phase === "LOI_BURN" ||
+    phase === "LUNAR_ORBIT";
   return {
     category: "MISSION",
     title: "ACTIVE MISSION PHASE",
     badge: { label: formatPhaseLabel(phase), tone: info.tone },
     what: isLaunchPhase
       ? "Displays the active Apollo 11 Saturn V launch phase monitored by CMC Colossus Program 11 (Pre-Launch → S-IC → S-II → S-IVB → Earth Parking Orbit)."
-      : "Displays the current Apollo 11 Powered Descent program executing inside the Block II AGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
+      : isCislunarPhase
+        ? "Displays the active Apollo 11 cislunar phase executed by CMC Colossus (P15 TLI → TD&E Docking → P23 Translunar Coast → P40 MCC/LOI-1 → P20 Lunar Orbit)."
+        : "Displays the current Apollo 11 Powered Descent program executing inside the Block II AGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
     howToRead: isLaunchPhase
       ? "Muted on pad, cyan during active S-IC/S-II/S-IVB powered ascent, emerald upon SECO-1 Earth Parking Orbit insertion."
-      : "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
+      : isCislunarPhase
+        ? "Cyan during active TLI/MCC/LOI-1 burns, amber during TD&E docking, muted during long coast, emerald once captured in Lunar Orbit."
+        : "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
     now: `${formatPhaseLabel(phase)} — ${info.prog}`,
     means: info.summary,
     tone: info.tone,
@@ -730,9 +835,9 @@ export function buildTransportPopup(
         label: autoWarp ? `AUTO ${timeScale}×` : "MANUAL",
         tone: autoWarp ? "cyan" : "muted",
       },
-      what: "Automatically speeds up during long steady burn stretches and smoothly slows down to 1×–2× near staging, alarms, gate transitions, and insertion or landing.",
+      what: "Automatically speeds up during long steady burns and multi-day cislunar coast stretches (up to 4096×) while smoothly slowing to 1×–2× near staging, docking, alarms, LOI-1, and landing.",
       howToRead:
-        "Clicking any fixed speed (0.25×–16×) switches to fixed warp; click AUTO anytime to re-engage adaptive pacing.",
+        "Clicking any fixed speed switches to fixed warp; click AUTO anytime to re-engage adaptive pacing.",
       now: autoWarp ? `ACTIVE — CURRENTLY ${timeScale}×` : `OFF — FIXED AT ${timeScale}×`,
       means: autoWarp
         ? timeScale >= 4
@@ -769,9 +874,11 @@ export function buildTimeScalePopup(
       label: isManualMatch ? "ACTIVE" : isAutoMatch ? "AUTO PICK" : `${scale}×`,
       tone: isManualMatch || isAutoMatch ? "cyan" : "muted",
     },
-    what: "Locks the simulation rate to a fixed multiple of real time while preserving deterministic 40 Hz physics and bit-exact AGC execution.",
+    what: "Locks the simulation rate to a fixed multiple of real time while preserving deterministic physics and bit-exact AGC/CMC execution.",
     howToRead:
-      "0.25× gives slow-motion inspection for landing/alarms; 1× is real time; 8×–16× fast-forwards the 12-minute descent identically.",
+      scale > 16
+        ? "High-warp multipliers (64×–4096×) smoothly traverse the 73-hour Earth–Moon translunar coast using the 3-body RK4 coast integrator."
+        : "0.25× gives slow-motion inspection; 1× is real time; 8×–16× fast-forwards powered burns cleanly.",
     now: isManualMatch
       ? `LOCKED AT ${scale}×`
       : isAutoMatch
@@ -796,9 +903,9 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2 & DPS engine shudders) and a 7-track stage-adaptive Voltaflora soundtrack.",
+      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS & DPS engine shudders, docking latch) and a 9-track stage-adaptive Voltaflora soundtrack.",
       howToRead:
-        "Music crossfades automatically across all 7 mission cues: Saturn V Launch (Ascent, Upper Atmosphere, Earth Horizon) and Lunar Powered Descent (P63 Braking, P64 Approach, P65/P66 Terminal, P68 Tranquility Base).",
+        "Music crossfades automatically across all 9 mission cues: Saturn V Launch (3), Cislunar Coast & LOI (2: Translunar Drift, Far Side Capture), and Lunar Powered Descent (4).",
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked
@@ -818,7 +925,7 @@ export function buildAudioPopup(
       category: "TRANSPORT",
       title: "STAGE-REACTIVE SOUNDTRACK",
       badge: { label: soundState.musicEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-      what: "Toggles the 7-track Voltaflora mission soundtrack (3 Saturn V Launch cues + 4 Lunar Powered Descent cues) that crossfades smoothly across flight phases.",
+      what: "Toggles the 9-track Voltaflora mission soundtrack (3 Saturn V Launch + 2 Cislunar/LOI + 4 Lunar Powered Descent cues) that crossfades smoothly across flight phases.",
       howToRead:
         "Independent from cockpit SFX — mute music while keeping DSKY beeps and thruster audio.",
       now: soundState.musicEnabled ? `ON (${soundState.activeTrackTitle})` : "OFF",
@@ -875,22 +982,178 @@ export function buildFlightStatPopup(
   cell: "VEL" | "ALT" | "TGT" | "THR" | "FUEL" | "ORB",
   stats: OrbitalFlightStats | null,
   vehicle: VehicleState6Dof | null,
-  launch: LaunchVehicleTelemetry | null = null
+  launch: LaunchVehicleTelemetry | null = null,
+  cislunar: CislunarTelemetry | null = null
 ): PopupContent {
   if (!stats || !vehicle) {
     return {
       category: "TELEMETRY",
       title: `${cell} TELEMETRY`,
       badge: { label: "STANDBY", tone: "muted" },
-      what: launch
-        ? "Real-time computed ascent telemetry derived from Saturn V SA-506's 6-DOF Earth-centered state vector."
-        : "Real-time computed flight telemetry derived from Eagle's 6-DOF lunar state vector.",
+      what: cislunar
+        ? "Real-time 3-body cislunar telemetry derived from CSM-107 Columbia's Earth–Moon inertial state vector."
+        : launch
+          ? "Real-time computed ascent telemetry derived from Saturn V SA-506's 6-DOF Earth-centered state vector."
+          : "Real-time computed flight telemetry derived from Eagle's 6-DOF lunar state vector.",
       howToRead: "Populates automatically once the simulation worker initializes.",
       now: "AWAITING TELEMETRY",
-      means: launch
-        ? "Worker is initializing the Saturn V launch state."
-        : "Worker is initializing the powered descent state.",
+      means: cislunar
+        ? "Worker is initializing the Apollo 11 cislunar state."
+        : launch
+          ? "Worker is initializing the Saturn V launch state."
+          : "Worker is initializing the powered descent state.",
       tone: "muted",
+    };
+  }
+
+  if (cislunar) {
+    const inMoonSoi = cislunar.dominantBody === "MOON";
+    const bodyName = inMoonSoi ? "Moon" : "Earth";
+    const soiLabel = inMoonSoi ? "LUNAR SOI" : "EARTH SOI";
+
+    if (cell === "VEL") {
+      return {
+        category: "TELEMETRY",
+        title: `${inMoonSoi ? "MOON-RELATIVE" : "EARTH-INERTIAL"} VELOCITY`,
+        badge: { label: soiLabel, tone: inMoonSoi ? "emerald" : "cyan" },
+        what: `Spacecraft speed relative to the dominant gravitational body (${bodyName}), decomposed into radial altitude rate (V↓) and tangential speed (V→).`,
+        howToRead:
+          "Earth Parking Orbit ≈ 7,793 m/s; TLI cutoff ≈ 10,835 m/s; mid-coast slows below 1,000 m/s before accelerating into the Moon's gravity well to ~2,450 m/s at perilune; LOI-1 brakes to ~1,630 m/s.",
+        now: `${formatHudSpeed(stats.surfaceSpeedMps)} m/s (${soiLabel}) · Earth ${formatHudSpeed(cislunar.earthSpeedMps)} m/s · Moon ${formatHudSpeed(cislunar.moonRelativeSpeedMps)} m/s`,
+        means: inMoonSoi
+          ? "Velocity is referenced to Moon-Centered Inertial (MCI) coordinates inside the Lunar Sphere of Influence."
+          : "Velocity is referenced to Earth-Centered Inertial (ECI) coordinates during TLI and translunar departure.",
+        tone: inMoonSoi ? "emerald" : "cyan",
+      };
+    }
+
+    if (cell === "ALT") {
+      const tone: PopupTone = cislunar.losBehindMoon ? "crimson" : inMoonSoi ? "emerald" : "cyan";
+      return {
+        category: "TELEMETRY",
+        title: `${inMoonSoi ? "LUNAR" : "EARTH"} ALTITUDE & RADIO LOS`,
+        badge: {
+          label: cislunar.losBehindMoon ? "FAR-SIDE LOS" : inMoonSoi ? "MOON ALT" : "EARTH ALT",
+          tone,
+        },
+        what: `Radial altitude above ${bodyName}'s mean spherical radius, switching automatically at the 66,183 km Lunar Sphere of Influence boundary.`,
+        howToRead:
+          "Shows EARTH ALT from 185 km parking orbit out to ~318 Mm, then switches to MOON ALT as Columbia descends toward the ~115 km far-side lunar perilune.",
+        now: `${formatHudDistance(stats.altitudeM)} above ${bodyName} · ${cislunar.losBehindMoon ? "FAR-SIDE LOS (RADIO OCCULTED)" : "EARTH AOS"}`,
+        means: cislunar.losBehindMoon
+          ? "Spacecraft is occluded behind the Moon's far side — Earth radio link is blocked until Acquisition of Signal (AOS)."
+          : `Currently ${formatHudDistance(cislunar.earthAltitudeM)} above Earth and ${formatHudDistance(cislunar.moonAltitudeM)} above the Moon.`,
+        tone,
+      };
+    }
+
+    if (cell === "TGT") {
+      const hasPerilune = cislunar.lunarPeriluneAltM !== null;
+      const inTde = cislunar.stackConfig === "CSM_FREE_TDE" && !cislunar.lmDocked;
+      if (inTde) {
+        return {
+          category: "TELEMETRY",
+          title: "TD&E DOCKING RANGE & CLOSURE",
+          badge: { label: "TD&E", tone: "amber" },
+          what: "Optical/probe range and closing speed between CSM-107 Columbia's docking probe and LM-5 Eagle's drogue inside the open S-IVB SLA petals.",
+          howToRead:
+            "SM RCS pulses null lateral offset and hold gentle ~0.1–0.3 m/s closure until hard-dock capture latches engage.",
+          now: `DOCK RNG ${cislunar.dockingRangeM.toFixed(1)} m · CLOSURE ${cislunar.dockingClosureMps.toFixed(2)} m/s`,
+          means:
+            "Executing Transposition, Docking & Extraction to mate CSM Columbia with LM Eagle.",
+          tone: "amber",
+        };
+      }
+      return {
+        category: "TELEMETRY",
+        title: hasPerilune ? "PREDICTED LUNAR PERILUNE & MOON RANGE" : "EARTH–MOON RANGE",
+        badge: {
+          label: hasPerilune ? formatHudDistance(cislunar.lunarPeriluneAltM!) : "MOON RNG",
+          tone: inMoonSoi ? "emerald" : "cyan",
+        },
+        what: "Distance to the Moon's center alongside the 3-body predicted lunar perilune closest-approach altitude.",
+        howToRead:
+          "Nominal Apollo 11 translunar transfer targets a ~110–120 km far-side lunar perilune prior to SPS LOI-1 ignition.",
+        now: hasPerilune
+          ? `PERILUNE ${formatHudDistance(cislunar.lunarPeriluneAltM!)} · MOON ${formatHudDistance(cislunar.moonDistanceM)} · EARTH ${formatHudDistance(cislunar.earthDistanceM)}`
+          : `MOON ${formatHudDistance(cislunar.moonDistanceM)} · EARTH ${formatHudDistance(cislunar.earthDistanceM)}`,
+        means: hasPerilune
+          ? `Trajectory predicts a ${formatHudDistance(cislunar.lunarPeriluneAltM!)} closest pass over the Moon's far side.`
+          : `Traversing cislunar space ${formatHudDistance(cislunar.moonDistanceM)} from the Moon.`,
+        tone: inMoonSoi ? "emerald" : "cyan",
+      };
+    }
+
+    if (cell === "THR") {
+      const { thrustN, ispSec, statusTag, engineLabel } = stats.propulsion;
+      const active = cislunar.engineIgnited && thrustN > 50;
+      const tone: PopupTone = active ? "amber" : "muted";
+      return {
+        category: "TELEMETRY",
+        title: `${engineLabel} THRUST & VGO`,
+        badge: { label: statusTag, tone },
+        what: "Instantaneous vacuum thrust of the active cislunar engine (S-IVB J-2 at 1.023 MN for TLI or CSM AJ10-137 SPS at 91.2 kN for MCC/LOI-1) and remaining Velocity-to-be-Gained (Vgo).",
+        howToRead:
+          "During P15 TLI and P40 LOI-1, Vgo counts down to 0 m/s as the CMC commands precise engine cutoff.",
+        now: active
+          ? `${formatThrust(thrustN)} (${engineLabel} · Isp ${ispSec.toFixed(1)} s) · Vgo ${Math.round(cislunar.vgoMps)} m/s`
+          : `0.0 kN (${engineLabel} STANDBY) · Vgo ${Math.round(cislunar.vgoMps)} m/s`,
+        means: active
+          ? `${engineLabel} firing in vacuum with ${Math.round(cislunar.vgoMps)} m/s velocity-to-be-gained remaining.`
+          : "Main engine shut down — coasting ballistically under Earth–Moon 3-body gravity.",
+        tone,
+      };
+    }
+
+    if (cell === "FUEL") {
+      const {
+        propellantPct: pct,
+        propellantKg,
+        remainingDeltaVMps: dv,
+        engineLabel,
+      } = stats.propulsion;
+      const tone: PopupTone = pct < 5 ? "crimson" : pct < 15 ? "amber" : "emerald";
+      return {
+        category: "TELEMETRY",
+        title: `${engineLabel} PROPELLANT & ΔV BUDGET`,
+        badge: { label: `${pct.toFixed(1)}%`, tone },
+        what: "Remaining propellant percentage and Tsiolkovsky ΔV budget for the active propulsion stage (S-IVB LH₂/LOX during TLI, or CSM Aerozine-50/N₂O₄ SPS after separation).",
+        howToRead:
+          "S-IVB carries ~69.7 t (~3,160 m/s ΔV) for TLI; CSM SPS carries ~18.1 t (~2,000+ m/s ΔV with docked LM) for MCC, LOI-1 (~890 m/s), LOI-2, and TEI.",
+        now: `${engineLabel}: ${pct.toFixed(1)}% (${formatMass(propellantKg)}) · ΔV ${Math.round(dv)} m/s`,
+        means: `${formatMass(propellantKg)} of ${engineLabel} propellant remaining (~${Math.round(dv)} m/s Tsiolkovsky ΔV).`,
+        tone,
+      };
+    }
+
+    // ORB in Cislunar mode
+    const apText = formatApsisLabel(stats.apoapsisM, "Ap", stats.orbitRegime);
+    const peText = formatApsisLabel(stats.periapsisM, "Pe", stats.orbitRegime);
+    const incText =
+      stats.inclinationDeg !== null
+        ? `${stats.inclinationDeg.toFixed(1)}° ${stats.isRetrograde ? "RET" : "PRO"}`
+        : "---";
+    const tone: PopupTone =
+      stats.orbitRegime === "ORBITAL"
+        ? "emerald"
+        : stats.orbitRegime === "ESCAPE"
+          ? "amber"
+          : "cyan";
+    return {
+      category: "TELEMETRY",
+      title: `OSCULATING ${inMoonSoi ? "LUNAR" : "EARTH"} ORBIT (${soiLabel})`,
+      badge: { label: `${soiLabel} · ${stats.orbitRegime}`, tone },
+      what: `Two-body osculating Keplerian elements computed in ${inMoonSoi ? "Moon-Centered Inertial (MCI)" : "Earth-Centered Inertial (ECI)"} coordinates: Apoapsis (Ap), Periapsis (Pe), and Inclination (INC).`,
+      howToRead:
+        "During TLI, Earth Ap expands past 384 Mm (lunar distance). Inside Lunar SOI, the approach is hyperbolic (Ap = ESC) until SPS LOI-1 closes it into a bound retrograde lunar orbit!",
+      now: `Ap ${apText} · Pe ${peText} · INC ${incText}${stats.eccentricity !== null ? ` · e ${stats.eccentricity.toFixed(3)}` : ""}`,
+      means:
+        inMoonSoi && stats.orbitRegime === "ESCAPE"
+          ? "Hyperbolic lunar approach trajectory — SPS LOI-1 retrograde burn required at perilune to capture into lunar orbit."
+          : inMoonSoi && stats.orbitRegime === "ORBITAL"
+            ? "Captured in a closed lunar orbit around the Moon!"
+            : "Earth-centered transfer trajectory carrying Apollo 11 out across cislunar space toward the Moon.",
+      tone,
     };
   }
 

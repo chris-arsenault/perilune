@@ -25,10 +25,12 @@ export {
 } from "./format";
 export { GuidanceInspector, type GuidanceInspectorProps } from "./GuidanceInspector";
 export {
+  HIGH_WARP_TIME_SCALES,
   MISSION_STAGES,
   camerasForStage,
   overlaysForStage,
   presetsForStage,
+  timeScalesForStage,
   type StageSwitchChoice,
 } from "./missionControls";
 export { ObservatoryPopupProvider, type ObservatoryPopupProviderProps } from "./ObservatoryPopup";

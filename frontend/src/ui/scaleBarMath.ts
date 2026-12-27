@@ -38,9 +38,14 @@ export interface ScaleBarMetrics {
   halfLabel: string;
 }
 
-/** Format a round metric step distance into crisp SI label (`"0.5 m"`, `"10 m"`, `"5 km"`). */
+/** Format a round metric step distance into crisp SI label (`"0.5 m"`, `"10 m"`, `"5 km"`, `"50 Mm"`). */
 export function formatScaleStep(meters: number): string {
   const m = Math.max(0, safeFinite(meters, 0));
+  if (m >= 10_000_000) {
+    const mm = m / 1_000_000;
+    const text = Number.isInteger(mm) ? String(mm) : String(Number(mm.toFixed(1)));
+    return `${text} Mm`;
+  }
   if (m >= 1_000) {
     const km = m / 1_000;
     const text = Number.isInteger(km) ? String(km) : String(Number(km.toFixed(2)));
@@ -50,9 +55,13 @@ export function formatScaleStep(meters: number): string {
   return `${text} m`;
 }
 
-/** Format camera focus distance for the scale bar caption (`"18.5 m"`, `"380 m"`, `"12.4 km"`). */
+/** Format camera focus distance for the scale bar caption (`"18.5 m"`, `"380 m"`, `"12.4 km"`, `"384 Mm"`). */
 export function formatCameraDistance(distanceM: number): string {
   const d = Math.max(0, safeFinite(distanceM, 0));
+  if (d >= 10_000_000) {
+    const mm = d / 1_000_000;
+    return `${mm >= 100 ? Math.round(mm) : mm.toFixed(1)} Mm`;
+  }
   if (d >= 100_000) {
     return `${Math.round(d / 1_000)} km`;
   }

@@ -8,6 +8,7 @@
  */
 
 import {
+  LAUNCH_TLI_STAGE,
   POWERED_DESCENT_STAGE,
   type AgcRomImage,
   type MissionStageDescriptor,
@@ -18,6 +19,7 @@ import {
   type SimScenarioPreset,
   type TerrainPatchMeta,
 } from "../contracts";
+import { LaunchSimulation } from "./launchSimulation";
 import { MissionSimulation } from "./missionSimulation";
 
 /** Uniform lifecycle contract implemented by every mission stage controller. */
@@ -45,6 +47,13 @@ interface StageRegistration {
 }
 
 const STAGE_REGISTRY: ReadonlyMap<MissionStageId, StageRegistration> = new Map([
+  [
+    "LAUNCH_TLI",
+    {
+      descriptor: LAUNCH_TLI_STAGE,
+      create: (preset, perturbations) => new LaunchSimulation(preset, perturbations),
+    },
+  ],
   [
     "POWERED_DESCENT",
     {

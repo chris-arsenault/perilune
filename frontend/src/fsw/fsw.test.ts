@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import { AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac } from "../agc";
 import { AGC_FIXED_WORDS, AgcChannelIds } from "../contracts";
 import {
+  buildColossusLaunchRom,
   buildLuminaryRom,
   cduWordToRad,
   FSW_ERASABLE,
   IDLE_LOOP_MCT,
+  LAUNCH_ERASABLE,
+  LAUNCH_IDLE_LOOP_MCT,
   metersToAgcPosDP,
   MODE_FLAG_BITS,
   RADAR_CTRL_BITS,
@@ -313,5 +316,102 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(highRate.ch5).not.toBe(0);
     expect(highRate.minImp).toBe(0);
     expect(highRate.t6En).toBe(false);
+  });
+});
+
+describe("COLOSSUS-249-PERILUNE Saturn V Launch Block II Flight Software", () => {
+  it("assembles cleanly with zero errors and populates AgcSourceMap across all launch routines", () => {
+    const rom = buildColossusLaunchRom();
+    expect(rom.name).toBe("COLOSSUS-249-PERILUNE");
+    expect(rom.version).toBe("1.0.0");
+    expect(rom.words.length).toBe(AGC_FIXED_WORDS);
+    expect(rom.entryAddress).toBe(0o4000);
+
+    const expectedRoutines = [
+      "GOJAM",
+      "RUPTVEC",
+      "EXEC",
+      "DUMMYJOB",
+      "BAILOUT",
+      "T5RUPT",
+      "T3RUPT",
+      "T4RUPT",
+      "KEYRUPT1",
+      "MATHLIB",
+      "LNAVINT",
+      "LGUID",
+      "LDAPDAP",
+      "DSKYMON",
+      "KEYPROC",
+    ];
+    for (const r of expectedRoutines) {
+      expect(rom.sourceMap.routines).toContain(r);
+    }
+
+    expect(rom.sourceMap.byLabel["GOJAM"]).toBe(0o4000);
+    expect(rom.sourceMap.byLabel["LNAVINT_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["LGUID_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["LDAPDAP_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["DSKYMON_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["KEYPROC_ENTRY"]).toBeDefined();
+  });
+
+  it("drives DSKY PROG 11 / V06 N62 and processes live KEYRUPT1 keypad sequences", () => {
+    const rom = buildColossusLaunchRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    const e = cpu.memory.erasable;
+    e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
+    e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
+    e[LAUNCH_ERASABLE.DISP_VERB] = toAgc15(6);
+    e[LAUNCH_ERASABLE.DISP_NOUN] = toAgc15(62);
+    e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
+    e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
+    e[LAUNCH_ERASABLE.DSKY_R1] = toAgc15(7798);
+    e[LAUNCH_ERASABLE.DSKY_R2] = toAgc15(12);
+    e[LAUNCH_ERASABLE.DSKY_R3] = toAgc15(1852);
+
+    cpu.advanceMcts(22_000);
+    const dsky = cpu.dsky.getState();
+    expect(dsky.prog).toBe("11");
+    expect(dsky.verb).toBe("06");
+    expect(dsky.noun).toBe("62");
+    expect(dsky.r1.digits).toBe("07798");
+    expect(dsky.r2.digits).toBe("00012");
+    expect(dsky.r3.digits).toBe("01852");
+
+    // Verify KEYRUPT1 switches monitor verb V16 N62 E live
+    for (const k of ["VERB", "1", "6", "NOUN", "6", "2", "ENTR"] as const) {
+      cpu.pressDskyKey(k);
+      cpu.advanceMcts(600);
+    }
+    expect(cpu.dsky.getState().verb).toBe("16");
+    expect(cpu.dsky.getState().noun).toBe("62");
+  });
+
+  it("spends LAUNCH_IDLE_LOOP_MCT per idle pass for accurate CPU load telemetry", () => {
+    const rom = buildColossusLaunchRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    const e = cpu.memory.erasable;
+    e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
+    e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
+    e[LAUNCH_ERASABLE.DISP_VERB] = e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
+    e[LAUNCH_ERASABLE.DISP_NOUN] = e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
+    cpu.advanceMcts(5_000);
+
+    const idleCount = () => cpu.memory.erasable[LAUNCH_ERASABLE.IDLE_CNT];
+    const passes: number[] = [];
+    let last = -1;
+    for (let i = 0; i < 6_000; i++) {
+      const before = idleCount();
+      cpu.stepInstruction();
+      if (idleCount() !== before) {
+        const now = cpu.getRegisters().cycles;
+        if (last >= 0) passes.push(now - last);
+        last = now;
+      }
+    }
+    expect(Math.min(...passes)).toBe(LAUNCH_IDLE_LOOP_MCT);
   });
 });

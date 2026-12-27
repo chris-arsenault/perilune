@@ -3,6 +3,7 @@ export * from "./cislunar";
 export * from "./crew";
 export * from "./frames";
 export * from "./launch";
+export * from "./lvdc";
 export * from "./math";
 export * from "./physics";
 export * from "./renderer";

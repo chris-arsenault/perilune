@@ -24,6 +24,7 @@
   "include": [
     "src/contracts",
     "src/agc",
+    "src/lvdc",
     "src/physics",
     "src/fsw",
     "src/crew",

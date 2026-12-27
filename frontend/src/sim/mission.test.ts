@@ -254,7 +254,7 @@ describe("MissionSimulation commands and time warp", () => {
     const launchCtrl = createStageController("LAUNCH_TLI", "LAUNCH_FULL");
     expect(launchCtrl.stage.id).toBe("LAUNCH_TLI");
     expect(launchCtrl.stage.primaryBody).toBe("EARTH");
-    expect(launchCtrl.stage.flightComputer).toBe("CMC_COLOSSUS");
+    expect(launchCtrl.stage.flightComputer).toBe("LVDC");
     expect(launchCtrl.terrainMeta).toBeNull();
     expect(launchCtrl.getSnapshot().launch?.activeStage).toBe(1);
 

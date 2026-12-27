@@ -13,10 +13,11 @@ import tseslint from "typescript-eslint";
 const ALLOWED_IMPORTS = {
   contracts: [],
   agc: ["contracts"],
+  lvdc: ["contracts"],
   physics: ["contracts"],
   fsw: ["contracts", "agc"],
   crew: ["contracts"],
-  sim: ["contracts", "agc", "physics", "fsw", "crew"],
+  sim: ["contracts", "agc", "lvdc", "physics", "fsw", "crew"],
   renderer: ["contracts"],
   audio: ["contracts"],
   ui: ["contracts", "renderer", "audio"],
@@ -25,6 +26,7 @@ const ALLOWED_IMPORTS = {
 const REACT_FREE = new Set([
   "contracts",
   "agc",
+  "lvdc",
   "physics",
   "fsw",
   "crew",
@@ -91,7 +93,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/{contracts,agc,physics,fsw,crew,sim}/**/*.ts"],
+    files: ["src/{contracts,agc,lvdc,physics,fsw,crew,sim}/**/*.ts"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.es2022,

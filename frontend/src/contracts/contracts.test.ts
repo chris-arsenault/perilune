@@ -60,6 +60,7 @@ import {
   type AgcSourceLocation,
   type KlumppState,
   type LaunchVehicleTelemetry,
+  type LvdcSnapshot,
   type MissionEvent,
   type ObservatorySnapshot,
   type RenderOverlayFlags,
@@ -322,7 +323,7 @@ describe("Perilune shared domain contracts", () => {
       primaryBody: "EARTH",
       frame: EARTH_KSC_FRAME_DESCRIPTOR,
       activeVehicle: "SATURN_V",
-      flightComputer: "CMC_COLOSSUS",
+      flightComputer: "LVDC",
       presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
       maxTimeScale: 16,
       defaultControlMode: {
@@ -466,6 +467,33 @@ describe("Perilune shared domain contracts", () => {
     expect(stageEvent).toBe("STAGE");
     expect(readyMsg.type).toBe("READY");
     expect(readyMsg.terrainMeta).toBeNull();
+    const sampleLvdc: LvdcSnapshot = {
+      mode: "S1C_BOOST",
+      authority: "LVDC_PRIMARY",
+      activeStage: 1,
+      cycleCount: 12_190,
+      majorModeLabel: "S-IC BOOST",
+      igmPitchCmdDeg: 18.5,
+      igmYawCmdDeg: 0,
+      igmRollCmdDeg: 18,
+      gimbalPitchCmdRad: 0.01,
+      gimbalYawCmdRad: 0,
+      targetOrbitAltKm: 185.2,
+      velocityToGoMps: 7_200,
+      timeToCutoffSec: 650,
+      navSpeedMps: 600,
+      navAltitudeM: 12_000,
+      discreteFlags: {
+        holdDownRelease: true,
+        centerEngineCutoff: false,
+        stageSepArm: false,
+        interstageJettison: false,
+        lesJettison: false,
+        engineCutoff: false,
+      },
+    };
+    const lvdcSnapField: ObservatorySnapshot["lvdc"] = sampleLvdc;
+    expect(lvdcSnapField?.authority).toBe("LVDC_PRIMARY");
     expect(sampleLaunchTelemetry.activeStage).toBe(1);
   });
 });

@@ -8,6 +8,7 @@
  */
 
 import {
+  CISLUNAR_LOI_STAGE,
   DEFAULT_STAGE_ID,
   getDefaultPresetForStage,
   LAUNCH_TLI_STAGE,
@@ -21,6 +22,7 @@ import {
   type SimScenarioPreset,
   type TerrainPatchMeta,
 } from "../contracts";
+import { CislunarSimulation } from "./cislunarSimulation";
 import { LaunchSimulation } from "./launchSimulation";
 import { MissionSimulation } from "./missionSimulation";
 
@@ -54,6 +56,13 @@ const STAGE_REGISTRY: ReadonlyMap<MissionStageId, StageRegistration> = new Map([
     {
       descriptor: LAUNCH_TLI_STAGE,
       create: (preset, perturbations) => new LaunchSimulation(preset, perturbations),
+    },
+  ],
+  [
+    "CISLUNAR_LOI",
+    {
+      descriptor: CISLUNAR_LOI_STAGE,
+      create: (preset, perturbations) => new CislunarSimulation(preset, perturbations),
     },
   ],
   [

@@ -189,7 +189,10 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
 
 const PROG_MEANINGS: Record<string, string> = {
   "11": "P11 Earth Orbit Insertion Monitor — CMC Colossus monitors Saturn V ascent inertial velocity, altitude rate, and altitude.",
-  "15": "P15 Translunar Injection (TLI) — S-IVB restart targeting cislunar transfer trajectory.",
+  "15": "P15 Translunar Injection (TLI) — S-IVB J-2 restart targeting the Apollo 11 cislunar transfer trajectory.",
+  "20": "P20 Universal Tracking / Lunar Orbit — CMC tracks lunar orbit and spacecraft rendezvous geometry.",
+  "23": "P23 Cislunar Midcourse Navigation — translunar coast tracking and Passive Thermal Control (PTC) roll.",
+  "40": "P40 SPS Thrusting — Service Propulsion System closed-loop burn guidance for MCC and far-side LOI-1 capture.",
   "63": "P63 Powered Descent Braking — full-throttle orbital deceleration down to High Gate.",
   "64": "P64 Approach Phase — pitched upright for LPD visual target inspection toward Tranquility Base.",
   "65": "P65 Automatic Landing — fully automated vertical descent and drift nulling.",
@@ -208,6 +211,12 @@ const VERB_MEANINGS: Record<string, string> = {
 };
 
 const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: string }> = {
+  "40": {
+    desc: "N40 — Burn Monitor: Time-to-Ignition/Burn, Velocity-to-be-Gained (Vgo), and Burn Duration.",
+    r1: "Time to Event / Ignition",
+    r2: "Velocity-to-be-Gained (Vgo)",
+    r3: "Burn Duration / Residual ΔV",
+  },
   "60": {
     desc: "N60 — Forward velocity, altitude rate, and altitude.",
     r1: "Forward/Horizontal Speed",
@@ -215,10 +224,16 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r3: "Computed Altitude AGL",
   },
   "62": {
-    desc: "N62 — Earth Orbit Insertion (P11) telemetry: Inertial Speed Vi, Altitude Rate Hdot, and Altitude H.",
-    r1: "Inertial Speed Vi (ft/s)",
-    r2: "Altitude Rate Hdot (ft/s)",
-    r3: "Altitude H (0.1 nmi)",
+    desc: "N62 — Earth Orbit Insertion / Cislunar velocity & altitude monitor: Inertial Speed Vi, Altitude Rate Hdot, and Altitude H.",
+    r1: "Inertial Speed Vi",
+    r2: "Altitude Rate Hdot",
+    r3: "Altitude H",
+  },
+  "81": {
+    desc: "N81 — Delta-V components and target range telemetry for TLI, TD&E, and LOI-1.",
+    r1: "ΔV X / Target Range",
+    r2: "ΔV Y / Closure Rate",
+    r3: "ΔV Z / Perilune Alt",
   },
   "63": {
     desc: "N63 — Braking Phase telemetry (TGO / altitude rate / altitude).",
@@ -897,13 +912,42 @@ const EARTH_PERTURB_OVERRIDES: Partial<
   },
 };
 
+const CISLUNAR_PERTURB_OVERRIDES: Partial<
+  Record<
+    keyof PerturbationConfig,
+    { title: string; what: string; read: string; onMeans: string; offMeans: string }
+  >
+> = {
+  j2Gravity: {
+    title: "EARTH & MOON J2 OBLATENESS GRAVITY",
+    what: "Includes Earth and Moon equatorial oblateness harmonics (J₂) on top of point-mass 3-body Earth–Moon gravity.",
+    read: "Toggle off to compare pure spherical 3-body gravity against oblate Earth–Moon perturbation.",
+    onMeans: "Real J₂ gravitational harmonics are acting on CSM-107 Columbia's cislunar transfer.",
+    offMeans: "Pure point-mass Earth–Moon 3-body gravity only.",
+  },
+  cgShiftWithBurn: {
+    title: "DYNAMIC CSM / S-IVB CG & INERTIA SHIFT",
+    what: "Recomputes the cislunar stack center of mass and inertia tensor as S-IVB TLI and CSM SPS propellants burn and the stack reconfigures at TD&E.",
+    read: "Watch TVC gimbals track the composite CG during P15 TLI and P40 LOI-1.",
+    onMeans: "Mass, CG offset, and inertia tensor evolve continuously across TLI, TD&E, and LOI-1.",
+    offMeans: "Constant nominal CG offset within each stack configuration.",
+  },
+};
+
 export function buildPerturbationPopup(
   key: keyof PerturbationConfig,
   active: boolean,
   stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
-  const isEarth = getStageUiMeta(stageId).descriptor.primaryBody === "EARTH";
-  const doc = (isEarth ? EARTH_PERTURB_OVERRIDES[key] : undefined) ?? PERTURB_DOCS[key];
+  const stageMeta = getStageUiMeta(stageId);
+  const isCislunar = stageMeta.capabilities.hasCislunar;
+  const isEarth = stageMeta.descriptor.primaryBody === "EARTH";
+  const doc =
+    (isCislunar
+      ? CISLUNAR_PERTURB_OVERRIDES[key]
+      : isEarth
+        ? EARTH_PERTURB_OVERRIDES[key]
+        : undefined) ?? PERTURB_DOCS[key];
   const tone: PopupTone = key === "rrSlewAlarm1202" && active ? "amber" : active ? "cyan" : "muted";
   return {
     category: "PHYSICS LAB",

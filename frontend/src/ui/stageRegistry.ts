@@ -75,6 +75,8 @@ export interface StageCapabilities {
   readonly hasRod: boolean;
   readonly hasDpsThrottle: boolean;
   readonly hasAero: boolean;
+  readonly hasLaunchStaging: boolean;
+  readonly hasCislunar: boolean;
   readonly hasContactProbes: boolean;
   readonly hasRrOverload: boolean;
   readonly manualControlModes: readonly ControlMode[];
@@ -207,6 +209,70 @@ const LAUNCH_DSKY_MACROS: readonly StageDskyMacro[] = [
   KEY_REL_MACRO,
 ];
 
+const CISLUNAR_DSKY_MACROS: readonly StageDskyMacro[] = [
+  {
+    id: "V06N40",
+    label: "V06 N40",
+    testId: "dsky-macro-v06n40",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "0", "6", "NOUN", "4", "0", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 06 NOUN 40 (BURN MONITOR)",
+      badgeLabel: "N40 BURN",
+      badgeTone: "amber",
+      what: "Types the paced 7-key Apollo 11 Cislunar sequence (V-0-6-N-4-0-E) through CH15 to display CMC Colossus burn parameters: Time-to-Ignition/Burn, Velocity-to-be-Gained (Vgo), and Burn Duration.",
+      howToRead:
+        "Monitor Vgo counting down to 0.0 during S-IVB P15 TLI and SPS P40 LOI-1 lunar capture.",
+      now: "READY — 7-KEY SEQUENCE",
+      means: "Click to display CMC P15/P40 burn telemetry via genuine DSKY keystrokes.",
+      tone: "amber",
+    },
+  },
+  {
+    id: "V06N62",
+    label: "V06 N62",
+    testId: "dsky-macro-v06n62",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "0", "6", "NOUN", "6", "2", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 06 NOUN 62 (VEL / ALT MONITOR)",
+      badgeLabel: "N62 NAV",
+      badgeTone: "cyan",
+      what: "Types the paced 7-key sequence (V-0-6-N-6-2-E) through CH15 to display active-SOI inertial velocity, radial altitude rate, and altitude.",
+      howToRead:
+        "Watch R1 (speed), R2 (radial rate), and R3 (altitude) track Earth departure and Lunar SOI approach.",
+      now: "READY — 7-KEY SEQUENCE",
+      means: "Click to display cislunar velocity & altitude telemetry via genuine DSKY keystrokes.",
+      tone: "cyan",
+    },
+  },
+  {
+    id: "V06N81",
+    label: "V06 N81",
+    testId: "dsky-macro-v06n81",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "0", "6", "NOUN", "8", "1", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 06 NOUN 81 (ΔV / RANGE MONITOR)",
+      badgeLabel: "N81 ΔV",
+      badgeTone: "cyan",
+      what: "Types the paced 7-key sequence (V-0-6-N-8-1-E) through CH15 to display CMC Delta-V components and target range telemetry during TLI, TD&E, and LOI-1.",
+      howToRead:
+        "Tracks residual ΔV components and lunar/docking range vectors computed by Colossus.",
+      now: "READY — 7-KEY SEQUENCE",
+      means: "Click to display N81 ΔV / Range telemetry via genuine DSKY keystrokes.",
+      tone: "cyan",
+    },
+  },
+  KEY_REL_MACRO,
+];
+
 const DESCENT_DSKY_MACROS: readonly StageDskyMacro[] = [
   {
     id: "V37E66E",
@@ -313,6 +379,49 @@ const LAUNCH_CAMERAS: readonly StageCameraMeta[] = [
   },
 ];
 
+const CISLUNAR_CAMERAS: readonly StageCameraMeta[] = [
+  {
+    mode: "CHASE_ORBIT",
+    label: "CHASE",
+    keyHint: "1",
+    title: "CSM-107 CHASE ORBIT CAMERA",
+    what: "External tracking camera anchored to CSM-107 Columbia (with S-IVB during TLI or LM-5 Eagle after TD&E) with smooth orbital pan and zoom.",
+    read: "Drag anywhere on the 3D viewport to inspect the Command/Service Module, S-IVB SLA petals, or docked LM-5 Eagle.",
+  },
+  {
+    mode: "COCKPIT_LPD",
+    label: "CM WINDOW",
+    keyHint: "2",
+    title: "COMMAND MODULE RENDEZVOUS WINDOW",
+    what: "Looks outward from CSM-107 Columbia's forward rendezvous window during TD&E docking, Passive Thermal Control roll, and lunar arrival.",
+    read: "Ideal during TD&E to watch LM-5 Eagle centered in the open SLA petals and during LOI-1 to watch the Moon's far-side horizon sweep past.",
+  },
+  {
+    mode: "SURFACE_TRACK",
+    label: "BODY TRACK",
+    keyHint: "3",
+    title: "EARTH / MOON BODY TRACKER",
+    what: "Aligns the spacecraft cleanly against the active dominant celestial body (receding Earth during TLI or approaching Moon during Lunar SOI & LOI-1).",
+    read: "Automatically frames Earth during departure and transitions to the Moon as Columbia enters Lunar SOI.",
+  },
+  {
+    mode: "RADAR_BEAM",
+    label: "BURN AXIS",
+    keyHint: "4",
+    title: "PROPULSION & BURN AXIS VIEW",
+    what: "Tactical aft/oblique camera framed along the active engine thrust axis (S-IVB J-2 during TLI or AJ10-137 SPS during LOI-1).",
+    read: "Watch TVC gimbal deflections, vacuum exhaust plumes, and SM RCS attitude pulses along the burn vector.",
+  },
+  {
+    mode: "FREE_ORBIT",
+    label: "CISLUNAR",
+    keyHint: "5",
+    title: "EARTH–MOON CISLUNAR OVERVIEW",
+    what: "Wide 3-body orbital overview spanning Earth, Moon, the Lunar Sphere of Influence, and Apollo 11's full figure-eight cislunar transfer arc.",
+    read: "Zoom out across hundreds of megameters to watch Columbia traverse the 384,400 km Earth–Moon corridor at high time warp.",
+  },
+];
+
 const DESCENT_CAMERAS: readonly StageCameraMeta[] = [
   {
     mode: "CHASE_ORBIT",
@@ -398,6 +507,51 @@ const LAUNCH_OVERLAYS: readonly StageOverlayMeta[] = [
     label: "HDR Vector Bloom",
     what: "Applies HDR phosphor vector bloom to bright telemetry lines, F-1/J-2 exhaust plumes, and active reticles.",
     read: "Disable for ultra-crisp raw hairlines or slightly lower GPU fill-rate on integrated graphics.",
+  },
+];
+
+const CISLUNAR_OVERLAYS: readonly StageOverlayMeta[] = [
+  {
+    key: "terrainContours",
+    label: "Earth & Moon Grids",
+    what: "Draws Earth and Moon latitude/longitude wireframe spheres, Lunar SOI boundary ring, and Earth–Moon line-of-sight reference geometry.",
+    read: "Use the body spheres and SOI boundary to track departure from Earth and capture behind the Moon's far side.",
+  },
+  {
+    key: "velocityVectors",
+    label: "Vel / Burn Vectors",
+    what: "Draws 3D arrows from CSM-107 Columbia showing active-SOI velocity and commanded P15 TLI / P40 LOI-1 thrust vectors.",
+    read: "Verify prograde alignment during TLI and retrograde alignment during LOI-1 capture.",
+  },
+  {
+    key: "thrustAndRcsPlumes",
+    label: "J-2 / SPS & SM RCS Plumes",
+    what: "Renders the S-IVB J-2 vacuum plume during TLI, the AJ10-137 SPS plume during MCC/LOI-1, and 16-jet Service Module RCS attitude pulses.",
+    read: "Watch SM RCS quad pulses execute the 180° TD&E turnaround, docking closure, and PTC barbecue roll.",
+  },
+  {
+    key: "trajectoryRibbon",
+    label: "Translunar Track Ribbon",
+    what: "Traces the historical 3-body cislunar path flown from Earth Parking Orbit across cislunar space toward the Moon.",
+    read: "Inspect the outbound transfer curve from Earth departure through Lunar SOI entry and lunar orbit capture.",
+  },
+  {
+    key: "predictedPath",
+    label: "3-Body Transfer Arc",
+    what: "Projects the forward 3-body gravitational trajectory toward lunar perilune or closed lunar orbit.",
+    read: "Shows whether the trajectory achieves the ~115 km far-side lunar perilune and closes into lunar orbit during LOI-1.",
+  },
+  {
+    key: "starfield",
+    label: "Inertial Starfield",
+    what: "Renders the inertial celestial star background occluded behind Earth and the Moon.",
+    read: "Provides clear visual feedback during TD&E turnaround, PTC roll, and retrograde LOI-1 slews.",
+  },
+  {
+    key: "bloomGlow",
+    label: "HDR Vector Bloom",
+    what: "Applies HDR phosphor vector bloom to bright cislunar trajectory arcs, engine plumes, and SOI markers.",
+    read: "Disable for ultra-crisp raw hairlines or lower GPU fill-rate on integrated graphics.",
   },
 ];
 
@@ -491,6 +645,8 @@ const LAUNCH_META: StageUiMeta = {
     hasRod: false,
     hasDpsThrottle: false,
     hasAero: true,
+    hasLaunchStaging: true,
+    hasCislunar: false,
     hasContactProbes: false,
     hasRrOverload: false,
     manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -568,6 +724,103 @@ const LAUNCH_META: StageUiMeta = {
   },
 };
 
+const CISLUNAR_META: StageUiMeta = {
+  descriptor: getStageDescriptor("CISLUNAR_LOI"),
+  selectable: true,
+  defaultPreset: getDefaultPresetForStage("CISLUNAR_LOI"),
+  defaultPhase: "TLI_BURN",
+  brandTitle: "PERILUNE // CSM-107 COLUMBIA",
+  stageAccentClass: "is-active-cislunar is-active",
+  vehicleShortName: "CSM",
+  vehicleFullName: "CSM-107 Columbia",
+  surfaceLabel: "EARTH / MOON",
+  surfaceName: "the nearest celestial body",
+  siteStandbyLabel: "MOON TARGET",
+  altitudeStandbyLabel: "ACTIVE SOI",
+  initialSoundTrackId: "launch-climb",
+  initialSoundTrackTitle: SOUNDTRACK_TRACKS["launch-climb"].title,
+  capabilities: {
+    hasLandingRadar: false,
+    hasLpd: false,
+    hasRod: false,
+    hasDpsThrottle: false,
+    hasAero: false,
+    hasLaunchStaging: false,
+    hasCislunar: true,
+    hasContactProbes: false,
+    hasRrOverload: false,
+    manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
+    availablePerturbations: ["j2Gravity", "cgShiftWithBurn"],
+    dskyMacros: CISLUNAR_DSKY_MACROS,
+  },
+  cameras: CISLUNAR_CAMERAS,
+  overlays: CISLUNAR_OVERLAYS,
+  popupCopy: {
+    stageTitle: "STAGE: TLI, TRANSLUNAR COAST & LOI-1",
+    stageTone: "cyan",
+    stageWhat:
+      "Switches the Observatory to Apollo 11's Earth–Moon transfer: S-IVB Trans-Lunar Injection (TLI), CSM/LM TD&E docking, 73-hour 3-body translunar coast, far-side LOS, and SPS Lunar Orbit Insertion (LOI-1).",
+    stageActiveNow: "CISLUNAR & LOI STAGE ACTIVE",
+    stageStandbyNow: "STANDBY — CLICK FOR TLI → MOON TRANSFER",
+    stageActiveMeans:
+      "Simulating Earth–Moon 3-body 6-DOF flight with S-IVB J-2 TLI, SM RCS TD&E docking, high-warp coast up to 4096×, and AJ10-137 SPS LOI-1 capture.",
+    stageStandbyMeans:
+      "Click to load CSM-107 Columbia + S-IVB in 185.2 km Earth Parking Orbit ready for TLI ignition (TLI_FULL).",
+    computerTitle: "CMC COLOSSUS 2A FLIGHT ROM",
+    romWhat:
+      "Identifies the Block II Command Module Computer (Colossus 2A) flight software executing P15 TLI, P23 Coast/PTC, P40 SPS LOI-1, and P20 Lunar Orbit guidance.",
+    romActiveMeans:
+      "CMC Colossus cislunar guidance (P15 TLI, TD&E attitude control, P23 coast, and P40 LOI-1 retrograde capture) is executing closed-loop in the worker.",
+    autoWhat:
+      "Lets CMC Colossus and the scripted Apollo 11 crew fly TLI ignition, TD&E docking, 3-day coast, and far-side LOI-1 capture end-to-end.",
+    autoMeans:
+      "CMC Colossus is managing S-IVB J-2 TLI cutoff, SM RCS turnaround/docking, PTC roll, and SPS LOI-1 burn autonomously.",
+    manualWhat:
+      "Hands CSM-107 Columbia attitude and engine cutoff authority to the cockpit hand controller so you can command manual pitch/roll/yaw rates via SM RCS or TVC.",
+    manualMeans:
+      "Your stick, keyboard, and DSKY inputs are active through the CMC hand-controller channel.",
+    manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",
+    getWhat:
+      "Official Apollo 11 Ground Elapsed Time counting hours:minutes:seconds since liftoff on July 16, 1969 (TLI ignites at 02:44:16 GET, LOI-1 at ~75:49 GET).",
+    getRead:
+      "Matches Apollo 11 cislunar milestones: 02:44:16 TLI Ignition, ~03:15 TD&E Docking, ~61:39 Lunar SOI Entry, ~75:49 Far-Side LOI-1 Capture.",
+    metWhat:
+      "Cislunar stage elapsed time measured from T+00:00.0 (T-10 s prior to S-IVB TLI ignition at 02:44:06 GET).",
+    metRead:
+      "Tracks elapsed seconds across TLI (~350 s), TD&E, 73-hour translunar coast (warpable up to 4096×), and the ~368 s SPS LOI-1 burn.",
+    metZeroMeans:
+      "At T-10 s prior to S-IVB J-2 Trans-Lunar Injection ignition in 185.2 km Earth Parking Orbit.",
+    metCompletePhase: "LUNAR_ORBIT",
+    metCompletePrefix: "Lunar Orbit Insertion (LOI-1) achieved at",
+    metRunningSuffix: "seconds elapsed in the Apollo 11 cislunar mission.",
+    agcTabWhat:
+      "Exposes the live Block II CMC Colossus internals: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
+    agcTabRead:
+      "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus executes P15 TLI, P23 Coast, and P40 LOI-1.",
+    guidanceTabTitle: "P15 / P40 CISLUNAR GUIDANCE & IMU INSPECTOR",
+    guidanceTabWhat:
+      "Visualizes the 3-axis CMC/SM RCS phase planes, P15 TLI / P40 LOI-1 burn guidance (Vgo, burn duration, SOI, predicted perilune), and CMC IMU gimbals & PIPAs.",
+    guidanceTabRead:
+      "Use this tab to monitor Vgo countdown during TLI and LOI-1, lunar perilune arrival ETA, and IMU gimbal angles.",
+    guidanceTabMeans:
+      "Currently displaying live cislunar phase planes, P15/P40 burn targets, and CMC inertial platform sensors.",
+    vehicleTabWhat:
+      "Shows CSM-107 Columbia's stack configuration (S-IVB / TD&E / CSM+LM), Earth–Moon 3-body astrodynamics, far-side LOS status, J-2/SPS propulsion & gimbal, and 16-jet SM RCS.",
+    vehicleTabRead:
+      "Monitor Earth & Moon ranges, predicted lunar perilune, docking range/closure, and propellant reserves across S-IVB, SPS, and SM RCS.",
+    vehicleTabMeans:
+      "Currently displaying live 6-DOF CSM-107 Columbia stack, 3-body navigation, SPS/J-2 propulsion, and 16-jet SM RCS telemetry.",
+    controlAutoNote:
+      "CMC Colossus steering via J-2/SPS TVC & 16-jet SM RCS. Switch to MANUAL for attitude override.",
+    engineStopTitle: "MASTER J-2 / SPS ENGINE CUTOFF",
+    engineStopWhat:
+      "Commands immediate shutdown of the currently firing cislunar main engine (S-IVB J-2 during TLI or AJ10-137 SPS during MCC/LOI-1).",
+    engineStopRead:
+      "Use to test early TLI cutoff or under-burn LOI-1 capture dynamics in Earth–Moon 3-body space.",
+    engineStopMeans: "Click to command immediate S-IVB J-2 or CSM SPS engine cutoff.",
+  },
+};
+
 const DESCENT_META: StageUiMeta = {
   descriptor: getStageDescriptor("POWERED_DESCENT"),
   selectable: true,
@@ -589,6 +842,8 @@ const DESCENT_META: StageUiMeta = {
     hasRod: true,
     hasDpsThrottle: true,
     hasAero: false,
+    hasLaunchStaging: false,
+    hasCislunar: false,
     hasContactProbes: true,
     hasRrOverload: true,
     manualControlModes: ["P66_ROD", "PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -668,19 +923,6 @@ const DESCENT_META: StageUiMeta = {
   },
 };
 
-const CISLUNAR_PLACEHOLDER_DESCRIPTOR: MissionStageDescriptor = {
-  id: "CISLUNAR_LOI",
-  label: "Apollo 11 Cislunar Coast & LOI",
-  shortLabel: "CISLUNAR",
-  primaryBody: "EARTH",
-  frame: EARTH_KSC_FRAME_DESCRIPTOR,
-  activeVehicle: "CSM_COLUMBIA",
-  flightComputer: "CMC_COLOSSUS",
-  presets: ["ORBIT_INSERT"],
-  maxTimeScale: 1000,
-  defaultControlMode: { AUTO: "PGNS_AUTO", MANUAL: "PGNS_ATT_HOLD" },
-};
-
 const ASCENT_PLACEHOLDER_DESCRIPTOR: MissionStageDescriptor = {
   id: "LUNAR_ASCENT_RENDEZVOUS",
   label: "Apollo 11 Lunar Ascent & Rendezvous",
@@ -709,23 +951,13 @@ const REENTRY_PLACEHOLDER_DESCRIPTOR: MissionStageDescriptor = {
 
 /**
  * Canonical UI metadata & capability registry indexed by `MissionStageId`.
- * Implemented stages (`LAUNCH_TLI`, `POWERED_DESCENT`) are backed directly by
- * `getStageDescriptor` / `getDefaultPresetForStage` from `../contracts`.
+ * Implemented stages (`LAUNCH_TLI`, `CISLUNAR_LOI`, `POWERED_DESCENT`) are backed directly by
+ * `getStageDescriptor` / `getDefaultPresetForStage` from `../contracts` in chronological order.
  */
 export const STAGE_UI_META: Readonly<Record<MissionStageId, StageUiMeta>> = {
   LAUNCH_TLI: LAUNCH_META,
+  CISLUNAR_LOI: CISLUNAR_META,
   POWERED_DESCENT: DESCENT_META,
-  CISLUNAR_LOI: {
-    ...LAUNCH_META,
-    descriptor: CISLUNAR_PLACEHOLDER_DESCRIPTOR,
-    selectable: false,
-    brandTitle: "PERILUNE // CSM-107 COLUMBIA",
-    vehicleShortName: "CSM",
-    vehicleFullName: "CSM-107 Columbia",
-    initialSoundTrackId: "launch-orbit",
-    initialSoundTrackTitle: SOUNDTRACK_TRACKS["launch-orbit"].title,
-    capabilities: { ...LAUNCH_META.capabilities, hasAero: false },
-  },
   LUNAR_ASCENT_RENDEZVOUS: {
     ...DESCENT_META,
     descriptor: ASCENT_PLACEHOLDER_DESCRIPTOR,

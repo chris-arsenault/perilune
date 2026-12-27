@@ -1,8 +1,11 @@
 import {
   AgcChannelIds,
+  CSM_SPEC,
   RAD_TO_DEG,
   SATURN_V_STAGES,
+  SIVB_TLI_SPEC,
   type AgcSnapshot,
+  type CislunarTelemetry,
   type DapAxisPhasePlane,
   type DapPhasePlaneState,
   type KlumppState,
@@ -17,10 +20,12 @@ import {
   agc15ToSigned,
   decodeAgc16,
   formatDistance,
+  formatMass,
   formatOctal,
   formatRadAsDeg,
   formatSigned,
   formatSpeed,
+  formatThrust,
   safeFinite,
 } from "./format";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
@@ -664,8 +669,29 @@ export function buildKlumppPopup(
   vehicle: VehicleState6Dof,
   stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
-  const isAscent = !getStageUiMeta(stageId).capabilities.hasLpd;
+  const { capabilities } = getStageUiMeta(stageId);
+  const isCislunar = capabilities.hasCislunar;
+  const isAscent = capabilities.hasLaunchStaging;
   if (kind === "PROGRAM") {
+    if (isCislunar) {
+      return {
+        category: "GUIDANCE",
+        title: "P15 / P40 CISLUNAR GUIDANCE",
+        badge: {
+          label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+          tone: "cyan",
+        },
+        what: "Block II CMC Colossus cislunar guidance executing Program 15 (S-IVB Trans-Lunar Injection), Program 23 (Translunar Coast & PTC), Program 40 (SPS MCC / LOI-1 retrograde lunar capture), and Program 20 (Lunar Orbit).",
+        howToRead:
+          "During TLI and LOI-1, Vgo counts down to 0 m/s while TVC gimbals align the thrust vector with the commanded burn axis.",
+        now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s`,
+        means:
+          klumpp.tgoSec > 10
+            ? `CMC Colossus executing Program P${klumpp.program} across Earth–Moon 3-body space.`
+            : "Completing active burn cutoff or phase transition.",
+        tone: "cyan",
+      };
+    }
     if (isAscent) {
       return {
         category: "GUIDANCE",
@@ -726,6 +752,20 @@ export function buildKlumppPopup(
     const eErr = vehicle.positionEnuM[0] - klumpp.targetPosEnuM[0];
     const nErr = vehicle.positionEnuM[1] - klumpp.targetPosEnuM[1];
     const horizErr = Math.hypot(eErr, nErr);
+    if (isCislunar) {
+      return {
+        category: "GUIDANCE",
+        title: "CMC ECI STATE VECTOR & BURN STEERING",
+        badge: { label: `P${klumpp.program}`, tone: "cyan" },
+        what: "Live Earth-Centered Inertial (ECI) position, velocity, and CMC commanded acceleration vector for CSM-107 Columbia during TLI, Coast, and LOI-1.",
+        howToRead:
+          "CMD ACC (violet) reflects active J-2 TLI or SPS LOI-1 burn acceleration; zero during ballistic 3-body coast.",
+        now: `Pos [${formatDistance(vehicle.positionEnuM[0])}, ${formatDistance(vehicle.positionEnuM[1])}, ${formatDistance(vehicle.positionEnuM[2])}]`,
+        means:
+          "CMC Colossus integrates PIPA pulses and 3-body Earth–Moon gravity continuously to steer TLI and LOI-1.",
+        tone: "cyan",
+      };
+    }
     if (isAscent) {
       return {
         category: "GUIDANCE",
@@ -1342,5 +1382,128 @@ export function buildSaturnMassPopup(
     now: `Stack ${totalT.toFixed(1)} t (Dry+Upper ${dryT.toFixed(1)} t) · CG [${formatSigned(mass.cgBodyM[0], 2)}, ${formatSigned(mass.cgBodyM[1], 2)}, ${formatSigned(mass.cgBodyM[2], 2)}] m`,
     means: `Active ${launch.stageName} configuration updates mass, CG lever arm, and moments of inertia every 40 Hz step for TVC gimbal authority and aerodynamic stability.`,
     tone: "cyan",
+  };
+}
+
+/* ============================================================================
+ * CSM-107 Columbia Cislunar Vehicle Inspector Popups
+ * ============================================================================ */
+
+export function buildCsmStackPopup(cislunar: CislunarTelemetry): PopupContent {
+  const stackName =
+    cislunar.stackConfig === "SIVB_STACK"
+      ? "S-IVB + CSM-107 + LM-5"
+      : cislunar.stackConfig === "CSM_FREE_TDE"
+        ? "CSM-107 FREE (TD&E)"
+        : "CSM-107 + LM-5 DOCKED";
+  const tone: PopupTone = cislunar.losBehindMoon
+    ? "crimson"
+    : cislunar.dominantBody === "MOON"
+      ? "emerald"
+      : "cyan";
+  return {
+    category: "VEHICLE",
+    title: "CSM-107 STACK CONFIGURATION & SOI",
+    badge: { label: stackName, tone },
+    what: "Tracks Apollo 11's cislunar structural configuration (S-IVB TLI stack → CSM free TD&E turnaround → hard-docked CSM+LM), active gravitational Sphere of Influence, SLA petal deployment, PTC roll, and far-side Earth LOS.",
+    howToRead:
+      "EARTH SOI switches to LUNAR SOI inside 66,183 km of the Moon. FAR-SIDE LOS turns crimson whenever the Moon occults Earth S-band communications.",
+    now: `${stackName} · ${cislunar.dominantBody === "MOON" ? "LUNAR SOI" : "EARTH SOI"} · ${cislunar.lmDocked ? "LM DOCKED" : "LM UNDOCKED"}${cislunar.losBehindMoon ? " · FAR-SIDE LOS" : ""}`,
+    means: cislunar.losBehindMoon
+      ? "Behind the Moon's far side with Earth radio occulted — CMC Colossus executes LOI-1 autonomously."
+      : cislunar.ptcRollActive
+        ? "Docked CSM+LM stack executing Passive Thermal Control barbecue roll across translunar space."
+        : `Stack configured as ${stackName} in ${cislunar.dominantBody === "MOON" ? "Lunar" : "Earth"} SOI.`,
+    tone,
+  };
+}
+
+export function buildCsmAstroPopup(cislunar: CislunarTelemetry): PopupContent {
+  const inMoonSoi = cislunar.dominantBody === "MOON";
+  const periluneText =
+    cislunar.lunarPeriluneAltM !== null
+      ? `Perilune ${formatDistance(cislunar.lunarPeriluneAltM)}`
+      : "Perilune computing";
+  return {
+    category: "VEHICLE",
+    title: "EARTH–MOON 3-BODY ASTRODYNAMICS",
+    badge: { label: inMoonSoi ? "LUNAR SOI" : "EARTH SOI", tone: inMoonSoi ? "emerald" : "cyan" },
+    what: "Simultaneous ranges, altitudes, and relative velocities to both Earth and the Moon in the Earth–Moon 3-body gravitational field, plus predicted lunar perilune altitude and ETA.",
+    howToRead:
+      "Earth distance climbs from ~6,556 km (185 km EPO) to ~384,400 km while Moon distance shrinks to ~1,850 km (115 km lunar perilune) for LOI-1.",
+    now: `Earth ${formatDistance(cislunar.earthDistanceM)} (${formatSpeed(cislunar.earthSpeedMps)}) · Moon ${formatDistance(cislunar.moonDistanceM)} (${formatSpeed(cislunar.moonRelativeSpeedMps)}) · ${periluneText}`,
+    means:
+      cislunar.stackConfig === "CSM_FREE_TDE" && !cislunar.lmDocked
+        ? `Executing TD&E docking approach at ${cislunar.dockingRangeM.toFixed(1)} m range (${cislunar.dockingClosureMps.toFixed(2)} m/s closure).`
+        : `Navigating under simultaneous Earth + Moon gravity (${inMoonSoi ? "Moon-dominated" : "Earth-dominated"}).`,
+    tone: inMoonSoi ? "emerald" : "cyan",
+  };
+}
+
+export function buildCsmPropulsionPopup(
+  kind: "METRICS" | "GIMBAL" | "PROPELLANT",
+  vehicle: VehicleState6Dof,
+  cislunar: CislunarTelemetry
+): PopupContent {
+  const isSivb = cislunar.stackConfig === "SIVB_STACK";
+  const engineName = isSivb ? "S-IVB J-2 (TLI)" : "AJ10-137 SPS";
+  const maxGimbalDeg =
+    (isSivb ? SIVB_TLI_SPEC.gimbalMaxRad : CSM_SPEC.spsGimbalMaxRad) * RAD_TO_DEG;
+  const pitchDeg = safeFinite(cislunar.gimbalPitchRad, 0) * RAD_TO_DEG;
+  const yawDeg = safeFinite(cislunar.gimbalYawRad, 0) * RAD_TO_DEG;
+
+  if (kind === "GIMBAL") {
+    return {
+      category: "VEHICLE",
+      title: `${engineName} TVC GIMBAL (±${maxGimbalDeg.toFixed(1)}°)`,
+      badge: {
+        label: `${formatSigned(pitchDeg, 2)}° / ${formatSigned(yawDeg, 2)}°`,
+        tone: "violet",
+      },
+      what: isSivb
+        ? "S-IVB hydraulic TVC actuator swiveling the J-2 nozzle (±7.0°) to keep thrust aligned through the cislunar stack CG during TLI."
+        : "Electromechanical 2-axis TVC actuators swiveling the Service Propulsion System nozzle (±4.5°) through the docked CSM+LM CG during MCC and LOI-1.",
+      howToRead:
+        "Crosshair plots instantaneous Pitch and Yaw deflection normalized to the active engine's gimbal limit.",
+      now: `PITCH ${formatSigned(pitchDeg, 2)}° · YAW ${formatSigned(yawDeg, 2)}° (Limit ±${maxGimbalDeg.toFixed(1)}°)`,
+      means: cislunar.engineIgnited
+        ? "TVC gimbals actively steering thrust through the composite stack CG."
+        : "Main engine shut down — gimbals parked at trim reference.",
+      tone: "violet",
+    };
+  }
+
+  if (kind === "PROPELLANT") {
+    return {
+      category: "VEHICLE",
+      title: "CISLUNAR PROPELLANT RESERVES",
+      badge: { label: formatMass(vehicle.mass.totalMassKg), tone: "emerald" },
+      what: "Tracks usable propellants across all three cislunar tanks: S-IVB LH₂/LOX (69.7 t TLI reserve), CSM SPS Aerozine-50/N₂O₄ (18.1 t for MCC/LOI/TEI), and SM RCS (600 kg across 4 quads).",
+      howToRead:
+        "S-IVB drains during TLI and is jettisoned after TD&E; SPS burns ~10.5 t during LOI-1 while reserving fuel for LOI-2 and Trans-Earth Injection (TEI).",
+      now: `S-IVB ${formatMass(cislunar.s4bPropellantKg)} · SPS ${formatMass(cislunar.spsPropellantKg)} · SM RCS ${formatMass(cislunar.smRcsPropellantKg)}`,
+      means: `Total composite stack mass ${formatMass(vehicle.mass.totalMassKg)} (dry ${formatMass(vehicle.mass.dryMassKg)}).`,
+      tone: "emerald",
+    };
+  }
+
+  const active = cislunar.engineIgnited && cislunar.engineThrustN > 50;
+  return {
+    category: "VEHICLE",
+    title: `${engineName} VACUUM PROPULSION`,
+    badge: {
+      label: active ? formatThrust(cislunar.engineThrustN) : "COAST",
+      tone: active ? "amber" : "muted",
+    },
+    what: isSivb
+      ? "Single Rocketdyne J-2 cryogenic engine (1.023 MN, 421 s Isp) reigniting in Earth orbit to impart ~3,160 m/s for Trans-Lunar Injection."
+      : "Aerojet AJ10-137 hypergolic Service Propulsion System (91.2 kN, 314.5 s Isp) executing Midcourse Corrections and the critical ~368 s far-side LOI-1 lunar capture burn.",
+    howToRead:
+      "Vgo counts down the velocity remaining in the current maneuver; burn duration tracks elapsed ignition time.",
+    now: `${formatThrust(active ? cislunar.engineThrustN : 0)} · Isp ${cislunar.engineIspSec.toFixed(1)} s · Vgo ${Math.round(cislunar.vgoMps)} m/s`,
+    means: active
+      ? `${engineName} burning nominally with ${Math.round(cislunar.vgoMps)} m/s remaining.`
+      : `${engineName} shut down — stack coasting in Earth–Moon 3-body space.`,
+    tone: active ? "amber" : "muted",
   };
 }

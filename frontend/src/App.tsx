@@ -245,6 +245,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.phase !== prev.phase ||
             snap.stage?.id !== prev.stage?.id ||
             snap.launch?.activeStage !== prev.launch?.activeStage ||
+            snap.cislunar?.stackConfig !== prev.cislunar?.stackConfig ||
+            snap.cislunar?.dominantBody !== prev.cislunar?.dominantBody ||
+            snap.cislunar?.losBehindMoon !== prev.cislunar?.losBehindMoon ||
+            snap.cislunar?.lmDocked !== prev.cislunar?.lmDocked ||
             snap.controlMode !== prev.controlMode ||
             snap.agc.dsky.alarmCode !== prev.agc.dsky.alarmCode ||
             snap.crew.lastKeypress?.seq !== prev.crew.lastKeypress?.seq ||
@@ -492,6 +496,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const activeStageMeta = getStageUiMeta(activeStage);
   const activeLaunch = activeStageMeta.capabilities.hasAero ? (snapshot?.launch ?? null) : null;
+  const activeCislunar = activeStageMeta.capabilities.hasCislunar
+    ? (snapshot?.cislunar ?? null)
+    : null;
   const activeVehicle =
     snapshot?.stage.id === activeStage
       ? snapshot.stage.activeVehicle
@@ -543,6 +550,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
       frame={snapshot?.stage?.frame}
       launch={activeLaunch}
+      cislunar={activeCislunar}
       stageId={activeStage}
     />
   );
@@ -567,6 +575,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       vehicle={snapshot?.vehicle ?? null}
       stageId={activeStage}
       launch={activeLaunch}
+      cislunar={activeCislunar}
     />
   );
   const vehicleInspector = (
@@ -575,6 +584,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       events={snapshot?.events ?? []}
       activeVehicle={activeVehicle}
       launch={activeLaunch}
+      cislunar={activeCislunar}
     />
   );
 

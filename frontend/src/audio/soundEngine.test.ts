@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CISLUNAR_LOI_STAGE,
   LAUNCH_TLI_STAGE,
   POWERED_DESCENT_STAGE,
+  type CislunarTelemetry,
   type GuidancePhase,
   type LaunchVehicleTelemetry,
   type MissionStageDescriptor,
@@ -18,15 +20,18 @@ function makeAudioTestSnapshot(
   simTimeSec: number,
   phase: ObservatorySnapshot["phase"],
   launch?: LaunchVehicleTelemetry,
-  stage: MissionStageDescriptor = launch ? LAUNCH_TLI_STAGE : POWERED_DESCENT_STAGE
+  stage: MissionStageDescriptor = launch ? LAUNCH_TLI_STAGE : POWERED_DESCENT_STAGE,
+  cislunar?: CislunarTelemetry,
+  timeScale = 1
 ): ObservatorySnapshot {
   return {
     stage,
     simTimeSec,
     paused: false,
-    timeScale: 1,
+    timeScale,
     phase,
     launch,
+    cislunar,
     controlMode: "PGNS_AUTO",
     vehicle: {
       dps: { ignited: false, throttleActual: 0 },
@@ -40,6 +45,44 @@ function makeAudioTestSnapshot(
     },
     agc: { dsky: { alarmCount: 0, alarmCode: null } },
   } as unknown as ObservatorySnapshot;
+}
+
+function makeCislunarAudioState(overrides: Partial<CislunarTelemetry> = {}): CislunarTelemetry {
+  return {
+    stackConfig: "CSM_FREE_TDE",
+    activeEngine: "NONE",
+    engineIgnited: false,
+    engineThrustN: 0,
+    engineIspSec: 314.5,
+    gimbalPitchRad: 0,
+    gimbalYawRad: 0,
+    s4bPropellantKg: 0,
+    s4bPropellantInitialKg: 69_700,
+    spsPropellantKg: 18_100,
+    spsPropellantInitialKg: 18_100,
+    smRcsPropellantKg: 600,
+    dominantBody: "EARTH",
+    earthDistanceM: 12_000_000,
+    earthAltitudeM: 5_629_000,
+    earthSpeedMps: 7_500,
+    moonPositionEciM: [384_400_000, 0, 0],
+    moonVelocityEciMps: [0, 1_022, 0],
+    moonDistanceM: 372_400_000,
+    moonAltitudeM: 370_662_600,
+    moonRelativeSpeedMps: 7_500,
+    lunarPeriluneAltM: 115_000,
+    timeToPeriluneSec: 260_000,
+    losBehindMoon: false,
+    slaPanelsDeployed: true,
+    lmDocked: false,
+    dockingRangeM: 12,
+    dockingClosureMps: 0.25,
+    vgoMps: 0,
+    burnDurationSec: 0,
+    ptcRollActive: false,
+    coastIntegratorActive: false,
+    ...overrides,
+  };
 }
 
 function makeLaunchAudioState(activeStage: 1 | 2 | 3 | 4): LaunchVehicleTelemetry {
@@ -95,7 +138,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(phaseToSoundtrackStage("P68_LANDED")).toBe("descent-tranquility");
 
     const tracks = Object.values(SOUNDTRACK_TRACKS);
-    expect(tracks).toHaveLength(7);
+    expect(tracks).toHaveLength(9);
     for (const track of tracks) {
       expect(track.url.startsWith("./audio/")).toBe(true);
       expect(track.url.endsWith(".mp3")).toBe(true);
@@ -197,11 +240,11 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       S4B_BOOST: "launch-climb",
       EARTH_ORBIT: "launch-orbit",
       TLI_BURN: "launch-climb",
-      TDE_DOCKING: "launch-orbit",
-      TRANSLUNAR_COAST: "launch-orbit",
-      MCC_BURN: "launch-orbit",
-      LOI_BURN: "descent-braking",
-      LUNAR_ORBIT: "descent-braking",
+      TDE_DOCKING: "cislunar-coast",
+      TRANSLUNAR_COAST: "cislunar-coast",
+      MCC_BURN: "cislunar-coast",
+      LOI_BURN: "cislunar-loi",
+      LUNAR_ORBIT: "cislunar-loi",
       PRE_PDI: "descent-braking",
       P63_BRAKING: "descent-braking",
       P64_APPROACH: "descent-approach",
@@ -235,6 +278,132 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       })
     );
 
+    engine.dispose();
+  });
+
+  it("maps Cislunar & LOI phases to Translunar Drift / Far Side Capture, triggers docking-latch chime only on continuous rising edge, and guards non-finite cislunar thrust", () => {
+    expect(SOUNDTRACK_TRACKS["cislunar-coast"]).toMatchObject({
+      id: "cislunar-coast",
+      title: "Translunar Drift",
+      url: "./audio/cislunar-coast.mp3",
+      sourceDoc: "cislunar-coast.vf.txt",
+      primaryStage: "CISLUNAR_LOI",
+      bpm: 66,
+    });
+    expect(SOUNDTRACK_TRACKS["cislunar-loi"]).toMatchObject({
+      id: "cislunar-loi",
+      title: "Far Side Capture",
+      url: "./audio/cislunar-loi.mp3",
+      sourceDoc: "cislunar-loi.vf.txt",
+      primaryStage: "CISLUNAR_LOI",
+      bpm: 82,
+    });
+    expect(phaseToSoundtrackStage("TLI_BURN")).toBe("launch-climb");
+    expect(phaseToSoundtrackStage("TDE_DOCKING")).toBe("cislunar-coast");
+    expect(phaseToSoundtrackStage("TRANSLUNAR_COAST")).toBe("cislunar-coast");
+    expect(phaseToSoundtrackStage("MCC_BURN")).toBe("cislunar-coast");
+    expect(phaseToSoundtrackStage("LOI_BURN")).toBe("cislunar-loi");
+    expect(phaseToSoundtrackStage("LUNAR_ORBIT")).toBe("cislunar-loi");
+
+    const engine = new PeriluneSoundEngine();
+    const dockSpy = vi.spyOn(engine, "playDockingLatch");
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+
+    // First snapshot already docked (e.g., TRANSLUNAR_COAST preset) -> must NOT chime
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        130_000,
+        "TRANSLUNAR_COAST",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ stackConfig: "CSM_LM_DOCKED", lmDocked: true })
+      )
+    );
+    expect(dockSpy).not.toHaveBeenCalled();
+    expect(engine.getState().activeStage).toBe("cislunar-coast");
+    expect(engine.getState().activeTrackTitle).toBe("Translunar Drift");
+
+    // Preset jump backward to TDE_DOCKING (undocked) -> reset, no chime
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        1_800,
+        "TDE_DOCKING",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ stackConfig: "CSM_FREE_TDE", lmDocked: false })
+      )
+    );
+    expect(dockSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Continuous playback transition lmDocked: false -> true DOES trigger playDockingLatch
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        1_801,
+        "TDE_DOCKING",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "CSM_LM_DOCKED",
+          lmDocked: true,
+          dockingRangeM: 0,
+        })
+      )
+    );
+    expect(dockSpy).toHaveBeenCalledTimes(1);
+
+    // Staying docked does NOT re-trigger
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        1_802,
+        "TDE_DOCKING",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ stackConfig: "CSM_LM_DOCKED", lmDocked: true })
+      )
+    );
+    expect(dockSpy).toHaveBeenCalledTimes(1);
+
+    // Stage switch from Launch -> Cislunar docked preset suppresses docking latch chime
+    engine.updateFromSnapshot(makeAudioTestSnapshot(10, "S1C_BOOST", makeLaunchAudioState(1)));
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        10.5,
+        "LOI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "CSM_LM_DOCKED",
+          lmDocked: true,
+          activeEngine: "SPS",
+          engineIgnited: true,
+          engineThrustN: 91_188,
+        })
+      )
+    );
+    expect(dockSpy).toHaveBeenCalledTimes(1);
+    expect(engine.getState().activeStage).toBe("cislunar-loi");
+    expect(engine.getState().activeTrackTitle).toBe("Far Side Capture");
+
+    // Non-finite cislunar thrust (J-2 TLI / SPS) never throws
+    expect(() =>
+      engine.updateFromSnapshot(
+        makeAudioTestSnapshot(
+          11.0,
+          "TLI_BURN",
+          undefined,
+          CISLUNAR_LOI_STAGE,
+          makeCislunarAudioState({
+            stackConfig: "SIVB_STACK",
+            activeEngine: "J2_TLI",
+            engineIgnited: true,
+            engineThrustN: Number.NaN,
+          })
+        )
+      )
+    ).not.toThrow();
+
+    engine.playDockingLatch();
     engine.dispose();
   });
 });

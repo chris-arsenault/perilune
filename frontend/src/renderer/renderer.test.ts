@@ -37,6 +37,7 @@ import {
 import { LINE_INSTANCE_STRIDE_FLOATS, LineSegmentBatch } from "./lineBuffer";
 import {
   bodyPointToWorldEnu,
+  lmStructuralOriginEnu,
   mat4LookAtCameraRelative,
   mat4ModelBodyToCamRel,
   mat4Multiply,
@@ -470,9 +471,14 @@ describe("CameraController (all 5 CameraMode presets)", () => {
     controller.update(snap, 1 / 60);
 
     const st = controller.getCameraState();
+    const structOrigin = lmStructuralOriginEnu(
+      snap.vehicle.positionEnuM,
+      snap.vehicle.attitude,
+      snap.vehicle.mass.cgBodyM
+    );
     const expectedEye = bodyPointToWorldEnu(
       LM_GEOMETRY_CONSTANTS.commanderEyeBodyM,
-      snap.vehicle.positionEnuM,
+      structOrigin,
       snap.vehicle.attitude
     );
     expect(vec3Length(vec3Sub(st.positionEnuM, expectedEye))).toBeLessThan(1e-6);
@@ -758,10 +764,14 @@ describe("Dynamic telemetry overlays & starfield", () => {
     expect(Math.abs(pData[2])).toBeLessThan(100);
   });
 
-  it("lifts compressed touchdown contact rings by strutCompressionM instead of sinking underground", () => {
+  it("lifts compressed touchdown contact rings by strutCompressionM and aligns with CG offset", () => {
     const snap = makeMockSnapshot([0, 0, 2.85]);
     snap.vehicle.attitude = IDENTITY_QUAT;
-    // Footpad uncompressed at Z=-3.45, compressed by 0.60 m -> Z_body = -2.85 -> Z_world = 0.00 m
+    // Footpad uncompressed at Z=-3.45, compressed by 0.60 m -> Z_body = -2.85.
+    // With structural origin at posEnu - cgBodyM, world pad Z = 2.85 - cgZ + (-2.85) = -cgZ,
+    // so setting posEnu.z = 2.85 + cgZ places the compressed footpad flush at Z_world = 0.00 m.
+    const cgZ = snap.vehicle.mass.cgBodyM[2];
+    snap.vehicle.positionEnuM = [0, 0, 2.85 + cgZ];
     snap.vehicle.legs = snap.vehicle.legs.map((leg) =>
       leg.id === 1
         ? {

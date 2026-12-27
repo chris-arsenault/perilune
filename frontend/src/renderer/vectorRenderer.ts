@@ -39,6 +39,7 @@ import {
 import { LineSegmentBatch } from "./lineBuffer";
 import { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "./linePipeline";
 import {
+  lmStructuralOriginEnu,
   mat4CameraRelativeTranslation,
   mat4LookAtCameraRelative,
   mat4ModelBodyToCamRel,
@@ -270,9 +271,15 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     mat4Multiply(projMat, viewMat, viewProjMat);
 
     // Camera-relative model matrices computed in float64 before float32 narrowing
-    const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 12];
     const vehicleAtt: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
-    mat4ModelBodyToCamRel(vehiclePos, vehicleAtt, cam.positionEnuM, lmModelMat);
+    const lmOriginEnu: Vec3 = snapshot
+      ? lmStructuralOriginEnu(
+          snapshot.vehicle.positionEnuM,
+          vehicleAtt,
+          snapshot.vehicle.mass.cgBodyM
+        )
+      : [0, 0, 12];
+    mat4ModelBodyToCamRel(lmOriginEnu, vehicleAtt, cam.positionEnuM, lmModelMat);
     mat4Multiply(viewProjMat, lmModelMat, lmMvpMat);
 
     mat4CameraRelativeTranslation(terrainGeo.originEnuM, cam.positionEnuM, terrainModelMat);

@@ -30,6 +30,7 @@ import {
 import {
   bodyPointToWorldEnu,
   clamp,
+  lmStructuralOriginEnu,
   quatRotateVec3,
   vec3Add,
   vec3Length,
@@ -210,7 +211,10 @@ export class CameraController {
       case "COCKPIT_LPD": {
         // Mounted at Commander's triangular port window in LM Body frame
         const eyeBody = LM_GEOMETRY_CONSTANTS.commanderEyeBodyM;
-        desiredPos = bodyPointToWorldEnu(eyeBody, vehiclePos, attitude);
+        const structOrigin = snapshot
+          ? lmStructuralOriginEnu(vehiclePos, attitude, snapshot.vehicle.mass.cgBodyM)
+          : vehiclePos;
+        desiredPos = bodyPointToWorldEnu(eyeBody, structOrigin, attitude);
 
         // Look forward (+X) pitched down toward the active LPD elevation angle
         const lpdDeg = snapshot ? clamp(snapshot.klumpp.lpdAngleDeg, 10, 46) : 28;

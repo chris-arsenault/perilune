@@ -363,3 +363,18 @@ export function projectCamRelToNdc(viewProj: Mat4, pCamRel: Vec3): Vec3Mut | nul
   }
   return [cx / cw, cy / cw, cz / cw];
 }
+
+/**
+ * Compute the LM structural body origin in Local ENU from the physics
+ * center-of-mass position (`vehicle.positionEnuM`) and instantaneous CG offset
+ * (`vehicle.mass.cgBodyM`), matching `physics/landingGear.ts` so footpads sit
+ * flush on the lunar surface as propellant burns and CG migrates.
+ */
+export function lmStructuralOriginEnu(cgPosEnuM: Vec3, attitude: Quat, cgBodyM: Vec3): Vec3Mut {
+  const cgEnuOffset = quatRotateVec3(attitude, cgBodyM);
+  return [
+    cgPosEnuM[0] - cgEnuOffset[0],
+    cgPosEnuM[1] - cgEnuOffset[1],
+    cgPosEnuM[2] - cgEnuOffset[2],
+  ];
+}

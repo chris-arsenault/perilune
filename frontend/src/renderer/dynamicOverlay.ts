@@ -24,6 +24,7 @@ import { LineSegmentBatch } from "./lineBuffer";
 import {
   bodyPointToCamRel,
   clamp,
+  lmStructuralOriginEnu,
   quatRotateVec3,
   vec3Add,
   vec3Cross,
@@ -70,6 +71,7 @@ export function buildDynamicOverlays(
   const { vehicle, klumpp } = snapshot;
   const vPos = vehicle.positionEnuM;
   const att = vehicle.attitude;
+  const structPos = lmStructuralOriginEnu(vPos, att, vehicle.mass.cgBodyM);
   const timeSec = nowMs * 0.001;
 
   // =========================================================================
@@ -94,7 +96,7 @@ export function buildDynamicOverlays(
         vehicle.dps.gimbalPitchRad,
         vehicle.dps.gimbalRollRad
       );
-      const nozzleExitRel = bodyPointToCamRel(nozzleExitBody, vPos, att, cameraPosEnuM);
+      const nozzleExitRel = bodyPointToCamRel(nozzleExitBody, structPos, att, cameraPosEnuM);
       const exhaustDirEnu = vec3Normalize(quatRotateVec3(att, exhaustDirBody));
 
       const ref: Vec3 = Math.abs(exhaustDirEnu[2]) < 0.85 ? [0, 0, 1] : [1, 0, 0];
@@ -180,7 +182,7 @@ export function buildDynamicOverlays(
       if (intensity <= 0.03) {
         continue;
       }
-      const rootRel = bodyPointToCamRel(jet.positionBodyM, vPos, att, cameraPosEnuM);
+      const rootRel = bodyPointToCamRel(jet.positionBodyM, structPos, att, cameraPosEnuM);
       // Exhaust shoots OPPOSITE to the force exerted on the spacecraft
       const exhaustBody: Vec3 = [-jet.forceDirBody[0], -jet.forceDirBody[1], -jet.forceDirBody[2]];
       const exhaustDir = vec3Normalize(quatRotateVec3(att, exhaustBody));
@@ -225,7 +227,7 @@ export function buildDynamicOverlays(
   if (overlays.radarBeams && vehicle.radar.powered) {
     const lrOriginRel = bodyPointToCamRel(
       LM_GEOMETRY_CONSTANTS.landingRadarMountBodyM,
-      vPos,
+      structPos,
       att,
       cameraPosEnuM
     );
@@ -269,7 +271,7 @@ export function buildDynamicOverlays(
   // 4. PHYSICS & GUIDANCE VECTORS ANCHORED AT LIVE CG
   // =========================================================================
   if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
-    const cgRel = bodyPointToCamRel(vehicle.mass.cgBodyM, vPos, att, cameraPosEnuM);
+    const cgRel = bodyPointToCamRel(vehicle.mass.cgBodyM, structPos, att, cameraPosEnuM);
 
     // Live CG marker diamond / 3-axis triad
     const cgR = 0.42;
@@ -425,7 +427,7 @@ export function buildDynamicOverlays(
         leg.footpadBodyM[1],
         leg.footpadBodyM[2] + comp,
       ];
-      const padRel = bodyPointToCamRel(compressedPadBody, vPos, att, cameraPosEnuM);
+      const padRel = bodyPointToCamRel(compressedPadBody, structPos, att, cameraPosEnuM);
       const groundOffset = clamp(leg.groundClearanceM, 0, 1.8);
       const ringCenter: Vec3 = [padRel[0], padRel[1], padRel[2] - groundOffset + 0.06];
       const ripple = 0.85 + 0.3 * ((timeSec * 1.4 + leg.id * 0.25) % 1);
@@ -449,7 +451,7 @@ export function buildDynamicOverlays(
   // =========================================================================
   if (overlays.lpdReticle) {
     const eyeBody = LM_GEOMETRY_CONSTANTS.commanderEyeBodyM;
-    const eyeRel = bodyPointToCamRel(eyeBody, vPos, att, cameraPosEnuM);
+    const eyeRel = bodyPointToCamRel(eyeBody, structPos, att, cameraPosEnuM);
 
     // Subtle external sightline from Commander window to LPD landing target
     const lpdTargetRel = worldToCameraRelative(klumpp.lpdTargetEnuM, cameraPosEnuM);
@@ -478,7 +480,7 @@ export function buildDynamicOverlays(
         const dx = Math.cos(rad) * scaleDistM;
         const dz = -Math.sin(rad) * scaleDistM;
         const centerBody: Vec3 = [eyeBody[0] + dx, eyeBody[1], eyeBody[2] + dz];
-        const centerRel = bodyPointToCamRel(centerBody, vPos, att, cameraPosEnuM);
+        const centerRel = bodyPointToCamRel(centerBody, structPos, att, cameraPosEnuM);
 
         if (prevSpine) {
           batch.pushSegment(prevSpine, centerRel, withAlpha(PALETTE.lpdScale, 0.5), 1.0, 0.25);
@@ -489,13 +491,13 @@ export function buildDynamicOverlays(
         const halfW = isMajor ? 0.038 : 0.02;
         const tickL = bodyPointToCamRel(
           [centerBody[0], centerBody[1] + halfW, centerBody[2]],
-          vPos,
+          structPos,
           att,
           cameraPosEnuM
         );
         const tickR = bodyPointToCamRel(
           [centerBody[0], centerBody[1] - halfW, centerBody[2]],
-          vPos,
+          structPos,
           att,
           cameraPosEnuM
         );
@@ -516,7 +518,9 @@ export function buildDynamicOverlays(
         [aCenterBody[0], aCenterBody[1] - dSize, aCenterBody[2]],
         [aCenterBody[0], aCenterBody[1], aCenterBody[2] - dSize],
       ];
-      const diamondRel = diamondBody.map((pt) => bodyPointToCamRel(pt, vPos, att, cameraPosEnuM));
+      const diamondRel = diamondBody.map((pt) =>
+        bodyPointToCamRel(pt, structPos, att, cameraPosEnuM)
+      );
       batch.pushPolyline(diamondRel, PALETTE.lpdActiveMark, 1.9, 0.85, true);
     }
   }

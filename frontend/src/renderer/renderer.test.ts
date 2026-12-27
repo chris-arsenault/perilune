@@ -114,8 +114,10 @@ import {
   SceneDrawLists,
   createSceneDriver,
   hasSceneDriver,
+  resolveSceneDriverStageId,
   resolveSceneStageId,
   type SceneContext,
+  type SceneDriver,
 } from "./scenes";
 import { generateStarfieldData } from "./starfield";
 import { createVectorRenderer } from "./vectorRenderer";
@@ -2199,6 +2201,72 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
 
     // Disposing the scene releases EVERY GPU line buffer & solid mesh (including detached companions)
     scene.dispose();
+    expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
+    expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
+
+    // clearRefs() releases stale GPU wrapper refs while keeping pooled companion Float32Arrays intact
+    drawLists.clearRefs();
+    expect(drawLists.occluderCount).toBe(0);
+    expect(drawLists.occluders[0].mesh).toBeNull();
+    expect(drawLists.companions[0].gpu).toBeNull();
+    expect(drawLists.companions[0].mvp).toBe(firstFrameMvpRef);
+  });
+
+  it("reuses a single fallback SceneDriver across repeated frames for an unregistered future stage without thrashing", () => {
+    const stub = createStubSceneContext();
+    const cislunarSnap: ObservatorySnapshot = {
+      ...makeMockSnapshot([10_000, 2_000, 5_000]),
+      stage: {
+        ...POWERED_DESCENT_STAGE,
+        id: "CISLUNAR_LOI",
+        label: "Cislunar Coast",
+        shortLabel: "CISLUNAR",
+      },
+    };
+
+    expect(resolveSceneStageId(cislunarSnap)).toBe("CISLUNAR_LOI");
+    expect(resolveSceneDriverStageId(cislunarSnap)).toBe("POWERED_DESCENT");
+    expect(resolveSceneDriverStageId(null)).toBe("POWERED_DESCENT");
+    expect(resolveSceneDriverStageId(makeMockLaunchSnapshot())).toBe("LAUNCH_TLI");
+
+    // Simulate vectorRenderer's ensureActiveScene() loop across 5 consecutive frames
+    let activeScene: SceneDriver | null = null;
+    let driverCreations = 0;
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+    const camCtrl = new CameraController();
+    camCtrl.update(cislunarSnap, 1 / 60);
+    const cam = camCtrl.getCameraState();
+    const vp = mat4Identity();
+
+    for (let frame = 0; frame < 5; frame++) {
+      const nextStageId = resolveSceneDriverStageId(cislunarSnap);
+      if (!activeScene || activeScene.stageId !== nextStageId) {
+        if (activeScene) {
+          activeScene.dispose();
+          drawLists.clearRefs();
+        }
+        activeScene = createSceneDriver(nextStageId);
+        activeScene.initGpu(stub.ctx);
+        driverCreations += 1;
+      }
+      drawLists.reset();
+      activeScene.prepareFrame(
+        stub.ctx,
+        cislunarSnap,
+        cam,
+        createDefaultOverlayFlags(),
+        vp,
+        1000 + frame * 16,
+        drawLists
+      );
+    }
+
+    expect(driverCreations).toBe(1);
+    expect(stub.lineBuffersDisposed).toBe(0);
+    expect(stub.solidMeshesDisposed).toBe(0);
+
+    activeScene?.dispose();
     expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
     expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
   });

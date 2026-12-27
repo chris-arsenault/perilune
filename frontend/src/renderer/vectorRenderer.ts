@@ -31,7 +31,7 @@ import { PALETTE } from "./palette";
 import {
   SceneDrawLists,
   createSceneDriver,
-  resolveSceneStageId,
+  resolveSceneDriverStageId,
   type SceneContext,
   type SceneDriver,
 } from "./scenes";
@@ -108,6 +108,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   };
 
   const disposeAllGpu = (): void => {
+    drawLists.clearRefs();
     if (activeScene) {
       activeScene.dispose();
       activeScene = null;
@@ -126,6 +127,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   const handleContextLost = (event: Event): void => {
     event.preventDefault();
     contextLost = true;
+    drawLists.clearRefs();
     activeScene?.onContextLost();
     sharedGpu = null;
   };
@@ -148,12 +150,13 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   canvas.addEventListener("webglcontextrestored", handleContextRestored);
 
   const ensureActiveScene = (res: SharedGpuResources): SceneDriver => {
-    const nextStageId = resolveSceneStageId(snapshot);
+    const nextStageId = resolveSceneDriverStageId(snapshot);
     if (activeScene && activeScene.stageId === nextStageId) {
       return activeScene;
     }
     if (activeScene) {
       activeScene.dispose();
+      drawLists.clearRefs();
     }
     const nextScene = createSceneDriver(nextStageId);
     if (hasExplicitTerrain) {

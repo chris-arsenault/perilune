@@ -103,6 +103,37 @@ export class SceneDrawLists {
     this.bloomIntensity = 0.9;
   }
 
+  /**
+   * Release references to GPU buffer/mesh wrappers held in pooled slots (called on
+   * scene switches, context loss, or renderer disposal) while keeping slot pools warm.
+   */
+  clearRefs(): void {
+    this.reset();
+    for (let i = 0; i < this.occluders.length; i++) {
+      this.occluders[i].mesh = null;
+      this.occluders[i].mvp = IDENTITY_MAT4;
+    }
+    for (let i = 0; i < this.xrayLines.length; i++) {
+      this.xrayLines[i].buffer = null;
+      this.xrayLines[i].mvp = IDENTITY_MAT4;
+    }
+    for (let i = 0; i < this.frontLines.length; i++) {
+      this.frontLines[i].buffer = null;
+      this.frontLines[i].mvp = IDENTITY_MAT4;
+    }
+    for (let i = 0; i < this.additiveLines.length; i++) {
+      this.additiveLines[i].buffer = null;
+      this.additiveLines[i].mvp = IDENTITY_MAT4;
+    }
+    for (let i = 0; i < this.bloomLines.length; i++) {
+      this.bloomLines[i].buffer = null;
+      this.bloomLines[i].mvp = IDENTITY_MAT4;
+    }
+    for (let i = 0; i < this.companions.length; i++) {
+      this.companions[i].gpu = null;
+    }
+  }
+
   pushOccluder(mesh: GpuSolidMesh, mvp: Mat4): void {
     const idx = this.occluderCount++;
     if (idx < this.occluders.length) {

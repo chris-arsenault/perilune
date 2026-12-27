@@ -45,6 +45,17 @@ export function hasSceneDriver(stageId: MissionStageId): boolean {
 }
 
 /**
+ * Resolve the registered `SceneDriver` stage ID for `snapshot`, falling back to
+ * `"POWERED_DESCENT"` when `snapshot` targets an unregistered future stage so
+ * `activeScene.stageId === resolveSceneDriverStageId(snapshot)` stays stable
+ * across frames without per-frame disposal/recreation thrashing.
+ */
+export function resolveSceneDriverStageId(snapshot: ObservatorySnapshot | null): MissionStageId {
+  const raw = resolveSceneStageId(snapshot);
+  return hasSceneDriver(raw) ? raw : "POWERED_DESCENT";
+}
+
+/**
  * Instantiate the `SceneDriver` for `stageId` (falling back safely to
  * `LunarDescentScene` if a future stage does not yet have a dedicated driver).
  */

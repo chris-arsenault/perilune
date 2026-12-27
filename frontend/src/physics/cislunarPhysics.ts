@@ -306,6 +306,9 @@ export function computeCislunarGravityEci(
   missionTimeSec: number,
   perturbations: Pick<PerturbationConfig, "j2Gravity">
 ): Vec3 {
+  if (!isFiniteVec3(posEciM)) {
+    return ZERO_VEC3;
+  }
   const aEarth = computeGravity(posEciM, ZERO_VEC3, EARTH_INERTIAL_GRAVITY_FRAME, {
     j2Gravity: perturbations.j2Gravity,
     coriolisAndCentrifugal: false,
@@ -327,15 +330,16 @@ export function computeCislunarGravityEci(
  */
 export function isOccultedByMoon(posEciM: Vec3, moonPosEciM: Vec3): boolean {
   const d2 = vecNormSq(posEciM);
-  if (d2 < 1e-6) return false;
+  if (!Number.isFinite(d2) || d2 < 1e-6) return false;
   const dot = vecDot(posEciM, moonPosEciM);
   // Moon must lie strictly between Earth and the spacecraft along the ray
-  if (dot <= 0 || dot >= d2) return false;
+  if (!Number.isFinite(dot) || dot <= 0 || dot >= d2) return false;
   const t = dot / d2;
   const cx = t * posEciM[0] - moonPosEciM[0];
   const cy = t * posEciM[1] - moonPosEciM[1];
   const cz = t * posEciM[2] - moonPosEciM[2];
-  return cx * cx + cy * cy + cz * cz < MOON_RADIUS * MOON_RADIUS;
+  const distSq = cx * cx + cy * cy + cz * cz;
+  return Number.isFinite(distSq) && distSq < MOON_RADIUS * MOON_RADIUS;
 }
 
 /**
@@ -436,9 +440,9 @@ export function computeCislunarMassProperties(
   smRcsPropKg: number,
   cgShiftWithBurn = true
 ): MassProperties {
-  const s4bProp = clamp(s4bPropKg, 0, SIVB_TLI_SPEC.initialPropellantKg);
-  const spsProp = clamp(spsPropKg, 0, CSM_SPEC.spsPropellantCapacityKg);
-  const rcsProp = clamp(smRcsPropKg, 0, CSM_SPEC.smRcsPropellantInitialKg);
+  const s4bProp = clamp(finiteOrZero(s4bPropKg), 0, SIVB_TLI_SPEC.initialPropellantKg);
+  const spsProp = clamp(finiteOrZero(spsPropKg), 0, CSM_SPEC.spsPropellantCapacityKg);
+  const rcsProp = clamp(finiteOrZero(smRcsPropKg), 0, CSM_SPEC.smRcsPropellantInitialKg);
 
   const smStructDryKg = CSM_SPEC.smDryMassKg - CSM_SPEC.smRcsPropellantInitialKg;
   const spsFrac = cgShiftWithBurn ? spsProp / CSM_SPEC.spsPropellantCapacityKg : 0.5;
@@ -785,18 +789,26 @@ function evaluateSmRcs(
   const maxTransZ = 4 * fJet;
   const maxTransXY = 2 * fJet;
 
-  const hasProp = smRcsPropKg > 1e-6;
-  const tx = hasProp ? clamp(finiteOrZero(torqueCmdNm[0]), -maxTorqueXY, maxTorqueXY) : 0;
-  const ty = hasProp ? clamp(finiteOrZero(torqueCmdNm[1]), -maxTorqueXY, maxTorqueXY) : 0;
-  const tz = hasProp ? clamp(finiteOrZero(torqueCmdNm[2]), -maxTorqueZ, maxTorqueZ) : 0;
-
-  const fx = hasProp ? clamp(finiteOrZero(transCmdN[0]), -maxTransXY, maxTransXY) : 0;
-  const fy = hasProp ? clamp(finiteOrZero(transCmdN[1]), -maxTransXY, maxTransXY) : 0;
-  const fz = hasProp ? clamp(finiteOrZero(transCmdN[2]), -maxTransZ, maxTransZ) : 0;
-
-  // Thresholds for lighting individual thruster solenoids
+  // Deadband thresholds for solenoid firing so no reactionless torque/force is ever applied
   const tThresh = 15;
   const fThresh = 25;
+
+  const hasProp = smRcsPropKg > 1e-6;
+  const rawTx = hasProp ? clamp(finiteOrZero(torqueCmdNm[0]), -maxTorqueXY, maxTorqueXY) : 0;
+  const rawTy = hasProp ? clamp(finiteOrZero(torqueCmdNm[1]), -maxTorqueXY, maxTorqueXY) : 0;
+  const rawTz = hasProp ? clamp(finiteOrZero(torqueCmdNm[2]), -maxTorqueZ, maxTorqueZ) : 0;
+
+  const rawFx = hasProp ? clamp(finiteOrZero(transCmdN[0]), -maxTransXY, maxTransXY) : 0;
+  const rawFy = hasProp ? clamp(finiteOrZero(transCmdN[1]), -maxTransXY, maxTransXY) : 0;
+  const rawFz = hasProp ? clamp(finiteOrZero(transCmdN[2]), -maxTransZ, maxTransZ) : 0;
+
+  const tx = Math.abs(rawTx) > tThresh ? rawTx : 0;
+  const ty = Math.abs(rawTy) > tThresh ? rawTy : 0;
+  const tz = Math.abs(rawTz) > tThresh ? rawTz : 0;
+
+  const fx = Math.abs(rawFx) > fThresh ? rawFx : 0;
+  const fy = Math.abs(rawFy) > fThresh ? rawFy : 0;
+  const fz = Math.abs(rawFz) > fThresh ? rawFz : 0;
 
   const desiredFiring = new Set<string>();
   // +X yaw torque: Q2-F (+Y fires +Z -> +X torque) & Q4-A (-Y fires -Z -> +X torque)
@@ -964,9 +976,28 @@ export function predictCislunarTrajectoryEci(
     readonly sampleCount?: number;
   }
 ): CislunarTrajectoryPrediction {
-  const sampleCount = clamp(Math.round(opts?.sampleCount ?? 80), 64, 96);
+  const rawSamples = opts?.sampleCount;
+  const sampleCount = clamp(
+    Math.round(rawSamples !== undefined && Number.isFinite(rawSamples) ? rawSamples : 80),
+    64,
+    96
+  );
   const defaultHorizon = 96 * 3600;
-  let horizonSec = Math.max(60, opts?.maxHorizonSec ?? defaultHorizon);
+  const rawHorizon = opts?.maxHorizonSec;
+  let horizonSec = Math.max(
+    60,
+    rawHorizon !== undefined && Number.isFinite(rawHorizon) ? rawHorizon : defaultHorizon
+  );
+
+  if (!isFiniteVec3(posEciM) || !isFiniteVec3(velEciMps) || !Number.isFinite(missionTimeSec)) {
+    const safePos = sanitizeVec3(posEciM);
+    return {
+      pointsEciM: Array.from({ length: sampleCount }, () => safePos),
+      lunarPeriluneAltM: null,
+      timeToPeriluneSec: null,
+      entersLunarSoi: false,
+    };
+  }
 
   const rEarth0 = vecNorm(posEciM);
   const vEarth0 = vecNorm(velEciMps);
@@ -1044,12 +1075,12 @@ export function predictCislunarTrajectoryEci(
       nextDist > prevDist
     ) {
       if (prevDist < LUNAR_SOI_RADIUS_M * 1.25) {
-        // Refine perilune via fine 1s RK4 sub-scan across [prevT - prevStep, nextT]
+        // Refine perilune via fine RK4 sub-scan across [prevT, nextT]
         let fineP = prevP;
         let fineV = prevV;
         let fineT = prevT;
         let bestD = prevDist;
-        let bestT = prevT;
+        let bestT = t;
         const fineEnd = nextT;
         const fineH = Math.max(0.5, (fineEnd - fineT) / 20);
         while (fineT < fineEnd) {
@@ -1460,6 +1491,26 @@ function finiteOrZero(value: number): number {
   return Number.isFinite(value) ? value : 0;
 }
 
+function isFiniteVec3(v: Vec3): boolean {
+  return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+function sanitizeVec3(v: Vec3): Vec3 {
+  return [finiteOrZero(v[0]), finiteOrZero(v[1]), finiteOrZero(v[2])];
+}
+
+function sanitizeQuat(q: Quat): Quat {
+  if (
+    !Number.isFinite(q[0]) ||
+    !Number.isFinite(q[1]) ||
+    !Number.isFinite(q[2]) ||
+    !Number.isFinite(q[3])
+  ) {
+    return IDENTITY_QUAT;
+  }
+  return quatNormalize(q);
+}
+
 // ---------------------------------------------------------------------------
 // CislunarPhysicsEngine
 // ---------------------------------------------------------------------------
@@ -1542,23 +1593,11 @@ export class CislunarPhysicsEngine {
     this.missionTimeSec = finiteOrZero(init.missionTimeSec);
     this.getSec = finiteOrZero(init.getSec);
 
-    this.posEci = [
-      finiteOrZero(init.positionEciM[0]),
-      finiteOrZero(init.positionEciM[1]),
-      finiteOrZero(init.positionEciM[2]),
-    ];
-    this.velEci = [
-      finiteOrZero(init.velocityEciMps[0]),
-      finiteOrZero(init.velocityEciMps[1]),
-      finiteOrZero(init.velocityEciMps[2]),
-    ];
+    this.posEci = sanitizeVec3(init.positionEciM);
+    this.velEci = sanitizeVec3(init.velocityEciMps);
     this.accelEci = computeCislunarGravityEci(this.posEci, this.missionTimeSec, this.perturbations);
-    this.attitude = quatNormalize(init.attitude);
-    this.omegaBody = [
-      finiteOrZero(init.angularVelocityBodyRadPerSec[0]),
-      finiteOrZero(init.angularVelocityBodyRadPerSec[1]),
-      finiteOrZero(init.angularVelocityBodyRadPerSec[2]),
-    ];
+    this.attitude = sanitizeQuat(init.attitude);
+    this.omegaBody = sanitizeVec3(init.angularVelocityBodyRadPerSec);
 
     this.stackConfig = init.stackConfig;
     this.activeEngine = init.activeEngine;
@@ -1590,10 +1629,10 @@ export class CislunarPhysicsEngine {
       id: c.id,
       label: c.label,
       vehicleModel: c.vehicleModel,
-      posEci: [...c.positionEciM] as Vec3,
-      velEci: [...c.velocityEciMps] as Vec3,
-      attitude: quatNormalize(c.attitude),
-      omegaBody: [...c.omegaBody] as Vec3,
+      posEci: sanitizeVec3(c.positionEciM),
+      velEci: sanitizeVec3(c.velocityEciMps),
+      attitude: sanitizeQuat(c.attitude),
+      omegaBody: sanitizeVec3(c.omegaBody),
     }));
 
     this.recomputeMass();
@@ -1611,12 +1650,8 @@ export class CislunarPhysicsEngine {
    * initialization without perturbing orbital position/velocity).
    */
   setAttitude(attitude: Quat, omegaBodyRadPerSec: Vec3 = ZERO_VEC3): void {
-    this.attitude = quatNormalize(attitude);
-    this.omegaBody = [
-      finiteOrZero(omegaBodyRadPerSec[0]),
-      finiteOrZero(omegaBodyRadPerSec[1]),
-      finiteOrZero(omegaBodyRadPerSec[2]),
-    ];
+    this.attitude = sanitizeQuat(attitude);
+    this.omegaBody = sanitizeVec3(omegaBodyRadPerSec);
   }
 
   /**

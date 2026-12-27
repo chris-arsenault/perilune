@@ -566,4 +566,108 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
       expect(altM).toBeLessThan(220_000);
     }
   });
+
+  it("sanitizes NaN/Infinity inputs on exported pure helpers and engine reset/attitude methods", () => {
+    expect(computeCislunarGravityEci([Number.NaN, 0, 0], 0, { j2Gravity: true })).toEqual(
+      ZERO_VEC3
+    );
+    expect(
+      computeCislunarGravityEci([0, Number.POSITIVE_INFINITY, 0], 0, { j2Gravity: false })
+    ).toEqual(ZERO_VEC3);
+
+    expect(isOccultedByMoon([Number.NaN, 0, 0], getMoonStateEci(0).positionEciM)).toBe(false);
+    expect(isOccultedByMoon(getMoonStateEci(0).positionEciM, [Number.NaN, 0, 0])).toBe(false);
+
+    const safeMass = computeCislunarMassProperties(
+      "CSM_LM_DOCKED",
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY
+    );
+    expect(Number.isFinite(safeMass.totalMassKg)).toBe(true);
+    assertAllFiniteVec3(safeMass.cgBodyM);
+    assertAllFiniteVec3(safeMass.inertiaDiagKgM2);
+
+    // predictCislunarTrajectoryEci must never throw on NaN sampleCount or non-finite inputs
+    const badPred = predictCislunarTrajectoryEci(
+      [Number.NaN, 1e7, 0],
+      [0, Number.POSITIVE_INFINITY, 0],
+      Number.NaN,
+      { j2Gravity: true },
+      { sampleCount: Number.NaN, maxHorizonSec: Number.POSITIVE_INFINITY }
+    );
+    expect(badPred.pointsEciM).toHaveLength(80);
+    expect(badPred.lunarPeriluneAltM).toBeNull();
+    expect(badPred.timeToPeriluneSec).toBeNull();
+    for (const pt of badPred.pointsEciM) {
+      assertAllFiniteVec3(pt);
+    }
+
+    // Valid position with NaN sampleCount still falls back cleanly to 80 samples
+    const engine = new CislunarPhysicsEngine("TRANSLUNAR_COAST");
+    const snap = engine.getSnapshot(false);
+    const fallbackPred = predictCislunarTrajectoryEci(
+      snap.state.positionEnuM,
+      snap.state.velocityEnuMps,
+      snap.state.missionTimeSec,
+      { j2Gravity: true },
+      { sampleCount: Number.NaN }
+    );
+    expect(fallbackPred.pointsEciM).toHaveLength(80);
+
+    // Non-finite quaternion in setAttitude & resetFromInitialCondition falls back to unit identity
+    engine.setAttitude([Number.NaN, 0, 0, 1], [Number.POSITIVE_INFINITY, 0, 0]);
+    const qAfterSet = engine.getSnapshot(false).state.attitude;
+    expect(qAfterSet).toEqual([1, 0, 0, 0]);
+    expect(engine.getSnapshot(false).state.angularVelocityBodyRadPerSec).toEqual(ZERO_VEC3);
+  });
+
+  it("enforces zero reactionless SM RCS thrust in deadband, TVC gimbal torque sign, and clean stepCoast -> step handoff", () => {
+    // 1. Sub-threshold RCS command must apply zero torque/force and zero propellant burn
+    const rcsEngine = new CislunarPhysicsEngine("TDE_DOCKING");
+    const beforeSub = rcsEngine.getSnapshot(false);
+    const subCmd: CislunarActuatorCommand = {
+      engineId: "NONE",
+      ignited: false,
+      gimbalPitchRad: 0,
+      gimbalYawRad: 0,
+      rcsTorqueCmdBodyNm: [10, -12, 8], // all <= 15 N*m deadband
+      rcsTranslationCmdBodyN: [15, -20, 10], // all <= 25 N deadband
+    };
+    const afterSub = rcsEngine.step(0.5, subCmd);
+    expect(afterSub.cislunar.smRcsPropellantKg).toBe(beforeSub.cislunar.smRcsPropellantKg);
+    expect(afterSub.state.rcsJets.some((j) => j.firing)).toBe(false);
+    expect(vecNorm(afterSub.state.angularVelocityBodyRadPerSec)).toBe(0);
+
+    // 2. TVC gimbal sign convention: +gimbalPitchRad -> +Y pitch rate, +gimbalYawRad -> +X yaw rate
+    const tvcPitchEngine = new CislunarPhysicsEngine("LOI_BURN");
+    const pitchSnap = tvcPitchEngine.step(0.1, {
+      engineId: "SPS",
+      ignited: true,
+      gimbalPitchRad: 0.04,
+      gimbalYawRad: 0,
+      rcsTorqueCmdBodyNm: ZERO_VEC3,
+      rcsTranslationCmdBodyN: ZERO_VEC3,
+    });
+    expect(pitchSnap.state.angularVelocityBodyRadPerSec[1]).toBeGreaterThan(0);
+
+    const tvcYawEngine = new CislunarPhysicsEngine("LOI_BURN");
+    const yawSnap = tvcYawEngine.step(0.1, {
+      engineId: "SPS",
+      ignited: true,
+      gimbalPitchRad: 0,
+      gimbalYawRad: 0.04,
+      rcsTorqueCmdBodyNm: ZERO_VEC3,
+      rcsTranslationCmdBodyN: ZERO_VEC3,
+    });
+    expect(yawSnap.state.angularVelocityBodyRadPerSec[0]).toBeGreaterThan(0);
+
+    // 3. stepCoast() -> step() handoff produces zero spurious PIPA velocity spike
+    const handoffEngine = new CislunarPhysicsEngine("TRANSLUNAR_COAST");
+    handoffEngine.stepCoast(10.0);
+    handoffEngine.stepCoast(10.0);
+    const handoffRes = handoffEngine.step(0.025, IDLE_CISLUNAR_ACTUATOR_COMMAND);
+    expect(handoffRes.pipaDeltaPulses).toEqual([0, 0, 0]);
+    expect(handoffRes.cislunar.coastIntegratorActive).toBe(false);
+  });
 });

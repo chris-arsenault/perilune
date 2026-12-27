@@ -626,6 +626,9 @@ export class CameraController {
       if (this.mode === "COCKPIT_LPD") {
         return [0.25, 4_500_000];
       }
+      if (this.mode === "SURFACE_TRACK") {
+        return [2.0, Math.max(4_500_000, this.activeDistanceM * 25)];
+      }
       const near = clamp(this.activeDistanceM * 0.015, 1.0, 1_500);
       const far = Math.max(4_500_000, this.activeDistanceM * 25);
       return [near, far];

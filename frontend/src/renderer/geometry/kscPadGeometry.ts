@@ -37,6 +37,17 @@ import { PALETTE, withAlpha, type Rgba } from "../palette";
 /** Surrounding Florida sea-level / concrete ground plane elevation below Mobile Launcher deck (m). */
 export const KSC_GROUND_LEVEL_Z_M = -18.0;
 
+/**
+ * Radius of the solid curved Earth sphere-cap depth occluder (m).
+ * Inset 36 m beneath `EARTH_RADIUS` so LC-39A ground (`-18 m`), Florida coastline,
+ * 72° azimuth corridor, and geographic orbital lat/lon grid chords (`≤ 15 km` / `≤ 0.2°`)
+ * remain strictly above the occluder sphere at every midpoint.
+ */
+export const EARTH_OCCLUDER_RADIUS_M = EARTH_RADIUS - 36.0;
+
+/** Radius of the curved Earth geographic latitude/longitude wireframe grid (m). */
+export const EARTH_GRID_RADIUS_M = EARTH_RADIUS - 10.0;
+
 /** Static GPU-ready KSC LC-39A pad, LUT, crawlerway, coastline & corridor geometry. */
 export interface KscPadGeometry {
   readonly originEnuM: Vec3;
@@ -650,9 +661,26 @@ export function buildKscPadGeometry(): KscPadGeometry {
     color: Rgba,
     widthPx: number,
     glowWeight = 0,
-    liftM = 0.6
+    liftM = 0.6,
+    maxChordM = 12_000
   ): void => {
-    const pts: Vec3[] = xyPts.map(([x, y]) => [x, y, earthCurvatureDropM(x, y) + zGround + liftM]);
+    if (xyPts.length < 2) {
+      return;
+    }
+    const pts: Vec3[] = [];
+    for (let i = 0; i < xyPts.length - 1; i++) {
+      const [x0, y0] = xyPts[i];
+      const [x1, y1] = xyPts[i + 1];
+      const segLen = Math.hypot(x1 - x0, y1 - y0);
+      const sub = Math.max(1, Math.ceil(segLen / maxChordM));
+      const startK = i === 0 ? 0 : 1;
+      for (let k = startK; k <= sub; k++) {
+        const f = k / sub;
+        const x = x0 + (x1 - x0) * f;
+        const y = y0 + (y1 - y0) * f;
+        pts.push([x, y, earthCurvatureDropM(x, y) + zGround + liftM]);
+      }
+    }
     target.pushPolyline(pts, color, widthPx, glowWeight, false);
   };
 
@@ -776,11 +804,14 @@ export function buildKscPadGeometry(): KscPadGeometry {
   const leftCorridor: Vec3[] = [];
   const rightCorridor: Vec3[] = [];
   const maxDownrangeM = 2_400_000;
-  const trackSamples = 64;
+  const maxCorridorChordM = 12_000;
 
-  for (let i = 0; i <= trackSamples; i++) {
-    const f = i / trackSamples;
-    const distM = f * f * maxDownrangeM; // Denser near LC-39A, smooth all the way to 2,400 km!
+  // Dense samples near LC-39A, then uniform <= 12 km chords (sagitta <= 2.83 m) out to 2,400 km
+  const distStopsM: number[] = [0, 2_000, 6_000];
+  for (let d = maxCorridorChordM; d <= maxDownrangeM; d += maxCorridorChordM) {
+    distStopsM.push(d);
+  }
+  for (const distM of distStopsM) {
     const halfW = 1_500 + distM * 0.025;
     trackPoints.push(greatCirclePointEnu(azRad, distM, 12));
     leftCorridor.push(greatCircleOffsetPointEnu(azRad, distM, halfW, 12));
@@ -792,8 +823,8 @@ export function buildKscPadGeometry(): KscPadGeometry {
     PALETTE.earthAzimuthTrack,
     1.45,
     0.28,
-    14_000,
-    9_000
+    11_000,
+    8_000
   );
   coastAndCorridorBatch.pushPolyline(
     leftCorridor,
@@ -810,19 +841,23 @@ export function buildKscPadGeometry(): KscPadGeometry {
     false
   );
 
-  // Downrange milestone gate bars across the 72° launch corridor
+  // Downrange milestone gate bars subdivided to <= 12 km chords across the curved Atlantic
   const gateKmMarks = [10, 25, 50, 100, 200, 400, 700, 1000, 1400, 1800, 2200];
   for (const km of gateKmMarks) {
     const dM = km * 1000;
-    const halfW = 1_500 + dM * 0.025;
-    const pL = greatCircleOffsetPointEnu(azRad, dM, halfW * 1.15, 18);
-    const pR = greatCircleOffsetPointEnu(azRad, dM, -halfW * 1.15, 18);
-    coastAndCorridorBatch.pushSegment(
-      pL,
-      pR,
+    const barHalfW = (1_500 + dM * 0.025) * 1.15;
+    const sub = Math.max(2, Math.ceil((2 * barHalfW) / maxCorridorChordM));
+    const gatePts: Vec3[] = [];
+    for (let s = 0; s <= sub; s++) {
+      const crossM = -barHalfW + (2 * barHalfW * s) / sub;
+      gatePts.push(greatCircleOffsetPointEnu(azRad, dM, crossM, 18));
+    }
+    coastAndCorridorBatch.pushPolyline(
+      gatePts,
       withAlpha(PALETTE.earthAzimuthTrack, 0.65),
       1.3,
-      0.22
+      0.22,
+      false
     );
   }
 
@@ -897,8 +932,8 @@ export function buildEarthOrbitalShell(
 
   const lat0 = key.snapLatDeg * DEG_TO_RAD;
   const lon0 = key.snapLonDeg * DEG_TO_RAD;
-  const rOcc = EARTH_RADIUS - 28.0; // Inset cleanly beneath LC-39A ground (-18 m)
-  const rGrid = EARTH_RADIUS - 12.0; // Crisp above occluder, below coastline & pad
+  const rOcc = EARTH_OCCLUDER_RADIUS_M; // Inset 36 m beneath EARTH_RADIUS
+  const rGrid = EARTH_GRID_RADIUS_M; // 26 m above occluder; <= 0.2 deg chords have sagitta <= 9.7 m
 
   // Anchor origin at snapped sub-vehicle surface point on Earth's sphere
   const anchorFixed: Vec3 = [
@@ -921,11 +956,13 @@ export function buildEarthOrbitalShell(
   // Center pole vertex at origin (0, 0, 0) in local shell frame
   const centerIdx = occluder.addVertex(0, 0, 0);
 
+  // Dense near-pad rings + <= 0.05 rad spacing through the entire horizon & outer limb band
   const ringAnglesRad = [
-    0.0004, 0.0012, 0.0035, 0.009, 0.022, 0.048, 0.09, 0.145, 0.21, 0.3, 0.42, 0.58, 0.78, 1.04,
-    1.34, 1.62,
+    0.0004, 0.0012, 0.0035, 0.009, 0.02, 0.038, 0.06, 0.1, 0.14, 0.18, 0.22, 0.26, 0.3, 0.34, 0.38,
+    0.42, 0.46, 0.5, 0.54, 0.59, 0.64, 0.69, 0.74, 0.79, 0.84, 0.89, 0.94, 0.99, 1.04, 1.09, 1.14,
+    1.19, 1.24, 1.29, 1.34, 1.39, 1.44, 1.49, 1.54, 1.59, 1.62,
   ];
-  const azSegs = 48;
+  const azSegs = 96; // Exact match to `limbSegs = 96` so stars never peek beneath the limb
 
   const earthCenterRelX = -originEnuM[0];
   const earthCenterRelY = -originEnuM[1];
@@ -987,9 +1024,10 @@ export function buildEarthOrbitalShell(
     return [enu[0] - originEnuM[0], enu[1] - originEnuM[1], enu[2] - originEnuM[2]];
   };
 
-  const stepDeg = 2.0;
-  const spanLatDeg = 22.0;
-  const spanLonDeg = 28.0;
+  const stepDeg = 3.0;
+  const chordStepDeg = 0.2; // <= 0.2 deg chords -> sagitta <= 9.7 m < 26 m radial clearance above rOcc
+  const spanLatDeg = 21.0;
+  const spanLonDeg = 27.0;
   const minLat = Math.max(-80, Math.floor((key.snapLatDeg - spanLatDeg) / stepDeg) * stepDeg);
   const maxLat = Math.min(80, Math.ceil((key.snapLatDeg + spanLatDeg) / stepDeg) * stepDeg);
   const minLon = Math.floor((key.snapLonDeg - spanLonDeg) / stepDeg) * stepDeg;
@@ -1006,14 +1044,17 @@ export function buildEarthOrbitalShell(
     ];
   };
 
-  // Parallels (constant latitude arcs)
+  // Parallels (constant latitude arcs subdivided to <= 0.2 deg chords)
+  const lonChordSteps = Math.max(1, Math.round((maxLon - minLon) / chordStepDeg));
   for (let lat = minLat; lat <= maxLat + 1e-4; lat += stepDeg) {
-    const isMajor = Math.abs(lat % 10) < 0.01;
+    const isMajor = Math.abs(lat % 9) < 0.01 || Math.abs(lat % 15) < 0.01;
     let prev: Vec3Mut | null = null;
-    for (let lon = minLon; lon <= maxLon + 1e-4; lon += 1.0) {
+    for (let s = 0; s <= lonChordSteps; s++) {
+      const lon = minLon + ((maxLon - minLon) * s) / lonChordSteps;
       const cur = geoToLocal(lat, lon);
       if (prev) {
-        const dDeg = Math.hypot(lat - key.snapLatDeg, lon - 0.5 - key.snapLonDeg);
+        const midLon = lon - 0.5 * ((maxLon - minLon) / lonChordSteps);
+        const dDeg = Math.hypot(lat - key.snapLatDeg, midLon - key.snapLonDeg);
         const col = gridColorForDist(dDeg);
         gridBatch.pushSegment(prev, cur, col, isMajor ? 1.25 : 0.85, 0);
       }
@@ -1021,14 +1062,17 @@ export function buildEarthOrbitalShell(
     }
   }
 
-  // Meridians (constant longitude arcs)
+  // Meridians (constant longitude arcs subdivided to <= 0.2 deg chords)
+  const latChordSteps = Math.max(1, Math.round((maxLat - minLat) / chordStepDeg));
   for (let lon = minLon; lon <= maxLon + 1e-4; lon += stepDeg) {
-    const isMajor = Math.abs(lon % 10) < 0.01;
+    const isMajor = Math.abs(lon % 9) < 0.01 || Math.abs(lon % 15) < 0.01;
     let prev: Vec3Mut | null = null;
-    for (let lat = minLat; lat <= maxLat + 1e-4; lat += 1.0) {
+    for (let s = 0; s <= latChordSteps; s++) {
+      const lat = minLat + ((maxLat - minLat) * s) / latChordSteps;
       const cur = geoToLocal(lat, lon);
       if (prev) {
-        const dDeg = Math.hypot(lat - 0.5 - key.snapLatDeg, lon - key.snapLonDeg);
+        const midLat = lat - 0.5 * ((maxLat - minLat) / latChordSteps);
+        const dDeg = Math.hypot(midLat - key.snapLatDeg, lon - key.snapLonDeg);
         const col = gridColorForDist(dDeg);
         gridBatch.pushSegment(prev, cur, col, isMajor ? 1.25 : 0.85, 0);
       }

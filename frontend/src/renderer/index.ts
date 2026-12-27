@@ -9,6 +9,8 @@ export {
   isLaunchStageSnapshot,
 } from "./dynamicOverlay";
 export {
+  EARTH_GRID_RADIUS_M,
+  EARTH_OCCLUDER_RADIUS_M,
   KSC_GROUND_LEVEL_Z_M,
   appendEarthAtmosphericHorizonAndBands,
   buildEarthOrbitalShell,

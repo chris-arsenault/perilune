@@ -37,6 +37,7 @@ import {
   isLaunchStageSnapshot,
 } from "./dynamicOverlay";
 import {
+  EARTH_OCCLUDER_RADIUS_M,
   appendEarthAtmosphericHorizonAndBands,
   buildEarthOrbitalShell,
   buildKscPadGeometry,
@@ -1624,6 +1625,38 @@ describe("KSC Launch Complex 39A pad, 120 m LUT & Curved Earth Horizon geometry"
     assertAllFinite(dynBatch.getDataView());
     assertAllFinite(dynPlume.getDataView());
   });
+
+  it("keeps every coast/corridor and geographic orbital grid segment midpoint strictly above EARTH_OCCLUDER_RADIUS_M from Earth center", () => {
+    const pad = buildKscPadGeometry();
+    const shell = buildEarthOrbitalShell([0, 0, 40]);
+
+    // Dense curved Earth sphere-cap occluder matches 96-seg limb & <= 0.05 rad horizon ring spacing
+    expect(shell.occluderMesh.positions.length / 3).toBeGreaterThanOrEqual(3_900);
+
+    const assertBatchMidpointsAboveOccluder = (
+      batch: LineSegmentBatch,
+      originEnuM: Vec3
+    ): number => {
+      const data = batch.getDataView();
+      let minClearanceM = Infinity;
+      for (let i = 0; i < batch.segmentCount; i++) {
+        const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+        const mx = originEnuM[0] + 0.5 * (data[o] + data[o + 3]);
+        const my = originEnuM[1] + 0.5 * (data[o + 1] + data[o + 4]);
+        const mz = originEnuM[2] + 0.5 * (data[o + 2] + data[o + 5]);
+        const rFromEarthCenter = Math.hypot(mx, my, mz + EARTH_RADIUS);
+        const clearanceM = rFromEarthCenter - EARTH_OCCLUDER_RADIUS_M;
+        if (clearanceM < minClearanceM) {
+          minClearanceM = clearanceM;
+        }
+      }
+      expect(minClearanceM).toBeGreaterThan(5.0);
+      return minClearanceM;
+    };
+
+    assertBatchMidpointsAboveOccluder(pad.coastAndCorridorBatch, pad.originEnuM);
+    assertBatchMidpointsAboveOccluder(shell.gridBatch, shell.originEnuM);
+  });
 });
 
 describe("CameraController launch-stage framing & stage switching", () => {
@@ -1674,6 +1707,7 @@ describe("CameraController launch-stage framing & stage switching", () => {
     }
 
     // SURFACE_TRACK places observer ~340 m away from LC-39A pad looking at Saturn V
+    // and keeps near clip plane capped at 2.0 m even when Saturn V flies 500 km downrange
     controller.setMode("SURFACE_TRACK");
     controller.update(launchSnap, 1 / 60);
     const stSurface = controller.getCameraState();
@@ -1682,6 +1716,15 @@ describe("CameraController launch-stage framing & stage switching", () => {
     expect(vec3Length(vec3Sub(stSurface.targetEnuM, launchSnap.vehicle.positionEnuM))).toBeLessThan(
       1e-3
     );
+
+    const downrangeSnap = makeMockLaunchSnapshot({
+      positionEnuM: [500_000, 162_000, 140_000],
+      activeStage: 2,
+    });
+    controller.update(downrangeSnap, 1 / 60);
+    const [surfaceNear, surfaceFar] = controller.computeNearFar();
+    expect(surfaceNear).toBeCloseTo(2.0, 6);
+    expect(surfaceFar).toBeGreaterThanOrEqual(4_500_000);
 
     // COCKPIT_LPD mounts cleanly at Command Module window in Saturn V body frame
     controller.setMode("COCKPIT_LPD");

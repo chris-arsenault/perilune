@@ -158,6 +158,7 @@ export function ViewportCanvas({
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", onPointerUpOrCancel);
     canvas.addEventListener("pointercancel", onPointerUpOrCancel);
+    canvas.addEventListener("lostpointercapture", onPointerUpOrCancel);
     canvas.addEventListener("wheel", onWheel, { passive: false });
 
     let rafId = 0;
@@ -183,6 +184,7 @@ export function ViewportCanvas({
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUpOrCancel);
       canvas.removeEventListener("pointercancel", onPointerUpOrCancel);
+      canvas.removeEventListener("lostpointercapture", onPointerUpOrCancel);
       canvas.removeEventListener("wheel", onWheel);
       renderer.dispose();
       rendererRef.current = null;

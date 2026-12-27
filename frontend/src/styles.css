@@ -123,6 +123,8 @@ body,
    =========================== */
 
 .obs-topbar {
+  position: relative;
+  z-index: 40;
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -312,6 +314,15 @@ body,
   border-color: var(--accent-cyan);
   background: rgba(56, 232, 255, 0.18);
   color: var(--accent-cyan);
+}
+
+.obs-btn:focus-visible,
+.obs-dsky-key:focus-visible,
+.obs-tab:focus-visible,
+.obs-toggle-chip:focus-visible {
+  outline: 1px solid var(--accent-cyan);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 2px rgba(56, 232, 255, 0.25);
 }
 
 .obs-btn--seg {

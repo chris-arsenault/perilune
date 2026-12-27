@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { DskyKey, DskyLamps, DskyState, SimCommand } from "../contracts";
 import { formatOctal } from "./format";
 
@@ -65,18 +66,49 @@ function renderFiveDigits(val: string): string {
   return (val || "     ").padStart(5, " ").slice(0, 5);
 }
 
+const MACRO_KEY_PACE_MS = 70;
+
 export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
   const state = dsky ?? EMPTY_DSKY;
+  const macroTimersRef = useRef<number[]>([]);
+  const onCommandRef = useRef(onCommand);
+  onCommandRef.current = onCommand;
+
+  const clearMacroTimers = () => {
+    for (const timerId of macroTimersRef.current) {
+      window.clearTimeout(timerId);
+    }
+    macroTimersRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      for (const timerId of macroTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      macroTimersRef.current = [];
+    };
+  }, []);
 
   const pressKey = (key: DskyKey) => {
     onCommand({ type: "DSKY_KEY", key });
   };
 
+  /**
+   * Real Block II CHAN_DSKY_IN (0o15) is a single 5-bit hardware register serviced
+   * via KEYRUPT1, so multi-key macros must be paced rather than fired synchronously.
+   */
   const runV37E66E = () => {
+    clearMacroTimers();
     const sequence: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"];
-    for (const key of sequence) {
-      onCommand({ type: "DSKY_KEY", key });
-    }
+    const timers: number[] = [];
+    sequence.forEach((key, index) => {
+      const id = window.setTimeout(() => {
+        onCommandRef.current({ type: "DSKY_KEY", key });
+      }, index * MACRO_KEY_PACE_MS);
+      timers.push(id);
+    });
+    macroTimersRef.current = timers;
   };
 
   return (
@@ -376,6 +408,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           className="obs-btn obs-btn--xs"
           onClick={runV37E66E}
           title="Key VERB 37 ENTR 66 ENTR (Switch to P66 Manual ROD)"
+          data-testid="dsky-macro-v37e66e"
         >
           V37E 66E
         </button>

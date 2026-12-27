@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act } from "react";
+import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
@@ -19,9 +19,12 @@ import {
   type VehicleState6Dof,
   type WorkerToUiMessage,
 } from "../contracts";
+import { createDefaultOverlayFlags } from "../renderer";
 import { AgcInspector } from "./AgcInspector";
 import { DskyPanel } from "./DskyPanel";
+import { FdaiBall } from "./FdaiBall";
 import { GuidanceInspector } from "./GuidanceInspector";
+import { ViewportCanvas } from "./ViewportCanvas";
 import {
   agc15ToSigned,
   decodeAgc16,
@@ -770,5 +773,313 @@ describe("Perilune Observatory UI Components", () => {
     expect(extraCmds).toContainEqual({ type: "ENGINE_STOP" });
     expect(extraCmds).toContainEqual({ type: "SET_PAUSED", paused: true });
     expect(extraCmds).toContainEqual({ type: "STEP_SINGLE_CYCLE" });
+  });
+
+  it("ViewportCanvas invokes rendererFactory once across repeated snapshots and disposes on unmount", () => {
+    const renderer = createMockRenderer();
+    const factory = vi.fn(() => renderer);
+    const overlays = createDefaultOverlayFlags();
+    const snap1 = makeMockSnapshot({ simTimeSec: 10 });
+    const snap2 = makeMockSnapshot({ simTimeSec: 11 });
+
+    act(() => {
+      root.render(
+        <ViewportCanvas
+          snapshot={snap1}
+          terrainMeta={makeMockTerrainMeta()}
+          cameraMode="CHASE_ORBIT"
+          overlays={overlays}
+          rendererFactory={factory}
+        />
+      );
+    });
+
+    act(() => {
+      root.render(
+        <ViewportCanvas
+          snapshot={snap2}
+          terrainMeta={makeMockTerrainMeta()}
+          cameraMode="SURFACE_TRACK"
+          overlays={{ ...overlays, bloomGlow: false }}
+          rendererFactory={factory}
+        />
+      );
+    });
+
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(renderer.updateSnapshot).toHaveBeenCalledWith(snap1);
+    expect(renderer.updateSnapshot).toHaveBeenCalledWith(snap2);
+    expect(renderer.setCameraMode).toHaveBeenCalledWith("SURFACE_TRACK");
+
+    act(() => {
+      root.unmount();
+    });
+    expect(renderer.dispose).toHaveBeenCalledTimes(1);
+    // Re-create root so afterEach unmount stays clean
+    root = createRoot(container);
+  });
+
+  it("StrictMode double-mount disposes cleanly and leaves active subscription intact", () => {
+    const mock = createMockSimClient();
+    const renderers: VectorRendererHandle[] = [];
+    const factory = vi.fn(() => {
+      const r = createMockRenderer();
+      renderers.push(r);
+      return r;
+    });
+
+    act(() => {
+      root.render(
+        <StrictMode>
+          <App simClient={mock.client} rendererFactory={factory} />
+        </StrictMode>
+      );
+    });
+
+    // StrictMode runs setup -> cleanup -> setup in dev/test
+    expect(factory.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(renderers[0].dispose).toHaveBeenCalledTimes(1);
+
+    // Live subscription still receives READY + SNAPSHOT
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "LUMINARY-STRICT",
+        romVersion: "0.99",
+        terrainMeta: makeMockTerrainMeta(),
+      });
+    });
+    expect(container.textContent).toContain("LUMINARY-STRICT");
+
+    act(() => {
+      root.unmount();
+    });
+    expect(renderers[renderers.length - 1].dispose).toHaveBeenCalledTimes(1);
+    root = createRoot(container);
+  });
+
+  it("manual W/S/A/D/Q/E keys update rates, reset on keyup/blur, and do not hijack <input>", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "w" }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "d" }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "q" }));
+    });
+    expect(mock.sent).toContainEqual({
+      type: "SET_MANUAL_INPUT",
+      input: { pitchRateCmd: 1, rollRateCmd: 1, yawRateCmd: -1 },
+    });
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "w" }));
+    });
+    expect(mock.sent[mock.sent.length - 1]).toEqual({
+      type: "SET_MANUAL_INPUT",
+      input: { pitchRateCmd: 0, rollRateCmd: 1, yawRateCmd: -1 },
+    });
+
+    // Window blur resets all held manual axes back to 0
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(mock.sent[mock.sent.length - 1]).toEqual({
+      type: "SET_MANUAL_INPUT",
+      input: { pitchRateCmd: 0, rollRateCmd: 0, yawRateCmd: 0 },
+    });
+
+    // Focused <input> must not trigger global shortcuts
+    const input = document.createElement("input");
+    container.appendChild(input);
+    const beforeInputKeys = mock.sent.length;
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { code: "Space", key: " ", bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: ".", bubbles: true }));
+    });
+    expect(mock.sent.length).toBe(beforeInputKeys);
+  });
+
+  it("DskyPanel paces V37E 66E macro keys, cancels on re-click, and clears timers on unmount", () => {
+    vi.useFakeTimers();
+    try {
+      const onCommand = vi.fn();
+      act(() => {
+        root.render(<DskyPanel dsky={makeMockDsky()} onCommand={onCommand} />);
+      });
+
+      const macroBtn = container.querySelector(
+        '[data-testid="dsky-macro-v37e66e"]'
+      ) as HTMLButtonElement;
+
+      act(() => {
+        macroBtn.click();
+      });
+
+      // Only the 0 ms key fires immediately after 0 ms tick; keys are NOT all fired synchronously
+      expect(onCommand).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(0);
+      });
+      expect(onCommand).toHaveBeenCalledTimes(1);
+      expect(onCommand).toHaveBeenLastCalledWith({ type: "DSKY_KEY", key: "VERB" });
+
+      act(() => {
+        vi.advanceTimersByTime(140);
+      });
+      expect(onCommand).toHaveBeenCalledTimes(3);
+      expect(onCommand).toHaveBeenNthCalledWith(2, { type: "DSKY_KEY", key: "3" });
+      expect(onCommand).toHaveBeenNthCalledWith(3, { type: "DSKY_KEY", key: "7" });
+
+      // Re-clicking restarts and cancels remaining prior timers
+      onCommand.mockClear();
+      act(() => {
+        macroBtn.click();
+        vi.advanceTimersByTime(500);
+      });
+      expect(onCommand.mock.calls.map((c) => c[0])).toEqual([
+        { type: "DSKY_KEY", key: "VERB" },
+        { type: "DSKY_KEY", key: "3" },
+        { type: "DSKY_KEY", key: "7" },
+        { type: "DSKY_KEY", key: "ENTR" },
+        { type: "DSKY_KEY", key: "6" },
+        { type: "DSKY_KEY", key: "6" },
+        { type: "DSKY_KEY", key: "ENTR" },
+      ]);
+
+      // Unmounting mid-sequence cancels all pending timers cleanly
+      onCommand.mockClear();
+      act(() => {
+        macroBtn.click();
+        vi.advanceTimersByTime(70);
+      });
+      expect(onCommand).toHaveBeenCalledTimes(2);
+
+      act(() => {
+        root.unmount();
+        vi.advanceTimersByTime(1000);
+      });
+      expect(onCommand).toHaveBeenCalledTimes(2);
+      root = createRoot(container);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("AgcInspector highlights changed erasable words, orders 15-bit LEDs MSB->LSB, and formats 6-octal A", () => {
+    const agc1 = makeMockAgc();
+    act(() => {
+      root.render(<AgcInspector agc={agc1} agcCyclesPerStep={1422} />);
+    });
+
+    // Verify 6-digit A register formatting in trace row (0o00101 -> "000101")
+    const firstTraceRow = container.querySelector('[data-testid="agc-trace-row"]');
+    expect(firstTraceRow?.textContent).toContain("000101/77770");
+
+    // Verify BB tooltip decodes FB / EB (0o34001 >> 10 = 0o16, low 3 bits = 1)
+    const bbCell = container.querySelector('[data-testid="agc-reg-BB"]');
+    expect(bbCell?.getAttribute("title")).toContain("FB 16 / EB 1");
+
+    // Verify CH05 15-bit LED strip orders MSB (bit 15) -> LSB (bit 1)
+    const ch05Bits = Array.from(
+      container.querySelectorAll('[data-testid="agc-chan-CH05"] .obs-bit')
+    );
+    expect(ch05Bits.length).toBe(15);
+    expect(ch05Bits[0].getAttribute("data-bit")).toBe("15");
+    expect(ch05Bits[14].getAttribute("data-bit")).toBe("1");
+    // 0o00125 has bit 1 high and bit 15 low
+    expect(ch05Bits[0].getAttribute("data-high")).toBe("false");
+    expect(ch05Bits[14].getAttribute("data-high")).toBe("true");
+
+    // Mutate erasable word index 2 and verify .is-changed highlights only index 2
+    const agc2: AgcSnapshot = {
+      ...agc1,
+      erasableSample: agc1.erasableSample.map((w, i) => (i === 2 ? 0o54321 : w)),
+    };
+    act(() => {
+      root.render(<AgcInspector agc={agc2} agcCyclesPerStep={1422} />);
+    });
+
+    const words = Array.from(
+      container.querySelectorAll('[data-testid="agc-erasable-matrix"] .obs-core-word')
+    );
+    expect(words[2].classList.contains("is-changed")).toBe(true);
+    expect(words[0].classList.contains("is-changed")).toBe(false);
+  });
+
+  it("FdaiBall projects non-identity pitched/rolled attitude and handles zero-norm quaternion without NaN", () => {
+    // 45 deg pitch + 30 deg roll unnormalized quaternion
+    const pitchedRolled = [1.8, 0.45, -0.72, 0.25] as const;
+    act(() => {
+      root.render(
+        <FdaiBall
+          attitude={pitchedRolled}
+          eulerAnglesRad={[0.5, -0.78, 0.1]}
+          imu={makeMockVehicle().imu}
+          attitudeErrorDeg={[4, -6, 3]}
+        />
+      );
+    });
+
+    const svg = container.querySelector(".obs-fdai-svg");
+    expect(svg).not.toBeNull();
+    expect(svg?.innerHTML).not.toContain("NaN");
+    expect(svg?.querySelectorAll("path").length).toBeGreaterThan(5);
+
+    // Zero-norm quaternion falls back cleanly to identity with zero NaN
+    act(() => {
+      root.render(
+        <FdaiBall
+          attitude={[0, 0, 0, 0]}
+          eulerAnglesRad={[0, 0, 0]}
+          imu={makeMockVehicle().imu}
+          attitudeErrorDeg={[0, 0, 0]}
+        />
+      );
+    });
+    expect(container.querySelector(".obs-fdai-svg")?.innerHTML).not.toContain("NaN");
+  });
+
+  it("App displays worker ERROR banner, allows dismissing, and closes LAYERS popover on Escape", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    act(() => {
+      mock.emit({ type: "ERROR", message: "Simulated worker fault" });
+    });
+
+    const alert = container.querySelector('[data-testid="worker-error"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("Simulated worker fault");
+
+    const dismissBtn = alert?.querySelector("button") as HTMLButtonElement;
+    act(() => {
+      dismissBtn.click();
+    });
+    expect(container.querySelector('[data-testid="worker-error"]')).toBeNull();
+
+    // Open LAYERS dialog popover and close via Escape key
+    const layersBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith("LAYERS")
+    ) as HTMLButtonElement;
+    act(() => {
+      layersBtn.click();
+    });
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
 });

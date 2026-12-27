@@ -91,9 +91,16 @@ export function TopBar({
         setOverlayOpen(false);
       }
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOverlayOpen(false);
+      }
+    };
     document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [overlayOpen]);
 
@@ -206,14 +213,14 @@ export function TopBar({
               className={`obs-btn ${overlayOpen ? "is-active" : ""}`}
               onClick={() => setOverlayOpen((prev) => !prev)}
               aria-expanded={overlayOpen}
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
             >
               LAYERS {activeOverlayCount}/{OVERLAY_ITEMS.length}
             </button>
             {overlayOpen && (
-              <div className="obs-popover" role="menu" aria-label="Vector Overlay Layers">
+              <div className="obs-popover" role="dialog" aria-label="Vector Overlay Layers">
                 <div className="obs-popover-title">VECTOR OVERLAYS</div>
-                <div className="obs-popover-list">
+                <div className="obs-popover-list" role="group" aria-label="Overlay Layer Toggles">
                   {OVERLAY_ITEMS.map((item) => {
                     const enabled = overlays[item.key];
                     return (

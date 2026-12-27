@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import {
   DEG_TO_RAD,
   IDENTITY_QUAT,
@@ -26,12 +26,29 @@ interface PolyPath {
   kind: "horizon" | "meridian" | "latitude" | "gimbal-lock";
 }
 
+/**
+ * Normalize quaternion `q` to unit length with identity fallback when degenerate.
+ */
+function normalizeQuat(q: Quat): [number, number, number, number] {
+  const w = safeFinite(q[0], 1);
+  const x = safeFinite(q[1], 0);
+  const y = safeFinite(q[2], 0);
+  const z = safeFinite(q[3], 0);
+  const norm = Math.hypot(w, x, y, z);
+  if (norm < 1e-9) {
+    return [1, 0, 0, 0];
+  }
+  const inv = 1 / norm;
+  return [w * inv, x * inv, y * inv, z * inv];
+}
+
 /** Rotate vector `v` from ENU into LM Body frame using `conj(q)` where `q` maps `body -> enu`. */
 function rotateEnuToBody(q: Quat, vx: number, vy: number, vz: number): [number, number, number] {
-  const qw = safeFinite(q[0], 1);
-  const qx = -safeFinite(q[1], 0);
-  const qy = -safeFinite(q[2], 0);
-  const qz = -safeFinite(q[3], 0);
+  const [nw, nx, ny, nz] = normalizeQuat(q);
+  const qw = nw;
+  const qx = -nx;
+  const qy = -ny;
+  const qz = -nz;
 
   // t = 2 * cross(q.xyz, v)
   const tx = 2 * (qy * vz - qz * vy);
@@ -124,6 +141,7 @@ function clampUnit(val: number): number {
 }
 
 export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: FdaiBallProps) {
+  const clipId = `fdai-sphere-clip-${useId()}`;
   const q: Quat = attitude ?? IDENTITY_QUAT;
   const gimbal = imu?.gimbalAnglesRad ?? [0, 0, 0];
   const bodyRates = imu?.bodyRatesRadPerSec ?? [0, 0, 0];
@@ -186,7 +204,7 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
           aria-label="Flight Director Attitude Indicator wireframe sphere"
         >
           <defs>
-            <clipPath id="fdai-sphere-clip">
+            <clipPath id={clipId}>
               <circle cx={CX} cy={CY} r={R} />
             </clipPath>
           </defs>
@@ -229,7 +247,7 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
           })}
 
           {/* Projected 3D wireframe sphere */}
-          <g clipPath="url(#fdai-sphere-clip)">
+          <g clipPath={`url(#${clipId})`}>
             {paths.map((p) => (
               <path
                 key={p.key}

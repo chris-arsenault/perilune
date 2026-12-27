@@ -111,7 +111,8 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
     {
       name: "Q",
       octal: formatOctal(registers.q, 6),
-      title: `Return Addr / Signed: ${qInfo.signed}`,
+      title: `Return Addr / Signed: ${qInfo.signed}${qInfo.overflow !== 0 ? ` (OVF ${qInfo.overflow > 0 ? "+" : "-"})` : ""}`,
+      highlight: qInfo.overflow !== 0 ? "amber" : undefined,
     },
     {
       name: "Z",
@@ -132,7 +133,7 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
     {
       name: "BB",
       octal: formatOctal(registers.bb, 5),
-      title: `Both Banks (${agc15ToSigned(registers.bb)})`,
+      title: `FB ${formatOctal((registers.bb >> 10) & 0o37, 2)} / EB ${registers.bb & 0o7}`,
     },
     {
       name: "SBNK",
@@ -350,7 +351,7 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
                     </td>
                     <td className="obs-txt-dim">{entry.operand}</td>
                     <td className="obs-txt-muted">
-                      {formatOctal(entry.aAfter, 5)}/{formatOctal(entry.lAfter, 5)}
+                      {formatOctal(entry.aAfter, 6)}/{formatOctal(entry.lAfter, 5)}
                     </td>
                   </tr>
                 ))

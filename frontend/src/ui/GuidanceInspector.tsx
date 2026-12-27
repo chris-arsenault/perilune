@@ -1,3 +1,4 @@
+import { useId } from "react";
 import {
   RAD_TO_DEG,
   type DapAxisPhasePlane,
@@ -28,6 +29,7 @@ function firingColor(firing: -1 | 0 | 1): string {
 }
 
 function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
+  const uid = useId();
   const deadband = Math.max(0.05, Math.abs(safeFinite(plane.deadbandDeg, 0.3)));
   const rateLimit = Math.max(0.5, Math.abs(safeFinite(plane.rateLimitDegPerSec, 5)));
   const alpha = Math.max(0.2, Math.abs(safeFinite(plane.switchParabolaAccelDegPerSec2, 5)));
@@ -49,6 +51,19 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
   const plotW = PP_W - PP_PAD * 2;
   const plotH = PP_H - PP_PAD * 2;
 
+  // Unclamped projection (sanity-bounded to +/-10x viewport) so <clipPath> clips
+  // parabolic switching curves & trails at true boundary intersections without vertical walls.
+  const toXRaw = (e: number): number => {
+    const bounded = Math.max(-10 * eMax, Math.min(10 * eMax, safeFinite(e, 0)));
+    return PP_PAD + ((bounded + eMax) / (2 * eMax)) * plotW;
+  };
+
+  const toYRaw = (edot: number): number => {
+    const bounded = Math.max(-10 * edotMax, Math.min(10 * edotMax, safeFinite(edot, 0)));
+    return PP_PAD + (1 - (bounded + edotMax) / (2 * edotMax)) * plotH;
+  };
+
+  // Clamped projection kept for live operating-point dot so it stays visible at the edge.
   const toX = (e: number): number => {
     const clamped = Math.max(-eMax, Math.min(eMax, safeFinite(e, 0)));
     return PP_PAD + ((clamped + eMax) / (2 * eMax)) * plotW;
@@ -65,8 +80,8 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
     for (let i = 0; i <= steps; i++) {
       const edot = -edotMax + (i / steps) * (2 * edotMax);
       const eVal = signDb * deadband - (edot * Math.abs(edot)) / (2 * alpha);
-      const x = toX(eVal);
-      const y = toY(edot);
+      const x = toXRaw(eVal);
+      const y = toYRaw(edot);
       cmds.push(`${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`);
     }
     return cmds.join(" ");
@@ -76,13 +91,15 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
   const lowerCurve = buildParabolaPath(-1);
 
   const trailPoints = plane.trail
-    .map((pt) => `${toX(pt.angleErrorDeg).toFixed(1)},${toY(pt.rateErrorDegPerSec).toFixed(1)}`)
+    .map(
+      (pt) => `${toXRaw(pt.angleErrorDeg).toFixed(1)},${toYRaw(pt.rateErrorDegPerSec).toFixed(1)}`
+    )
     .join(" ");
 
   const curX = toX(curE);
   const curY = toY(curEdot);
   const dotColor = firingColor(plane.current.firing);
-  const clipId = `dap-clip-${plane.axis.toLowerCase()}`;
+  const clipId = `dap-clip-${plane.axis.toLowerCase()}-${uid}`;
 
   return (
     <div className="obs-pp-card" data-testid={`dap-phase-${plane.axis.toLowerCase()}`}>
@@ -367,7 +384,9 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
               <span>MID Z</span>
               <span
                 className={`obs-val ${
-                  Math.abs(imu.gimbalAnglesRad[2] * RAD_TO_DEG) > 70 ? "obs-txt-crimson" : ""
+                  Math.abs(safeFinite(imu.gimbalAnglesRad[2], 0) * RAD_TO_DEG) >= 70
+                    ? "obs-txt-crimson"
+                    : ""
                 }`}
               >
                 {formatRadAsDeg(imu.gimbalAnglesRad[2])}

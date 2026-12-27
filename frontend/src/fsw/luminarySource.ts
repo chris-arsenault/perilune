@@ -307,6 +307,7 @@ export const FSW_ERASABLE = {
   ML_T7: 0o0320,
   MASS_ACC: 0o0321,
   PREV_MODE: 0o0322,
+  GIMB_DIV: 0o0323,
 } as const;
 
 /** Encode a meter coordinate into AGC DP pair `[hi, lo]` (`±524,288 m`). */
@@ -1508,12 +1509,23 @@ NAV_ALT_Z:
         CA      ZERO
         TS      NAV_ALT
 NAV_ALT_FIN_C:
-        # Compute NAV_ALT_FIN (16 LSB = 1 m = 0.0625 m/LSB, clamped to [0, 16000] = 1000 m)
+        # Compute NAV_ALT_FIN (16 LSB = 1 m = 0.0625 m/LSB, clamped to [0, 16000] = 1000 m):
+        # - For NAV_ALT > 1000 m: clamp to 16,000.
+        # - For 950 m < NAV_ALT <= 1000 m: use NAV_ALT * 16 (avoids M_DP0_HI=32 * 512 = 16,384 L overflow!).
+        # - For NAV_ALT <= 950 m: M_DP0_HI <= 30, so HI * 512 + LO / 32 is exact 1/16 m & overflow-free!
         CA      NAV_ALT
         AD      NM_K1000
-        BZMF    NAV_ALT_LO
+        BZMF    NAV_ALT_CHK950
         CA      N_K16000
         TS      NAV_ALT_FIN
+        TCF     NAV_GRAV
+NAV_ALT_CHK950:
+        CA      NAV_ALT
+        AD      NM_K950
+        BZMF    NAV_ALT_LO
+        CA      NAV_ALT
+        MP      N_K16                   # L = NAV_ALT * 16 (15,216..16,000 < 16,384!)
+        LXCH    NAV_ALT_FIN
         TCF     NAV_GRAV
 NAV_ALT_LO:
         # H_fine = M_DP0_HI * 512 + (M_DP0_LO / 32) (works cleanly when HI == 0!)
@@ -1524,6 +1536,9 @@ NAV_ALT_LO:
         MP      N_K512                  # A = signed LO * 512 / 16384 = LO / 32!
         AD      M_TMP6
         BZMF    NAV_AF_Z
+        TS      NAV_ALT_FIN             # Skips next instruction on +16384 overflow!
+        TCF     NAV_GRAV
+        CA      N_K16000
         TS      NAV_ALT_FIN
         TCF     NAV_GRAV
 NAV_AF_Z:
@@ -1817,14 +1832,26 @@ RAD_LOW_SC:
         MP      N_K8                    # (A, L) = err_fine * 8 in DP pos!
         DAS     NAV_RZ
         # Also refresh NAV_ALT_FIN directly toward RNRAD (25% blend) using clamped residual!
+        # Guard strictly against +16384 overflow (near 1,000 m scale switch!) and negative underflow!
         CA      M_TMP0
         TS      SR
         CA      SR
         TS      SR
         CA      SR
         AD      NAV_ALT_FIN
+        TS      NAV_ALT_FIN             # Skips next instruction on +16384 overflow!
+        TCF     RAD_AF_CHK
+        CA      N_K16000                # Saturate cleanly at 16,000 (1,000 m)
         TS      NAV_ALT_FIN
-        NOOP
+        TCF     RAD_AF_SYNC
+RAD_AF_CHK:
+        CA      NAV_ALT_FIN
+        BZMF    RAD_AF_ZERO
+        TCF     RAD_AF_SYNC
+RAD_AF_ZERO:
+        CA      ZERO
+        TS      NAV_ALT_FIN
+RAD_AF_SYNC:
         # Keep coarse NAV_ALT synced with blended NAV_ALT_FIN (>> 4)
         CA      NAV_ALT_FIN
         MP      N_K1024                 # / 16 = integer meters
@@ -1980,6 +2007,7 @@ N_K120:         DEC     120             # 0.0585 * 131072 / 64 = 119.81
 N_K512:         DEC     512
 N_K600:         DEC     600
 N_K1000:        DEC     1000
+NM_K950:        DEC     -950
 NM_K1000:       DEC     -1000
 N_K1024:        DEC     1024
 N_K1600:        DEC     1600
@@ -2323,22 +2351,30 @@ P64APPR:
         TS      M_TMP1                  # dS_m = S_m - S_T
 
         # Check Low Gate transition -> P65_AUTO_LAND:
-        # Trigger when (NAV_ALT <= 115 m AND dS_m <= 160 m) OR (dS_m <= 30 m AND NAV_ALT <= 240 m)
+        # Engage P65 only when genuinely near Low Gate:
+        #   (NAV_ALT < 250 m AND |NAV_VS| < 18 m/s AND dS_m <= 160 m)
+        #   OR emergency low-altitude (NAV_ALT < 120 m)
         CA      NAV_ALT
-        AD      GM_LG_TRIG_H            # 115 m
-        BZMF    P64_CHK_S
-        CA      M_TMP1
-        AD      GM_K30                  # dS_m <= 30 m?
-        BZMF    P64_CHK_H240
-        TCF     P64_COMP
-P64_CHK_H240:
-        CA      NAV_ALT
-        AD      GM_K240                 # <= 240 m?
+        AD      GM_K119                 # NAV_ALT <= 119 m (< 120 m emergency low-alt guard)?
         BZMF    P64_TO_P65
+        CA      NAV_ALT
+        AD      GM_K249                 # NAV_ALT <= 249 m (< 250 m)?
+        BZMF    P64_CHK_VS
+        TCF     P64_COMP
+P64_CHK_VS:
+        # Check horizontal speed |NAV_VS| < 18 m/s (144 in 8 LSB/m/s)
+        CA      NAV_VS
+        BZMF    P64_VS_NEG
+        TCF     P64_VS_ABS
+P64_VS_NEG:
+        COM
+P64_VS_ABS:
+        AD      GM_K143                 # |NAV_VS| <= 143 (< 18 m/s)?
+        BZMF    P64_CHK_S
         TCF     P64_COMP
 P64_CHK_S:
         CA      M_TMP1
-        AD      GM_LG_TRIG_S            # 160 m
+        AD      GM_LG_TRIG_S            # dS_m <= 160 m?
         BZMF    P64_TO_P65
         TCF     P64_COMP
 P64_TO_P65:
@@ -2691,17 +2727,25 @@ P65_DO_H:
         TC      CLAMP15
         TS      ACMD_Y
 
-        # Vertical descent schedule:
-        #   V_r_des_16 = -(10 + NAV_ALT_FIN / 48)  [0.625 m/s at ground, 1.45 m/s at 40 m, 2.2 m/s at 75 m]
+        # Vertical descent schedule (in 16 LSB/(m/s)):
+        #   alt >= 15 m: V_r_des = -min(8.0, alt / 16) m/s  [-2.5 m/s at 40 m, -5.0 m/s at 80 m, -8.0 m/s >= 128 m]
+        #   alt <  15 m: V_r_des = -(0.625 + alt / 64) m/s  [-0.86 m/s at 15 m -> -0.625 m/s at contact]
         #   If horizontal speed > 0.75 m/s (|V_s_16| + |V_y_16| > 12) while below 24 m,
         #   hover-slow descent (V_r_des = -0.25 m/s = -4) until horizontal speed is nulled!
-        CA      NAV_ALT_FIN
-        MP      G_K341                  # A = NAV_ALT_FIN / 48 (341/16384 = 1/48.05)
-        AD      G_VR_TOUCH              # + 10 (0.625 m/s)
+        CA      NAV_ALT
+        AD      GM_K14                  # NAV_ALT <= 14 m (< 15 m)?
+        BZMF    P65_VR_LOW
+        CA      NAV_ALT                 # alt_m in 16 LSB/(m/s) == alt_m / 16 m/s!
         TS      M_TMP6
-        AD      GM_VR_MAX65             # clamp <= 44 (2.75 m/s)
+        AD      GM_VR_MAX65             # clamp <= 128 (8.0 m/s)
         BZMF    P65_VR_OK
         CA      G_VR_MAX65
+        TS      M_TMP6
+        TCF     P65_VR_OK
+P65_VR_LOW:
+        CA      NAV_ALT_FIN
+        MP      G_K256                  # A = NAV_ALT_FIN / 64 (256/16384 = 1/64)
+        AD      G_VR_TOUCH              # + 10 (0.625 m/s) -> max 13.75 (0.86 m/s) at 15 m
         TS      M_TMP6
 P65_VR_OK:
         # Check horizontal speed hold below 24 m (NAV_ALT_FIN < 384)
@@ -2759,9 +2803,9 @@ P65_AR_OK:
 P65_AR_ST:
         TS      ACMD_R
 
-        # Estimate TGO = max(1 s, H_m / 1 m/s) in 16 LSB/s
+        # Estimate TGO = max(1 s, H_m / 2 m/s) in 16 LSB/s
         CA      NAV_ALT
-        MP      G_K16
+        MP      G_K8
         LXCH    TGO_WORD
 
         CA      G_ONE
@@ -2920,7 +2964,7 @@ G_PROG66:       DEC     66
 G_PROG68:       DEC     68
 G_HG_S:         DEC     7500
 G_HG_S_HI:      DEC     234             # 7500 / 32
-G_HG_TRIG_HI:   DEC     16              # 512 m before High Gate -> enter P64
+G_HG_TRIG_HI:   DEC     55              # 1,760 m before High Gate (S <= 9.26 km, alt ~2.8 km) -> smooth P64 entry
 G_HG_H:         DEC     2300
 G_HG_VS:        DEC     -1240           # -155 m/s * 8
 G_HG_VR:        DEC     -720            # -45 m/s * 16
@@ -2945,7 +2989,7 @@ G_AY_MAX:       DEC     1536            # 1.5 m/s^2
 G_AH_LIM_HI:    DEC     358             # 0.35 m/s^2 (max ~15 deg tilt)
 G_AH_LIM_LO:    DEC     225             # 0.22 m/s^2 (max ~8 deg tilt near ground)
 G_VR_TOUCH:     DEC     10              # 0.625 m/s final touchdown rate
-G_VR_MAX65:     DEC     44              # 2.75 m/s max P65 descent rate
+G_VR_MAX65:     DEC     128             # 8.0 m/s max P65 high-altitude descent rate
 G_THROT_MIN:    DEC     410             # 10% minimum deep throttle
 G_THROT_MAX:    DEC     4095            # 100% FTP
 G_CH14_ON:      OCT     30000           # ARMED (0o20000) | IGNITED (0o10000)
@@ -2960,17 +3004,21 @@ GM_PROG66:      DEC     -66
 GM_PROG68:      DEC     -68
 GM_MODE_P66:    DEC     -8              # -0o10 (P66_ROD control mode bits 3..2)
 GM_HG_S_HI:     DEC     -234
-GM_HG_TRIG_HI:  DEC     -16
+GM_HG_TRIG_HI:  DEC     -55
 GM_K4:          DEC     -4
 GM_K12:         DEC     -12
+GM_K14:         DEC     -14
 GM_K16:         DEC     -16
 GM_K30:         DEC     -30
 GM_K64:         DEC     -64
 GM_K80:         DEC     -80
 GM_K96:         DEC     -96
+GM_K119:        DEC     -119
+GM_K143:        DEC     -143
 GM_K192:        DEC     -192
 GM_K224:        DEC     -224
 GM_K240:        DEC     -240
+GM_K249:        DEC     -249
 GM_K256:        DEC     -256
 GM_K384:        DEC     -384
 GM_K1600:       DEC     -1600
@@ -2985,7 +3033,7 @@ GM_AR_MAX_63:   DEC     -3584
 GM_AR_MIN_64:   DEC     -717
 GM_AR_MAX_64:   DEC     -4608
 GM_AR_MIN_65:   DEC     -922
-GM_VR_MAX65:    DEC     -44
+GM_VR_MAX65:    DEC     -128
 GM_THROT_MIN:   DEC     -410
 GM_THROT_MAX:   DEC     -4095
 
@@ -3049,6 +3097,10 @@ DAP_RLIM_HI:
         TS      I_TMP6
 
 DAP_CHK_MAN:
+        # Clear full-pulse override flag (I_SIGN = 0 -> fine TIME6 allowed unless any axis exceeds hold zone)
+        CA      ZERO
+        TS      I_SIGN
+
         # Check MANUAL_DIRECT mode (Channel 0o30 bits 3..2 == 0o14)
         CA      I_TMP7
         MASK    D_MODE_MASK
@@ -3124,32 +3176,60 @@ DAP_MANUAL_DIR:
         CA      R_RHC
         TC      ACA_TO_SIGN
         TS      DAP_FIRE_Z
+        CA      D_ONE
+        TS      I_SIGN                  # Manual direct RCS uses full 100 ms pulses
         CA      D_BIG_S
         TS      I_D0
         TS      I_D1
         TS      I_D2
 
 DAP_OUTPUT_JETS:
-        # Compose conflict-free Channel 0o5 (Pitch + Roll) from lookup table:
-        # idx = (DAP_FIRE_Y + 1) * 3 + (DAP_FIRE_X + 1) in 0..8
+        # Use 4-jet high-authority table if |S_pitch| > 360 (4 deg) or |S_roll| > 360.
+        # If ONE axis demands 4-jet authority while the other is within 4 deg, prioritize
+        # pure 4-jet couples (2,492 N-m) so a tiny deadband ping on the other axis never
+        # downgrades a large pitch/roll slew to a 2-jet diagonal couple!
+        CA      DAP_FIRE_X
+        TS      I_TMP2                  # effective roll firing (-1, 0, +1)
         CA      DAP_FIRE_Y
+        TS      I_TMP3                  # effective pitch firing (-1, 0, +1)
+        CA      ZERO
+        TS      I_TMP4                  # 4-jet table flag (0 = 2-jet, 1 = 4-jet)
+
+        CA      I_D1                    # |S_pitch| > 360?
+        AD      DM_4JET_TH
+        BZMF    DAP_CHK_4R_ONLY
+        CA      D_ONE
+        TS      I_TMP4                  # Pitch wants 4-jet
+        CA      I_D0                    # Does Roll ALSO want 4-jet?
+        AD      DM_4JET_TH
+        BZMF    DAP_PRIO_P
+        TCF     DAP_BUILD_CH5
+DAP_PRIO_P:
+        CA      ZERO                    # Mask minor roll ping so Pitch gets full 4-jet couple!
+        TS      I_TMP2
+        TCF     DAP_BUILD_CH5
+DAP_CHK_4R_ONLY:
+        CA      I_D0                    # |S_roll| > 360?
+        AD      DM_4JET_TH
+        BZMF    DAP_BUILD_CH5
+        CA      D_ONE
+        TS      I_TMP4                  # Roll wants 4-jet (and Pitch <= 360)
+        CA      ZERO                    # Mask minor pitch ping so Roll gets full 4-jet couple!
+        TS      I_TMP3
+
+DAP_BUILD_CH5:
+        # Compose conflict-free Channel 0o5 (Pitch + Roll) from lookup table:
+        # idx = (eff_pitch + 1) * 3 + (eff_roll + 1) in 0..8
+        CA      I_TMP3
         AD      D_ONE                   # 0, 1, 2
         TS      I_TMP0
         AD      I_TMP0
         AD      I_TMP0                  # * 3 -> 0, 3, 6
-        AD      DAP_FIRE_X
-        AD      D_ONE                   # + (roll + 1) -> 0..8
+        AD      I_TMP2
+        AD      D_ONE                   # + (eff_roll + 1) -> 0..8
         TS      I_TMP0
-        # Use 4-jet high-authority table if |S_pitch| > 360 (4 deg) or |S_roll| > 360
-        CA      I_D1
-        AD      DM_4JET_TH
-        BZMF    DAP_CHK_4R
-        TCF     DAP_USE_4J
-DAP_CHK_4R:
-        CA      I_D0
-        AD      DM_4JET_TH
-        BZMF    DAP_USE_2J
-DAP_USE_4J:
+        CA      I_TMP4
+        BZF     DAP_USE_2J
         INDEX   I_TMP0
         CA      CH5_4JET_TBL
         TCF     DAP_WR_CH5
@@ -3170,13 +3250,19 @@ DAP_WR_CH5:
         WRITE   CHAN_ROLLJETS           # Hardware Channel 0o6 (8 horizontal RCS jets)!
 
         # Fine Minimum-Impulse Pulse via TIME6 (T6RUPT at 25 ms):
-        # If any jet is firing AND max(|S_roll|, |S_pitch|, |S_yaw|) < 180 (2 deg),
-        # arm TIME6 = 40 ticks (25 ms) so T6RUPT shuts jets off cleanly without limit-cycle chatter!
+        # Engage TIME6 ONLY inside the tight attitude-hold zone:
+        #   I_SIGN == 0 (all axes have |e| <= 1.8 deg and |w| <= 1.5 deg/s)
+        #   AND max(|S_roll|, |S_pitch|, |S_yaw|) <= 1.8 deg (164 LSB).
+        # Otherwise deliver full 100 ms RCS pulses (no TIME6 shutoff) for crisp slews & braking!
         CA      I_D3
         AD      I_D4
         BZF     DAP_NO_T6               # Nothing firing -> no TIME6 needed
+        CA      I_SIGN
+        BZF     DAP_CHK_FS
+        TCF     DAP_NO_T6               # Outside fine hold zone -> full 100 ms pulse!
+DAP_CHK_FS:
         CA      I_D0
-        AD      DM_FINE_TH              # < 180 LSB (2 deg)?
+        AD      DM_FINE_TH              # <= 164 LSB (1.8 deg)?
         BZMF    DAP_CHK_FP
         TCF     DAP_NO_T6
 DAP_CHK_FP:
@@ -3222,8 +3308,33 @@ DAP_OFF:
 
 # ---- Phase-Plane Switching Law for Single Axis ----
 # Inputs:  I_TMP0 = e (CDU LSB), I_TMP1 = w (CDU LSB/tick), I_TMP5 = DB, I_TMP6 = W_MAX
-# Outputs: I_TMP2 = firing (-1, 0, +1), I_TMP3 = |S|
+# Outputs: I_TMP2 = firing (-1, 0, +1), I_TMP3 = |S|, sets I_SIGN = 1 if |e| > 1.8 deg or |w| > 1.5 deg/s
 PHASE_PLANE_AXIS:
+        # 0. Gate TIME6 fine pulsing: require full 100 ms pulse if |e| > 1.8 deg (164) or |w| > 1.5 deg/s (14)
+        CA      I_TMP0
+        BZMF    PP_E_NEG
+        TCF     PP_E_ABS
+PP_E_NEG:
+        COM
+PP_E_ABS:
+        AD      DM_FINE_TH              # -164 (-1.8 deg)
+        BZMF    PP_CHK_FW
+        CA      D_ONE
+        TS      I_SIGN
+        TCF     PP_CHK_WMAX
+PP_CHK_FW:
+        CA      I_TMP1
+        BZMF    PP_FW_NEG
+        TCF     PP_FW_ABS
+PP_FW_NEG:
+        COM
+PP_FW_ABS:
+        AD      DM_FINE_W               # -14 (-1.5 deg/s)
+        BZMF    PP_CHK_WMAX
+        CA      D_ONE
+        TS      I_SIGN
+
+PP_CHK_WMAX:
         # 1. Enforce coast rate limits +/- W_MAX
         CA      I_TMP1
         SU      I_TMP6                  # w - W_MAX
@@ -3246,7 +3357,7 @@ PP_FORCE_POS:
         RETURN
 
 PP_EVAL_S:
-        # 2. Compute switching parabola S = e - (4*w + w*|w|/4)
+        # 2. Compute switching parabola S = e - (5*w + w*|w|/3) matched to LM pitch/roll angular accel
         #    Clamp |w| <= 115 (~12.6 deg/s) before squaring so w^2 <= 13,225 (never overflows L!)
         CA      I_TMP1
         BZMF    PP_W_NEG
@@ -3260,11 +3371,8 @@ PP_WP_OK:
         MP      I_TMP4                  # L = w^2 (<= 13225 -> A=0, L=w^2)
         LXCH    I_TMP3
         CA      I_TMP3
-        TS      SR
-        CA      SR
-        TS      SR
-        CA      SR                      # +w^2 / 4
-        TCF     PP_ADD_4W
+        MP      D_ONE_THIRD             # A = +w^2 / 3 (5461 / 16384 = 1/3)
+        TCF     PP_ADD_5W
 PP_W_NEG:
         CS      I_TMP1
         TS      I_TMP4                  # |w|
@@ -3277,20 +3385,18 @@ PP_WN_OK:
         MP      I_TMP4                  # L = w^2
         LXCH    I_TMP3
         CA      I_TMP3
-        TS      SR
-        CA      SR
-        TS      SR
-        CA      SR
-        COM                             # -w^2 / 4
-PP_ADD_4W:
-        TS      I_TMP3                  # w*|w|/4
+        MP      D_ONE_THIRD             # A = +w^2 / 3
+        COM                             # -w^2 / 3
+PP_ADD_5W:
+        TS      I_TMP3                  # w*|w|/3
         CA      I_TMP1
         DOUBLE                          # 2*w
         DOUBLE                          # 4*w
-        AD      I_TMP3                  # 4*w + w*|w|/4
+        AD      I_TMP1                  # 5*w
+        AD      I_TMP3                  # 5*w + w*|w|/3
         TS      I_TMP3
         NOOP                            # Defensive overflow guard
-        # S = e - (4*w + w*|w|/4)
+        # S = e - (5*w + w*|w|/3)
         CA      I_TMP0
         SU      I_TMP3
         TS      I_TMP3                  # S (may be +/-; saturate safely on overflow)
@@ -3353,14 +3459,33 @@ ACA_RET_N:
 # ---- DAPGIMB: Slow DPS Trim Gimbal Integrator (Channel 0o12) ----
 # Verified Torque Sign: +gimbalPitch -> -Pitch torque, +gimbalRoll -> -Roll torque.
 # Therefore: positive pitch error -> DECREMENT GIMB_P_INT; positive roll error -> DECREMENT GIMB_R_INT!
+# Anti-windup & physical rate matching:
+#   1. Step at 2 Hz (every 5th 10 Hz DAP tick -> 0.095 deg / 0.5 s = 0.19 deg/s), matching
+#      the 0.20 deg/s electromechanical actuator so GIMB_P/R_INT never winds up ahead of hardware!
+#   2. Freeze integration on any axis that is actively slewing TOWARD its attitude command
+#      (|rate| > 1.5 deg/s with same sign as error), preserving CG trim through High Gate pitchover!
         ROUTINE DAPGIMB
 DAPGIMB_SUB:
         CA      DPS_IGN_FLG
         BZF     GIMB_PACK               # Hold current trim when DPS is off
+        # 5-tick rate divider (2 Hz update matches 0.2 deg/s physical gimbal actuator)
+        INCR    GIMB_DIV
+        CA      GIMB_DIV
+        AD      DM_GIMB_DIV             # >= 5 ticks?
+        BZMF    GIMB_PACK
+        CA      ZERO
+        TS      GIMB_DIV
+
         # Pitch trim integrator (from DAP_ERR_Y, deadzone +/- 20 LSB = 0.22 deg)
         CA      DAP_ERR_Y
         AD      DM_GIMB_DZ
         BZMF    GIMB_P_NEG
+        # errY > +0.22 deg: freeze if actively slewing positive (rateY > +1.5 deg/s = 14)
+        CA      DAP_RATE_Y
+        AD      DM_FINE_W               # rateY - 14
+        BZMF    GIMB_P_DEC
+        TCF     GIMB_ROLL               # Actively slewing toward target -> freeze gimbal!
+GIMB_P_DEC:
         # Positive pitch error -> decrement GIMB_P_INT (more negative gimbal -> +Pitch torque!)
         CA      GIMB_P_INT
         AD      DM_ONE
@@ -3368,8 +3493,13 @@ DAPGIMB_SUB:
 GIMB_P_NEG:
         CA      DAP_ERR_Y
         AD      D_GIMB_DZ
-        BZMF    GIMB_P_INC
+        BZMF    GIMB_P_CHK_RN
         TCF     GIMB_ROLL
+GIMB_P_CHK_RN:
+        # errY < -0.22 deg: freeze if actively slewing negative (rateY < -1.5 deg/s = -14)
+        CA      DAP_RATE_Y
+        AD      D_FINE_W                # rateY + 14 <= 0 => rateY <= -14 -> freeze!
+        BZMF    GIMB_ROLL
 GIMB_P_INC:
         CA      GIMB_P_INT
         AD      D_ONE
@@ -3395,14 +3525,23 @@ GIMB_ROLL:
         CA      DAP_ERR_X
         AD      DM_GIMB_DZ
         BZMF    GIMB_R_NEG
+        CA      DAP_RATE_X
+        AD      DM_FINE_W
+        BZMF    GIMB_R_DEC
+        TCF     GIMB_PACK
+GIMB_R_DEC:
         CA      GIMB_R_INT
         AD      DM_ONE
         TCF     GIMB_R_CLP
 GIMB_R_NEG:
         CA      DAP_ERR_X
         AD      D_GIMB_DZ
-        BZMF    GIMB_R_INC
+        BZMF    GIMB_R_CHK_RN
         TCF     GIMB_PACK
+GIMB_R_CHK_RN:
+        CA      DAP_RATE_X
+        AD      D_FINE_W
+        BZMF    GIMB_PACK
 GIMB_R_INC:
         CA      GIMB_R_INT
         AD      D_ONE
@@ -3590,8 +3729,12 @@ D_RLIM_HI:      DEC     72              # 8.0 deg/s slew rate limit (P63/P64)
 D_RLIM_LO:      DEC     36              # 4.0 deg/s terminal rate limit (P65/P66)
 D_W_SQMAX:      DEC     115             # Max |w| before squaring (115^2 = 13225 < 16383)
 DM_W_SQMAX:     DEC     -115
+D_ONE_THIRD:    DEC     5461            # 16384 / 3 for w*|w|/3 switching parabola
 DM_4JET_TH:     DEC     -360            # -4.0 deg threshold for 4-jet couples
-DM_FINE_TH:     DEC     -180            # -2.0 deg threshold for 25 ms TIME6 fine pulse
+DM_FINE_TH:     DEC     -164            # -1.8 deg threshold for 25 ms TIME6 fine pulse
+D_FINE_W:       DEC     14              # +1.5 deg/s rate threshold
+DM_FINE_W:      DEC     -14             # -1.5 deg/s rate threshold for 25 ms TIME6 fine pulse
+DM_GIMB_DIV:    DEC     -4              # 5-tick divider (GIMB_DIV >= 5 => > 4 -> 2 Hz trim)
 D_BIG_S:        DEC     500
 D_T6_25MS:      OCT     00050           # 40 x 0.625 ms = 25 ms
 D_TIME6_EN:     OCT     40000           # Channel 0o13 bit 15

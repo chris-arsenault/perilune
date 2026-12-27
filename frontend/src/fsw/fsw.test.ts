@@ -8,6 +8,7 @@ import {
   FSW_ERASABLE,
   getActiveCrewCallout,
   MODE_FLAG_BITS,
+  RADAR_CTRL_BITS,
   radToCduWord,
 } from "./index";
 
@@ -214,6 +215,62 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     const dskyCleared = cpu.dsky.getState();
     expect(dskyCleared.lamps.prog).toBe(false);
     expect(dskyCleared.lamps.restart).toBe(false);
+  });
+
+  it("gates DAPEXEC TIME6 fine pulsing strictly to the tight attitude-hold zone (|e|<=1.8 deg, |w|<=1.5 deg/s)", () => {
+    const rom = buildLuminaryRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+
+    const runDapPass = (
+      errDeg: number,
+      rateDps: number
+    ): { minImp: number; ch5: number; t6En: boolean } => {
+      cpu.reset(0o4000);
+      cpu.memory.erasable[FSW_ERASABLE.PROG_ID] = toAgc15(64);
+      cpu.memory.erasable[FSW_ERASABLE.DAP_INIT_OK] = toAgc15(1);
+      // Set Pitch (CDUY): current = 0, cmd = errDeg, prev = -rateDps * 0.1 s -> rate = +rateDps
+      cpu.memory.erasable[0o0033] = radToCduWord(0); // CDUY
+      cpu.memory.erasable[FSW_ERASABLE.CDUY_CMD] = radToCduWord((errDeg * Math.PI) / 180);
+      cpu.memory.erasable[FSW_ERASABLE.CDUY_PREV] = radToCduWord((-rateDps * 0.1 * Math.PI) / 180);
+      // PGNS_AUTO mode: active-low discretes unasserted (1), control mode bits 3..2 = 00
+      cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~MODE_FLAG_BITS.MODE_MASK);
+
+      const entry = rom.sourceMap.byLabel["DAPEXEC_ENTRY"];
+      expect(entry).toBeDefined();
+      cpu.memory.fb = (entry >>> 10) << 10;
+      cpu.memory.z = 0o2000 | (entry & 0o1777);
+      cpu.memory.q = 0o7770;
+      for (let i = 0; i < 600; i++) {
+        if (cpu.memory.z === 0o7770) break;
+        cpu.stepInstruction();
+      }
+      expect(cpu.memory.z).toBe(0o7770);
+      return {
+        minImp: fromAgc15(cpu.memory.erasable[FSW_ERASABLE.DAP_MIN_IMP]),
+        ch5: cpu.getChannel(AgcChannelIds.CHAN_PYJETS),
+        t6En: (cpu.getChannel(AgcChannelIds.CHAN_RADAR_CTRL) & RADAR_CTRL_BITS.TIME6_EN) !== 0,
+      };
+    };
+
+    // Case 1: Tight hold zone (e = +0.8 deg, w = 0 deg/s) -> jets fire WITH TIME6 25 ms fine pulse!
+    const fine = runDapPass(0.8, 0.0);
+    expect(fine.ch5).not.toBe(0);
+    expect(fine.minImp).toBe(1);
+    expect(fine.t6En).toBe(true);
+
+    // Case 2: Switching parabola crossing during fast pitchover slew (e = +15 deg, w = +6 deg/s)
+    // Even though |S| is small near the parabola, |e| > 1.8 deg and |w| > 1.5 deg/s -> FULL 100 ms pulse!
+    const slew = runDapPass(15.0, 6.0);
+    expect(slew.ch5).not.toBe(0);
+    expect(slew.minImp).toBe(0);
+    expect(slew.t6En).toBe(false);
+
+    // Case 3: Pure high rate near zero error (e = +0.5 deg, w = +3.0 deg/s) -> FULL 100 ms braking pulse!
+    const highRate = runDapPass(0.5, 3.0);
+    expect(highRate.ch5).not.toBe(0);
+    expect(highRate.minImp).toBe(0);
+    expect(highRate.t6En).toBe(false);
   });
 
   it("provides ordered historical Apollo 11 crew tape callouts", () => {

@@ -1,24 +1,31 @@
 /**
  * Dedicated Simulation Web Worker running `MissionSimulation` (opcode-level Block II
  * `AgcCpu` executing `LUMINARY-099-PERILUNE` + 6-DOF `LmPhysicsEngine`) off the UI thread.
+ *
+ * Uses a non-overlapping self-scheduling timer with snapshot pacing (~30 Hz) so
+ * high time-warp steps never pile up or flood the main thread's message queue.
  */
 
 import type { SimCommand, WorkerToUiMessage } from "../contracts";
 import { MissionSimulation } from "./missionSimulation";
 
-const TICK_INTERVAL_MS = 16; // ~60 Hz simulation & telemetry cadence
+const TARGET_STEP_MS = 16; // ~60 Hz internal sim cadence
+const MIN_YIELD_MS = 4; // Always yield so inbound UI commands are never starved
+const SNAPSHOT_INTERVAL_MS = 33; // ~30 Hz max continuous telemetry emission
 const MAX_WALL_DT_SEC = 0.05; // Cap wall-clock dt to prevent spiral of death on tab wake
 
 let sim: MissionSimulation | null = null;
-let loopTimer: ReturnType<typeof setInterval> | null = null;
+let loopTimer: ReturnType<typeof setTimeout> | null = null;
 let lastTickWallMs = 0;
+let lastEmitWallMs = 0;
 
 function postMsg(msg: WorkerToUiMessage): void {
   self.postMessage(msg);
 }
 
-function emitSnapshot(): void {
+function emitSnapshot(nowMs = performance.now()): void {
   if (!sim) return;
+  lastEmitWallMs = nowMs;
   postMsg({
     type: "SNAPSHOT",
     snapshot: sim.getSnapshot(),
@@ -27,35 +34,56 @@ function emitSnapshot(): void {
 
 function stopLoop(): void {
   if (loopTimer !== null) {
-    clearInterval(loopTimer);
+    clearTimeout(loopTimer);
     loopTimer = null;
   }
 }
 
-function startLoop(): void {
-  if (loopTimer !== null) return;
-  lastTickWallMs = performance.now();
-  loopTimer = setInterval(() => {
-    if (!sim || sim.isPaused()) {
-      lastTickWallMs = performance.now();
-      return;
-    }
-    const now = performance.now();
-    const rawDt = Math.min(MAX_WALL_DT_SEC, Math.max(0, (now - lastTickWallMs) / 1000));
-    lastTickWallMs = now;
-    if (rawDt <= 0) return;
+function scheduleNextTick(delayMs: number): void {
+  stopLoop();
+  loopTimer = setTimeout(runTick, Math.max(MIN_YIELD_MS, delayMs));
+}
 
+function runTick(): void {
+  loopTimer = null;
+  if (!sim) return;
+
+  const tickStart = performance.now();
+  if (sim.isPaused()) {
+    lastTickWallMs = tickStart;
+    scheduleNextTick(50);
+    return;
+  }
+
+  const rawDt = Math.min(MAX_WALL_DT_SEC, Math.max(0, (tickStart - lastTickWallMs) / 1000));
+  lastTickWallMs = tickStart;
+
+  if (rawDt > 0) {
     try {
       const scaledDt = rawDt * sim.getTimeScale();
       const snapshot = sim.step(scaledDt);
-      postMsg({ type: "SNAPSHOT", snapshot });
+      const nowAfter = performance.now();
+      if (nowAfter - lastEmitWallMs >= SNAPSHOT_INTERVAL_MS) {
+        lastEmitWallMs = nowAfter;
+        postMsg({ type: "SNAPSHOT", snapshot });
+      }
     } catch (err: unknown) {
       stopLoop();
       const message = err instanceof Error ? err.message : String(err);
       const stack = err instanceof Error ? err.stack : undefined;
       postMsg({ type: "ERROR", message, stack });
+      return;
     }
-  }, TICK_INTERVAL_MS);
+  }
+
+  const elapsed = performance.now() - tickStart;
+  scheduleNextTick(Math.max(MIN_YIELD_MS, TARGET_STEP_MS - elapsed));
+}
+
+function startLoop(): void {
+  if (loopTimer !== null) return;
+  lastTickWallMs = performance.now();
+  scheduleNextTick(TARGET_STEP_MS);
 }
 
 self.onmessage = (event: MessageEvent<SimCommand>): void => {
@@ -87,6 +115,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
     }
 
     const snapshot = sim.handleCommand(cmd);
+    lastEmitWallMs = performance.now();
     postMsg({ type: "SNAPSHOT", snapshot });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

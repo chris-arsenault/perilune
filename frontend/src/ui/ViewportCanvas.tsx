@@ -14,6 +14,8 @@ export interface ViewportCanvasProps {
   cameraMode: CameraMode;
   overlays: RenderOverlayFlags;
   rendererFactory?: (canvas: HTMLCanvasElement) => VectorRendererHandle;
+  /** Optional imperative hook so App can push 60fps snapshots without React re-renders. */
+  onRendererReady?: (handle: VectorRendererHandle | null) => void;
 }
 
 interface PointerPoint {
@@ -30,12 +32,15 @@ export function ViewportCanvas({
   cameraMode,
   overlays,
   rendererFactory = createVectorRenderer,
+  onRendererReady,
 }: ViewportCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<VectorRendererHandle | null>(null);
   const factoryRef = useRef(rendererFactory);
   factoryRef.current = rendererFactory;
+  const onRendererReadyRef = useRef(onRendererReady);
+  onRendererReadyRef.current = onRendererReady;
 
   // Keep latest props in refs so initial mount can apply them immediately.
   const latestSnapshotRef = useRef(snapshot);
@@ -57,6 +62,7 @@ export function ViewportCanvas({
 
     const renderer = factoryRef.current(canvas);
     rendererRef.current = renderer;
+    onRendererReadyRef.current?.(renderer);
 
     // Seed initial state onto freshly created renderer
     if (latestTerrainRef.current) {
@@ -186,6 +192,7 @@ export function ViewportCanvas({
       canvas.removeEventListener("pointercancel", onPointerUpOrCancel);
       canvas.removeEventListener("lostpointercapture", onPointerUpOrCancel);
       canvas.removeEventListener("wheel", onWheel);
+      onRendererReadyRef.current?.(null);
       renderer.dispose();
       rendererRef.current = null;
     };

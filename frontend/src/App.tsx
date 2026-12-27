@@ -63,6 +63,8 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+const HUD_THROTTLE_MS = 80; // ~12.5 Hz React DOM telemetry updates (WebGL2 runs unthrottled)
+
 export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [romName, setRomName] = useState<string | null>(null);
   const [romVersion, setRomVersion] = useState<string | null>(null);
@@ -88,12 +90,25 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("AGC");
 
   const clientRef = useRef<SimClient | null>(null);
+  const rendererHandleRef = useRef<VectorRendererHandle | null>(null);
   const soundRef = useRef<PeriluneSoundEngine | null>(null);
   const pausedRef = useRef(true);
   const operationModeRef = useRef<OperationMode>("AUTO");
   const keyFlashTimerRef = useRef<number | null>(null);
+  const lastHudCommitMsRef = useRef(0);
+  const lastHudSnapRef = useRef<ObservatorySnapshot | null>(null);
+  const pendingHudSnapRef = useRef<ObservatorySnapshot | null>(null);
+  const hudFlushTimerRef = useRef<number | null>(null);
+  const forceNextHudFlushRef = useRef(true);
   pausedRef.current = snapshot?.paused ?? true;
   operationModeRef.current = operationMode;
+
+  const handleRendererReady = useCallback((handle: VectorRendererHandle | null) => {
+    rendererHandleRef.current = handle;
+    if (handle && pendingHudSnapRef.current) {
+      handle.updateSnapshot(pendingHudSnapRef.current);
+    }
+  }, []);
 
   // Mount procedural SFX + Voltaflora stage-reactive soundtrack engine
   useEffect(() => {
@@ -129,10 +144,48 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           setTerrainMeta(msg.terrainMeta);
           setWorkerError(null);
           break;
-        case "SNAPSHOT":
-          setSnapshot(msg.snapshot);
-          soundRef.current?.updateFromSnapshot(msg.snapshot);
+        case "SNAPSHOT": {
+          const snap = msg.snapshot;
+          // Push straight to 60fps WebGL2 canvas & audio with zero React overhead
+          rendererHandleRef.current?.updateSnapshot(snap);
+          soundRef.current?.updateFromSnapshot(snap);
+          pendingHudSnapRef.current = snap;
+
+          const prev = lastHudSnapRef.current;
+          const nowMs = performance.now();
+          const urgent =
+            forceNextHudFlushRef.current ||
+            prev === null ||
+            snap.paused !== prev.paused ||
+            snap.phase !== prev.phase ||
+            snap.controlMode !== prev.controlMode ||
+            snap.agc.dsky.alarmCode !== prev.agc.dsky.alarmCode ||
+            snap.vehicle.contactLight !== prev.vehicle.contactLight ||
+            snap.vehicle.touchdownStatus !== prev.vehicle.touchdownStatus;
+
+          if (urgent || nowMs - lastHudCommitMsRef.current >= HUD_THROTTLE_MS) {
+            if (hudFlushTimerRef.current !== null) {
+              window.clearTimeout(hudFlushTimerRef.current);
+              hudFlushTimerRef.current = null;
+            }
+            forceNextHudFlushRef.current = false;
+            lastHudCommitMsRef.current = nowMs;
+            lastHudSnapRef.current = snap;
+            setSnapshot(snap);
+          } else if (hudFlushTimerRef.current === null) {
+            const waitMs = Math.max(8, HUD_THROTTLE_MS - (nowMs - lastHudCommitMsRef.current));
+            hudFlushTimerRef.current = window.setTimeout(() => {
+              hudFlushTimerRef.current = null;
+              const latest = pendingHudSnapRef.current;
+              if (latest) {
+                lastHudCommitMsRef.current = performance.now();
+                lastHudSnapRef.current = latest;
+                setSnapshot(latest);
+              }
+            }, waitMs);
+          }
           break;
+        }
         case "ERROR":
           setWorkerError(msg.message);
           break;
@@ -142,6 +195,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     client.send({ type: "INIT", preset: "PDI_FULL" });
 
     return () => {
+      if (hudFlushTimerRef.current !== null) {
+        window.clearTimeout(hudFlushTimerRef.current);
+        hudFlushTimerRef.current = null;
+      }
       unsubscribe();
       if (ownClient) {
         client.dispose();
@@ -171,6 +228,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const sendCommand = useCallback(
     (command: SimCommand) => {
+      // Ensure the next snapshot after any discrete user command updates HUD immediately
+      if (command.type !== "SET_MANUAL_INPUT") {
+        forceNextHudFlushRef.current = true;
+      }
       if (command.type === "DSKY_KEY") {
         flashDskyKey(command.key);
         soundRef.current?.playDskyKey(command.key);
@@ -354,6 +415,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
         cameraMode={cameraMode}
         overlays={overlays}
         rendererFactory={rendererFactory}
+        onRendererReady={handleRendererReady}
       />
 
       {/* Floating Observatory HUD Chrome */}

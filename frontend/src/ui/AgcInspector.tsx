@@ -47,33 +47,39 @@ function routineTone(routine: string): string {
   return "amber";
 }
 
+const MAX_VISIBLE_TRACE_ROWS = 48;
+
+interface ErasableDiffState {
+  sample: readonly AgcWord[] | undefined;
+  changed: ReadonlySet<number>;
+}
+
 export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
   const [autoScroll, setAutoScroll] = useState(true);
   const traceScrollRef = useRef<HTMLDivElement | null>(null);
-  const prevErasableRef = useRef<readonly AgcWord[]>([]);
-  const [changedIndices, setChangedIndices] = useState<ReadonlySet<number>>(() => new Set());
+  const [diffState, setDiffState] = useState<ErasableDiffState>({
+    sample: undefined,
+    changed: new Set<number>(),
+  });
 
   const erasableSample = agc?.erasableSample;
-  const traceLen = agc?.trace.length ?? 0;
-  const lastTraceCycle = agc && traceLen > 0 ? agc.trace[traceLen - 1].cycle : 0;
-
-  useEffect(() => {
-    if (!erasableSample) {
-      return;
-    }
-    const prev = prevErasableRef.current;
-    if (prev.length > 0) {
-      const nextChanged = new Set<number>();
+  if (erasableSample !== diffState.sample) {
+    const prev = diffState.sample;
+    const nextChanged = new Set<number>();
+    if (prev && erasableSample) {
       const len = Math.min(prev.length, erasableSample.length);
       for (let i = 0; i < len; i++) {
         if (prev[i] !== erasableSample[i]) {
           nextChanged.add(i);
         }
       }
-      setChangedIndices(nextChanged);
     }
-    prevErasableRef.current = erasableSample;
-  }, [erasableSample]);
+    setDiffState({ sample: erasableSample, changed: nextChanged });
+  }
+  const changedIndices = diffState.changed;
+
+  const traceLen = agc?.trace.length ?? 0;
+  const lastTraceCycle = agc && traceLen > 0 ? agc.trace[traceLen - 1].cycle : 0;
 
   useEffect(() => {
     if (autoScroll && traceScrollRef.current) {
@@ -90,6 +96,10 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
   }
 
   const { registers, counters, channels, trace, waitlist } = agc;
+  const visibleTrace =
+    trace.length > MAX_VISIBLE_TRACE_ROWS
+      ? trace.slice(trace.length - MAX_VISIBLE_TRACE_ROWS)
+      : trace;
   const aInfo = decodeAgc16(registers.a);
   const qInfo = decodeAgc16(registers.q);
   const lSigned = agc15ToSigned(registers.l);
@@ -324,18 +334,18 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
               </tr>
             </thead>
             <tbody>
-              {trace.length === 0 ? (
+              {visibleTrace.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="obs-table-empty">
                     NO TRACE SAMPLES YET
                   </td>
                 </tr>
               ) : (
-                trace.map((entry, idx) => (
+                visibleTrace.map((entry, idx) => (
                   <tr
                     key={`${entry.cycle}-${entry.address}-${idx}`}
                     data-testid="agc-trace-row"
-                    className={idx === trace.length - 1 ? "is-latest" : ""}
+                    className={idx === visibleTrace.length - 1 ? "is-latest" : ""}
                   >
                     <td className="obs-txt-muted">{entry.cycle % 100000}</td>
                     <td className="obs-txt-cyan">{formatOctal(entry.address, 5)}</td>

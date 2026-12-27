@@ -34,6 +34,7 @@ import {
 import {
   DEFAULT_TERRAIN_META,
   buildTerrainPatchGeometry,
+  createEmptyTerrainPatchGeometry,
   type TerrainPatchGeometry,
 } from "./geometry/terrainGeometry";
 import { LineSegmentBatch } from "./lineBuffer";
@@ -72,7 +73,10 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   let overlays: RenderOverlayFlags = createDefaultOverlayFlags();
   let snapshot: ObservatorySnapshot | null = null;
   let terrainMeta: TerrainPatchMeta = DEFAULT_TERRAIN_META;
-  let terrainGeo: TerrainPatchGeometry = buildTerrainPatchGeometry(terrainMeta);
+  // Defer terrain contour generation until `setTerrainMeta` (or first frame) so
+  // mount never blocks the UI thread building throwaway fallback geometry.
+  let terrainGeo: TerrainPatchGeometry = createEmptyTerrainPatchGeometry();
+  let hasExplicitTerrain = false;
 
   // Reusable CPU line batches (zero per-frame allocations once warmed up)
   const lmBatch = new LineSegmentBatch(2048);
@@ -217,7 +221,11 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   };
 
   const setTerrainMeta = (meta: TerrainPatchMeta): void => {
+    if (hasExplicitTerrain && meta === terrainMeta) {
+      return;
+    }
     terrainMeta = meta;
+    hasExplicitTerrain = true;
     camera.setTerrainMeta(meta);
     terrainGeo = buildTerrainPatchGeometry(meta);
     terrainDirty = true;

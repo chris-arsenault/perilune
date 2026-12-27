@@ -339,13 +339,41 @@ function isNearCraterRim(x: number, y: number, craters: readonly CraterDef[]): b
   return false;
 }
 
+const terrainGeoCache = new Map<string, TerrainPatchGeometry>();
+
+function terrainMetaKey(meta: TerrainPatchMeta): string {
+  const cratersSig = meta.craters
+    .map((c) => `${c.id}:${c.centerEnuM[0]},${c.centerEnuM[1]},${c.radiusM},${c.depthM}`)
+    .join("|");
+  return `${meta.boundsMinEnuM[0]},${meta.boundsMinEnuM[1]}:${meta.boundsMaxEnuM[0]},${meta.boundsMaxEnuM[1]}:${cratersSig}`;
+}
+
+/** Lightweight 0 ms empty terrain geometry used before worker `READY` delivers `TerrainPatchMeta`. */
+export function createEmptyTerrainPatchGeometry(): TerrainPatchGeometry {
+  return {
+    originEnuM: [0, 0, 0],
+    contourBatch: new LineSegmentBatch(16),
+    craterLabelBatch: new LineSegmentBatch(16),
+    occluderMesh: new SolidMeshBuilder().build(),
+  };
+}
+
 /**
  * Build the complete static Tranquility Base topographic contour geometry,
  * crater rim & West Crater boulder hazard overlays, landing target reticles,
  * and solid depth-occluder mesh from `TerrainPatchMeta`.
+ *
+ * Results are cached by metadata signature so React StrictMode double-mounts
+ * and scenario resets reuse the geometry in 0 ms without blocking the UI thread.
  */
 export function buildTerrainPatchGeometry(meta: TerrainPatchMeta): TerrainPatchGeometry {
-  const contourBatch = new LineSegmentBatch(16_384);
+  const cacheKey = terrainMetaKey(meta);
+  const cached = terrainGeoCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const contourBatch = new LineSegmentBatch(8192);
   const craterLabelBatch = new LineSegmentBatch(2048);
 
   const minX = meta.boundsMinEnuM[0];
@@ -356,8 +384,8 @@ export function buildTerrainPatchGeometry(meta: TerrainPatchMeta): TerrainPatchG
   // =========================================================================
   // 1. SAMPLE ELEVATION FIELD & BUILD SOLID OCCLUDER MESH
   // =========================================================================
-  const nx = 96;
-  const ny = 96;
+  const nx = 64;
+  const ny = 64;
   const reliefGrid = new Float32Array(nx * ny);
   const occluder = new SolidMeshBuilder();
   const dx = (maxX - minX) / (nx - 1);
@@ -393,8 +421,8 @@ export function buildTerrainPatchGeometry(meta: TerrainPatchMeta): TerrainPatchG
   // =========================================================================
   // 2. MARCHING-SQUARES TOPOGRAPHIC CONTOURS (MAJOR & MINOR)
   // =========================================================================
-  const minorStepM = 1.5;
-  const majorStepM = 4.5;
+  const minorStepM = 2.0;
+  const majorStepM = 6.0;
   const startLevel = Math.ceil(minRelief / minorStepM) * minorStepM;
   const endLevel = Math.floor(maxRelief / minorStepM) * minorStepM;
   const levels: number[] = [];
@@ -576,12 +604,17 @@ export function buildTerrainPatchGeometry(meta: TerrainPatchMeta): TerrainPatchG
     }
   }
 
-  return {
+  const built: TerrainPatchGeometry = {
     originEnuM: [0, 0, 0],
     contourBatch,
     craterLabelBatch,
     occluderMesh: occluder.build(),
   };
+  if (terrainGeoCache.size > 8) {
+    terrainGeoCache.clear();
+  }
+  terrainGeoCache.set(cacheKey, built);
+  return built;
 }
 
 /**

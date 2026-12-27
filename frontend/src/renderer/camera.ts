@@ -24,8 +24,8 @@ import {
 import { LM_GEOMETRY_CONSTANTS } from "./geometry/lmGeometry";
 import {
   DEFAULT_TERRAIN_META,
+  evaluatePlanetaryElevationM,
   evaluateTerrainElevationM,
-  lunarCurvatureDropM,
 } from "./geometry/terrainGeometry";
 import {
   bodyPointToWorldEnu,
@@ -400,13 +400,14 @@ export class CameraController {
     if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
       return evaluateTerrainElevationM(x, y, this.terrainMeta);
     }
+    const planetaryZ = evaluatePlanetaryElevationM(x, y, this.terrainMeta);
     if (snapshot) {
       const dx = x - snapshot.vehicle.positionEnuM[0];
       const dy = y - snapshot.vehicle.positionEnuM[1];
       if (dx * dx + dy * dy < 2500 * 2500) {
-        return snapshot.vehicle.terrainElevationM;
+        return Math.max(snapshot.vehicle.terrainElevationM, planetaryZ);
       }
     }
-    return lunarCurvatureDropM(x, y);
+    return planetaryZ;
   }
 }

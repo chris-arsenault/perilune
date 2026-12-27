@@ -46,6 +46,16 @@ export const PALETTE = {
   terrainXray: hexToRgba("#263852", 0.08),
   horizonArc: hexToRgba("#3d5a80", 0.65),
 
+  // Regional Mare Tranquillitatis Sculpted Geography (distance-faded cyan-slate -> indigo-slate)
+  regionalTopoNear: hexToRgba("#386b91", 0.82),
+  regionalTopoMid: hexToRgba("#243e61", 0.58),
+  regionalTopoFar: hexToRgba("#182542", 0.24),
+  regionalCraterRimNear: hexToRgba("#5ca6d6", 0.94),
+  regionalCraterRimFar: hexToRgba("#2a426e", 0.36),
+  regionalTerrace: hexToRgba("#38658c", 0.62),
+  regionalRidgeCrest: hexToRgba("#4b82ad", 0.76),
+  horizonLimbGlow: hexToRgba("#4e84b8", 0.72),
+
   // Landing Sites & Reticles
   targetNominal: hexToRgba("#7d93b5", 0.85),
   targetActual: hexToRgba("#32f59a", 0.95),

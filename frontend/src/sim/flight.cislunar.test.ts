@@ -73,7 +73,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
         snap = sim.step(30.0);
         break;
       }
-      if ((iter + 1) % 200 === 0) {
+      if ((iter + 1) % 50 === 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
       if (snap.simTimeSec > 85 * 3600) break;
@@ -130,7 +130,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
     expect(snap.events.filter((e) => e.title === "SPS SECO — LUNAR ORBIT CAPTURE")).toHaveLength(1);
   }, 60_000);
 
-  it("captures cleanly into stable Lunar Orbit from the LOI_BURN preset under closed-loop P40 SPS guidance", () => {
+  it("captures cleanly into stable Lunar Orbit from the LOI_BURN preset under closed-loop P40 SPS guidance", async () => {
     const sim = new CislunarSimulation("LOI_BURN");
     let snap = sim.getSnapshot();
     expect(snap.phase).toBe("LOI_BURN");
@@ -145,6 +145,9 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
       }
       if (snap.cislunar!.losBehindMoon) sawLos = true;
       if (snap.phase === "LUNAR_ORBIT") break;
+      if ((s + 1) % 25 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
     }
 
     const orbit = computeLunarOrbitElements(
@@ -170,7 +173,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
     const flyLoi = async (callerDt: number): Promise<ObservatorySnapshot> => {
       const sim = new CislunarSimulation("LOI_BURN");
       const totalSteps = Math.round(800 / callerDt);
-      const yieldEvery = Math.max(1, Math.round(100 / callerDt));
+      const yieldEvery = Math.max(1, Math.round(25 / callerDt));
       let snap = sim.getSnapshot();
       for (let i = 0; i < totalSteps; i++) {
         snap = sim.step(callerDt);

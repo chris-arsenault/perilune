@@ -63,7 +63,7 @@ function computeEarthOrbitElements(snap: ObservatorySnapshot): EarthOrbitElement
 }
 
 describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUNE)", () => {
-  it("flies LAUNCH_FULL 100% autonomously under Block II .agc opcodes from LC-39A to circular 100 nmi Earth Parking Orbit", () => {
+  it("flies LAUNCH_FULL 100% autonomously under Block II .agc opcodes from LC-39A to circular 100 nmi Earth Parking Orbit", async () => {
     const sim = new LaunchSimulation("LAUNCH_FULL");
     let snap = sim.getSnapshot();
 
@@ -132,6 +132,9 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
         snap = sim.step(10.0);
         break;
       }
+      if ((sec + 1) % 25 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
     }
 
     expect(secoSnap).not.toBeNull();
@@ -186,15 +189,22 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
     }
   }, 60_000);
 
-  it("is bit-deterministic: 8x caller step (0.128 s) matches 1x (0.016 s) orbital insertion identically", () => {
-    const flyWithCallerDt = (callerDt: number, totalSec: number): ObservatorySnapshot => {
+  it("is bit-deterministic: 8x caller step (0.128 s) matches 1x (0.016 s) orbital insertion identically", async () => {
+    const flyWithCallerDt = async (
+      callerDt: number,
+      totalSec: number
+    ): Promise<ObservatorySnapshot> => {
       const sim = new LaunchSimulation("LAUNCH_FULL");
       const steps = Math.round(totalSec / callerDt);
+      const yieldEvery = Math.max(1, Math.round(20 / callerDt));
       let snap = sim.getSnapshot();
       for (let i = 0; i < steps; i++) {
         snap = sim.step(callerDt);
         if (snap.phase === "EARTH_ORBIT" && snap.launch?.activeStage === 4) {
           break;
+        }
+        if ((i + 1) % yieldEvery === 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
         }
       }
       return snap;
@@ -202,8 +212,8 @@ describe("Apollo 11 Saturn V Closed-Loop Autonomous Launch (COLOSSUS-249-PERILUN
 
     // 760 s = 47,500 steps at 0.016 s vs 5,937.5 steps at 0.128 s; compare at exact common time 750.08 s
     // Both 0.016 * 8 = 0.128, so both cross identical 0.025 s fixed tick boundaries!
-    const snap1x = flyWithCallerDt(0.016, 760);
-    const snap8x = flyWithCallerDt(0.128, 760);
+    const snap1x = await flyWithCallerDt(0.016, 760);
+    const snap8x = await flyWithCallerDt(0.128, 760);
 
     expect(snap1x.phase).toBe("EARTH_ORBIT");
     expect(snap8x.phase).toBe("EARTH_ORBIT");

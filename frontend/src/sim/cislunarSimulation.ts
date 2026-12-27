@@ -22,6 +22,7 @@ import {
   LUNAR_SOI_RADIUS_M,
   type AgcRomImage,
   type CelestialBodyId,
+  type CislunarEngineId,
   type CislunarScenarioPreset,
   type CislunarStackConfig,
   type CompanionBodyState,
@@ -114,6 +115,7 @@ export class CislunarSimulation extends BaseStageSimulation {
   // Mission event transition observers
   private prevPhase: GuidancePhase = "TLI_BURN";
   private prevEngineIgnited = false;
+  private prevActiveEngine: CislunarEngineId = "NONE";
   private prevStackConfig: CislunarStackConfig = "SIVB_STACK";
   private prevDominantBody: CelestialBodyId = "EARTH";
   private prevLosBehindMoon = false;
@@ -157,6 +159,7 @@ export class CislunarSimulation extends BaseStageSimulation {
     this.recorder.reset(stepRes.state.positionEnuM);
     this.prevPhase = phase;
     this.prevEngineIgnited = stepRes.cislunar.engineIgnited;
+    this.prevActiveEngine = stepRes.cislunar.engineIgnited ? stepRes.cislunar.activeEngine : "NONE";
     this.prevStackConfig = stepRes.cislunar.stackConfig;
     this.prevDominantBody = stepRes.cislunar.dominantBody;
     this.prevLosBehindMoon = stepRes.cislunar.losBehindMoon;
@@ -419,6 +422,7 @@ export class CislunarSimulation extends BaseStageSimulation {
 
     // Engine ignition / cutoff transitions
     if (c.engineIgnited && !this.prevEngineIgnited) {
+      this.prevActiveEngine = c.activeEngine;
       const label =
         c.activeEngine === "J2_TLI" ? "TLI IGNITION — S-IVB J-2" : "LOI-1 IGNITION — AJ10-137 SPS";
       this.recordEvent(
@@ -427,9 +431,11 @@ export class CislunarSimulation extends BaseStageSimulation {
         label,
         `${c.activeEngine} ignited at T+${v.missionTimeSec.toFixed(1)} s (${(c.engineThrustN / 1000).toFixed(1)} kN thrust).`
       );
+    } else if (c.engineIgnited) {
+      this.prevActiveEngine = c.activeEngine;
     } else if (!c.engineIgnited && this.prevEngineIgnited) {
       const label =
-        this.prevPhase === "TLI_BURN"
+        this.prevActiveEngine === "J2_TLI"
           ? "SECO-2 — TRANSLUNAR INJECTION COMPLETE"
           : "SPS SECO — LUNAR ORBIT CAPTURE";
       this.recordEvent(
@@ -438,6 +444,7 @@ export class CislunarSimulation extends BaseStageSimulation {
         label,
         `Closed-loop PIPA VG cutoff at T+${v.missionTimeSec.toFixed(1)} s, Earth speed ${c.earthSpeedMps.toFixed(1)} m/s.`
       );
+      this.prevActiveEngine = "NONE";
       this.refreshPredictedTrajectory(true);
     }
     this.prevEngineIgnited = c.engineIgnited;

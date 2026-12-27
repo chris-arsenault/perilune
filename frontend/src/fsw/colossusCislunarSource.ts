@@ -1612,35 +1612,60 @@ CD_FIRST_INIT:
 
 CD_RUN:
         # 1. Sample 3-axis CDU rates (w = CDU - CDU_PREV) & wrapped errors (e = CDU_CMD - CDU)
+        # Guard every MSU -> TS store against exact +/-180 deg (0o40000 -> 0o137777) overflow skip
         # -- Yaw (CDUX) --
         CA      CDUX
         MSU     CDUX_PREV
         TS      DAP_RATE_X
+        TCF     CD_RX_OK
+        CA      D_MAX15
+        TS      DAP_RATE_X
+CD_RX_OK:
         CA      CDUX
         TS      CDUX_PREV
         CA      CDUX_CMD
         MSU     CDUX
         TS      DAP_ERR_X
+        TCF     CD_EX_OK
+        CA      D_MAX15
+        TS      DAP_ERR_X
+CD_EX_OK:
 
         # -- Pitch (CDUY) --
         CA      CDUY
         MSU     CDUY_PREV
         TS      DAP_RATE_Y
+        TCF     CD_RY_OK
+        CA      D_MAX15
+        TS      DAP_RATE_Y
+CD_RY_OK:
         CA      CDUY
         TS      CDUY_PREV
         CA      CDUY_CMD
         MSU     CDUY
         TS      DAP_ERR_Y
+        TCF     CD_EY_OK
+        CA      D_MAX15
+        TS      DAP_ERR_Y
+CD_EY_OK:
 
         # -- Roll (CDUZ) --
         CA      CDUZ
         MSU     CDUZ_PREV
         TS      DAP_RATE_Z
+        TCF     CD_RZ_OK
+        CA      D_MAX15
+        TS      DAP_RATE_Z
+CD_RZ_OK:
         CA      CDUZ
         TS      CDUZ_PREV
         CA      CDUZ_CMD
         MSU     CDUZ
         TS      DAP_ERR_Z
+        TCF     CD_EZ_OK
+        CA      D_MAX15
+        TS      DAP_ERR_Z
+CD_EZ_OK:
 
         # 2. Check MANUAL_DIRECT mode on Channel 0o30 bits 3..2 (== 3 -> 0o14)
         READ    CHAN_MODE_FLAGS
@@ -1906,6 +1931,10 @@ CD_C12_WR:
 # ---- SM RCS Pitch/Yaw Rate-Limited Phase-Plane Control (I_TMP0=err, I_TMP1=rate -> A) ----
 CD_PY_CTRL:
         QXCH    I_RET1
+        # Clamp rate to +/-256 first so SU I_TMP1 and MP D_MUL8 never overflow
+        CA      I_TMP1
+        TC      CD_CLAMP_RATE
+        TS      I_TMP1
         # Deadband check: |err| <= 32 (~0.35 deg) AND |rate| <= 1 (~0.11 deg/s) -> 0
         CA      I_TMP0
         BZMF    PY_ENEG
@@ -1951,6 +1980,10 @@ PY_ZERO:
 # ---- SM RCS Roll Rate-Limited Phase-Plane Control (I_TMP0=err, I_TMP1=rate -> A) ----
 CD_ROLL_CTRL:
         QXCH    I_RET1
+        # Clamp rate to +/-256 first so SU I_TMP1 and MP D_MUL8 never overflow
+        CA      I_TMP1
+        TC      CD_CLAMP_RATE
+        TS      I_TMP1
         CA      I_TMP0
         BZMF    RL_ENEG
         TCF     RL_EABS
@@ -1990,13 +2023,15 @@ RL_ZERO:
 # ---- ISR-Safe Clamping & 7-Bit Packing Helpers ----
 CD_CLAMP_ERR:
         TS      I_TMP5
-        AD      DM_ERR_LIM
         BZMF    CCE_LO
+        AD      DM_ERR_LIM
+        BZMF    CCE_RET
         CA      D_ERR_LIM
         RETURN
 CCE_LO: CA      I_TMP5
         AD      D_ERR_LIM
         BZMF    CCE_MIN
+CCE_RET:
         CA      I_TMP5
         RETURN
 CCE_MIN:
@@ -2005,13 +2040,15 @@ CCE_MIN:
 
 CD_CLAMP_RATE:
         TS      I_TMP5
-        AD      DM_RATE_LIM
         BZMF    CCR_LO
+        AD      DM_RATE_LIM
+        BZMF    CCR_RET
         CA      D_RATE_LIM
         RETURN
 CCR_LO: CA      I_TMP5
         AD      D_RATE_LIM
         BZMF    CCR_MIN
+CCR_RET:
         CA      I_TMP5
         RETURN
 CCR_MIN:
@@ -2095,6 +2132,7 @@ C7_ZERO:
 
 D_ONE:          DEC     1
 DM_ONE:         DEC     -1
+D_MAX15:        OCT     37777           # +16383 (+180 deg clamp on exact MSU 0o40000 overflow)
 D_28:           DEC     28
 DM_28:          DEC     -28
 D_32:           DEC     32

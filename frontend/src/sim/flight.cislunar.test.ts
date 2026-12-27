@@ -122,6 +122,12 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (COLOSSUS-249-C
     expect(snap.agc.restartCount).toBe(0);
     expect(snap.predictedTrajectoryEnuM.length).toBe(80);
     expect(snap.trajectoryHistoryEnuM.length).toBeGreaterThan(10);
+
+    // 5. Mission event log accurately distinguishes J-2 SECO-2 from SPS LOI-1 SECO
+    const eventTitles = snap.events.map((e) => e.title);
+    expect(eventTitles).toContain("SECO-2 — TRANSLUNAR INJECTION COMPLETE");
+    expect(eventTitles).toContain("SPS SECO — LUNAR ORBIT CAPTURE");
+    expect(snap.events.filter((e) => e.title === "SPS SECO — LUNAR ORBIT CAPTURE")).toHaveLength(1);
   }, 60_000);
 
   it("captures cleanly into stable Lunar Orbit from the LOI_BURN preset under closed-loop P40 SPS guidance", () => {

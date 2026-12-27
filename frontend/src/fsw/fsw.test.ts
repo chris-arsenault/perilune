@@ -597,4 +597,57 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     }
     expect(Math.min(...passes)).toBe(CISLUNAR_IDLE_LOOP_MCT);
   });
+
+  it("handles exact +/-180 deg MSU overflow (0o40000) in CDAP_ENTRY without skipping EXTEND/READ or collapsing error to zero", () => {
+    const rom = buildColossusCislunarRom();
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+
+    const runCdapCase = (setup: () => void): void => {
+      cpu.reset(0o4000);
+      const e = cpu.memory.erasable;
+      e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(3); // TDE_FLIP (SM RCS active)
+      e[CISLUNAR_ERASABLE.ENG_IGN_FLG] = toAgc15(0);
+      e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
+      // PGNS_AUTO mode: active-low discretes unasserted, mode bits 3..2 = 00
+      cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~0o00014);
+      setup();
+
+      const entry = rom.sourceMap.byLabel["CDAP_ENTRY"];
+      expect(entry).toBeDefined();
+      cpu.memory.fb = (entry >>> 10) << 10;
+      cpu.memory.z = 0o2000 | (entry & 0o1777);
+      cpu.memory.q = 0o7770;
+      for (let i = 0; i < 600; i++) {
+        if (cpu.memory.z === 0o7770) break;
+        cpu.stepInstruction();
+      }
+      expect(cpu.memory.z).toBe(0o7770);
+      expect(cpu.getRegisters().inrupt).toBe(false);
+      expect(fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])).toBe(0);
+    };
+
+    // Case 1: Exact 180 deg roll error (CDUZ = 0o40000, CDUZ_CMD = 0o00000 -> MSU overflow!)
+    runCdapCase(() => {
+      const e = cpu.memory.erasable;
+      e[0o0034] = 0o40000; // CDUZ = -180 deg
+      e[CISLUNAR_ERASABLE.CDUZ_PREV] = 0o00000; // Also tests 180 deg rate MSU overflow!
+      e[CISLUNAR_ERASABLE.CDUZ_CMD] = 0o00000;
+    });
+    expect(Math.abs(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.DAP_ERR_Z]))).toBe(16_383);
+    expect(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.RCS_R_INT])).not.toBe(0);
+
+    // Case 2: Exact 180 deg pitch-around error (CDUY = 0o10000, CDUY_CMD = 0o50000 -> MSU overflow!)
+    runCdapCase(() => {
+      const e = cpu.memory.erasable;
+      e[0o0033] = 0o10000; // CDUY = +45 deg
+      e[CISLUNAR_ERASABLE.CDUY_PREV] = 0o10000;
+      e[CISLUNAR_ERASABLE.CDUY_CMD] = 0o50000; // -135 deg (+180 deg flip)
+      e[0o0034] = 0o00000;
+      e[CISLUNAR_ERASABLE.CDUZ_PREV] = 0o00000;
+      e[CISLUNAR_ERASABLE.CDUZ_CMD] = 0o00000;
+    });
+    expect(Math.abs(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.DAP_ERR_Y]))).toBe(16_383);
+    expect(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.RCS_P_INT])).not.toBe(0);
+  });
 });

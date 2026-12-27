@@ -1,6 +1,7 @@
 export * from "./agc";
 export * from "./crew";
 export * from "./frames";
+export * from "./launch";
 export * from "./math";
 export * from "./physics";
 export * from "./renderer";

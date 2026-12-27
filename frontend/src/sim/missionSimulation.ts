@@ -145,6 +145,12 @@ export class MissionSimulation implements MissionStageController {
         this.loadPreset(cmd.preset);
         return;
 
+      case "LOAD_STAGE":
+        if (cmd.stageId === this.stage.id && cmd.preset) {
+          this.loadPreset(cmd.preset);
+        }
+        return;
+
       case "STEP_SINGLE_CYCLE":
         this.stepSingleInstruction();
         return;

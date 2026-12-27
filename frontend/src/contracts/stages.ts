@@ -8,6 +8,7 @@
  */
 
 import {
+  EARTH_KSC_FRAME_DESCRIPTOR,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   type CelestialBodyId,
   type ReferenceFrameDescriptor,
@@ -67,4 +68,16 @@ export const POWERED_DESCENT_STAGE: MissionStageDescriptor = {
   activeVehicle: "LM_EAGLE_DESCENT",
   flightComputer: "LGC_LUMINARY",
   presets: ["PDI_FULL", "ALARM_1202", "HIGH_GATE_P64", "LOW_GATE_P66", "FINAL_HOVER"],
+};
+
+/** Canonical stage descriptor for the Apollo 11 Saturn V Launch to Earth Parking Orbit stage. */
+export const LAUNCH_TLI_STAGE: MissionStageDescriptor = {
+  id: "LAUNCH_TLI",
+  label: "Apollo 11 Saturn V Launch",
+  shortLabel: "LAUNCH",
+  primaryBody: "EARTH",
+  frame: EARTH_KSC_FRAME_DESCRIPTOR,
+  activeVehicle: "SATURN_V",
+  flightComputer: "CMC_COLOSSUS",
+  presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
 };

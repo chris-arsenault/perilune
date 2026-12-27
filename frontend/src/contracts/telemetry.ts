@@ -5,6 +5,12 @@
 
 import type { AgcSnapshot, DskyKey } from "./agc";
 import type { CrewTelemetry, OperationMode } from "./crew";
+import type {
+  LaunchPhase,
+  LaunchScenarioPreset,
+  LaunchVehicleTelemetry,
+  PoweredDescentPreset,
+} from "./launch";
 import type { Quat, Vec3 } from "./math";
 import type {
   CrewTapeEvent,
@@ -13,9 +19,9 @@ import type {
   TerrainPatchMeta,
   VehicleState6Dof,
 } from "./physics";
-import type { CompanionBodyState, MissionStageDescriptor } from "./stages";
+import type { CompanionBodyState, MissionStageDescriptor, MissionStageId } from "./stages";
 
-/** Powered Descent guidance phase (Luminary 099 programs P63, P64, P65, P66, P68, P70/71). */
+/** Powered Descent guidance phase (Luminary 099 programs P63–P68, P70/71) or Saturn V Launch phase. */
 export type GuidancePhase =
   | "PRE_PDI"
   | "P63_BRAKING"
@@ -23,19 +29,19 @@ export type GuidancePhase =
   | "P65_AUTO_LAND"
   | "P66_TERMINAL"
   | "P68_LANDED"
-  | "ABORT";
+  | "ABORT"
+  | LaunchPhase;
 
 /** Active flight control authority mode. */
 export type ControlMode = "PGNS_AUTO" | "PGNS_ATT_HOLD" | "P66_ROD" | "MANUAL_DIRECT";
 
 /** Entry-point scenario presets for instant exploration of key Apollo 11 moments. */
-export type SimScenarioPreset =
-  "PDI_FULL" | "HIGH_GATE_P64" | "ALARM_1202" | "LOW_GATE_P66" | "FINAL_HOVER";
+export type SimScenarioPreset = PoweredDescentPreset | LaunchScenarioPreset;
 
-/** Allan Klumpp quartic/quadratic Powered Descent Guidance law telemetry. */
+/** Allan Klumpp quartic/quadratic Powered Descent / Launch guidance telemetry. */
 export interface KlumppState {
-  /** Active Luminary descent/abort program number (63–66, 68 landing; 70 DPS / 71 APS abort). */
-  program: 63 | 64 | 65 | 66 | 68 | 70 | 71;
+  /** Active AGC/CMC program number (11/15 launch & TLI; 63–66, 68 landing; 70 DPS / 71 APS abort). */
+  program: 11 | 15 | 63 | 64 | 65 | 66 | 68 | 70 | 71;
   /** Time-to-go to active phase target (s). */
   tgoSec: number;
   /** Active guidance target position in ENU frame (m). */
@@ -104,7 +110,7 @@ export interface DapPhasePlaneState {
 export interface MissionEvent {
   id: string;
   missionTimeSec: number;
-  kind: "PHASE" | "ALARM" | "RADAR" | "PROP" | "CONTACT" | "CREW" | "DSKY";
+  kind: "PHASE" | "STAGE" | "ALARM" | "RADAR" | "PROP" | "CONTACT" | "CREW" | "DSKY";
   severity: "info" | "warn" | "critical" | "success";
   title: string;
   detail: string;
@@ -126,6 +132,8 @@ export interface ObservatorySnapshot {
   stage?: MissionStageDescriptor;
   /** Secondary / companion vehicles in the active reference frame (e.g. CSM Columbia). */
   companionBodies?: readonly CompanionBodyState[];
+  /** Saturn V launch-stage propulsion, staging, and atmospheric telemetry (present during launch). */
+  launch?: LaunchVehicleTelemetry;
   /** Mission time since PDI (s). */
   simTimeSec: number;
   paused: boolean;
@@ -154,9 +162,11 @@ export interface ObservatorySnapshot {
 export type SimCommand =
   | {
       type: "INIT";
+      stageId?: MissionStageId;
       preset?: SimScenarioPreset;
       perturbations?: Partial<PerturbationConfig>;
     }
+  | { type: "LOAD_STAGE"; stageId: MissionStageId; preset?: SimScenarioPreset }
   | { type: "SET_PAUSED"; paused: boolean }
   | { type: "STEP_SINGLE_CYCLE" }
   | { type: "STEP_FRAME"; dtSec: number }
@@ -181,6 +191,7 @@ export type WorkerToUiMessage =
       romName: string;
       romVersion: string;
       terrainMeta: TerrainPatchMeta;
+      stage?: MissionStageDescriptor;
     }
   | {
       type: "SNAPSHOT";

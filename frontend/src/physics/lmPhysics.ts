@@ -253,6 +253,7 @@ function buildCurvedApproachCondition(params: {
 export function createPresetInitialState(preset: SimScenarioPreset): LmInitialCondition {
   switch (preset) {
     case "PDI_FULL":
+    default:
       // 50,000 ft (~15,240 m) perilune, 480 km uprange East, 1,695 m/s orbital perilune speed,
       // 15,095 kg wet LM-5 Eagle
       return {

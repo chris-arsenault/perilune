@@ -45,19 +45,24 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackStageId, SoundtrackMet
   },
 };
 
-/** Map Apollo 11 Powered Descent phase to its cohesive soothing Voltaflora soundtrack stage. */
+/** Map Apollo 11 flight phase (Launch or Powered Descent) to its cohesive Voltaflora soundtrack stage. */
 export function phaseToSoundtrackStage(phase: GuidancePhase): SoundtrackStageId {
   switch (phase) {
     case "PRE_PDI":
     case "P63_BRAKING":
+    case "PRE_LAUNCH":
+    case "S1C_BOOST":
       return "p63-braking";
     case "P64_APPROACH":
+    case "S2_BOOST":
       return "p64-approach";
     case "P65_AUTO_LAND":
     case "P66_TERMINAL":
+    case "S4B_BOOST":
     case "ABORT":
       return "p65-terminal";
     case "P68_LANDED":
+    case "EARTH_ORBIT":
       return "p68-tranquility";
   }
 }
@@ -474,7 +479,7 @@ export class PeriluneSoundEngine {
     const now = ctx.currentTime;
 
     const notes =
-      phase === "P68_LANDED"
+      phase === "P68_LANDED" || phase === "EARTH_ORBIT"
         ? [587.33, 880.0, 1174.66]
         : phase === "ABORT"
           ? [622.25, 466.16]

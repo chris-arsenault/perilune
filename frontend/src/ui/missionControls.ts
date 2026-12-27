@@ -75,11 +75,14 @@ export function touchdownStatusTone(status: VehicleState6Dof["touchdownStatus"])
 export function guidancePhaseTone(phase: GuidancePhase): StatusTone {
   switch (phase) {
     case "P68_LANDED":
+    case "EARTH_ORBIT":
       return "emerald";
     case "ABORT":
       return "crimson";
     case "P66_TERMINAL":
       return "amber";
+    case "PRE_LAUNCH":
+      return "muted";
     default:
       return "cyan";
   }

@@ -7,11 +7,20 @@ import {
   AGC_MCT_HZ,
   AGC_MCT_SEC,
   AGC_PIPA_PULSE_MPS,
+  APOLLO11_LAUNCH_AZIMUTH_DEG,
+  APOLLO11_PARKING_ORBIT_ALT_M,
+  APOLLO_STACK_ORBIT_PAYLOAD_MASS_KG,
+  APOLLO_STACK_PAYLOAD_MASS_KG,
   AgcChannelIds,
+  DEG_TO_RAD,
   EARTH_BODY,
+  EARTH_KSC_FRAME_DESCRIPTOR,
+  EARTH_OMEGA,
+  EARTH_RADIUS,
   IDENTITY_MAT3,
   IDENTITY_QUAT,
   KSC_LC39A_FRAME,
+  LAUNCH_TLI_STAGE,
   MOON_BODY,
   MOON_J2,
   MOON_MU,
@@ -19,6 +28,11 @@ import {
   MOON_RADIUS,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   POWERED_DESCENT_STAGE,
+  SATURN_V_GEOMETRY,
+  SATURN_V_INTERSTAGE_MASS_KG,
+  SATURN_V_LES_MASS_KG,
+  SATURN_V_LIFTOFF_MASS_KG,
+  SATURN_V_STAGES,
   STANDARD_G0,
   TRANQUILITY_BASE_FRAME,
   TRANQUILITY_LAT_DEG,
@@ -31,10 +45,13 @@ import {
   type AgcSnapshot,
   type AgcSourceLocation,
   type KlumppState,
+  type LaunchVehicleTelemetry,
+  type MissionEvent,
   type ObservatorySnapshot,
   type RenderOverlayFlags,
   type SimCommand,
   type VehicleState6Dof,
+  type WorkerToUiMessage,
 } from "./index";
 
 describe("Perilune shared domain contracts", () => {
@@ -92,14 +109,15 @@ describe("Perilune shared domain contracts", () => {
 
   it("supports strongly typed SimCommand, RenderOverlayFlags, and telemetry shapes", () => {
     const commands: SimCommand[] = [
-      { type: "INIT", preset: "PDI_FULL" },
+      { type: "INIT", stageId: "POWERED_DESCENT", preset: "PDI_FULL" },
+      { type: "LOAD_STAGE", stageId: "LAUNCH_TLI", preset: "LAUNCH_FULL" },
       { type: "DSKY_KEY", key: "VERB" },
       { type: "INJECT_RR_OVERLOAD" },
       { type: "REDESIGNATE_LPD", downrangeClicks: 2, crossrangeClicks: -1 },
       { type: "ROD_CLICK", deltaClicks: 1 },
       { type: "STEP_SINGLE_CYCLE" },
     ];
-    expect(commands).toHaveLength(6);
+    expect(commands).toHaveLength(7);
 
     const overlays: RenderOverlayFlags = {
       terrainContours: true,
@@ -165,5 +183,205 @@ describe("Perilune shared domain contracts", () => {
         MOON_OMEGA * Math.cos((TRANQUILITY_LAT_DEG * Math.PI) / 180) * (MOON_RADIUS + 15_240),
       4
     );
+  });
+
+  it("defines authentic SA-506 Saturn V stage specs, liftoff mass, and TWR", () => {
+    const [s1c, s2, s4b] = SATURN_V_STAGES;
+    expect(s1c.stage).toBe(1);
+    expect(s1c.name).toBe("S-IC");
+    expect(s1c.engineName).toBe("F-1");
+    expect(s1c.engineCount).toBe(5);
+    expect(s1c.dryMassKg).toBe(130_000);
+    expect(s1c.propellantMassKg).toBe(2_149_000);
+    expect(s1c.thrustSeaLevelN).toBe(33_850_000);
+    expect(s1c.thrustVacN).toBe(38_700_000);
+    expect(s1c.ispSeaLevelSec).toBe(263);
+    expect(s1c.ispVacSec).toBe(304);
+    expect(s1c.gimbalMaxRad).toBeCloseTo(5.1 * DEG_TO_RAD, 10);
+    expect(s1c.centerCutoffSec).toBe(135.2);
+
+    expect(s2.stage).toBe(2);
+    expect(s2.name).toBe("S-II");
+    expect(s2.engineName).toBe("J-2");
+    expect(s2.engineCount).toBe(5);
+    expect(s2.dryMassKg).toBe(36_200);
+    expect(s2.propellantMassKg).toBe(456_100);
+    expect(s2.thrustVacN).toBe(5_115_000);
+    expect(s2.thrustSeaLevelN).toBe(2_429_929);
+    expect(s2.ispVacSec).toBe(421);
+    expect(s2.ispSeaLevelSec).toBe(200);
+    expect(s2.gimbalMaxRad).toBeCloseTo(7.0 * DEG_TO_RAD, 10);
+    expect(s2.centerCutoffSec).toBe(460.6);
+
+    expect(s4b.stage).toBe(3);
+    expect(s4b.name).toBe("S-IVB");
+    expect(s4b.engineName).toBe("J-2");
+    expect(s4b.engineCount).toBe(1);
+    expect(s4b.dryMassKg).toBe(13_500);
+    expect(s4b.propellantMassKg).toBe(108_600);
+    expect(s4b.thrustVacN).toBe(1_001_000);
+    expect(s4b.thrustSeaLevelN).toBe(475_534);
+    expect(s4b.ispVacSec).toBe(421);
+    expect(s4b.ispSeaLevelSec).toBe(200);
+    expect(s4b.gimbalMaxRad).toBeCloseTo(7.0 * DEG_TO_RAD, 10);
+    expect(s4b.centerCutoffSec).toBeNull();
+
+    expect(SATURN_V_INTERSTAGE_MASS_KG).toBe(5_200);
+    expect(SATURN_V_LES_MASS_KG).toBe(4_170);
+    expect(APOLLO_STACK_PAYLOAD_MASS_KG).toBe(49_700);
+    expect(APOLLO_STACK_ORBIT_PAYLOAD_MASS_KG).toBe(45_530);
+
+    const summedLiftoffMassKg =
+      SATURN_V_STAGES.reduce((acc, s) => acc + s.dryMassKg + s.propellantMassKg, 0) +
+      SATURN_V_INTERSTAGE_MASS_KG +
+      APOLLO_STACK_PAYLOAD_MASS_KG;
+    expect(summedLiftoffMassKg).toBe(2_948_300);
+    expect(SATURN_V_LIFTOFF_MASS_KG).toBe(summedLiftoffMassKg);
+
+    const liftoffTwr = s1c.thrustSeaLevelN / (SATURN_V_LIFTOFF_MASS_KG * STANDARD_G0);
+    expect(liftoffTwr).toBeGreaterThan(1.16);
+    expect(liftoffTwr).toBeLessThan(1.18);
+    expect(liftoffTwr).toBeCloseTo(1.17, 2);
+
+    // Choked-nozzle consistency: constant mass flow implies F_SL / F_vac ≈ Isp_SL / Isp_vac
+    for (const stage of SATURN_V_STAGES) {
+      const thrustRatio = stage.thrustSeaLevelN / stage.thrustVacN;
+      const ispRatio = stage.ispSeaLevelSec / stage.ispVacSec;
+      expect(Math.abs(thrustRatio - ispRatio)).toBeLessThan(0.01);
+    }
+  });
+
+  it("defines contiguous SA-506 Saturn V geometry and KSC LC-39A pad dimensions", () => {
+    expect(SATURN_V_GEOMETRY.totalHeightM).toBe(110.6);
+    expect(SATURN_V_GEOMETRY.s1c.zBaseM).toBe(0);
+    expect(SATURN_V_GEOMETRY.s1c.zTopM).toBe(42.1);
+    expect(SATURN_V_GEOMETRY.s1c.radiusM).toBe(5.03);
+    expect(SATURN_V_GEOMETRY.s1c.finSpanRadiusM).toBe(9.1);
+    expect(SATURN_V_GEOMETRY.s1c.finCount).toBe(4);
+    expect(SATURN_V_GEOMETRY.s1c.engineGimbalPlaneZM).toBe(0);
+
+    expect(SATURN_V_GEOMETRY.interstage.zBaseM).toBe(SATURN_V_GEOMETRY.s1c.zTopM);
+    expect(SATURN_V_GEOMETRY.interstage.zTopM).toBe(48.2);
+    expect(SATURN_V_GEOMETRY.interstage.radiusM).toBe(5.03);
+
+    expect(SATURN_V_GEOMETRY.s2.zBaseM).toBe(SATURN_V_GEOMETRY.interstage.zTopM);
+    expect(SATURN_V_GEOMETRY.s2.zTopM).toBe(67.0);
+    expect(SATURN_V_GEOMETRY.s2.radiusM).toBe(5.03);
+
+    expect(SATURN_V_GEOMETRY.s4b.zBaseM).toBe(SATURN_V_GEOMETRY.s2.zTopM);
+    expect(SATURN_V_GEOMETRY.s4b.zTopM).toBe(85.5);
+    expect(SATURN_V_GEOMETRY.s4b.radiusM).toBe(3.3);
+
+    expect(SATURN_V_GEOMETRY.sla.zBaseM).toBe(SATURN_V_GEOMETRY.s4b.zTopM);
+    expect(SATURN_V_GEOMETRY.sla.zTopM).toBe(94.0);
+    expect(SATURN_V_GEOMETRY.sla.radiusBottomM).toBe(3.3);
+    expect(SATURN_V_GEOMETRY.sla.radiusTopM).toBe(1.95);
+
+    expect(SATURN_V_GEOMETRY.csm.zBaseM).toBe(SATURN_V_GEOMETRY.sla.zTopM);
+    expect(SATURN_V_GEOMETRY.csm.zTopM).toBe(100.5);
+    expect(SATURN_V_GEOMETRY.csm.radiusM).toBe(1.95);
+
+    expect(SATURN_V_GEOMETRY.les.zBaseM).toBe(SATURN_V_GEOMETRY.csm.zTopM);
+    expect(SATURN_V_GEOMETRY.les.zTopM).toBe(SATURN_V_GEOMETRY.totalHeightM);
+
+    expect(SATURN_V_GEOMETRY.pad.padDeckZ).toBe(0);
+    expect(SATURN_V_GEOMETRY.pad.lutHeightM).toBe(120);
+    expect(SATURN_V_GEOMETRY.pad.lutOffsetEnuM).toEqual([-24, 0, 0]);
+  });
+
+  it("exposes KSC LC-39A Earth frame descriptor, launch constants, and LAUNCH_TLI_STAGE", () => {
+    expect(EARTH_KSC_FRAME_DESCRIPTOR).toEqual({
+      id: "EARTH_KSC_ENU",
+      bodyId: "EARTH",
+      kind: "LOCAL_ENU",
+      originLatDeg: KSC_LC39A_FRAME.latDeg,
+      originLonDeg: KSC_LC39A_FRAME.lonDeg,
+      label: "KSC LC-39A ENU",
+    });
+    expect(APOLLO11_LAUNCH_AZIMUTH_DEG).toBe(72.0);
+    expect(APOLLO11_PARKING_ORBIT_ALT_M).toBe(185_200);
+
+    expect(LAUNCH_TLI_STAGE).toEqual({
+      id: "LAUNCH_TLI",
+      label: "Apollo 11 Saturn V Launch",
+      shortLabel: "LAUNCH",
+      primaryBody: "EARTH",
+      frame: EARTH_KSC_FRAME_DESCRIPTOR,
+      activeVehicle: "SATURN_V",
+      flightComputer: "CMC_COLOSSUS",
+      presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
+    });
+
+    // KSC LC-39A pad rest velocity in ECI equals Earth's eastward surface rotation (~408 m/s)
+    const padInertial = localEnuToBodyInertial(ZERO_VEC3, ZERO_VEC3, EARTH_KSC_FRAME_DESCRIPTOR);
+    expect(padInertial.rInertialM[2]).toBeCloseTo(EARTH_RADIUS, 4);
+    expect(padInertial.vInertialMps[0]).toBeCloseTo(
+      EARTH_OMEGA * Math.cos(KSC_LC39A_FRAME.latDeg * DEG_TO_RAD) * EARTH_RADIUS,
+      4
+    );
+
+    // Compile-time structural check for Launch telemetry, MissionEvent STAGE, and READY stage
+    const launchPhase: ObservatorySnapshot["phase"] = "S1C_BOOST";
+    const launchProg: KlumppState["program"] = 11;
+    const stageEvent: MissionEvent["kind"] = "STAGE";
+    const readyMsg: WorkerToUiMessage = {
+      type: "READY",
+      romName: "COLOSSUS-249",
+      romVersion: "1.0",
+      terrainMeta: {
+        originLatDeg: KSC_LC39A_FRAME.latDeg,
+        originLonDeg: KSC_LC39A_FRAME.lonDeg,
+        boundsMinEnuM: [-1000, -1000],
+        boundsMaxEnuM: [1000, 1000],
+        craters: [],
+        nominalLandingSiteEnuM: ZERO_VEC3,
+        actualTranquilityBaseEnuM: ZERO_VEC3,
+      },
+      stage: LAUNCH_TLI_STAGE,
+    };
+    const sampleLaunchTelemetry: LaunchVehicleTelemetry = {
+      activeStage: 1,
+      stageName: "S-IC",
+      enginesActive: 5,
+      enginesTotal: 5,
+      centerEngineCutoff: false,
+      interstageAttached: true,
+      lesAttached: true,
+      holdDownReleased: true,
+      towerCleared: false,
+      axialGLoad: 1.17,
+      stagePropellantKg: 2_149_000,
+      stagePropellantInitialKg: 2_149_000,
+      stagePropellantPct: 100,
+      aero: {
+        machNumber: 0.05,
+        dynamicPressurePa: 180,
+        maxQPa: 180,
+        angleOfAttackDeg: 0,
+        sideslipDeg: 0,
+        dragN: 5000,
+        normalForceN: 0,
+        aeroAsymmetryTorqueBodyNm: ZERO_VEC3,
+        windSpeedEnuMps: ZERO_VEC3,
+      },
+      atmosphere: {
+        altitudeM: 0,
+        densityKgM3: 1.225,
+        pressurePa: 101_325,
+        temperatureK: 288.15,
+        speedOfSoundMps: 340.3,
+      },
+      launchAzimuthDeg: APOLLO11_LAUNCH_AZIMUTH_DEG,
+      downrangeM: 0,
+      gimbalPitchRad: 0,
+      gimbalYawRad: 0,
+      engineThrustN: 33_850_000,
+      engineIspSec: 263,
+    };
+    expect(launchPhase).toBe("S1C_BOOST");
+    expect(launchProg).toBe(11);
+    expect(stageEvent).toBe("STAGE");
+    expect(readyMsg.type).toBe("READY");
+    expect(sampleLaunchTelemetry.activeStage).toBe(1);
   });
 });

@@ -137,6 +137,22 @@ export const MOON_TRANQUILITY_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
   label: "Tranquility Base ENU",
 };
 
+/** Pre-built frame descriptor for Kennedy Space Center LC-39A Saturn V Launch. */
+export const EARTH_KSC_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
+  id: "EARTH_KSC_ENU",
+  bodyId: "EARTH",
+  kind: "LOCAL_ENU",
+  originLatDeg: KSC_LC39A_FRAME.latDeg,
+  originLonDeg: KSC_LC39A_FRAME.lonDeg,
+  label: "KSC LC-39A ENU",
+};
+
+/** Apollo 11 SA-506 nominal launch flight azimuth from KSC LC-39A (deg clockwise from North). */
+export const APOLLO11_LAUNCH_AZIMUTH_DEG = 72.0;
+
+/** Apollo 11 target Earth parking orbit altitude (~100 nmi circular, m). */
+export const APOLLO11_PARKING_ORBIT_ALT_M = 185_200;
+
 /**
  * Convert a position & surface-relative velocity in a local surface ENU frame into
  * body-centered inertial `(r_inertial, v_inertial)` expressed in the instantaneous ENU basis,

@@ -94,13 +94,32 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
   const cmd = event.data;
   try {
     if (cmd.type === "INIT") {
+      const stageId = cmd.stageId ?? "POWERED_DESCENT";
+      const nextSim = createStageController(stageId, cmd.preset, cmd.perturbations);
       stopLoop();
-      sim = createStageController("POWERED_DESCENT", cmd.preset ?? "PDI_FULL", cmd.perturbations);
+      sim = nextSim;
       postMsg({
         type: "READY",
         romName: sim.rom.name,
         romVersion: sim.rom.version,
         terrainMeta: sim.terrainMeta,
+        stage: sim.stage,
+      });
+      emitSnapshot();
+      startLoop();
+      return;
+    }
+
+    if (cmd.type === "LOAD_STAGE") {
+      const nextSim = createStageController(cmd.stageId, cmd.preset);
+      stopLoop();
+      sim = nextSim;
+      postMsg({
+        type: "READY",
+        romName: sim.rom.name,
+        romVersion: sim.rom.version,
+        terrainMeta: sim.terrainMeta,
+        stage: sim.stage,
       });
       emitSnapshot();
       startLoop();
@@ -114,6 +133,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
         romName: sim.rom.name,
         romVersion: sim.rom.version,
         terrainMeta: sim.terrainMeta,
+        stage: sim.stage,
       });
       startLoop();
     }

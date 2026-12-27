@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CameraMode,
+  DskyKey,
   ObservatorySnapshot,
   PerturbationConfig,
   RenderOverlayFlags,
@@ -22,6 +23,7 @@ import {
   VehicleInspector,
   ViewportCanvas,
   createWorkerSimClient,
+  type OperationMode,
   type SimClient,
 } from "./ui";
 
@@ -68,6 +70,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [workerError, setWorkerError] = useState<string | null>(null);
 
   const [activePreset, setActivePreset] = useState<SimScenarioPreset>("PDI_FULL");
+  const [operationMode, setOperationMode] = useState<OperationMode>("AUTO");
+  const [highlightedDskyKey, setHighlightedDskyKey] = useState<DskyKey | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>("CHASE_ORBIT");
   const [overlays, setOverlays] = useState<RenderOverlayFlags>(() => createDefaultOverlayFlags());
   const [leftDockOpen, setLeftDockOpen] = useState(true);
@@ -76,7 +80,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const clientRef = useRef<SimClient | null>(null);
   const pausedRef = useRef(true);
+  const operationModeRef = useRef<OperationMode>("AUTO");
+  const keyFlashTimerRef = useRef<number | null>(null);
   pausedRef.current = snapshot?.paused ?? true;
+  operationModeRef.current = operationMode;
 
   useEffect(() => {
     const ownClient = !injectedClient;
@@ -111,9 +118,69 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     };
   }, [injectedClient]);
 
-  const sendCommand = useCallback((command: SimCommand) => {
-    clientRef.current?.send(command);
+  const flashDskyKey = useCallback((key: DskyKey) => {
+    if (keyFlashTimerRef.current !== null) {
+      window.clearTimeout(keyFlashTimerRef.current);
+    }
+    setHighlightedDskyKey(key);
+    keyFlashTimerRef.current = window.setTimeout(() => {
+      setHighlightedDskyKey(null);
+      keyFlashTimerRef.current = null;
+    }, 360);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (keyFlashTimerRef.current !== null) {
+        window.clearTimeout(keyFlashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const sendCommand = useCallback(
+    (command: SimCommand) => {
+      if (command.type === "DSKY_KEY") {
+        flashDskyKey(command.key);
+      }
+      clientRef.current?.send(command);
+    },
+    [flashDskyKey]
+  );
+
+  const handleOperationModeChange = useCallback(
+    (mode: OperationMode) => {
+      setOperationMode(mode);
+      if (mode === "AUTO") {
+        sendCommand({
+          type: "SET_MANUAL_INPUT",
+          input: { pitchRateCmd: 0, rollRateCmd: 0, yawRateCmd: 0 },
+        });
+        sendCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
+      } else {
+        sendCommand({ type: "SET_CONTROL_MODE", mode: "P66_ROD" });
+      }
+    },
+    [sendCommand]
+  );
+
+  // Automated crew tape DSKY response: in AUTO mode, visibly press KEY_REL on the
+  // DSKY keypad ~1.6 s after an authentic 1202/1201 alarm trips so the user sees the
+  // historical astronaut input happen live.
+  const activeAlarmCode = snapshot?.agc.dsky.alarmCode ?? null;
+  useEffect(() => {
+    if (operationMode !== "AUTO" || activeAlarmCode === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (operationModeRef.current === "AUTO") {
+        flashDskyKey("KEY_REL");
+        clientRef.current?.send({ type: "DSKY_KEY", key: "KEY_REL" });
+      }
+    }, 1600);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [operationMode, activeAlarmCode, flashDskyKey]);
 
   const handleSelectPreset = useCallback(
     (preset: SimScenarioPreset) => {
@@ -184,7 +251,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       }
 
       const lower = e.key.toLowerCase();
-      if (isFlightKey(lower) && !pressedKeys.has(lower)) {
+      if (operationModeRef.current === "MANUAL" && isFlightKey(lower) && !pressedKeys.has(lower)) {
         pressedKeys.add(lower);
         pushManualRates();
       }
@@ -237,12 +304,14 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           romVersion={romVersion}
           snapshot={snapshot}
           activePreset={activePreset}
+          operationMode={operationMode}
           cameraMode={cameraMode}
           overlays={overlays}
           leftDockOpen={leftDockOpen}
           rightDockOpen={rightDockOpen}
           onCommand={sendCommand}
           onSelectPreset={handleSelectPreset}
+          onOperationModeChange={handleOperationModeChange}
           onCameraModeChange={setCameraMode}
           onToggleOverlay={handleToggleOverlay}
           onToggleLeftDock={() => setLeftDockOpen((prev) => !prev)}
@@ -267,7 +336,12 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           {/* Left Dock: Flight Deck Console */}
           {leftDockOpen && (
             <aside className="obs-dock obs-dock--left" aria-label="Left Flight Deck Console">
-              <DskyPanel dsky={snapshot?.agc.dsky ?? null} onCommand={sendCommand} />
+              <DskyPanel
+                dsky={snapshot?.agc.dsky ?? null}
+                operationMode={operationMode}
+                highlightedKey={highlightedDskyKey}
+                onCommand={sendCommand}
+              />
               <FdaiBall
                 attitude={snapshot?.vehicle.attitude ?? null}
                 eulerAnglesRad={snapshot?.vehicle.eulerAnglesRad ?? null}
@@ -275,9 +349,12 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
                 attitudeErrorDeg={snapshot?.klumpp.attitudeErrorDeg ?? null}
               />
               <ControlPanel
+                operationMode={operationMode}
                 controlMode={controlMode}
                 perturbations={perturbations}
-                redesignationOffsetEnuM={snapshot?.klumpp.redesignationOffsetEnuM ?? null}
+                dap={snapshot?.dap ?? null}
+                dps={snapshot?.vehicle.dps ?? null}
+                klumpp={snapshot?.klumpp ?? null}
                 onCommand={sendCommand}
               />
             </aside>

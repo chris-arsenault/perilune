@@ -21,6 +21,6 @@ export {
 } from "./format";
 export { GuidanceInspector, type GuidanceInspectorProps } from "./GuidanceInspector";
 export { createWorkerSimClient, type SimClient, type SimClientListener } from "./simClient";
-export { TopBar, type TopBarProps } from "./TopBar";
+export { TopBar, type OperationMode, type TopBarProps } from "./TopBar";
 export { VehicleInspector, type VehicleInspectorProps } from "./VehicleInspector";
 export { ViewportCanvas, type ViewportCanvasProps } from "./ViewportCanvas";

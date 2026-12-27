@@ -14,17 +14,21 @@ import {
   formatTouchdownStatus,
 } from "./format";
 
+export type OperationMode = "AUTO" | "MANUAL";
+
 export interface TopBarProps {
   romName: string | null;
   romVersion: string | null;
   snapshot: ObservatorySnapshot | null;
   activePreset: SimScenarioPreset;
+  operationMode: OperationMode;
   cameraMode: CameraMode;
   overlays: RenderOverlayFlags;
   leftDockOpen: boolean;
   rightDockOpen: boolean;
   onCommand: (command: SimCommand) => void;
   onSelectPreset: (preset: SimScenarioPreset) => void;
+  onOperationModeChange: (mode: OperationMode) => void;
   onCameraModeChange: (mode: CameraMode) => void;
   onToggleOverlay: (key: keyof RenderOverlayFlags) => void;
   onToggleLeftDock: () => void;
@@ -68,12 +72,14 @@ export function TopBar({
   romVersion,
   snapshot,
   activePreset,
+  operationMode,
   cameraMode,
   overlays,
   leftDockOpen,
   rightDockOpen,
   onCommand,
   onSelectPreset,
+  onOperationModeChange,
   onCameraModeChange,
   onToggleOverlay,
   onToggleLeftDock,
@@ -162,6 +168,33 @@ export function TopBar({
           <span className={`obs-pill obs-pill--${phaseTone}`} data-testid="phase-pill">
             {formatPhaseLabel(phase)}
           </span>
+
+          <div
+            className="obs-seg obs-mode-switch"
+            role="group"
+            aria-label="Automated or Manual Mode"
+          >
+            <button
+              type="button"
+              className={`obs-btn obs-btn--seg ${operationMode === "AUTO" ? "is-active-auto" : ""}`}
+              onClick={() => onOperationModeChange("AUTO")}
+              aria-pressed={operationMode === "AUTO"}
+              title="Automated AGC Run — watch onboard computer & crew tape fly"
+              data-testid="mode-toggle-auto"
+            >
+              AUTO
+            </button>
+            <button
+              type="button"
+              className={`obs-btn obs-btn--seg ${operationMode === "MANUAL" ? "is-active-manual" : ""}`}
+              onClick={() => onOperationModeChange("MANUAL")}
+              aria-pressed={operationMode === "MANUAL"}
+              title="Manual Pilot Override — drag vector stick, click DSKY, or use W/S/A/D/Q/E"
+              data-testid="mode-toggle-manual"
+            >
+              MANUAL
+            </button>
+          </div>
         </div>
 
         <div className="obs-topbar-group obs-topbar-group--clocks">

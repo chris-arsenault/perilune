@@ -2,8 +2,12 @@ import { useEffect, useRef } from "react";
 import type { DskyKey, DskyLamps, DskyState, SimCommand } from "../contracts";
 import { formatOctal } from "./format";
 
+import type { OperationMode } from "./TopBar";
+
 export interface DskyPanelProps {
   dsky: DskyState | null;
+  operationMode?: OperationMode;
+  highlightedKey?: DskyKey | null;
   onCommand: (command: SimCommand) => void;
 }
 
@@ -68,8 +72,14 @@ function renderFiveDigits(val: string): string {
 
 const MACRO_KEY_PACE_MS = 70;
 
-export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
+export function DskyPanel({
+  dsky,
+  operationMode = "MANUAL",
+  highlightedKey = null,
+  onCommand,
+}: DskyPanelProps) {
   const state = dsky ?? EMPTY_DSKY;
+  const isAuto = operationMode === "AUTO";
   const macroTimersRef = useRef<number[]>([]);
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
@@ -94,6 +104,9 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
     onCommand({ type: "DSKY_KEY", key });
   };
 
+  const keyClass = (key: DskyKey, extra = ""): string =>
+    `obs-dsky-key${extra ? ` ${extra}` : ""}${highlightedKey === key ? " is-active-key" : ""}`;
+
   /**
    * Real Block II CHAN_DSKY_IN (0o15) is a single 5-bit hardware register serviced
    * via KEYRUPT1, so multi-key macros must be paced rather than fired synchronously.
@@ -116,6 +129,14 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
       <header className="obs-panel-header">
         <span className="obs-panel-title">BLOCK II DSKY</span>
         <div className="obs-panel-meta">
+          {isAuto && (
+            <span
+              className="obs-micro-tag obs-micro-tag--cyan"
+              title="Watching live AGC & automated crew DSKY activity"
+            >
+              AUTO
+            </span>
+          )}
           {state.alarmCode !== null ? (
             <span className="obs-alarm-badge" data-testid="dsky-alarm-badge">
               ALARM {formatOctal(state.alarmCode, 4)}
@@ -226,11 +247,15 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
       </div>
 
       {/* Authentic 19-Key Block II DSKY Keypad (7 columns: 2-3-3-3-3-3-2) */}
-      <div className="obs-dsky-keypad" role="group" aria-label="DSKY 19-Key Keypad">
+      <div
+        className={`obs-dsky-keypad ${isAuto ? "is-auto-mirror" : ""}`}
+        role="group"
+        aria-label="DSKY 19-Key Keypad"
+      >
         <div className="obs-dsky-keycol obs-dsky-keycol--pair">
           <button
             type="button"
-            className="obs-dsky-key obs-dsky-key--cmd"
+            className={keyClass("VERB", "obs-dsky-key--cmd")}
             onClick={() => pressKey("VERB")}
             data-testid="dsky-key-VERB"
           >
@@ -238,7 +263,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key obs-dsky-key--cmd"
+            className={keyClass("NOUN", "obs-dsky-key--cmd")}
             onClick={() => pressKey("NOUN")}
             data-testid="dsky-key-NOUN"
           >
@@ -249,7 +274,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
         <div className="obs-dsky-keycol">
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("PLUS")}
             onClick={() => pressKey("PLUS")}
             data-testid="dsky-key-PLUS"
           >
@@ -257,7 +282,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("MINUS")}
             onClick={() => pressKey("MINUS")}
             data-testid="dsky-key-MINUS"
           >
@@ -265,7 +290,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("0")}
             onClick={() => pressKey("0")}
             data-testid="dsky-key-0"
           >
@@ -276,7 +301,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
         <div className="obs-dsky-keycol">
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("7")}
             onClick={() => pressKey("7")}
             data-testid="dsky-key-7"
           >
@@ -284,7 +309,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("4")}
             onClick={() => pressKey("4")}
             data-testid="dsky-key-4"
           >
@@ -292,7 +317,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("1")}
             onClick={() => pressKey("1")}
             data-testid="dsky-key-1"
           >
@@ -303,7 +328,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
         <div className="obs-dsky-keycol">
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("8")}
             onClick={() => pressKey("8")}
             data-testid="dsky-key-8"
           >
@@ -311,7 +336,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("5")}
             onClick={() => pressKey("5")}
             data-testid="dsky-key-5"
           >
@@ -319,7 +344,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("2")}
             onClick={() => pressKey("2")}
             data-testid="dsky-key-2"
           >
@@ -330,7 +355,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
         <div className="obs-dsky-keycol">
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("9")}
             onClick={() => pressKey("9")}
             data-testid="dsky-key-9"
           >
@@ -338,7 +363,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("6")}
             onClick={() => pressKey("6")}
             data-testid="dsky-key-6"
           >
@@ -346,7 +371,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key"
+            className={keyClass("3")}
             onClick={() => pressKey("3")}
             data-testid="dsky-key-3"
           >
@@ -357,7 +382,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
         <div className="obs-dsky-keycol">
           <button
             type="button"
-            className="obs-dsky-key obs-dsky-key--cmd"
+            className={keyClass("CLR", "obs-dsky-key--cmd")}
             onClick={() => pressKey("CLR")}
             data-testid="dsky-key-CLR"
           >
@@ -365,7 +390,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key obs-dsky-key--cmd"
+            className={keyClass("PRO", "obs-dsky-key--cmd")}
             onClick={() => pressKey("PRO")}
             data-testid="dsky-key-PRO"
           >
@@ -373,7 +398,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key obs-dsky-key--cmd"
+            className={keyClass("KEY_REL", "obs-dsky-key--cmd")}
             onClick={() => pressKey("KEY_REL")}
             data-testid="dsky-key-KEY_REL"
           >
@@ -384,7 +409,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
         <div className="obs-dsky-keycol obs-dsky-keycol--pair">
           <button
             type="button"
-            className="obs-dsky-key obs-dsky-key--entr"
+            className={keyClass("ENTR", "obs-dsky-key--entr")}
             onClick={() => pressKey("ENTR")}
             data-testid="dsky-key-ENTR"
           >
@@ -392,7 +417,7 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
           </button>
           <button
             type="button"
-            className="obs-dsky-key obs-dsky-key--cmd"
+            className={keyClass("RSET", "obs-dsky-key--cmd")}
             onClick={() => pressKey("RSET")}
             data-testid="dsky-key-RSET"
           >
@@ -401,35 +426,37 @@ export function DskyPanel({ dsky, onCommand }: DskyPanelProps) {
         </div>
       </div>
 
-      {/* Quick-macro strip for Apollo 11 procedures */}
-      <div className="obs-dsky-macros" aria-label="DSKY Quick Macros">
-        <button
-          type="button"
-          className="obs-btn obs-btn--xs"
-          onClick={runV37E66E}
-          title="Key VERB 37 ENTR 66 ENTR (Switch to P66 Manual ROD)"
-          data-testid="dsky-macro-v37e66e"
-        >
-          V37E 66E
-        </button>
-        <button
-          type="button"
-          className="obs-btn obs-btn--xs"
-          onClick={() => pressKey("KEY_REL")}
-          title="Release DSKY keyboard lock"
-        >
-          KEY REL
-        </button>
-        <button
-          type="button"
-          className="obs-btn obs-btn--xs obs-btn--crimson-outline"
-          onClick={() => onCommand({ type: "INJECT_ALARM", code: 0o1202 })}
-          title="Inject Executive Overflow Alarm 1202"
-          data-testid="dsky-macro-1202"
-        >
-          INJECT 1202
-        </button>
-      </div>
+      {/* Quick-macro strip shown in MANUAL mode only */}
+      {!isAuto && (
+        <div className="obs-dsky-macros" aria-label="DSKY Quick Macros">
+          <button
+            type="button"
+            className="obs-btn obs-btn--xs"
+            onClick={runV37E66E}
+            title="Key VERB 37 ENTR 66 ENTR (Switch to P66 Manual ROD)"
+            data-testid="dsky-macro-v37e66e"
+          >
+            V37E 66E
+          </button>
+          <button
+            type="button"
+            className="obs-btn obs-btn--xs"
+            onClick={() => pressKey("KEY_REL")}
+            title="Release DSKY keyboard lock"
+          >
+            KEY REL
+          </button>
+          <button
+            type="button"
+            className="obs-btn obs-btn--xs obs-btn--crimson-outline"
+            onClick={() => onCommand({ type: "INJECT_ALARM", code: 0o1202 })}
+            title="Inject Executive Overflow Alarm 1202"
+            data-testid="dsky-macro-1202"
+          >
+            INJECT 1202
+          </button>
+        </div>
+      )}
     </section>
   );
 }

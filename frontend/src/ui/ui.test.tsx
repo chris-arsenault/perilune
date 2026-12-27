@@ -699,17 +699,24 @@ describe("Perilune Observatory UI Components", () => {
     expect(container.querySelector('[data-testid="clock-get"]')?.textContent).toBe("102:42:07");
     expect(container.textContent).toContain("Program Alarm. It's a 1202.");
 
-    // Verify transport, preset, perturbation, and DSKY commands are forwarded cleanly
+    // Verify transport, preset, perturbation (inside collapsible Physics Lab), and DSKY commands
     const pauseBtn = container.querySelector('[data-testid="btn-play-pause"]') as HTMLButtonElement;
     const stepCycleBtn = container.querySelector(
       '[data-testid="btn-step-cycle"]'
     ) as HTMLButtonElement;
-    const perturbJ2Btn = container.querySelector(
-      '[data-testid="perturb-j2Gravity"]'
+    const labToggleBtn = container.querySelector(
+      '[data-testid="btn-toggle-physics-lab"]'
     ) as HTMLButtonElement;
     const dskyProBtn = container.querySelector('[data-testid="dsky-key-PRO"]') as HTMLButtonElement;
     const presetHoverBtn = Array.from(container.querySelectorAll("button")).find(
       (b) => b.textContent === "HOVER"
+    ) as HTMLButtonElement;
+
+    act(() => {
+      labToggleBtn.click();
+    });
+    const perturbJ2Btn = container.querySelector(
+      '[data-testid="perturb-j2Gravity"]'
     ) as HTMLButtonElement;
 
     act(() => {
@@ -750,7 +757,22 @@ describe("Perilune Observatory UI Components", () => {
     expect(fdaiSvg).not.toBeNull();
     expect(fdaiSvg?.innerHTML).not.toContain("NaN");
 
-    // Verify flight actions (ENGAGE_P66, ROD_CLICK, ENGINE_STOP) and keyboard shortcuts
+    // Starts in AUTO mode (AGC live mirror, no manual button strip)
+    expect(container.querySelector('[data-testid="ctrl-authority-badge"]')?.textContent).toBe(
+      "AUTO MIRROR"
+    );
+    expect(container.querySelector('[data-testid="manual-controls-strip"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vector-aca-stick"]')).not.toBeNull();
+
+    // Switch to MANUAL mode to unlock pilot controls (P66, ROD, ENG STOP)
+    const manualToggleBtn = container.querySelector(
+      '[data-testid="mode-toggle-manual"]'
+    ) as HTMLButtonElement;
+    act(() => {
+      manualToggleBtn.click();
+    });
+    expect(mock.sent).toContainEqual({ type: "SET_CONTROL_MODE", mode: "P66_ROD" });
+
     const engageP66Btn = container.querySelector(
       '[data-testid="btn-engage-p66"]'
     ) as HTMLButtonElement;
@@ -858,12 +880,27 @@ describe("Perilune Observatory UI Components", () => {
     root = createRoot(container);
   });
 
-  it("manual W/S/A/D/Q/E keys update rates, reset on keyup/blur, and do not hijack <input>", () => {
+  it("manual W/S/A/D/Q/E keys are ignored in AUTO, active in MANUAL, reset on keyup/blur, and do not hijack <input>", () => {
     const mock = createMockSimClient();
     const mockRenderer = createMockRenderer();
 
     act(() => {
       root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    // In default AUTO mode, flight stick keys do not disturb the AGC
+    const beforeAuto = mock.sent.length;
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "w" }));
+    });
+    expect(mock.sent.slice(beforeAuto)).toEqual([]);
+
+    // Switch to MANUAL mode
+    const manualBtn = container.querySelector(
+      '[data-testid="mode-toggle-manual"]'
+    ) as HTMLButtonElement;
+    act(() => {
+      manualBtn.click();
     });
 
     act(() => {

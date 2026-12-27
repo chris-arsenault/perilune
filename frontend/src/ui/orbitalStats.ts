@@ -14,13 +14,12 @@
  */
 
 import {
-  MOON_MU,
-  MOON_OMEGA_VEC_ENU,
-  MOON_POLE_UNIT_ENU,
-  MOON_RADIUS,
+  MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   RAD_TO_DEG,
   STANDARD_G0,
   ZERO_VEC3,
+  localEnuToBodyInertial,
+  type ReferenceFrameDescriptor,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
@@ -80,9 +79,6 @@ export interface OrbitalFlightStats {
   isSuborbital: boolean;
 }
 
-const [, POLE_Y, POLE_Z] = MOON_POLE_UNIT_ENU;
-const [, OMEGA_Y, OMEGA_Z] = MOON_OMEGA_VEC_ENU;
-
 /** Fallback vacuum specific impulse for TRW LMDE when `ispSec` is uninitialized (s). */
 const FALLBACK_DPS_ISP_SEC = 311;
 
@@ -107,12 +103,13 @@ export function bearingToCardinal(bearingDeg: number): string {
 }
 
 /**
- * Compute Kerbal-style flight, propulsion, target, and Keplerian selenocentric orbital
- * telemetry from a 6-DOF vehicle state and landing site ENU coordinates.
+ * Compute Kerbal-style flight, propulsion, target, and Keplerian orbital telemetry
+ * around the active celestial body (`frame.bodyId`, defaulting to Moon / Tranquility Base ENU).
  */
 export function computeOrbitalFlightStats(
   vehicle: VehicleState6Dof,
-  targetSiteEnuM: Vec3 = ZERO_VEC3
+  targetSiteEnuM: Vec3 = ZERO_VEC3,
+  frame: ReferenceFrameDescriptor = MOON_TRANQUILITY_FRAME_DESCRIPTOR
 ): OrbitalFlightStats {
   const px = finiteOr(vehicle.positionEnuM[0], 0);
   const py = finiteOr(vehicle.positionEnuM[1], 0);
@@ -139,17 +136,25 @@ export function computeOrbitalFlightStats(
       : 0;
   const targetCardinal = bearingToCardinal(targetBearingDeg);
 
-  // Selenocentric radius vector r_moon = [x, y, z + R_moon] (m)
-  const rx = px;
-  const ry = py;
-  const rz = pz + MOON_RADIUS;
+  // Body-centered inertial position/velocity & spin pole from active reference frame
+  const { rInertialM, vInertialMps, spinPoleUnit, body } = localEnuToBodyInertial(
+    [px, py, pz],
+    [vx, vy, vz],
+    frame
+  );
+  const [rx, ry, rz] = rInertialM;
+  const [vix, viy, viz] = vInertialMps;
+  const [poleX, poleY, poleZ] = spinPoleUnit;
+  const bodyMu = body.muM3PerS2;
+  const bodyRadius = body.radiusM;
+
   const rSq = rx * rx + ry * ry + rz * rz;
   const r = Math.sqrt(rSq);
 
-  // Local lunar gravitational acceleration g_local = MOON_MU / r^2 (m / s^2)
-  const localGravityMps2 = rSq > 1 ? MOON_MU / rSq : MOON_MU / (MOON_RADIUS * MOON_RADIUS);
+  // Local gravitational acceleration g_local = mu / r^2 (m / s^2)
+  const localGravityMps2 = rSq > 1 ? bodyMu / rSq : body.surfaceGravityMps2;
 
-  // Active DPS thrust and live lunar TWR
+  // Active DPS thrust and live local-body TWR
   const thrustN = Math.max(0, finiteOr(vehicle.dps.thrustN, 0));
   const thrustKn = thrustN / 1000;
   const totalMassKg = Math.max(0, finiteOr(vehicle.mass.totalMassKg, 0));
@@ -170,17 +175,11 @@ export function computeOrbitalFlightStats(
       ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
       : 0;
 
-  // Selenocentric inertial velocity v_inertial = v_enu + Omega × r_moon (m / s)
-  // Since Omega = [0, OMEGA_Y, OMEGA_Z]:
-  //   Omega × r = [OMEGA_Y * rz - OMEGA_Z * ry, OMEGA_Z * rx, -OMEGA_Y * rx]
-  const vix = vx + (OMEGA_Y * rz - OMEGA_Z * ry);
-  const viy = vy + OMEGA_Z * rx;
-  const viz = vz - OMEGA_Y * rx;
   const vInertialSq = vix * vix + viy * viy + viz * viz;
   const inertialSpeedMps = Math.sqrt(vInertialSq);
 
   // Specific orbital mechanical energy eps = v^2 / 2 - mu / r (m^2 / s^2)
-  const specificEnergyM2PerS2 = r > 1 ? 0.5 * vInertialSq - MOON_MU / r : 0;
+  const specificEnergyM2PerS2 = r > 1 ? 0.5 * vInertialSq - bodyMu / r : 0;
 
   const isSurface =
     vehicle.touchdownStatus === "LANDED_NOMINAL" ||
@@ -224,17 +223,17 @@ export function computeOrbitalFlightStats(
   const hSq = hx * hx + hy * hy + hz * hz;
   const h = Math.sqrt(hSq);
 
-  // Orbital inclination relative to lunar spin pole k_pole = [0, POLE_Y, POLE_Z] (deg in [0, 180])
+  // Orbital inclination relative to body spin pole k_pole (deg in [0, 180])
   let inclinationDeg: number | null = null;
   let isRetrograde = false;
   if (h >= MIN_ANGULAR_MOMENTUM_M2_S) {
-    const cosInc = clamp((hy * POLE_Y + hz * POLE_Z) / h, -1, 1);
+    const cosInc = clamp((hx * poleX + hy * poleY + hz * poleZ) / h, -1, 1);
     inclinationDeg = Math.acos(cosInc) * RAD_TO_DEG;
     isRetrograde = inclinationDeg > 90;
   }
 
   // Eccentricity e = sqrt(max(0, 1 + 2 * eps * h^2 / mu^2))
-  const eccTerm = 1 + (2 * specificEnergyM2PerS2 * hSq) / (MOON_MU * MOON_MU);
+  const eccTerm = 1 + (2 * specificEnergyM2PerS2 * hSq) / (bodyMu * bodyMu);
   const eccentricity = Math.sqrt(Math.max(0, eccTerm));
 
   let semiMajorAxisM: number | null = null;
@@ -244,21 +243,21 @@ export function computeOrbitalFlightStats(
 
   if (specificEnergyM2PerS2 < -1e-6) {
     // Bound elliptical / circular orbit
-    const a = -MOON_MU / (2 * specificEnergyM2PerS2);
+    const a = -bodyMu / (2 * specificEnergyM2PerS2);
     semiMajorAxisM = a;
     const rAp = a * (1 + eccentricity);
     const rPe = a * (1 - eccentricity);
-    apoapsisM = rAp - MOON_RADIUS;
-    periapsisM = rPe - MOON_RADIUS;
+    apoapsisM = rAp - bodyRadius;
+    periapsisM = rPe - bodyRadius;
     orbitRegime = periapsisM < 0 ? "SUBORBITAL" : "ORBITAL";
   } else {
     // Parabolic or hyperbolic escape trajectory
     if (specificEnergyM2PerS2 > 1e-6) {
-      semiMajorAxisM = -MOON_MU / (2 * specificEnergyM2PerS2);
+      semiMajorAxisM = -bodyMu / (2 * specificEnergyM2PerS2);
     }
-    const semiLatusRectum = hSq / MOON_MU;
+    const semiLatusRectum = hSq / bodyMu;
     const rPe = semiLatusRectum / (1 + eccentricity);
-    periapsisM = rPe - MOON_RADIUS;
+    periapsisM = rPe - bodyRadius;
     apoapsisM = null;
     orbitRegime = "ESCAPE";
   }

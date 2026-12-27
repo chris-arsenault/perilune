@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import {
   AgcChannelIds,
+  EARTH_BODY,
   IDENTITY_QUAT,
+  KSC_LC39A_FRAME,
   MOON_MU,
   MOON_OMEGA,
   MOON_RADIUS,
@@ -1616,6 +1618,42 @@ describe("computeOrbitalFlightStats (Kerbal HUD orbital & propulsion math)", () 
         expect(Number.isFinite(value)).toBe(true);
       }
     }
+  });
+
+  it("computes Earth parking-orbit Ap/Pe/TWR cleanly when given an EARTH reference frame", () => {
+    const altM = 185_000; // Apollo 11 100 nmi Earth parking orbit
+    const r = EARTH_BODY.radiusM + altM;
+    const vCirc = Math.sqrt(EARTH_BODY.muM3PerS2 / r);
+    const earthFrame = {
+      id: "EARTH_INERTIAL" as const,
+      bodyId: "EARTH" as const,
+      kind: "BODY_INERTIAL" as const,
+      originLatDeg: KSC_LC39A_FRAME.latDeg,
+      originLonDeg: KSC_LC39A_FRAME.lonDeg,
+      label: "Earth Inertial",
+    };
+
+    const vehicle: VehicleState6Dof = {
+      ...makeMockVehicle(),
+      positionEnuM: [r, 0, 0],
+      velocityEnuMps: [
+        0,
+        vCirc * Math.cos((32.5 * Math.PI) / 180),
+        vCirc * Math.sin((32.5 * Math.PI) / 180),
+      ],
+      altitudeM: altM,
+      touchdownStatus: "IN_FLIGHT",
+    };
+
+    const stats = computeOrbitalFlightStats(vehicle, [0, 0, 0], earthFrame);
+    expect(stats.orbitRegime).toBe("ORBITAL");
+    expect(stats.apoapsisM).not.toBeNull();
+    expect(stats.periapsisM).not.toBeNull();
+    expect(stats.apoapsisM!).toBeCloseTo(altM, -2);
+    expect(stats.periapsisM!).toBeCloseTo(altM, -2);
+    expect(stats.inclinationDeg!).toBeCloseTo(32.5, 1);
+    expect(stats.isRetrograde).toBe(false);
+    expect(stats.localGravityMps2).toBeCloseTo(EARTH_BODY.muM3PerS2 / (r * r), 4);
   });
 });
 

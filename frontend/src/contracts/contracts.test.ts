@@ -8,16 +8,26 @@ import {
   AGC_MCT_SEC,
   AGC_PIPA_PULSE_MPS,
   AgcChannelIds,
+  EARTH_BODY,
   IDENTITY_MAT3,
   IDENTITY_QUAT,
+  KSC_LC39A_FRAME,
+  MOON_BODY,
   MOON_J2,
   MOON_MU,
   MOON_OMEGA,
   MOON_RADIUS,
+  MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  POWERED_DESCENT_STAGE,
   STANDARD_G0,
+  TRANQUILITY_BASE_FRAME,
   TRANQUILITY_LAT_DEG,
   TRANQUILITY_LON_DEG,
   ZERO_VEC3,
+  bodyFixedToSurfaceEnu,
+  getCelestialBody,
+  localEnuToBodyInertial,
+  surfaceEnuToBodyFixed,
   type AgcSnapshot,
   type AgcSourceLocation,
   type KlumppState,
@@ -124,5 +134,36 @@ describe("Perilune shared domain contracts", () => {
     expect(check.phase).toBe("P65_AUTO_LAND");
     expect(check.program).toBe(70);
     expect(check.cpuAddress).toBe(0o4000);
+  });
+
+  it("provides exact Earth/Moon body constants and reversible ENU <-> body-fixed transforms", () => {
+    expect(getCelestialBody("MOON")).toEqual(MOON_BODY);
+    expect(getCelestialBody("EARTH")).toEqual(EARTH_BODY);
+    expect(MOON_BODY.hasAtmosphere).toBe(false);
+    expect(EARTH_BODY.hasAtmosphere).toBe(true);
+    expect(EARTH_BODY.surfaceGravityMps2).toBeCloseTo(9.81997, 3);
+    expect(POWERED_DESCENT_STAGE.id).toBe("POWERED_DESCENT");
+    expect(POWERED_DESCENT_STAGE.frame).toEqual(MOON_TRANQUILITY_FRAME_DESCRIPTOR);
+
+    for (const origin of [TRANQUILITY_BASE_FRAME, KSC_LC39A_FRAME]) {
+      const sampleEnu: readonly [number, number, number] = [12_340, -4_560, 185_000];
+      const bf = surfaceEnuToBodyFixed(sampleEnu, origin);
+      const back = bodyFixedToSurfaceEnu(bf, origin);
+      expect(back[0]).toBeCloseTo(sampleEnu[0], 6);
+      expect(back[1]).toBeCloseTo(sampleEnu[1], 6);
+      expect(back[2]).toBeCloseTo(sampleEnu[2], 6);
+    }
+
+    const moonInertial = localEnuToBodyInertial(
+      [0, 0, 15_240],
+      [-1_690, 0, 0],
+      MOON_TRANQUILITY_FRAME_DESCRIPTOR
+    );
+    expect(moonInertial.rInertialM[2]).toBeCloseTo(MOON_RADIUS + 15_240, 6);
+    expect(moonInertial.vInertialMps[0]).toBeCloseTo(
+      -1_690 +
+        MOON_OMEGA * Math.cos((TRANQUILITY_LAT_DEG * Math.PI) / 180) * (MOON_RADIUS + 15_240),
+      4
+    );
   });
 });

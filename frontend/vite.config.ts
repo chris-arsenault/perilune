@@ -7,6 +7,37 @@ export default defineConfig({
   build: {
     outDir: "dist-web",
     assetsInlineLimit: 0,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (
+            id.includes("node_modules/react") ||
+            id.includes("node_modules/react-dom") ||
+            id.includes("node_modules/scheduler")
+          ) {
+            return "vendor-react";
+          }
+          if (id.includes("/src/renderer/")) {
+            return "renderer-webgl";
+          }
+          if (
+            id.includes("/src/ui/popupContent") ||
+            id.includes("/src/ui/ObservatoryPopup") ||
+            id.includes("/src/ui/observatoryPopupContext")
+          ) {
+            return "ui-popups";
+          }
+          if (
+            id.includes("/src/ui/AgcInspector") ||
+            id.includes("/src/ui/GuidanceInspector") ||
+            id.includes("/src/ui/VehicleInspector")
+          ) {
+            return "ui-inspectors";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   worker: {
     format: "es",

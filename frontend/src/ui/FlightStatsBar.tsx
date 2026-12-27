@@ -1,5 +1,11 @@
 import { useMemo } from "react";
-import { ZERO_VEC3, type Vec3, type VehicleState6Dof } from "../contracts";
+import {
+  MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  ZERO_VEC3,
+  type ReferenceFrameDescriptor,
+  type Vec3,
+  type VehicleState6Dof,
+} from "../contracts";
 import { useExplain } from "./observatoryPopupContext";
 import {
   computeOrbitalFlightStats,
@@ -12,13 +18,18 @@ import { buildFlightStatPopup } from "./popupContentTopBar";
 export interface FlightStatsBarProps {
   vehicle: VehicleState6Dof | null;
   targetSiteEnuM?: Vec3;
+  frame?: ReferenceFrameDescriptor;
 }
 
-export function FlightStatsBar({ vehicle, targetSiteEnuM = ZERO_VEC3 }: FlightStatsBarProps) {
+export function FlightStatsBar({
+  vehicle,
+  targetSiteEnuM = ZERO_VEC3,
+  frame = MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+}: FlightStatsBarProps) {
   const explain = useExplain();
   const stats = useMemo(
-    () => (vehicle ? computeOrbitalFlightStats(vehicle, targetSiteEnuM) : null),
-    [vehicle, targetSiteEnuM]
+    () => (vehicle ? computeOrbitalFlightStats(vehicle, targetSiteEnuM, frame) : null),
+    [vehicle, targetSiteEnuM, frame]
   );
 
   if (!stats) {

@@ -490,6 +490,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     <FlightStatsBar
       vehicle={snapshot?.vehicle ?? null}
       targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
+      frame={snapshot?.stage?.frame}
     />
   );
   const scaleBar = (

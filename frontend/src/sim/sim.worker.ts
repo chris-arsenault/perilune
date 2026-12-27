@@ -7,14 +7,14 @@
  */
 
 import type { SimCommand, WorkerToUiMessage } from "../contracts";
-import { MissionSimulation } from "./missionSimulation";
+import { createStageController, type MissionStageController } from "./stageDirector";
 
 const TARGET_STEP_MS = 16; // ~60 Hz internal sim cadence
 const MIN_YIELD_MS = 4; // Always yield so inbound UI commands are never starved
 const SNAPSHOT_INTERVAL_MS = 33; // ~30 Hz max continuous telemetry emission
 const MAX_WALL_DT_SEC = 0.05; // Cap wall-clock dt to prevent spiral of death on tab wake
 
-let sim: MissionSimulation | null = null;
+let sim: MissionStageController | null = null;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 let lastTickWallMs = 0;
 let lastEmitWallMs = 0;
@@ -95,7 +95,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
   try {
     if (cmd.type === "INIT") {
       stopLoop();
-      sim = new MissionSimulation(cmd.preset ?? "PDI_FULL", cmd.perturbations);
+      sim = createStageController("POWERED_DESCENT", cmd.preset ?? "PDI_FULL", cmd.perturbations);
       postMsg({
         type: "READY",
         romName: sim.rom.name,
@@ -108,7 +108,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
     }
 
     if (!sim) {
-      sim = new MissionSimulation("PDI_FULL");
+      sim = createStageController("POWERED_DESCENT", "PDI_FULL");
       postMsg({
         type: "READY",
         romName: sim.rom.name,

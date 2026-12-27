@@ -10,14 +10,16 @@
  * Pure TypeScript: runs identically in the Web Worker and in Vitest.
  */
 
-import { AgcCpu } from "../agc";
+import type { AgcCpu } from "../agc";
 import {
   AGC_MCT_SEC,
   DEFAULT_PERTURBATIONS,
+  POWERED_DESCENT_STAGE,
   type AgcRomImage,
   type ControlMode,
   type CrewKeypress,
   type DskyKey,
+  type MissionStageDescriptor,
   type ObservatorySnapshot,
   type OperationMode,
   type PerturbationConfig,
@@ -28,22 +30,12 @@ import {
   type VehicleState6Dof,
 } from "../contracts";
 import { AutomatedCrew, dapEquivalentStick, getActiveCrewCallout, SELECT_P66_KEYS } from "../crew";
-import { buildLuminaryRom } from "../fsw";
 import { clamp, getTerrainMeta, LmPhysicsEngine } from "../physics";
-import {
-  DapRecorder,
-  ExecutiveMonitor,
-  predictTrajectory,
-  readGuidance,
-  readNavigation,
-  readProgramState,
-  readWaitlist,
-  withTargetRanges,
-} from "./agcDownlink";
-import { AgcVehicleInterface, NEUTRAL_INPUT } from "./agcInterface";
-import { uplinkInitialState } from "./agcUplink";
+import { predictTrajectory, withTargetRanges } from "./agcDownlink";
+import { LuminaryLgcHarness } from "./computerHarness";
 import { MissionLog } from "./missionLog";
 import { RendezvousRadarInterference } from "./rendezvousRadar";
+import type { MissionStageController } from "./stageDirector";
 import { computeAutoTimeScale } from "./timeWarp";
 
 export const FIXED_TICK_SEC = 0.025; // 40 Hz deterministic closed-loop tick (1/4 of 100 ms T5RUPT, 1x of 25 ms TIME6)
@@ -54,18 +46,17 @@ const CONTROL_MODE_FOR: Record<OperationMode, ControlMode> = {
   MANUAL: "P66_ROD",
 };
 
-export class MissionSimulation {
+export class MissionSimulation implements MissionStageController {
+  public readonly stage: MissionStageDescriptor = POWERED_DESCENT_STAGE;
   public readonly rom: AgcRomImage;
   public readonly cpu: AgcCpu;
   public readonly physics: LmPhysicsEngine;
   public readonly terrainMeta: TerrainPatchMeta;
 
-  private readonly agcInterface: AgcVehicleInterface;
+  private readonly computer: LuminaryLgcHarness;
   private readonly rendezvousRadar = new RendezvousRadarInterference();
   private readonly crew = new AutomatedCrew();
   private readonly log = new MissionLog();
-  private readonly dap = new DapRecorder();
-  private readonly executive = new ExecutiveMonitor();
 
   private preset: SimScenarioPreset = "PDI_FULL";
   private operationMode: OperationMode = "AUTO";
@@ -75,7 +66,6 @@ export class MissionSimulation {
   private latestVehicle!: VehicleState6Dof;
   private lastKeypress: CrewKeypress | null = null;
   private keypressSeq = 0;
-  private latchedRestartCount = 0;
 
   // Exact fixed-timestep and fractional MCT accumulators to keep CPU & physics deterministic
   private tickResidualSec = 0;
@@ -87,39 +77,28 @@ export class MissionSimulation {
     preset: SimScenarioPreset = "PDI_FULL",
     perturbations: Partial<PerturbationConfig> = {}
   ) {
-    this.rom = buildLuminaryRom();
-    this.cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 });
+    this.computer = new LuminaryLgcHarness();
+    this.rom = this.computer.rom;
+    this.cpu = this.computer.cpu;
     this.physics = new LmPhysicsEngine(preset, { ...DEFAULT_PERTURBATIONS, ...perturbations });
     this.terrainMeta = getTerrainMeta();
-    this.agcInterface = new AgcVehicleInterface(this.cpu);
     this.loadPreset(preset);
   }
 
   /** Reset vehicle, computer and records to a scenario. Who is at the controls does not change. */
   public loadPreset(preset: SimScenarioPreset): ObservatorySnapshot {
     this.preset = preset;
-    this.agcInterface.switches = {
-      controlMode: CONTROL_MODE_FOR[this.operationMode],
-      input: { ...NEUTRAL_INPUT },
-    };
+    this.computer.resetSwitches(CONTROL_MODE_FOR[this.operationMode]);
     this.tickResidualSec = 0;
     this.mctResidual = 0;
     this.lastKeypress = null;
-    this.latchedRestartCount = 0;
 
     const vehicle = this.physics.loadPreset(preset);
     this.latestVehicle = vehicle;
     this.rendezvousRadar.reset(vehicle.missionTimeSec);
     this.crew.takeOver(vehicle.missionTimeSec);
 
-    this.cpu.loadRom(this.rom);
-    uplinkInitialState(this.cpu, preset, vehicle);
-    this.agcInterface.pushSensors(vehicle, [0, 0, 0]);
-    this.cpu.advanceMcts(250); // GOJAM
-
-    const { progId, phase } = readProgramState(this.cpu);
-    this.dap.reset();
-    this.executive.reset(this.cpu);
+    const { progId, phase } = this.computer.resetWithUplink(preset, vehicle, [0, 0, 0]);
     this.log.reset(vehicle, phase);
     this.log.add(
       "PHASE",
@@ -188,8 +167,8 @@ export class MissionSimulation {
         return;
 
       case "SET_MANUAL_INPUT":
-        Object.assign(this.agcInterface.switches.input, cmd.input);
-        this.agcInterface.pushDiscretes(this.latestVehicle);
+        Object.assign(this.computer.switches.input, cmd.input);
+        this.computer.pushDiscretes(this.latestVehicle);
         return;
 
       case "SET_PERTURBATIONS":
@@ -202,7 +181,7 @@ export class MissionSimulation {
         return;
 
       case "REDESIGNATE_LPD": {
-        this.agcInterface.clickLpd(cmd.downrangeClicks, cmd.crossrangeClicks);
+        this.computer.clickLpd(cmd.downrangeClicks, cmd.crossrangeClicks);
         const [east, north] = this.readGuidance().redesignationOffsetEnuM;
         this.log.add(
           "PHASE",
@@ -214,12 +193,12 @@ export class MissionSimulation {
       }
 
       case "ROD_CLICK": {
-        this.agcInterface.clickRod(cmd.deltaClicks);
+        this.computer.clickRod(cmd.deltaClicks);
         this.log.add(
           "PHASE",
           "info",
           "P66 ROD Click",
-          `Vertical descent rate target set to ${readNavigation(this.cpu).rodCmdMps.toFixed(2)} m/s via HANDRUPT.`
+          `Vertical descent rate target set to ${this.computer.readNavigation().rodCmdMps.toFixed(2)} m/s via HANDRUPT.`
         );
         return;
       }
@@ -232,8 +211,8 @@ export class MissionSimulation {
         return;
 
       case "ENGINE_STOP":
-        this.agcInterface.switches.input.engineStop = true;
-        this.agcInterface.pushDiscretes(this.latestVehicle);
+        this.computer.switches.input.engineStop = true;
+        this.computer.pushDiscretes(this.latestVehicle);
         this.log.add("PROP", "warn", "ENGINE STOP", "Crew asserted DPS Engine Stop discrete.");
         return;
     }
@@ -242,7 +221,7 @@ export class MissionSimulation {
   /** Advance the AGC by exactly one instruction (for the cycle inspector). */
   public stepSingleInstruction(): ObservatorySnapshot {
     const t0 = performance.now();
-    const entry = this.cpu.stepInstruction();
+    const entry = this.computer.stepSingleInstruction();
     this.observe();
     this.perf = {
       stepMs: performance.now() - t0,
@@ -284,19 +263,21 @@ export class MissionSimulation {
   }
 
   /** The AGC's own navigation estimate, for comparison with physics truth. */
-  public getAgcNavStateDebug(): ReturnType<typeof readNavigation> {
-    return readNavigation(this.cpu);
+  public getAgcNavStateDebug(): ReturnType<LuminaryLgcHarness["readNavigation"]> {
+    return this.computer.readNavigation();
   }
 
   /** Build the complete immutable `ObservatorySnapshot` for UI and renderer. */
   public getSnapshot(): ObservatorySnapshot {
-    const { phase, alarmCode, restartCount } = readProgramState(this.cpu);
+    const { phase } = this.computer.readProgramState();
     const klumpp = this.readGuidance();
     const vehicle = withTargetRanges(this.latestVehicle, klumpp.lpdTargetEnuM);
-    const dap = this.dap.read(this.cpu);
-    const { controlMode, input } = this.agcInterface.switches;
+    const dap = this.computer.readDap();
+    const { controlMode, input } = this.computer.switches;
 
     return {
+      stage: this.stage,
+      companionBodies: [],
       simTimeSec: vehicle.missionTimeSec,
       paused: this.paused,
       timeScale: this.timeScale,
@@ -307,13 +288,7 @@ export class MissionSimulation {
       vehicle,
       klumpp,
       dap,
-      agc: this.cpu.snapshot({
-        waitlist: readWaitlist(this.cpu, this.rom),
-        ...this.executive.read(this.cpu),
-        restartCount,
-        lastAlarmCode: alarmCode,
-        erasableSampleCount: 256,
-      }),
+      agc: this.computer.readSnapshot(),
       crew: {
         operationMode: this.operationMode,
         stick:
@@ -335,7 +310,7 @@ export class MissionSimulation {
     if (this.operationMode === "AUTO") {
       const seen = {
         missionTimeSec: this.latestVehicle.missionTimeSec,
-        progLampLit: this.cpu.dsky.getState().lamps.prog,
+        progLampLit: this.computer.isProgLampLit(),
       };
       for (const action of this.crew.step(seen)) {
         this.execute(action, "CREW");
@@ -343,7 +318,7 @@ export class MissionSimulation {
     }
 
     // 2. The Rendezvous Radar steals memory cycles
-    this.cpu.injectCycleSteal(
+    this.computer.injectCycleSteal(
       this.rendezvousRadar.step(
         this.latestVehicle.missionTimeSec,
         dtSec,
@@ -352,25 +327,24 @@ export class MissionSimulation {
     );
 
     // 3. AGC outputs drive the vehicle, and its sensors drive the AGC inputs
-    const result = this.physics.step(dtSec, this.agcInterface.readActuators());
+    const result = this.physics.step(dtSec, this.computer.readActuators());
     this.latestVehicle = result.state;
-    this.agcInterface.pushSensors(result.state, result.pipaDeltaPulses);
+    this.computer.pushSensors(result.state, result.pipaDeltaPulses);
 
     // 4. The AGC runs for the same interval. Overshoot from the last instruction carries
     //    over, so its timers stay locked to physics time for the whole descent.
     this.mctResidual += dtSec / AGC_MCT_SEC;
-    const { mctsAdvanced } = this.cpu.advanceMcts(Math.floor(this.mctResidual));
+    const { mctsAdvanced } = this.computer.advanceMcts(Math.floor(this.mctResidual));
     this.mctResidual -= mctsAdvanced;
 
     this.observe();
-    this.dap.record(this.cpu);
-    this.executive.record(this.cpu, mctsAdvanced);
+    this.computer.recordTelemetry(mctsAdvanced);
     this.log.recordPosition(result.state);
     return mctsAdvanced;
   }
 
   private pressDskyKey(key: DskyKey, by: CrewKeypress["by"]): void {
-    this.agcInterface.pressDskyKey(key);
+    this.computer.pressDskyKey(key);
     this.keypressSeq += 1;
     this.lastKeypress = {
       seq: this.keypressSeq,
@@ -385,7 +359,7 @@ export class MissionSimulation {
   /** Hand the controls between the scripted crew and the person at the page. */
   private setOperationMode(mode: OperationMode): void {
     this.operationMode = mode;
-    Object.assign(this.agcInterface.switches.input, {
+    Object.assign(this.computer.switches.input, {
       pitchRateCmd: 0,
       rollRateCmd: 0,
       yawRateCmd: 0,
@@ -397,8 +371,8 @@ export class MissionSimulation {
   }
 
   private setControlMode(mode: ControlMode): void {
-    this.agcInterface.switches.controlMode = mode;
-    this.agcInterface.pushDiscretes(this.latestVehicle);
+    this.computer.switches.controlMode = mode;
+    this.computer.pushDiscretes(this.latestVehicle);
     this.log.add(
       "PHASE",
       "info",
@@ -409,28 +383,18 @@ export class MissionSimulation {
 
   private readGuidance() {
     const { boulderFieldAtLanding } = this.physics.getPerturbations();
-    return readGuidance(this.cpu, this.latestVehicle, boulderFieldAtLanding);
+    return this.computer.readGuidance(this.latestVehicle, boulderFieldAtLanding);
   }
 
   /** Mirror the alarm onto the DSKY telemetry latch and log anything that changed. */
   private observe(): void {
-    const program = readProgramState(this.cpu);
-    const shown = this.cpu.dsky.getState();
-    if (program.alarmCode !== null) {
-      if (shown.alarmCode === null || program.restartCount > this.latchedRestartCount) {
-        this.cpu.dsky.latchAlarm(program.alarmCode);
-      }
-    } else if (shown.alarmCode !== null) {
-      this.cpu.dsky.clearAlarm();
-      this.cpu.dsky.setRestartLamp(false);
-    }
-    this.latchedRestartCount = program.restartCount;
+    const program = this.computer.syncDisplayAlarms();
     this.log.observe(program, this.latestVehicle);
   }
 
   private refreshAutoTimeScale(): void {
     if (!this.autoTimeScale) return;
-    const { phase, alarmCode } = readProgramState(this.cpu);
+    const { phase, alarmCode } = this.computer.readProgramState();
     this.timeScale = computeAutoTimeScale(
       this.latestVehicle,
       phase,

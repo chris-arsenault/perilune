@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FIXED_TICK_SEC, MissionSimulation } from "./missionSimulation";
+import { createStageController, listRegisteredStages } from "./stageDirector";
 import { computeAutoTimeScale } from "./timeWarp";
 
 describe("MissionSimulation commands and time warp", () => {
@@ -230,5 +231,21 @@ describe("MissionSimulation commands and time warp", () => {
 
     const held = sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { pitchRateCmd: 0.5 } });
     expect(held.crew.stick.pitch).toBe(0.5);
+  });
+
+  it("instantiates Powered Descent via StageDirector with populated stage metadata", () => {
+    const stages = listRegisteredStages();
+    expect(stages.map((s) => s.id)).toContain("POWERED_DESCENT");
+
+    const controller = createStageController("POWERED_DESCENT", "FINAL_HOVER");
+    expect(controller.stage.id).toBe("POWERED_DESCENT");
+    expect(controller.stage.primaryBody).toBe("MOON");
+    expect(controller.stage.flightComputer).toBe("LGC_LUMINARY");
+
+    const snap = controller.getSnapshot();
+    expect(snap.stage?.id).toBe("POWERED_DESCENT");
+    expect(snap.companionBodies).toEqual([]);
+
+    expect(() => createStageController("LAUNCH_TLI")).toThrow(/not registered/i);
   });
 });

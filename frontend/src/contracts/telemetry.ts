@@ -13,6 +13,7 @@ import type {
   TerrainPatchMeta,
   VehicleState6Dof,
 } from "./physics";
+import type { CompanionBodyState, MissionStageDescriptor } from "./stages";
 
 /** Powered Descent guidance phase (Luminary 099 programs P63, P64, P65, P66, P68, P70/71). */
 export type GuidancePhase =
@@ -121,6 +122,10 @@ export interface SimPerfStats {
 
 /** Full immutable telemetry snapshot broadcast from simulation worker to UI and renderer. */
 export interface ObservatorySnapshot {
+  /** Active mission stage & coordinate reference frame descriptor. */
+  stage?: MissionStageDescriptor;
+  /** Secondary / companion vehicles in the active reference frame (e.g. CSM Columbia). */
+  companionBodies?: readonly CompanionBodyState[];
   /** Mission time since PDI (s). */
   simTimeSec: number;
   paused: boolean;

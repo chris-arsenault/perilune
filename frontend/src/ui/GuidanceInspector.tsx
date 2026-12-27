@@ -303,7 +303,16 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
         </div>
 
         {/* Target vs Actual State Vector Table */}
-        <table className="obs-table obs-table--compact" aria-label="Klumpp Target vs Actual">
+        <table
+          className="obs-table obs-table--compact obs-table--klumpp"
+          aria-label="Klumpp Target vs Actual"
+        >
+          <colgroup>
+            <col style={{ width: "18%" }} />
+            <col style={{ width: "27%" }} />
+            <col style={{ width: "26%" }} />
+            <col style={{ width: "29%" }} />
+          </colgroup>
           <thead>
             <tr>
               <th>AXIS</th>

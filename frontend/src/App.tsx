@@ -157,6 +157,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             forceNextHudFlushRef.current ||
             prev === null ||
             snap.paused !== prev.paused ||
+            snap.timeScale !== prev.timeScale ||
+            snap.autoTimeScale !== prev.autoTimeScale ||
             snap.phase !== prev.phase ||
             snap.controlMode !== prev.controlMode ||
             snap.agc.dsky.alarmCode !== prev.agc.dsky.alarmCode ||

@@ -103,37 +103,40 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
           </div>
         </div>
 
-        {(vehicle.touchdownVerticalSpeedMps !== null ||
-          vehicle.touchdownHorizontalSpeedMps !== null ||
-          vehicle.touchdownTiltDeg !== null) && (
-          <div className="obs-td-summary" aria-label="Touchdown Metrics">
-            <span className="obs-micro-label">TOUCHDOWN</span>
-            <span>
-              Vv{" "}
-              <strong>
-                {vehicle.touchdownVerticalSpeedMps !== null
-                  ? formatSpeed(vehicle.touchdownVerticalSpeedMps, true)
-                  : "—"}
-              </strong>
-            </span>
-            <span>
-              Vh{" "}
-              <strong>
-                {vehicle.touchdownHorizontalSpeedMps !== null
-                  ? formatSpeed(vehicle.touchdownHorizontalSpeedMps)
-                  : "—"}
-              </strong>
-            </span>
-            <span>
-              TILT{" "}
-              <strong>
-                {vehicle.touchdownTiltDeg !== null
-                  ? `${vehicle.touchdownTiltDeg.toFixed(1)}°`
-                  : "—"}
-              </strong>
-            </span>
-          </div>
-        )}
+        <div
+          className={`obs-td-summary ${
+            vehicle.touchdownVerticalSpeedMps !== null ||
+            vehicle.touchdownHorizontalSpeedMps !== null ||
+            vehicle.touchdownTiltDeg !== null
+              ? "is-recorded"
+              : "is-pending"
+          }`}
+          aria-label="Touchdown Metrics"
+        >
+          <span className="obs-micro-label">TOUCHDOWN</span>
+          <span>
+            Vv{" "}
+            <strong>
+              {vehicle.touchdownVerticalSpeedMps !== null
+                ? formatSpeed(vehicle.touchdownVerticalSpeedMps, true)
+                : "—"}
+            </strong>
+          </span>
+          <span>
+            Vh{" "}
+            <strong>
+              {vehicle.touchdownHorizontalSpeedMps !== null
+                ? formatSpeed(vehicle.touchdownHorizontalSpeedMps)
+                : "—"}
+            </strong>
+          </span>
+          <span>
+            TILT{" "}
+            <strong>
+              {vehicle.touchdownTiltDeg !== null ? `${vehicle.touchdownTiltDeg.toFixed(1)}°` : "—"}
+            </strong>
+          </span>
+        </div>
       </section>
 
       {/* Mass, Propellant, CG, Inertia Tensor & Slosh Vector */}

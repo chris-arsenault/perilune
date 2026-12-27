@@ -50,6 +50,20 @@ const PRESETS: readonly SimScenarioPreset[] = [
 
 const TIME_SCALES: readonly number[] = [0.25, 1, 2, 4, 8, 16];
 
+function formatAutoScale(scale: number): string {
+  if (!Number.isFinite(scale) || scale <= 0) {
+    return "1×";
+  }
+  const rounded = Math.round(scale);
+  if (Math.abs(scale - rounded) < 0.05) {
+    return `${rounded}×`;
+  }
+  if (scale < 1) {
+    return `${Number(scale.toFixed(2))}×`;
+  }
+  return `${Number(scale.toFixed(1))}×`;
+}
+
 const CAMERAS: readonly { mode: CameraMode; label: string; keyHint: string }[] = [
   { mode: "CHASE_ORBIT", label: "CHASE", keyHint: "1" },
   { mode: "COCKPIT_LPD", label: "LPD", keyHint: "2" },
@@ -121,6 +135,7 @@ export function TopBar({
 
   const paused = snapshot?.paused ?? true;
   const timeScale = snapshot?.timeScale ?? 1;
+  const autoTimeScale = snapshot?.autoTimeScale ?? true;
   const contactLight = snapshot?.vehicle.contactLight ?? false;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const phase = snapshot?.phase ?? "PRE_PDI";
@@ -345,17 +360,33 @@ export function TopBar({
           </button>
 
           <div className="obs-seg" role="group" aria-label="Time Scale">
-            {TIME_SCALES.map((scale) => (
-              <button
-                key={scale}
-                type="button"
-                className={`obs-btn obs-btn--seg ${Math.abs(timeScale - scale) < 1e-4 ? "is-active" : ""}`}
-                onClick={() => onCommand({ type: "SET_TIME_SCALE", timeScale: scale })}
-                aria-pressed={Math.abs(timeScale - scale) < 1e-4}
-              >
-                {scale}×
-              </button>
-            ))}
+            <button
+              type="button"
+              className={`obs-btn obs-btn--seg obs-btn--auto-warp ${autoTimeScale ? "is-active-auto" : ""}`}
+              onClick={() => onCommand({ type: "SET_AUTO_TIME_SCALE", enabled: true })}
+              aria-pressed={autoTimeScale}
+              title="Adaptive AUTO Time Warp — cruises fast during P63 and slows near alarms, gate transitions, and touchdown"
+              data-testid="btn-time-scale-auto"
+            >
+              {autoTimeScale ? `AUTO ${formatAutoScale(timeScale)}` : "AUTO"}
+            </button>
+            {TIME_SCALES.map((scale) => {
+              const matched = Math.abs(timeScale - scale) < 1e-4;
+              const manualActive = !autoTimeScale && matched;
+              const autoIndicator = autoTimeScale && matched;
+              return (
+                <button
+                  key={scale}
+                  type="button"
+                  className={`obs-btn obs-btn--seg ${manualActive ? "is-active" : autoIndicator ? "is-auto-matched" : ""}`}
+                  onClick={() => onCommand({ type: "SET_TIME_SCALE", timeScale: scale })}
+                  aria-pressed={manualActive}
+                  data-testid={`btn-time-scale-${scale}`}
+                >
+                  {scale}×
+                </button>
+              );
+            })}
           </div>
 
           <button

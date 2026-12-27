@@ -1119,4 +1119,176 @@ describe("Perilune Observatory UI Components", () => {
     });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
+
+  it("TopBar AUTO time scale button renders live multiplier, dispatches SET_AUTO_TIME_SCALE, and switches cleanly to manual scale", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    // Default AUTO warp with timeScale = 1 -> "AUTO 1×"
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({ timeScale: 1, autoTimeScale: true }),
+      });
+    });
+
+    const autoBtn = container.querySelector(
+      '[data-testid="btn-time-scale-auto"]'
+    ) as HTMLButtonElement;
+    const scale1Btn = container.querySelector(
+      '[data-testid="btn-time-scale-1"]'
+    ) as HTMLButtonElement;
+    const scale4Btn = container.querySelector(
+      '[data-testid="btn-time-scale-4"]'
+    ) as HTMLButtonElement;
+    const scale8Btn = container.querySelector(
+      '[data-testid="btn-time-scale-8"]'
+    ) as HTMLButtonElement;
+
+    expect(autoBtn).not.toBeNull();
+    expect(autoBtn.textContent).toBe("AUTO 1×");
+    expect(autoBtn.classList.contains("is-active-auto")).toBe(true);
+    expect(autoBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(scale1Btn.classList.contains("is-active")).toBe(false);
+    expect(scale1Btn.getAttribute("aria-pressed")).toBe("false");
+
+    // Adaptive AUTO warp ramps to 8× -> "AUTO 8×"
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({ timeScale: 8, autoTimeScale: true }),
+      });
+    });
+    expect(autoBtn.textContent).toBe("AUTO 8×");
+    expect(autoBtn.classList.contains("is-active-auto")).toBe(true);
+    expect(scale8Btn.classList.contains("is-active")).toBe(false);
+
+    // Fractional adaptive AUTO warp -> "AUTO 1.5×"
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({ timeScale: 1.5, autoTimeScale: true }),
+      });
+    });
+    expect(autoBtn.textContent).toBe("AUTO 1.5×");
+
+    // Clicking AUTO dispatches SET_AUTO_TIME_SCALE enabled: true
+    act(() => {
+      autoBtn.click();
+    });
+    expect(mock.sent).toContainEqual({ type: "SET_AUTO_TIME_SCALE", enabled: true });
+
+    // Clicking a manual multiplier dispatches SET_TIME_SCALE
+    act(() => {
+      scale4Btn.click();
+    });
+    expect(mock.sent).toContainEqual({ type: "SET_TIME_SCALE", timeScale: 4 });
+
+    // Worker confirms manual mode (autoTimeScale: false, timeScale: 4)
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({ timeScale: 4, autoTimeScale: false }),
+      });
+    });
+    expect(autoBtn.textContent).toBe("AUTO");
+    expect(autoBtn.classList.contains("is-active-auto")).toBe(false);
+    expect(autoBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(scale4Btn.classList.contains("is-active")).toBe(true);
+    expect(scale4Btn.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("AgcInspector keeps static comment box when currentLocation is null and static structure across 3 vs 4 waitlist entries", () => {
+    const baseAgc = makeMockAgc();
+    const agcNullLoc: AgcSnapshot = {
+      ...baseAgc,
+      currentLocation: null,
+      channels: {
+        ...baseAgc.channels,
+        recentWrites: [],
+      },
+      waitlist: [
+        {
+          id: "wl-1",
+          routine: "SERVICER",
+          address: 0o4210,
+          ticksRemaining: 12,
+          priority: 1,
+          active: true,
+        },
+        {
+          id: "wl-2",
+          routine: "DAPEXEC",
+          address: 0o4500,
+          ticksRemaining: 4,
+          priority: 2,
+          active: false,
+        },
+        {
+          id: "wl-3",
+          routine: "DSKYUPD",
+          address: 0o5100,
+          ticksRemaining: 20,
+          priority: 3,
+          active: false,
+        },
+      ],
+    };
+
+    act(() => {
+      root.render(<AgcInspector agc={agcNullLoc} agcCyclesPerStep={1422} />);
+    });
+
+    const commentBox = container.querySelector('[data-testid="agc-current-comment"]');
+    expect(commentBox).not.toBeNull();
+    expect(commentBox?.classList.contains("is-empty")).toBe(true);
+    expect(commentBox?.textContent).toBe("—");
+
+    const chanWritesBox = container.querySelector('[data-testid="agc-chan-writes"]');
+    expect(chanWritesBox).not.toBeNull();
+    expect(chanWritesBox?.textContent).toContain("NO RECENT CHANNEL WRITES");
+
+    const waitlistWrap = container.querySelector('[data-testid="agc-waitlist-wrap"]');
+    expect(waitlistWrap).not.toBeNull();
+    expect(waitlistWrap?.classList.contains("obs-table-wrap--short")).toBe(true);
+    expect(container.querySelectorAll('[data-testid="agc-waitlist-row"]').length).toBe(3);
+    expect(waitlistWrap?.querySelectorAll("colgroup col").length).toBe(4);
+
+    const traceTable = container.querySelector('[data-testid="agc-trace-table"]');
+    expect(traceTable?.querySelectorAll("colgroup col").length).toBe(7);
+
+    // Transition from 3 -> 4 waitlist entries and non-null currentLocation
+    const agcFourWaitlist: AgcSnapshot = {
+      ...agcNullLoc,
+      currentLocation: baseAgc.currentLocation,
+      waitlist: [
+        ...agcNullLoc.waitlist,
+        {
+          id: "wl-4",
+          routine: "T6RUPT",
+          address: 0o5300,
+          ticksRemaining: 2,
+          priority: 1,
+          active: true,
+        },
+      ],
+    };
+
+    act(() => {
+      root.render(<AgcInspector agc={agcFourWaitlist} agcCyclesPerStep={1422} />);
+    });
+
+    const commentBoxPopulated = container.querySelector('[data-testid="agc-current-comment"]');
+    expect(commentBoxPopulated).toBe(commentBox);
+    expect(commentBoxPopulated?.classList.contains("is-empty")).toBe(false);
+    expect(commentBoxPopulated?.getAttribute("title")).toContain(
+      "Fire pitch/yaw RCS jets from phase-plane law"
+    );
+    expect(container.querySelector('[data-testid="agc-waitlist-wrap"]')).toBe(waitlistWrap);
+    expect(container.querySelectorAll('[data-testid="agc-waitlist-row"]').length).toBe(4);
+  });
 });

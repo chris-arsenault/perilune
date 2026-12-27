@@ -15,10 +15,19 @@ import {
   type Vec3,
 } from "../contracts";
 import {
+  appendEarthAtmosphericHorizonAndBands,
+  evaluateEarthLocalUpEnu,
+} from "./geometry/kscPadGeometry";
+import {
   LM_GEOMETRY_CONSTANTS,
   computeGimbaledExhaustDirBody,
   computeGimbaledNozzleExitBodyM,
 } from "./geometry/lmGeometry";
+import {
+  SATURN_V_RENDER_CONSTANTS,
+  applySaturnVGimbalRotation,
+  pushSaturnVPlumes,
+} from "./geometry/saturnVGeometry";
 import { appendLunarHorizonLimb } from "./geometry/terrainGeometry";
 import { LineSegmentBatch } from "./lineBuffer";
 import {
@@ -36,6 +45,14 @@ import {
   type Vec3Mut,
 } from "./math";
 import { PALETTE, withAlpha, type Rgba } from "./palette";
+
+/** True when `snapshot` represents the Apollo 11 Saturn V Launch stage (`LAUNCH_TLI`). */
+export function isLaunchStageSnapshot(snapshot: ObservatorySnapshot | null | undefined): boolean {
+  if (!snapshot) {
+    return false;
+  }
+  return snapshot.stage?.id === "LAUNCH_TLI" || snapshot.launch !== undefined;
+}
 
 /** Default overlay toggle state (all signature Chimera overlays enabled). */
 export function createDefaultOverlayFlags(): RenderOverlayFlags {
@@ -55,6 +72,190 @@ export function createDefaultOverlayFlags(): RenderOverlayFlags {
 }
 
 /**
+ * Launch-stage dynamic overlays in `EARTH_KSC_ENU` camera-relative coordinates:
+ *   - Curved Earth atmospheric horizon limb + 12/50/100/185.2 km boundary arcs
+ *   - Saturn V ambient-pressure expanding F-1/J-2 plumes + Max-Q Mach shock cone
+ *   - Saturn V scale CG triad, velocity, thrust, and radial-Earth gravity vectors
+ *   - Historical ascent flight path ribbon + predicted orbital insertion arc
+ *   - Command Module window pitch/horizon reticle in `COCKPIT_LPD` mode
+ */
+function buildLaunchDynamicOverlays(
+  batch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
+  snapshot: ObservatorySnapshot,
+  cameraPosEnuM: Vec3,
+  cameraMode: CameraMode,
+  overlays: RenderOverlayFlags,
+  nowMs: number
+): void {
+  const { vehicle, klumpp, launch } = snapshot;
+  const vPos = vehicle.positionEnuM;
+  const att = vehicle.attitude;
+  const structPos = lmStructuralOriginEnu(vPos, att, vehicle.mass.cgBodyM);
+
+  // 1. Curved Earth horizon limb glow + 12/50/100/185.2 km atmospheric & orbit arcs
+  if (overlays.terrainContours) {
+    appendEarthAtmosphericHorizonAndBands(batch, vPos, cameraPosEnuM);
+  }
+
+  // 2. Saturn V engine plumes (ambient-pressure expanding) + Max-Q Mach shock cone
+  if (overlays.thrustAndRcsPlumes) {
+    pushSaturnVPlumes(plumeBatch, snapshot, cameraPosEnuM, nowMs);
+  }
+
+  // 3. Physics & guidance vectors anchored at live Saturn V CG (scaled for 110.6 m stack)
+  if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
+    const cgRel = worldToCameraRelative(vPos, cameraPosEnuM);
+    const cgR = 3.2;
+    batch.pushSegment(
+      [cgRel[0] - cgR, cgRel[1], cgRel[2]],
+      [cgRel[0] + cgR, cgRel[1], cgRel[2]],
+      PALETTE.vecCgMarker,
+      1.7,
+      0.45
+    );
+    batch.pushSegment(
+      [cgRel[0], cgRel[1] - cgR, cgRel[2]],
+      [cgRel[0], cgRel[1] + cgR, cgRel[2]],
+      PALETTE.vecCgMarker,
+      1.7,
+      0.45
+    );
+    batch.pushSegment(
+      [cgRel[0], cgRel[1], cgRel[2] - cgR],
+      [cgRel[0], cgRel[1], cgRel[2] + cgR],
+      PALETTE.vecCgMarker,
+      1.7,
+      0.45
+    );
+    batch.pushCircle(cgRel, [1, 0, 0], [0, 1, 0], cgR * 0.75, 14, PALETTE.vecCgMarker, 1.3, 0.35);
+
+    // 3a. Velocity vector (cyan #38e8ff) — smooth log scaling up to 7,800 m/s orbital speed
+    const speed = vec3Length(vehicle.velocityEnuMps);
+    if (speed > 0.5) {
+      const velDir = vec3Scale(vehicle.velocityEnuMps, 1 / speed);
+      const visLen = clamp(18 + 11 * Math.log1p(speed), 18, 120);
+      batch.pushArrow(
+        cgRel,
+        vec3Add(cgRel, vec3Scale(velDir, visLen)),
+        PALETTE.vecVelocity,
+        2.2,
+        0.55
+      );
+    }
+
+    // 3b. Commanded guidance acceleration / thrust vector (violet #a78bfa)
+    const cmdAccelMag = vec3Length(klumpp.commandedAccelEnuMps2);
+    if (cmdAccelMag > 0.2) {
+      const accDir = vec3Scale(klumpp.commandedAccelEnuMps2, 1 / cmdAccelMag);
+      const visLen = clamp(22 + cmdAccelMag * 1.8, 22, 95);
+      batch.pushArrow(
+        cgRel,
+        vec3Add(cgRel, vec3Scale(accDir, visLen)),
+        PALETTE.vecCommandedThrust,
+        2.1,
+        0.55
+      );
+    }
+
+    // 3c. Local radial gravity vector pointing cleanly toward Earth center
+    const localUp = evaluateEarthLocalUpEnu(vPos);
+    batch.pushArrow(cgRel, vec3Add(cgRel, vec3Scale(localUp, -38)), PALETTE.vecGravity, 1.6, 0);
+
+    // 3d. Live Saturn V gimbaled thrust axis through CG
+    if (launch && launch.enginesActive > 0 && launch.engineThrustN > 1_000) {
+      const thrustDirBody = vec3Normalize(
+        applySaturnVGimbalRotation([0, 0, 1], launch.gimbalPitchRad, launch.gimbalYawRad)
+      );
+      const thrustAxisEnu = vec3Normalize(quatRotateVec3(att, thrustDirBody));
+      batch.pushDashedPolyline(
+        [cgRel, vec3Add(cgRel, vec3Scale(thrustAxisEnu, 68))],
+        launch.activeStage === 1 ? PALETTE.f1PlumeInner : PALETTE.j2PlumeInner,
+        1.45,
+        0.48,
+        4.0,
+        2.8
+      );
+    }
+  }
+
+  // 4. Historical ascent flight path ribbon
+  if (overlays.trajectoryRibbon && snapshot.trajectoryHistoryEnuM.length >= 2) {
+    const pts = snapshot.trajectoryHistoryEnuM;
+    const count = pts.length;
+    let prevRel = worldToCameraRelative(pts[0], cameraPosEnuM);
+    for (let i = 1; i < count; i++) {
+      const curRel = worldToCameraRelative(pts[i], cameraPosEnuM);
+      const t = i / (count - 1);
+      const col: Rgba = [
+        PALETTE.trajHistoryStart[0] * (1 - t) + PALETTE.trajHistoryEnd[0] * t,
+        PALETTE.trajHistoryStart[1] * (1 - t) + PALETTE.trajHistoryEnd[1] * t,
+        PALETTE.trajHistoryStart[2] * (1 - t) + PALETTE.trajHistoryEnd[2] * t,
+        PALETTE.trajHistoryStart[3] * (1 - t) + PALETTE.trajHistoryEnd[3] * t,
+      ];
+      batch.pushSegment(prevRel, curRel, col, 1.2 + 0.7 * t, t > 0.78 ? 0.25 : 0);
+      prevRel = curRel;
+    }
+    const liveRel = worldToCameraRelative(vPos, cameraPosEnuM);
+    batch.pushSegment(prevRel, liveRel, PALETTE.trajHistoryEnd, 1.85, 0.3);
+  }
+
+  // 5. Forward predicted orbital / ascent arc
+  if (overlays.predictedPath && snapshot.predictedTrajectoryEnuM.length >= 2) {
+    const predRel: Vec3[] = snapshot.predictedTrajectoryEnuM.map((p) =>
+      worldToCameraRelative(p, cameraPosEnuM)
+    );
+    const totalSpan = vec3Length(vec3Sub(predRel[predRel.length - 1], predRel[0]));
+    const dashLen = clamp(totalSpan * 0.022, 12, 12_000);
+    batch.pushDashedPolyline(predRel, PALETTE.trajPredicted, 1.65, 0.52, dashLen, dashLen * 0.6);
+  }
+
+  // 6. Command Module window COAS / pitch reticle in `COCKPIT_LPD` mode
+  if (overlays.lpdReticle && cameraMode === "COCKPIT_LPD") {
+    const eyeBody = SATURN_V_RENDER_CONSTANTS.cmWindowEyeBodyM;
+    const lookAxisBody = vec3Normalize([0.82, 0.14, 0.56]);
+    const rightBody = vec3Normalize(vec3Cross(lookAxisBody, [0, 0, 1]));
+    const upBody = vec3Cross(rightBody, lookAxisBody);
+    const reticleDist = 0.72;
+
+    const centerBody = vec3Add(eyeBody, vec3Scale(lookAxisBody, reticleDist));
+    const centerRel = bodyPointToCamRel(centerBody, structPos, att, cameraPosEnuM);
+    const uEnu = vec3Normalize(quatRotateVec3(att, rightBody));
+    const vEnu = vec3Normalize(quatRotateVec3(att, upBody));
+
+    batch.pushCircle(centerRel, uEnu, vEnu, 0.045, 16, PALETTE.lpdScale, 1.3, 0.45);
+    batch.pushSegment(
+      vec3Add(centerRel, vec3Scale(uEnu, -0.09)),
+      vec3Add(centerRel, vec3Scale(uEnu, -0.025)),
+      PALETTE.lpdScale,
+      1.35,
+      0.45
+    );
+    batch.pushSegment(
+      vec3Add(centerRel, vec3Scale(uEnu, 0.025)),
+      vec3Add(centerRel, vec3Scale(uEnu, 0.09)),
+      PALETTE.lpdScale,
+      1.35,
+      0.45
+    );
+    batch.pushSegment(
+      vec3Add(centerRel, vec3Scale(vEnu, -0.09)),
+      vec3Add(centerRel, vec3Scale(vEnu, -0.025)),
+      PALETTE.lpdScale,
+      1.35,
+      0.45
+    );
+    batch.pushSegment(
+      vec3Add(centerRel, vec3Scale(vEnu, 0.025)),
+      vec3Add(centerRel, vec3Scale(vEnu, 0.09)),
+      PALETTE.lpdScale,
+      1.35,
+      0.45
+    );
+  }
+}
+
+/**
  * Populate `batch` (standard crisp/occluded world overlays) and `plumeBatch`
  * (additive HDR-emissive propulsion plumes) in camera-relative ENU coordinates.
  */
@@ -68,6 +269,19 @@ export function buildDynamicOverlays(
   _terrainMeta: TerrainPatchMeta,
   nowMs: number
 ): void {
+  if (isLaunchStageSnapshot(snapshot)) {
+    buildLaunchDynamicOverlays(
+      batch,
+      plumeBatch,
+      snapshot,
+      cameraPosEnuM,
+      cameraMode,
+      overlays,
+      nowMs
+    );
+    return;
+  }
+
   const { vehicle, klumpp } = snapshot;
   const vPos = vehicle.positionEnuM;
   const att = vehicle.attitude;

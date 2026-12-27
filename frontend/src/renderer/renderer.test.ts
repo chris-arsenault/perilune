@@ -7,8 +7,12 @@
 import { describe, expect, it } from "vitest";
 import {
   DEG_TO_RAD,
+  EARTH_RADIUS,
   IDENTITY_QUAT,
+  LAUNCH_TLI_STAGE,
   MOON_RADIUS,
+  POWERED_DESCENT_STAGE,
+  SATURN_V_GEOMETRY,
   evaluateCanonicalTranquilityReliefM,
   evaluateLunarCurvatureDropM,
   APOLLO11_REGIONAL_CRATERS,
@@ -19,13 +23,29 @@ import {
   type CameraMode,
   type DapAxisPhasePlane,
   type LandingLegState,
+  type LaunchVehicleTelemetry,
   type ObservatorySnapshot,
   type RcsJetState,
+  type SaturnVStageIndex,
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
 import { CameraController } from "./camera";
-import { buildDynamicOverlays, createDefaultOverlayFlags } from "./dynamicOverlay";
+import {
+  buildDynamicOverlays,
+  createDefaultOverlayFlags,
+  isLaunchStageSnapshot,
+} from "./dynamicOverlay";
+import {
+  EARTH_OCCLUDER_RADIUS_M,
+  appendEarthAtmosphericHorizonAndBands,
+  buildEarthOrbitalShell,
+  buildKscPadGeometry,
+  computeEarthOrbitalShellKey,
+  earthCurvatureDropM,
+  earthOrbitalShellKeysEqual,
+  evaluateEarthAltitudeM,
+} from "./geometry/kscPadGeometry";
 import {
   LM_GEOMETRY_CONSTANTS,
   buildLmOccluderMesh,
@@ -34,6 +54,18 @@ import {
   computeGimbaledNozzleExitBodyM,
   createDefaultLmGeometryState,
 } from "./geometry/lmGeometry";
+import {
+  SATURN_V_RENDER_CONSTANTS,
+  SATURN_V_SUB_ASSEMBLIES,
+  buildDetachedSubAssemblyGeometry,
+  buildSaturnVOccluderMesh,
+  buildSaturnVWireframe,
+  classifyCompanionSubAssembly,
+  createDefaultSaturnVGeometryState,
+  getAttachedSaturnVSubAssemblies,
+  pushSaturnVPlumes,
+  type SaturnVGeometryState,
+} from "./geometry/saturnVGeometry";
 import {
   buildRegionalLunarPatch,
   buildTerrainPatchGeometry,
@@ -1201,5 +1233,518 @@ describe("createVectorRenderer headless WebGL2-unavailable fallback contract", (
     renderer.dispose();
     expect(listeners.get("webglcontextlost")?.size ?? 0).toBe(0);
     expect(listeners.get("webglcontextrestored")?.size ?? 0).toBe(0);
+  });
+});
+
+function makeMockLaunchSnapshot(
+  overrides: {
+    positionEnuM?: Vec3;
+    activeStage?: SaturnVStageIndex;
+    interstageAttached?: boolean;
+    lesAttached?: boolean;
+    enginesActive?: number;
+    centerEngineCutoff?: boolean;
+    engineThrustN?: number;
+    pressurePa?: number;
+    dynamicPressurePa?: number;
+    machNumber?: number;
+  } = {}
+): ObservatorySnapshot {
+  const base = makeMockSnapshot(overrides.positionEnuM ?? [0, 0, 42]);
+  const activeStage = overrides.activeStage ?? 1;
+  const launch: LaunchVehicleTelemetry = {
+    activeStage,
+    stageName:
+      activeStage === 1
+        ? "S-IC"
+        : activeStage === 2
+          ? "S-II"
+          : activeStage === 3
+            ? "S-IVB"
+            : "EARTH_ORBIT",
+    enginesActive: overrides.enginesActive ?? (activeStage === 4 ? 0 : activeStage === 3 ? 1 : 5),
+    enginesTotal: activeStage === 3 ? 1 : activeStage === 4 ? 0 : 5,
+    centerEngineCutoff: overrides.centerEngineCutoff ?? false,
+    interstageAttached: overrides.interstageAttached ?? activeStage === 1,
+    lesAttached: overrides.lesAttached ?? activeStage === 1,
+    holdDownReleased: true,
+    towerCleared: true,
+    axialGLoad: activeStage === 4 ? 0 : 2.4,
+    stagePropellantKg: 1_200_000,
+    stagePropellantInitialKg: 2_149_000,
+    stagePropellantPct: 55,
+    aero: {
+      machNumber: overrides.machNumber ?? 1.55,
+      dynamicPressurePa: overrides.dynamicPressurePa ?? 34_000,
+      maxQPa: 34_000,
+      angleOfAttackDeg: 0.8,
+      sideslipDeg: -0.2,
+      dragN: 420_000,
+      normalForceN: 18_000,
+      aeroAsymmetryTorqueBodyNm: [0, 1200, 0],
+      windSpeedEnuMps: [14, -4, 0],
+    },
+    atmosphere: {
+      altitudeM: overrides.positionEnuM ? overrides.positionEnuM[2] : 12_500,
+      densityKgM3: (overrides.pressurePa ?? 101_325) / 82_700,
+      pressurePa: overrides.pressurePa ?? 101_325,
+      temperatureK: 218,
+      speedOfSoundMps: 295,
+    },
+    launchAzimuthDeg: 72,
+    downrangeM: 12_000,
+    gimbalPitchRad: 0.03,
+    gimbalYawRad: -0.015,
+    engineThrustN:
+      overrides.engineThrustN ??
+      (activeStage === 1
+        ? 34_500_000
+        : activeStage === 2
+          ? 5_100_000
+          : activeStage === 3
+            ? 1_000_000
+            : 0),
+    engineIspSec: activeStage === 1 ? 265 : 421,
+  };
+
+  return {
+    ...base,
+    stage: LAUNCH_TLI_STAGE,
+    phase: activeStage === 4 ? "EARTH_ORBIT" : "S1C_BOOST",
+    launch,
+    vehicle: {
+      ...base.vehicle,
+      positionEnuM: overrides.positionEnuM ?? [0, 0, 42],
+      velocityEnuMps: [480, 155, 320],
+      attitude: quatFromAxisAngle([0, 1, 0], 14 * DEG_TO_RAD),
+      mass: {
+        ...base.vehicle.mass,
+        cgBodyM: [0, 0, 38],
+      },
+    },
+    companionBodies:
+      activeStage >= 2
+        ? [
+            {
+              id: "s1c-spent",
+              label: "S-IC First Stage",
+              vehicleModel: "SATURN_V",
+              positionM: [120_000, 38_000, 62_000],
+              velocityMps: [1800, 580, 900],
+              attitude: quatFromAxisAngle([1, 0.3, 0], 0.9),
+              docked: false,
+            },
+          ]
+        : [],
+  };
+}
+
+function getBatchZBounds(batch: LineSegmentBatch): { minZ: number; maxZ: number } {
+  const data = batch.getDataView();
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < batch.segmentCount; i++) {
+    const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+    minZ = Math.min(minZ, data[o + 2], data[o + 5]);
+    maxZ = Math.max(maxZ, data[o + 2], data[o + 5]);
+  }
+  return { minZ, maxZ };
+}
+
+describe("Saturn V (SA-506) procedural Chimera geometry, staging & plumes", () => {
+  it("builds finite non-empty wireframe and solid occluder buffers across stages 1/2/3/4 and omits jettisoned assemblies", () => {
+    const configs: readonly {
+      label: string;
+      state: SaturnVGeometryState;
+      expectMinZAbove: number;
+      expectMaxZBelow: number;
+      expectedParts: readonly string[];
+    }[] = [
+      {
+        label: "Stage 1 full stack (S-IC + Interstage + S-II + S-IVB + SLA/CSM + LES)",
+        state: createDefaultSaturnVGeometryState(),
+        expectMinZAbove: -0.5,
+        expectMaxZBelow: SATURN_V_GEOMETRY.totalHeightM + 0.5,
+        expectedParts: ["S1C", "INTERSTAGE", "S2", "S4B", "SLA_CSM", "LES"],
+      },
+      {
+        label: "Stage 2 with interstage + LES still attached",
+        state: {
+          ...createDefaultSaturnVGeometryState(),
+          activeStage: 2,
+          interstageAttached: true,
+          lesAttached: true,
+        },
+        expectMinZAbove: SATURN_V_GEOMETRY.interstage.zBaseM - 0.5,
+        expectMaxZBelow: SATURN_V_GEOMETRY.totalHeightM + 0.5,
+        expectedParts: ["INTERSTAGE", "S2", "S4B", "SLA_CSM", "LES"],
+      },
+      {
+        label: "Stage 2 after interstage & LES jettison (S-II + S-IVB + SLA/CSM)",
+        state: {
+          ...createDefaultSaturnVGeometryState(),
+          activeStage: 2,
+          interstageAttached: false,
+          lesAttached: false,
+        },
+        expectMinZAbove: SATURN_V_RENDER_CONSTANTS.s2J2ExitZM - 0.5,
+        expectMaxZBelow: SATURN_V_GEOMETRY.csm.zTopM + 0.5,
+        expectedParts: ["S2", "S4B", "SLA_CSM"],
+      },
+      {
+        label: "Stage 3 S-IVB burn (S-IVB + SLA/CSM only)",
+        state: {
+          ...createDefaultSaturnVGeometryState(),
+          activeStage: 3,
+          enginesActive: 1,
+          interstageAttached: false,
+          lesAttached: false,
+        },
+        expectMinZAbove: SATURN_V_GEOMETRY.s4b.zBaseM - 0.5,
+        expectMaxZBelow: SATURN_V_GEOMETRY.csm.zTopM + 0.5,
+        expectedParts: ["S4B", "SLA_CSM"],
+      },
+      {
+        label: "Stage 4 Earth Parking Orbit (SECO-1 coast)",
+        state: {
+          ...createDefaultSaturnVGeometryState(),
+          activeStage: 4,
+          enginesActive: 0,
+          interstageAttached: false,
+          lesAttached: false,
+        },
+        expectMinZAbove: SATURN_V_GEOMETRY.s4b.zBaseM - 0.5,
+        expectMaxZBelow: SATURN_V_GEOMETRY.csm.zTopM + 0.5,
+        expectedParts: ["S4B", "SLA_CSM"],
+      },
+    ];
+
+    const segCounts: number[] = [];
+    for (const cfg of configs) {
+      expect(getAttachedSaturnVSubAssemblies(cfg.state)).toEqual(cfg.expectedParts);
+
+      const batch = new LineSegmentBatch(2048);
+      buildSaturnVWireframe(batch, cfg.state);
+      expect(batch.segmentCount).toBeGreaterThan(200);
+      assertAllFinite(batch.getDataView());
+
+      const { minZ, maxZ } = getBatchZBounds(batch);
+      expect(minZ).toBeGreaterThanOrEqual(cfg.expectMinZAbove);
+      expect(maxZ).toBeLessThanOrEqual(cfg.expectMaxZBelow);
+      segCounts.push(batch.segmentCount);
+
+      const occ = buildSaturnVOccluderMesh(cfg.state);
+      expect(occ.positions.length).toBeGreaterThan(36);
+      expect(occ.indices.length).toBeGreaterThan(36);
+      expect(occ.indices.length % 3).toBe(0);
+      assertAllFinite(occ.positions);
+      const vertCount = occ.positions.length / 3;
+      for (let i = 0; i < occ.indices.length; i++) {
+        expect(occ.indices[i]).toBeGreaterThanOrEqual(0);
+        expect(occ.indices[i]).toBeLessThan(vertCount);
+      }
+    }
+
+    // Shedding S-IC, interstage, LES, and S-II monotonically reduces total segment count
+    expect(segCounts[0]).toBeGreaterThan(segCounts[1]);
+    expect(segCounts[1]).toBeGreaterThan(segCounts[2]);
+    expect(segCounts[2]).toBeGreaterThan(segCounts[3]);
+  });
+
+  it("builds CG-centered detached companion-body geometry for every separable stage", () => {
+    for (const part of SATURN_V_SUB_ASSEMBLIES) {
+      const detached = buildDetachedSubAssemblyGeometry(part);
+      expect(detached.wireframe.segmentCount).toBeGreaterThan(40);
+      assertAllFinite(detached.wireframe.getDataView());
+      expect(detached.occluder.indices.length % 3).toBe(0);
+      assertAllFinite(detached.occluder.positions);
+    }
+
+    expect(
+      classifyCompanionSubAssembly({ id: "s1c-booster", label: "S-IC", vehicleModel: "SATURN_V" })
+    ).toBe("S1C");
+    expect(
+      classifyCompanionSubAssembly({
+        id: "interstage-ring",
+        label: "Interstage",
+        vehicleModel: "SATURN_V",
+      })
+    ).toBe("INTERSTAGE");
+    expect(
+      classifyCompanionSubAssembly({ id: "s2-stage", label: "S-II", vehicleModel: "SATURN_V" })
+    ).toBe("S2");
+    expect(
+      classifyCompanionSubAssembly({
+        id: "les-tower",
+        label: "Launch Escape Tower",
+        vehicleModel: "SATURN_V",
+      })
+    ).toBe("LES");
+  });
+
+  it("expands Saturn V F-1 plumes wider/longer at low ambient pressure and renders Max-Q Mach shock cones above 8 kPa", () => {
+    const camPos: Vec3 = [120, -120, 80];
+
+    const seaLevelSnap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 120],
+      activeStage: 1,
+      pressurePa: 101_325,
+      dynamicPressurePa: 2_000,
+      machNumber: 0.3,
+    });
+    const highAltSnap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 120],
+      activeStage: 1,
+      pressurePa: 800,
+      dynamicPressurePa: 2_000,
+      machNumber: 5.2,
+    });
+    const maxQSnap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 120],
+      activeStage: 1,
+      pressurePa: 22_000,
+      dynamicPressurePa: 34_000,
+      machNumber: 1.65,
+    });
+
+    const seaPlume = new LineSegmentBatch(1024);
+    const highPlume = new LineSegmentBatch(1024);
+    const maxQPlume = new LineSegmentBatch(1024);
+
+    pushSaturnVPlumes(seaPlume, seaLevelSnap, camPos, 1000);
+    pushSaturnVPlumes(highPlume, highAltSnap, camPos, 1000);
+    pushSaturnVPlumes(maxQPlume, maxQSnap, camPos, 1000);
+
+    expect(seaPlume.segmentCount).toBeGreaterThan(250);
+    expect(highPlume.segmentCount).toBeGreaterThan(250);
+    // Max-Q adds Mach shock cone rings + shimmer streamlines on top of F-1 plumes
+    expect(maxQPlume.segmentCount).toBeGreaterThan(seaPlume.segmentCount + 150);
+
+    assertAllFinite(seaPlume.getDataView());
+    assertAllFinite(highPlume.getDataView());
+    assertAllFinite(maxQPlume.getDataView());
+
+    // Low-pressure plume extends significantly further down (-Z) than sea-level plume
+    const seaBounds = getBatchZBounds(seaPlume);
+    const highBounds = getBatchZBounds(highPlume);
+    expect(highBounds.minZ).toBeLessThan(seaBounds.minZ - 20);
+
+    // Stage 2 & Stage 3 J-2 vacuum plumes also emit cleanly with zero NaNs
+    const s2Batch = new LineSegmentBatch(1024);
+    const s3Batch = new LineSegmentBatch(512);
+    pushSaturnVPlumes(
+      s2Batch,
+      makeMockLaunchSnapshot({ activeStage: 2, pressurePa: 10, dynamicPressurePa: 10 }),
+      camPos,
+      1000
+    );
+    pushSaturnVPlumes(
+      s3Batch,
+      makeMockLaunchSnapshot({ activeStage: 3, pressurePa: 0, dynamicPressurePa: 0 }),
+      camPos,
+      1000
+    );
+    expect(s2Batch.segmentCount).toBeGreaterThan(200);
+    expect(s3Batch.segmentCount).toBeGreaterThan(50);
+    assertAllFinite(s2Batch.getDataView());
+    assertAllFinite(s3Batch.getDataView());
+  });
+});
+
+describe("KSC Launch Complex 39A pad, 120 m LUT & Curved Earth Horizon geometry", () => {
+  it("builds finite LC-39A pad, 120 m LUT, Florida coastline, 72 deg corridor & curved Earth occluder with zero NaNs", () => {
+    const pad = buildKscPadGeometry();
+    expect(pad.padBatch.segmentCount).toBeGreaterThan(400);
+    expect(pad.coastAndCorridorBatch.segmentCount).toBeGreaterThan(150);
+    assertAllFinite(pad.padBatch.getDataView());
+    assertAllFinite(pad.coastAndCorridorBatch.getDataView());
+    expect(pad.occluderMesh.indices.length).toBeGreaterThan(36);
+    expect(pad.occluderMesh.indices.length % 3).toBe(0);
+    assertAllFinite(pad.occluderMesh.positions);
+
+    // LUT rises to full 120 m + Hammerhead Crane height above pad deck Z = 0
+    const padBounds = getBatchZBounds(pad.padBatch);
+    expect(padBounds.maxZ).toBeGreaterThanOrEqual(SATURN_V_GEOMETRY.pad.lutHeightM);
+
+    // Curved Earth sphere-cap occluder & geographic orbital lat/lon grid
+    const kscShell = buildEarthOrbitalShell([0, 0, 40]);
+    expect(kscShell.gridBatch.segmentCount).toBeGreaterThan(400);
+    expect(kscShell.occluderMesh.indices.length).toBeGreaterThan(1000);
+    expect(kscShell.occluderMesh.indices.length % 3).toBe(0);
+    assertAllFinite(kscShell.gridBatch.getDataView());
+    assertAllFinite(kscShell.occluderMesh.positions);
+
+    // Exact Earth spherical curvature drop matches sqrt(R^2 - d^2) - R
+    expect(earthCurvatureDropM(0, 0)).toBe(0);
+    const dropAt1000Km = earthCurvatureDropM(1_000_000, 0);
+    const expectedDrop =
+      Math.sqrt(EARTH_RADIUS * EARTH_RADIUS - 1_000_000 * 1_000_000) - EARTH_RADIUS;
+    expect(dropAt1000Km).toBeCloseTo(expectedDrop, 2);
+
+    // Snapped shell key stabilizes near LC-39A and updates downrange
+    const k1 = computeEarthOrbitalShellKey([5_000, 1_500, 2_000], null);
+    const k2 = computeEarthOrbitalShellKey([12_000, 4_000, 8_000], k1);
+    const kDownrange = computeEarthOrbitalShellKey([1_200_000, 390_000, 60_000], k1);
+    expect(earthOrbitalShellKeysEqual(k1, k2)).toBe(true);
+    expect(earthOrbitalShellKeysEqual(k1, kDownrange)).toBe(false);
+
+    // Atmospheric horizon limb & 12/50/100/185.2 km bands + full launch overlays
+    const orbitalVehPos: Vec3 = [
+      1_500_000,
+      487_000,
+      185_200 + earthCurvatureDropM(1_500_000, 487_000),
+    ];
+    expect(evaluateEarthAltitudeM(orbitalVehPos)).toBeGreaterThan(150_000);
+
+    const bandBatch = new LineSegmentBatch(1024);
+    appendEarthAtmosphericHorizonAndBands(bandBatch, orbitalVehPos, [
+      orbitalVehPos[0] - 500,
+      orbitalVehPos[1] - 500,
+      orbitalVehPos[2] + 300,
+    ]);
+    expect(bandBatch.segmentCount).toBeGreaterThan(200);
+    assertAllFinite(bandBatch.getDataView());
+
+    // Full dynamic overlay builder in LAUNCH_TLI mode
+    const launchSnap = makeMockLaunchSnapshot({ positionEnuM: [25_000, 8_000, 14_000] });
+    expect(isLaunchStageSnapshot(launchSnap)).toBe(true);
+    const dynBatch = new LineSegmentBatch(2048);
+    const dynPlume = new LineSegmentBatch(2048);
+    buildDynamicOverlays(
+      dynBatch,
+      dynPlume,
+      launchSnap,
+      [24_880, 7_880, 14_040],
+      "CHASE_ORBIT",
+      createDefaultOverlayFlags(),
+      TRANQUILITY_TERRAIN_META,
+      2500
+    );
+    expect(dynBatch.segmentCount).toBeGreaterThan(200);
+    expect(dynPlume.segmentCount).toBeGreaterThan(300);
+    assertAllFinite(dynBatch.getDataView());
+    assertAllFinite(dynPlume.getDataView());
+  });
+
+  it("keeps every coast/corridor and geographic orbital grid segment midpoint strictly above EARTH_OCCLUDER_RADIUS_M from Earth center", () => {
+    const pad = buildKscPadGeometry();
+    const shell = buildEarthOrbitalShell([0, 0, 40]);
+
+    // Dense curved Earth sphere-cap occluder matches 96-seg limb & <= 0.05 rad horizon ring spacing
+    expect(shell.occluderMesh.positions.length / 3).toBeGreaterThanOrEqual(3_900);
+
+    const assertBatchMidpointsAboveOccluder = (
+      batch: LineSegmentBatch,
+      originEnuM: Vec3
+    ): number => {
+      const data = batch.getDataView();
+      let minClearanceM = Infinity;
+      for (let i = 0; i < batch.segmentCount; i++) {
+        const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+        const mx = originEnuM[0] + 0.5 * (data[o] + data[o + 3]);
+        const my = originEnuM[1] + 0.5 * (data[o + 1] + data[o + 4]);
+        const mz = originEnuM[2] + 0.5 * (data[o + 2] + data[o + 5]);
+        const rFromEarthCenter = Math.hypot(mx, my, mz + EARTH_RADIUS);
+        const clearanceM = rFromEarthCenter - EARTH_OCCLUDER_RADIUS_M;
+        if (clearanceM < minClearanceM) {
+          minClearanceM = clearanceM;
+        }
+      }
+      expect(minClearanceM).toBeGreaterThan(5.0);
+      return minClearanceM;
+    };
+
+    assertBatchMidpointsAboveOccluder(pad.coastAndCorridorBatch, pad.originEnuM);
+    assertBatchMidpointsAboveOccluder(shell.gridBatch, shell.originEnuM);
+  });
+});
+
+describe("CameraController launch-stage framing & stage switching", () => {
+  const allModes: CameraMode[] = [
+    "CHASE_ORBIT",
+    "COCKPIT_LPD",
+    "SURFACE_TRACK",
+    "RADAR_BEAM",
+    "FREE_ORBIT",
+  ];
+
+  it("adapts framing cleanly across all 5 camera modes in LAUNCH_TLI and snaps cleanly switching between POWERED_DESCENT and LAUNCH_TLI", () => {
+    const controller = new CameraController();
+    controller.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+
+    const lunarSnap: ObservatorySnapshot = {
+      ...makeMockSnapshot([120, -15, 85]),
+      stage: POWERED_DESCENT_STAGE,
+    };
+    const launchSnap = makeMockLaunchSnapshot({ positionEnuM: [0, 0, 42] });
+
+    // Start in POWERED_DESCENT CHASE_ORBIT (~18.5 m framing for LM-5 Eagle)
+    controller.setMode("CHASE_ORBIT");
+    controller.update(lunarSnap, 1 / 60);
+    expect(controller.getCameraState().distanceM).toBeCloseTo(18.5, 1);
+
+    // Switch to LAUNCH_TLI -> immediately snaps to ~165 m Saturn V framing (NOT stuck at 18.5 m!)
+    controller.update(launchSnap, 1 / 60);
+    const launchChase = controller.getCameraState();
+    expect(launchChase.distanceM).toBeCloseTo(165, 1);
+    assertAllFinite(launchChase.positionEnuM);
+    assertAllFinite(launchChase.targetEnuM);
+
+    // Far clip plane in LAUNCH_TLI covers Earth horizon at 185 km orbit (>= 4,500 km)
+    const [launchNear, launchFar] = controller.computeNearFar();
+    expect(launchNear).toBeGreaterThan(0);
+    expect(launchFar).toBeGreaterThanOrEqual(4_500_000);
+
+    // Verify all 5 launch modes compute valid finite states at launch-appropriate scales
+    for (const mode of allModes) {
+      controller.setMode(mode);
+      controller.update(launchSnap, 1 / 60);
+      const st = controller.getCameraState();
+      expect(st.mode).toBe(mode);
+      assertAllFinite(st.positionEnuM);
+      assertAllFinite(st.targetEnuM);
+      expect(st.distanceM).toBeGreaterThan(0);
+    }
+
+    // SURFACE_TRACK places observer ~340 m away from LC-39A pad looking at Saturn V
+    // and keeps near clip plane capped at 2.0 m even when Saturn V flies 500 km downrange
+    controller.setMode("SURFACE_TRACK");
+    controller.update(launchSnap, 1 / 60);
+    const stSurface = controller.getCameraState();
+    const padHorizDist = Math.hypot(stSurface.positionEnuM[0], stSurface.positionEnuM[1]);
+    expect(padHorizDist).toBeCloseTo(340, 1);
+    expect(vec3Length(vec3Sub(stSurface.targetEnuM, launchSnap.vehicle.positionEnuM))).toBeLessThan(
+      1e-3
+    );
+
+    const downrangeSnap = makeMockLaunchSnapshot({
+      positionEnuM: [500_000, 162_000, 140_000],
+      activeStage: 2,
+    });
+    controller.update(downrangeSnap, 1 / 60);
+    const [surfaceNear, surfaceFar] = controller.computeNearFar();
+    expect(surfaceNear).toBeCloseTo(2.0, 6);
+    expect(surfaceFar).toBeGreaterThanOrEqual(4_500_000);
+
+    // COCKPIT_LPD mounts cleanly at Command Module window in Saturn V body frame
+    controller.setMode("COCKPIT_LPD");
+    controller.update(launchSnap, 1 / 60);
+    const stCockpit = controller.getCameraState();
+    const svStructOrigin = lmStructuralOriginEnu(
+      launchSnap.vehicle.positionEnuM,
+      launchSnap.vehicle.attitude,
+      launchSnap.vehicle.mass.cgBodyM
+    );
+    const expectedCmEye = bodyPointToWorldEnu(
+      SATURN_V_RENDER_CONSTANTS.cmWindowEyeBodyM,
+      svStructOrigin,
+      launchSnap.vehicle.attitude
+    );
+    expect(vec3Length(vec3Sub(stCockpit.positionEnuM, expectedCmEye))).toBeLessThan(1e-6);
+
+    // Switch back to POWERED_DESCENT CHASE_ORBIT -> snaps cleanly back to ~18.5 m (NOT stuck at 165 m!)
+    controller.setMode("CHASE_ORBIT");
+    controller.update(lunarSnap, 1 / 60);
+    expect(controller.getCameraState().distanceM).toBeCloseTo(18.5, 1);
   });
 });

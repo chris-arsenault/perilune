@@ -24,6 +24,7 @@ import {
   formatPresetLabel,
   formatThrust,
   formatTouchdownStatus,
+  safeFinite,
 } from "./format";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
 import {
@@ -142,7 +143,7 @@ export function buildLvdcAuthorityPopup(
       howToRead:
         "CMC BKUP (amber) means Block II CMC is steering the engine gimbals from your hand controller/keyboard while IBM LVDC remains powered in standby.",
       now: lvdc
-        ? `CMC BACKUP · LVDC STANDBY (${lvdc.majorModeLabel} · CYC ${lvdc.cycleCount.toLocaleString()})`
+        ? `CMC BACKUP · LVDC STANDBY (${lvdc.majorModeLabel} · CYC ${Math.trunc(safeFinite(lvdc.cycleCount, 0)).toLocaleString()})`
         : "CMC BACKUP OVERRIDE",
       means:
         "Block II CMC Colossus is actively steering the engines under your manual override. Switch back to AUTO to restore LVDC PRIMARY.",
@@ -167,8 +168,8 @@ export function buildLvdcAuthorityPopup(
   }
 
   // LVDC_PRIMARY
-  const vgStr = lvdc ? `VG ${Math.round(lvdc.velocityToGoMps)} m/s` : "ACTIVE";
-  const tgoStr = lvdc ? `TGO ${lvdc.timeToCutoffSec.toFixed(1)} s` : "";
+  const vgStr = lvdc ? `VG ${Math.round(safeFinite(lvdc.velocityToGoMps, 0))} m/s` : "ACTIVE";
+  const tgoStr = lvdc ? `TGO ${safeFinite(lvdc.timeToCutoffSec, 0).toFixed(1)} s` : "";
   const nowStr = lvdc
     ? `LVDC PRIMARY · ${lvdc.majorModeLabel} · ${vgStr} · ${tgoStr}`
     : isCislunar

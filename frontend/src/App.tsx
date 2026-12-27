@@ -575,8 +575,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     ? (snapshot?.cislunar ?? null)
     : null;
   const activeLvdc =
-    activeStageMeta.capabilities.hasAero || activeStageMeta.capabilities.hasCislunar
-      ? (snapshot?.lvdc ?? null)
+    (activeStageMeta.capabilities.hasAero || activeStageMeta.capabilities.hasCislunar) &&
+    snapshot?.stage.id === activeStage
+      ? (snapshot.lvdc ?? null)
       : null;
   const activeVehicle =
     snapshot?.stage.id === activeStage

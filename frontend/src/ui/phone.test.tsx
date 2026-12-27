@@ -186,7 +186,7 @@ describe("Phone layout", () => {
     expect(find("observatory-popup")).toBeNull();
   });
 
-  it("displays LVDC PRI, CMC BKUP, and CMC PRI authority badges in the phone header", () => {
+  it("displays LVDC PRI, CMC BKUP, and CMC PRI authority badges in the phone menu without overflowing the narrow header", () => {
     let emit: (msg: WorkerToUiMessage) => void = () => {};
     const liveClient: SimClient = {
       send: (command) => sent.push(command),
@@ -231,6 +231,11 @@ describe("Phone layout", () => {
         snapshot: { ...baseLaunch, stage: LAUNCH_TLI_STAGE, lvdc: mkLvdc() },
       })
     );
+    // Header stays compact (4 items max; authority badge lives inside Menu drawer)
+    expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
+    expect(find("lvdc-authority-badge")).toBeNull();
+
+    act(() => get("phone-menu").click());
     expect(get("lvdc-authority-badge").textContent).toBe("LVDC PRI");
 
     act(() =>
@@ -245,8 +250,11 @@ describe("Phone layout", () => {
     );
     expect(get("lvdc-authority-badge").textContent).toBe("CMC BKUP");
 
-    act(() => get("phone-menu").click());
+    // Switching stage suppresses stale previous-stage LVDC until matching stage snapshot arrives
     act(() => get("stage-toggle-CISLUNAR_LOI").click());
+    act(() => get("phone-menu").click());
+    expect(find("lvdc-authority-badge")).toBeNull();
+
     act(() =>
       emit({
         type: "SNAPSHOT",

@@ -3563,11 +3563,15 @@ describe("LVDC vs. AGC Authority UI & Inspectable Telemetry", () => {
         "CMC BKUP"
       );
 
-      // Switch to CISLUNAR_LOI with LVDC DETACHED -> CMC PRI
+      // Switch to CISLUNAR_LOI: stale Launch LVDC badge disappears until matching CISLUNAR_LOI snapshot arrives
       act(() => {
         (
           container.querySelector('[data-testid="stage-toggle-CISLUNAR_LOI"]') as HTMLButtonElement
         ).click();
+      });
+      expect(container.querySelector('[data-testid="lvdc-authority-badge"]')).toBeNull();
+
+      act(() => {
         mock.emit({
           type: "SNAPSHOT",
           snapshot: {

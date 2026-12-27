@@ -685,7 +685,7 @@ export function buildLvdcPopup(
       what: "Triple-modular-redundant IBM Launch Vehicle Digital Computer inside the Saturn V Instrument Unit ring, driven by its own Bendix ST-124M stabilized inertial platform (completely independent of the Apollo CMC IMU).",
       howToRead:
         "Inspect live LVDC major mode, compute cycle count, ST-124M inertial speed & altitude, and active authority (LVDC PRIMARY in AUTO vs CMC BACKUP in MANUAL).",
-      now: `${lvdc.majorModeLabel} · CYC ${lvdc.cycleCount.toLocaleString()} · ST-124M ${formatSpeed(lvdc.navSpeedMps)} / ${formatDistance(lvdc.navAltitudeM)}`,
+      now: `${lvdc.majorModeLabel} · CYC ${Math.trunc(safeFinite(lvdc.cycleCount, 0)).toLocaleString()} · ST-124M ${formatSpeed(lvdc.navSpeedMps)} / ${formatDistance(lvdc.navAltitudeM)}`,
       means: isPrimary
         ? isTli
           ? "IBM LVDC holds primary steering & SECO-2 cutoff command for the S-IVB J-2 TLI burn while Block II CMC monitors in P15."
@@ -753,13 +753,14 @@ export function buildKlumppPopup(
   const isCislunar = capabilities.hasCislunar;
   const isAscent = capabilities.hasLaunchStaging;
   if (kind === "PROGRAM") {
+    const tgoSec = safeFinite(klumpp.tgoSec, 0);
     if (isCislunar) {
       const lvdcActive = lvdc !== null && lvdc.authority !== "DETACHED";
       return {
         category: "GUIDANCE",
         title: lvdcActive ? "CMC P15 TLI MONITOR (BACKUP)" : "CMC P20 / P40 PRIMARY GUIDANCE",
         badge: {
-          label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+          label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
           tone: "cyan",
         },
         what: lvdcActive
@@ -768,12 +769,12 @@ export function buildKlumppPopup(
         howToRead: lvdcActive
           ? "Compare CMC P15 Vgo and IMU tracking here against the IBM LVDC / ST-124M panel above; after SECO-2 separation, LVDC detaches and CMC becomes primary."
           : "During P40 LOI-1, Vgo counts down to 0 m/s while CMC Colossus steers the AJ10-137 SPS gimbal to capture CSM+LM into lunar orbit.",
-        now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s${lvdc?.authority === "DETACHED" ? " · LVDC DETACHED" : ""}`,
+        now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s${lvdc?.authority === "DETACHED" ? " · LVDC DETACHED" : ""}`,
         means: lvdcActive
           ? lvdc.authority === "CMC_BACKUP"
             ? "CMC BACKUP override active — Block II CMC Colossus is steering the S-IVB stack directly."
             : "CMC Colossus P15 monitoring the LVDC-steered S-IVB TLI burn on its own IMU."
-          : klumpp.tgoSec > 10
+          : tgoSec > 10
             ? `Block II CMC Colossus executing primary Program P${klumpp.program} across Earth–Moon 3-body space.`
             : "Completing active CMC burn cutoff or phase transition.",
         tone: "cyan",
@@ -785,17 +786,17 @@ export function buildKlumppPopup(
         category: "GUIDANCE",
         title: "P11 / IGM ASCENT GUIDANCE (CMC MONITOR)",
         badge: {
-          label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+          label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
           tone: isBackupActive ? "amber" : "cyan",
         },
         what: "Block II CMC Colossus (COLOSSUS-249-PERILUNE) running Program 11 Earth Orbit Insertion Monitor on its independent Apollo IMU while IBM's Saturn V LVDC steers S-IC tilt and S-II/S-IVB IGM — standing ready to steer as CMC BACKUP in MANUAL.",
         howToRead:
           "Compare CMC P11 state tracking here against the IBM LVDC / ST-124M panel above. Switching to MANUAL transfers Saturn V steering authority from LVDC PRIMARY to CMC BACKUP.",
-        now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s · ${isBackupActive ? "CMC BACKUP ACTIVE" : "MONITORING LVDC"}`,
+        now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s · ${isBackupActive ? "CMC BACKUP ACTIVE" : "MONITORING LVDC"}`,
         means: isBackupActive
           ? "Manual override active — Block II CMC Colossus is actively steering Saturn V as CMC BACKUP."
-          : klumpp.tgoSec > 10
-            ? `CMC P11 monitoring LVDC-steered Saturn V ascent with ${klumpp.tgoSec.toFixed(0)} s remaining to orbital insertion.`
+          : tgoSec > 10
+            ? `CMC P11 monitoring LVDC-steered Saturn V ascent with ${tgoSec.toFixed(0)} s remaining to orbital insertion.`
             : "Monitoring final LVDC orbital insertion cutoff (SECO-1).",
         tone: isBackupActive ? "amber" : "cyan",
       };
@@ -804,16 +805,16 @@ export function buildKlumppPopup(
       category: "GUIDANCE",
       title: "KLUMPP POLYNOMIAL GUIDANCE",
       badge: {
-        label: `P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)}s`,
+        label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
         tone: "cyan",
       },
       what: "Allan Klumpp's quartic powered-descent guidance law computing the exact 3D acceleration vector needed to reach the next gate at Time-To-Go (TGO).",
       howToRead:
         "As TGO counts down toward zero, Eagle smoothly transitions from P63 Braking → P64 Approach → P65/P66 Touchdown.",
-      now: `Program P${klumpp.program} · TGO ${safeFinite(klumpp.tgoSec, 0).toFixed(1)} s`,
+      now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s`,
       means:
-        klumpp.tgoSec > 10
-          ? `Guiding along a continuous polynomial arc with ${klumpp.tgoSec.toFixed(0)} s left in this phase.`
+        tgoSec > 10
+          ? `Guiding along a continuous polynomial arc with ${tgoSec.toFixed(0)} s left in this phase.`
           : "Approaching phase gate boundary — preparing smooth transition to the next landing program.",
       tone: "cyan",
     };

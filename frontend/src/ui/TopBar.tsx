@@ -182,7 +182,10 @@ export function TopBar({
   const showCislunarTelemetry = stageMeta.capabilities.hasCislunar;
   const launch = showLaunchTelemetry ? (snapshot?.launch ?? null) : null;
   const cislunar = showCislunarTelemetry ? (snapshot?.cislunar ?? null) : null;
-  const lvdc = showLaunchTelemetry || showCislunarTelemetry ? (snapshot?.lvdc ?? null) : null;
+  const lvdc =
+    (showLaunchTelemetry || showCislunarTelemetry) && snapshot?.stage.id === activeStage
+      ? (snapshot.lvdc ?? null)
+      : null;
   const lvdcBadge = lvdc ? lvdcAuthorityBadge(lvdc.authority) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const stagePresets = presetsForStage(activeStage);

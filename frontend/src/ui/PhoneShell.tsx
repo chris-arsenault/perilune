@@ -155,11 +155,6 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
   const stageMeta = getStageUiMeta(activeStage);
   const launch = stageMeta.capabilities.hasAero ? (snapshot?.launch ?? null) : null;
   const cislunar = stageMeta.capabilities.hasCislunar ? (snapshot?.cislunar ?? null) : null;
-  const lvdc =
-    stageMeta.capabilities.hasAero || stageMeta.capabilities.hasCislunar
-      ? (snapshot?.lvdc ?? null)
-      : null;
-  const lvdcBadge = lvdc ? lvdcAuthorityBadge(lvdc.authority) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
@@ -224,20 +219,6 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
             {formatTouchdownStatus(touchdownStatus)}
           </span>
         )
-      )}
-      {lvdc && lvdcBadge && (
-        <span
-          className={`obs-pill obs-pill--${lvdcBadge.tone}`}
-          data-testid="lvdc-authority-badge"
-          aria-live="polite"
-          {...explain(
-            "lvdc-authority",
-            () => buildLvdcAuthorityPopup(lvdc, activeStage, cislunar),
-            "bottom"
-          )}
-        >
-          {lvdcBadge.label}
-        </span>
       )}
       <button
         type="button"
@@ -402,6 +383,13 @@ function MenuPanel({
 }: PhoneShellProps) {
   const explain = useExplain();
   const stageMeta = getStageUiMeta(activeStage);
+  const cislunar = stageMeta.capabilities.hasCislunar ? (snapshot?.cislunar ?? null) : null;
+  const lvdc =
+    (stageMeta.capabilities.hasAero || stageMeta.capabilities.hasCislunar) &&
+    snapshot?.stage.id === activeStage
+      ? (snapshot.lvdc ?? null)
+      : null;
+  const lvdcBadge = lvdc ? lvdcAuthorityBadge(lvdc.authority) : null;
   const stagePresets = presetsForStage(activeStage);
   const stageOverlays = overlaysForStage(activeStage);
   const startPreset = (preset: SimScenarioPreset) => {
@@ -435,6 +423,26 @@ function MenuPanel({
           </button>
         ))}
       </div>
+
+      {lvdc && lvdcBadge && (
+        <>
+          <h2 className="obs-subhead">FLIGHT COMPUTER</h2>
+          <div className="obs-phone-choices">
+            <span
+              className={`obs-pill obs-pill--${lvdcBadge.tone}`}
+              data-testid="lvdc-authority-badge"
+              aria-live="polite"
+              {...explain(
+                "lvdc-authority",
+                () => buildLvdcAuthorityPopup(lvdc, activeStage, cislunar),
+                "top"
+              )}
+            >
+              {lvdcBadge.label}
+            </span>
+          </div>
+        </>
+      )}
 
       <h2 className="obs-subhead">START FROM</h2>
       <div className="obs-phone-choices">

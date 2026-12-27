@@ -820,6 +820,66 @@ describe("Dynamic telemetry overlays & starfield", () => {
     expect(ringZWorld).toBeCloseTo(0.06, 3);
   });
 
+  it("pushDashedPolyline terminates cleanly on IEEE-754 decimal dash/gap pairs and PDI unlocked radar + ignited DPS", () => {
+    // Regression for IEEE 754 ULP stall at phase=11 (2.2, 2.2) and phase=1.75 (0.65, 0.45)
+    const testBatch = new LineSegmentBatch(64);
+    testBatch.pushDashedPolyline(
+      [
+        [0, 0, 0],
+        [35, 0, 0],
+      ],
+      [1, 1, 1, 1],
+      1.0,
+      0.1,
+      2.2,
+      2.2
+    );
+    expect(testBatch.segmentCount).toBe(8);
+
+    testBatch.reset();
+    testBatch.pushDashedPolyline(
+      [
+        [0, 0, 0],
+        [9.5, 0, 0],
+      ],
+      [1, 1, 1, 1],
+      1.0,
+      0.1,
+      0.65,
+      0.45
+    );
+    expect(testBatch.segmentCount).toBe(9);
+
+    // Full PDI_FULL dynamic overlay with unlocked Landing Radar beams & ignited DPS
+    const pdiSnap = makeMockSnapshot([480_000, 0, -51_200]);
+    pdiSnap.vehicle.dps.ignited = true;
+    pdiSnap.vehicle.dps.throttleActual = 1.0;
+    pdiSnap.vehicle.radar.powered = true;
+    pdiSnap.vehicle.radar.beams = pdiSnap.vehicle.radar.beams.map((b) => ({
+      ...b,
+      locked: false,
+      hitPointEnu: null,
+      slantRangeM: null,
+      dopplerVelMps: null,
+    }));
+
+    const batch = new LineSegmentBatch(4096);
+    const plume = new LineSegmentBatch(1024);
+    buildDynamicOverlays(
+      batch,
+      plume,
+      pdiSnap,
+      [480_018, -10, -51_192],
+      "CHASE_ORBIT",
+      createDefaultOverlayFlags(),
+      DEFAULT_TERRAIN_META,
+      100
+    );
+    expect(batch.segmentCount).toBeGreaterThan(100);
+    expect(batch.segmentCount).toBeLessThan(4000);
+    assertAllFinite(batch.getDataView());
+  });
+
   it("generates unit-length deterministic starfield directions", () => {
     const stars = generateStarfieldData(250);
     expect(stars.length).toBe(250 * 7);

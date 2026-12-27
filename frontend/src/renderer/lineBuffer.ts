@@ -113,7 +113,13 @@ export class LineSegmentBatch {
     }
   }
 
-  /** Push a dashed polyline with uniform dash & gap lengths (in meters). */
+  /**
+   * Push a dashed polyline with uniform dash & gap lengths (in meters).
+   *
+   * Uses an explicit `(drawing, remaining)` state machine rather than
+   * floating-point `phase % cycle` arithmetic so IEEE 754 ULP rounding can
+   * never stall cursor advancement.
+   */
   pushDashedPolyline(
     points: readonly Vec3[],
     color: Rgba,
@@ -122,35 +128,62 @@ export class LineSegmentBatch {
     dashLengthM: number,
     gapLengthM: number
   ): void {
-    if (points.length < 2 || dashLengthM <= 1e-6) {
+    if (
+      points.length < 2 ||
+      !Number.isFinite(dashLengthM) ||
+      dashLengthM <= 1e-6 ||
+      !Number.isFinite(gapLengthM)
+    ) {
       return;
     }
-    const cycle = dashLengthM + Math.max(gapLengthM, 0);
-    let phase = 0;
+    const safeGap = Math.max(gapLengthM, 0);
+    const maxSegmentsPerCall = 4096;
+    let emitted = 0;
+    let drawing = true;
+    let remaining = dashLengthM;
 
     for (let i = 0; i < points.length - 1; i++) {
+      if (emitted >= maxSegmentsPerCall) {
+        break;
+      }
       const a = points[i];
       const b = points[i + 1];
       const d = vec3Sub(b, a);
       const len = vec3Length(d);
-      if (len <= 1e-6) {
+      if (!Number.isFinite(len) || len <= 1e-6) {
         continue;
       }
       const dir = vec3Scale(d, 1 / len);
       let cursor = 0;
-      while (cursor < len) {
-        const inCycle = phase % cycle;
-        if (inCycle < dashLengthM) {
-          const drawLen = Math.min(dashLengthM - inCycle, len - cursor);
+      const eps = Math.max(1e-9, len * 1e-12);
+
+      while (cursor < len - eps && emitted < maxSegmentsPerCall) {
+        const step = Math.min(remaining, len - cursor);
+        if (step <= 0) {
+          drawing = !drawing;
+          remaining = drawing ? dashLengthM : safeGap;
+          if (remaining <= 0) {
+            drawing = true;
+            remaining = dashLengthM;
+          }
+          continue;
+        }
+        if (drawing) {
           const p0 = vec3Add(a, vec3Scale(dir, cursor));
-          const p1 = vec3Add(a, vec3Scale(dir, cursor + drawLen));
+          const p1 = vec3Add(a, vec3Scale(dir, cursor + step));
           this.pushSegment(p0, p1, color, widthPx, glowWeight);
-          cursor += drawLen;
-          phase += drawLen;
-        } else {
-          const skipLen = Math.min(cycle - inCycle, len - cursor);
-          cursor += skipLen;
-          phase += skipLen;
+          emitted += 1;
+        }
+        cursor += step;
+        remaining -= step;
+        if (remaining <= 1e-9) {
+          drawing = !drawing;
+          remaining = drawing ? dashLengthM : safeGap;
+          if (!drawing && remaining <= 1e-9) {
+            // Zero-gap degenerate case: remain drawing continuously
+            drawing = true;
+            remaining = dashLengthM;
+          }
         }
       }
     }

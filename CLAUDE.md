@@ -1,0 +1,36 @@
+# Perilune — Apollo 11 AGC Observatory
+
+Every push to `main` publishes this page to https://frontierarcana.com/perilune/. Before changing it, read https://raw.githubusercontent.com/chris-arsenault/frontier-arcana/main/INTEGRATION.md
+
+## Overview
+
+Perilune is a static-only, opcode-level Block II Apollo Guidance Computer (AGC) observatory and 6-DOF super-HD wireframe simulator of Apollo 11 Powered Descent (PDI through Statio Tranquillitatis touchdown).
+
+## Architecture Boundaries
+
+All simulation, guidance, flight software, and computer emulation modules MUST remain 100% pure TypeScript with **zero** React or DOM dependencies so they execute identically in Web Workers and Vitest (`environment: "node"`):
+
+- `frontend/src/contracts/` — Pure TypeScript shared domain types, SI physical constants, Block II AGC channel definitions, telemetry snapshots, and Web Worker / renderer interfaces.
+- `frontend/src/agc/` — Pure TypeScript Block II AGC CPU (15-bit ones'-complement ISA, memory banking, hardware counters, interrupt controller, DSKY relay decoder, assembler/disassembler).
+- `frontend/src/physics/` — Pure TypeScript 6-DOF Lunar Module rigid-body dynamics, lunar gravity (central + J2 + Coriolis/centrifugal), DPS & 16-jet RCS propulsion, propellant depletion/slosh, IMU/PIPA quantization, 4-beam Landing Radar raycasting, and Tranquility Base procedural crater/boulder terrain.
+- `frontend/src/fsw/` — Pure TypeScript Luminary 099-inspired AGC flight software ROM image & executive/waitlist/PINBALL/SERVICER/P63–P68 Klumpp guidance & phase-plane DAP.
+- `frontend/src/sim/` — Pure TypeScript headless simulation loop, scenario presets, crew tape timeline, and Web Worker entry point.
+- `frontend/src/renderer/` — WebGL2 super-HD anti-aliased wireframe & volumetric bloom renderer (LM spacecraft mesh, terrain contour mesh, radar cones, velocity/thrust vectors, LPD reticle, trajectory ribbons).
+- `frontend/src/ui/` — React HUD, authentic Block II DSKY console, live AGC core/opcode inspector, DAP phase-plane oscilloscope, FDAI 8-ball, and mission timeline controls.
+
+## Coordinate Conventions
+
+- **Local Landing Site ENU Frame (`enu`)**: Origin at nominal Tranquility Base surface (`0.67408° N, 23.47297° E`); `+X` = East, `+Y` = North, `+Z` = Up (radially outward from Moon center).
+- **LM Body Frame (`body`)**: Right-handed spacecraft frame: `+X` = Forward (out Commander/LMP windows & LPD), `+Y` = Left / Port (toward Commander station), `+Z` = Up / DPS thrust axis (pointing upward through the Ascent Stage; `Forward × Left = Up`).
+- **Quaternions (`Quat`)**: Unit Hamilton quaternions `[w, x, y, z]` mapping vectors from Body frame to ENU frame (`v_enu = q * [0, v_body] * q*`).
+- **Units**: Strict SI throughout (`m`, `kg`, `s`, `rad`, `N`, `N·m`).
+
+## Verification
+
+Run the full CI gate locally from the repository root before committing or opening a PR:
+
+```bash
+make ci
+```
+
+Individual targets: `make lint`, `make lint-fix`, `make format`, `make format-check`, `make typecheck`, `make test`, `make build`, `make dev`.

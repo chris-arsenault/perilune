@@ -1,0 +1,180 @@
+/**
+ * Guidance, Digital Autopilot (DAP), mission timeline, and Worker <-> UI
+ * telemetry contracts for Perilune.
+ */
+
+import type { AgcSnapshot, DskyKey } from "./agc";
+import type { Quat, Vec3 } from "./math";
+import type {
+  CrewTapeEvent,
+  ManualControlInput,
+  PerturbationConfig,
+  TerrainPatchMeta,
+  VehicleState6Dof,
+} from "./physics";
+
+/** Powered Descent guidance phase (Luminary 099 programs P63, P64, P65, P66, P68, P70/71). */
+export type GuidancePhase =
+  | "PRE_PDI"
+  | "P63_BRAKING"
+  | "P64_APPROACH"
+  | "P65_AUTO_LAND"
+  | "P66_TERMINAL"
+  | "P68_LANDED"
+  | "ABORT";
+
+/** Active flight control authority mode. */
+export type ControlMode = "PGNS_AUTO" | "PGNS_ATT_HOLD" | "P66_ROD" | "MANUAL_DIRECT";
+
+/** Entry-point scenario presets for instant exploration of key Apollo 11 moments. */
+export type SimScenarioPreset =
+  "PDI_FULL" | "HIGH_GATE_P64" | "ALARM_1202" | "LOW_GATE_P66" | "FINAL_HOVER";
+
+/** Allan Klumpp quartic/quadratic Powered Descent Guidance law telemetry. */
+export interface KlumppState {
+  /** Active Luminary descent/abort program number (63–66, 68 landing; 70 DPS / 71 APS abort). */
+  program: 63 | 64 | 65 | 66 | 68 | 70 | 71;
+  /** Time-to-go to active phase target (s). */
+  tgoSec: number;
+  /** Active guidance target position in ENU frame (m). */
+  targetPosEnuM: Vec3;
+  /** Active guidance target velocity in ENU frame (m / s). */
+  targetVelEnuMps: Vec3;
+  /** Active guidance target terminal acceleration in ENU frame (m / s^2). */
+  targetAccelEnuMps2: Vec3;
+  /** Commanded net acceleration vector in ENU frame (m / s^2). */
+  commandedAccelEnuMps2: Vec3;
+  /** Commanded DPS thrust vector in ENU frame (N). */
+  commandedThrustEnuN: Vec3;
+  /** Desired LM attitude quaternion aligning `+Z` thrust axis with commanded thrust. */
+  commandedAttitude: Quat;
+  /** Commanded DPS throttle fraction in `[0, 1]`. */
+  commandedThrottle: number;
+  /**
+   * Landing Point Designator (LPD) elevation look angle below LM forward `+X` window axis (deg).
+   * Displayed on Commander window scale (`0`..`45` deg) during P64 approach.
+   */
+  lpdAngleDeg: number;
+  /** Projected landing point on lunar terrain corresponding to current LPD target (m). */
+  lpdTargetEnuM: Vec3;
+  /** Cumulative P64 LPD redesignation offset `[east, north]` from nominal site (m). */
+  redesignationOffsetEnuM: readonly [number, number];
+  /** Attitude error `[rollErr, pitchErr, yawErr]` in body frame (deg). */
+  attitudeErrorDeg: Vec3;
+}
+
+/** Single sample on a Digital Autopilot (DAP) phase-plane plot `(e, e_dot)`. */
+export interface DapPhasePoint {
+  /** Attitude error `e` (deg). */
+  angleErrorDeg: number;
+  /** Angular rate error `e_dot` (deg / s). */
+  rateErrorDegPerSec: number;
+  /** Jet firing state: `-1` negative torque jet, `0` coast/deadband, `+1` positive torque jet. */
+  firing: -1 | 0 | 1;
+}
+
+/** Phase-plane switching state for a single LM control axis (Pitch, Roll, or Yaw). */
+export interface DapAxisPhasePlane {
+  axis: "PITCH" | "ROLL" | "YAW";
+  current: DapPhasePoint;
+  /** Recent phase-plane trajectory history for oscilloscope persistence trail. */
+  trail: readonly DapPhasePoint[];
+  /** Deadband half-width (deg; tight ~0.3 deg in powered flight, wide ~5.0 deg). */
+  deadbandDeg: number;
+  /** Maximum coast rate limit (deg / s). */
+  rateLimitDegPerSec: number;
+  /** Effective RCS angular acceleration defining switching parabolas (deg / s^2). */
+  switchParabolaAccelDegPerSec2: number;
+}
+
+/** Three-axis LM Digital Autopilot phase-plane telemetry. */
+export interface DapPhasePlaneState {
+  pitch: DapAxisPhasePlane;
+  roll: DapAxisPhasePlane;
+  yaw: DapAxisPhasePlane;
+  wideDeadband: boolean;
+  minImpulseMode: boolean;
+}
+
+/** Structured telemetry event recorded in the mission event log. */
+export interface MissionEvent {
+  id: string;
+  missionTimeSec: number;
+  kind: "PHASE" | "ALARM" | "RADAR" | "PROP" | "CONTACT" | "CREW" | "DSKY";
+  severity: "info" | "warn" | "critical" | "success";
+  title: string;
+  detail: string;
+}
+
+/** Performance diagnostics from the simulation Web Worker. */
+export interface SimPerfStats {
+  /** Wall-clock compute time of the most recent physics+AGC tick (ms). */
+  stepMs: number;
+  /** AGC Memory Cycle Times executed during the most recent tick. */
+  agcCyclesPerStep: number;
+  /** Target UI render frame rate (Hz). */
+  fpsTarget: number;
+}
+
+/** Full immutable telemetry snapshot broadcast from simulation worker to UI and renderer. */
+export interface ObservatorySnapshot {
+  /** Mission time since PDI (s). */
+  simTimeSec: number;
+  paused: boolean;
+  /** Simulation time multiplier (e.g., `0.25`, `0.5`, `1`, `2`, `4`, `8`). */
+  timeScale: number;
+  phase: GuidancePhase;
+  controlMode: ControlMode;
+  perturbations: PerturbationConfig;
+  vehicle: VehicleState6Dof;
+  klumpp: KlumppState;
+  dap: DapPhasePlaneState;
+  agc: AgcSnapshot;
+  events: readonly MissionEvent[];
+  activeCrewCallout: CrewTapeEvent | null;
+  /** Downsampled historical flight path positions in ENU frame (m). */
+  trajectoryHistoryEnuM: readonly Vec3[];
+  /** Predicted forward trajectory to touchdown in ENU frame (m). */
+  predictedTrajectoryEnuM: readonly Vec3[];
+  perf: SimPerfStats;
+}
+
+/** Discriminated union of commands sent from the React UI to the simulation Web Worker. */
+export type SimCommand =
+  | {
+      type: "INIT";
+      preset?: SimScenarioPreset;
+      perturbations?: Partial<PerturbationConfig>;
+    }
+  | { type: "SET_PAUSED"; paused: boolean }
+  | { type: "STEP_SINGLE_CYCLE" }
+  | { type: "STEP_FRAME"; dtSec: number }
+  | { type: "SET_TIME_SCALE"; timeScale: number }
+  | { type: "LOAD_PRESET"; preset: SimScenarioPreset }
+  | { type: "DSKY_KEY"; key: DskyKey }
+  | { type: "SET_CONTROL_MODE"; mode: ControlMode }
+  | { type: "SET_MANUAL_INPUT"; input: Partial<ManualControlInput> }
+  | { type: "SET_PERTURBATIONS"; perturbations: Partial<PerturbationConfig> }
+  | { type: "INJECT_ALARM"; code: 0o1201 | 0o1202 }
+  | { type: "REDESIGNATE_LPD"; downrangeClicks: number; crossrangeClicks: number }
+  | { type: "ROD_CLICK"; deltaClicks: number }
+  | { type: "ENGAGE_P66" }
+  | { type: "ENGINE_STOP" };
+
+/** Discriminated union of messages broadcast from the simulation Web Worker to the React UI. */
+export type WorkerToUiMessage =
+  | {
+      type: "READY";
+      romName: string;
+      romVersion: string;
+      terrainMeta: TerrainPatchMeta;
+    }
+  | {
+      type: "SNAPSHOT";
+      snapshot: ObservatorySnapshot;
+    }
+  | {
+      type: "ERROR";
+      message: string;
+      stack?: string;
+    };

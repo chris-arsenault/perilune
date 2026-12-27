@@ -69,6 +69,18 @@ export function buildDockTogglePopup(
   };
 }
 
+export function buildHelpButtonPopup(): PopupContent {
+  return {
+    category: "MISSION",
+    title: "HELP",
+    what: "Opens a plain-English guide to the flights, the displays and the computer.",
+    howToRead: "Pick a topic to read about it. The guided tour can be started from there too.",
+    now: "READY",
+    means: "Click for the full guide. The simulation keeps running unless you pause it.",
+    tone: "cyan",
+  };
+}
+
 export function buildRomBadgePopup(
   romName: string | null,
   romVersion: string | null,

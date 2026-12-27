@@ -10,6 +10,7 @@ import {
   type WorkerToUiMessage,
 } from "../contracts";
 import { ControlPanel } from "./ControlPanel";
+import { hideIntroPermanently } from "./introPreference";
 import type { SimClient } from "./simClient";
 
 let container: HTMLDivElement;
@@ -63,6 +64,7 @@ function touch(type: string, target: Element, at = { clientX: 5, clientY: 5 }): 
 
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  hideIntroPermanently();
   sent = [];
   container = document.createElement("div");
   document.body.appendChild(container);

@@ -1,0 +1,86 @@
+import { ModalDialog } from "./ModalDialog";
+
+export interface SplashScreenProps {
+  phone: boolean;
+  onClose: () => void;
+  onHidePermanently: () => void;
+  onTakeTour: () => void;
+}
+
+/** Shown on arrival: what this is, how to learn more, and the way into the tour. */
+export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: SplashScreenProps) {
+  return (
+    <ModalDialog
+      labelledBy="splash-title"
+      className="obs-splash"
+      testId="splash-screen"
+      onClose={onClose}
+    >
+      <div className="obs-splash-body">
+        <DescentSketch />
+        <h1 id="splash-title" className="obs-splash-title">
+          PERILUNE
+        </h1>
+        <p className="obs-splash-lead">
+          Apollo 11, flown by a working copy of its guidance computer.
+        </p>
+        <p>
+          Watch the Saturn V climb to orbit or Eagle land on the Moon. The spacecraft is steered by
+          an emulated Apollo Guidance Computer, and the panels show what that computer is doing as
+          it happens. You can also take the controls yourself.
+        </p>
+        <ul className="obs-splash-learn">
+          <li>
+            <strong>{phone ? "Press and hold" : "Point at"} almost anything</strong> to see what it
+            is, how to read it, and what it is telling you right now.
+          </li>
+          <li>
+            <strong>
+              Open the help with the{" "}
+              <span className="obs-help-glyph" role="img" aria-label="question mark">
+                ?
+              </span>{" "}
+              button
+            </strong>{" "}
+            {phone ? "next to the camera picker" : "at the top right"} for the full story in plain
+            English.
+          </li>
+        </ul>
+      </div>
+      <div className="obs-splash-actions">
+        <button
+          type="button"
+          className="obs-btn is-active"
+          onClick={onTakeTour}
+          data-testid="splash-tour"
+        >
+          TAKE TOUR
+        </button>
+        <button type="button" className="obs-btn" onClick={onClose} data-testid="splash-ok">
+          OK
+        </button>
+        <button
+          type="button"
+          className="obs-btn obs-splash-hide"
+          onClick={onHidePermanently}
+          data-testid="splash-hide"
+        >
+          HIDE PERMANENTLY
+        </button>
+      </div>
+    </ModalDialog>
+  );
+}
+
+/** Eagle's path from its lowest orbital point, the perilune, down to the surface. */
+function DescentSketch() {
+  return (
+    <svg className="obs-splash-sketch" viewBox="0 0 520 96" aria-hidden="true">
+      <path className="obs-sketch-moon" d="M0 92 Q260 60 520 92" />
+      <path className="obs-sketch-orbit" d="M0 44 Q260 -4 520 44" />
+      <path className="obs-sketch-descent" d="M150 24 C260 14 352 24 384 79" />
+      <circle className="obs-sketch-start" cx="150" cy="24" r="3.5" />
+      <path className="obs-sketch-site" d="M376 79 h16 M384 71 v16" />
+    </svg>
+  );
+}

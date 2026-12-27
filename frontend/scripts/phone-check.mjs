@@ -34,7 +34,9 @@ function inspectPage(minTouchPx) {
   if (document.documentElement.scrollWidth > window.innerWidth)
     problems.push("page scrolls sideways");
 
-  for (const el of all("button, select, label, [data-hold-control]")) {
+  // An open dialog makes everything behind it unreachable, so only the dialog counts
+  const dialog = document.querySelector("dialog[open]");
+  for (const el of all("button, select, label, [data-hold-control]", dialog ?? document)) {
     const r = el.getBoundingClientRect();
     if (r.height < minTouchPx - 0.5)
       problems.push(`small target: ${name(el)} ${Math.round(r.height)}px`);
@@ -42,7 +44,7 @@ function inspectPage(minTouchPx) {
       problems.push(`off screen: ${name(el)}`);
   }
   // Text is cut off if it runs past the edge of anything that hides its overflow
-  for (const el of all(".obs-phone *")) {
+  for (const el of all(dialog ? "dialog[open] *" : ".obs-phone *, .obs-tour *")) {
     if (el.children.length > 0 || !el.textContent.trim() || el.closest("svg")) continue;
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -60,6 +62,23 @@ function inspectPage(minTouchPx) {
       }
       break;
     }
+  }
+  if (dialog) {
+    const r = dialog.getBoundingClientRect();
+    if (r.top < 0 || r.left < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight)
+      problems.push("dialog runs off screen");
+    return [...new Set(problems)];
+  }
+  const popover = document.querySelector(".obs-tour")?.getBoundingClientRect();
+  if (popover) {
+    if (
+      popover.top < 0 ||
+      popover.left < 0 ||
+      popover.right > window.innerWidth ||
+      popover.bottom > window.innerHeight
+    )
+      problems.push("tour note runs off screen");
+    return [...new Set(problems)];
   }
   const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
   const view = box(".obs-viewport");
@@ -168,6 +187,10 @@ async function checkScreen({ name, width, height }, port) {
       deviceScaleFactor: 1,
       mobile: true,
     });
+    // The tour animates with the frames held back below, so it has to run without motion
+    await send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
     // Without a GPU the 3D view draws so slowly that taps arrive seconds late, so its frame
     // loop runs only while a screenshot is taken
     await send("Page.enable");
@@ -199,6 +222,33 @@ async function checkScreen({ name, width, height }, port) {
       }
     };
 
+    // First visit: splash, then the whole tour, then help
+    expect(await exists("splash-screen"), `${name}: no splash screen`);
+    await check("splash");
+    await touch("splash-tour");
+    expect(!(await exists("splash-screen")), `${name}: the tour left the splash open`);
+    expect((await text("btn-play-pause")) === "PLAY", `${name}: the tour did not pause`);
+    const tourProgress = () =>
+      evaluate(`document.querySelector(".driver-popover-progress-text")?.textContent ?? ""`);
+    const tourLength = Number((await tourProgress()).split(" ").at(-1));
+    expect(tourLength > 1, `${name}: the tour did not start`);
+    for (let step = 1; step <= tourLength; step++) {
+      expect(
+        (await tourProgress()) === `${step} of ${tourLength}`,
+        `${name}: tour did not reach step ${step}`
+      );
+      await check(`tour-${step}`);
+      await evaluate(`document.querySelector(".driver-popover-next-btn").click()`);
+      await sleep(350);
+    }
+    expect((await tourProgress()) === "", `${name}: the tour did not end`);
+    expect((await text("btn-play-pause")) === "PAUSE", `${name}: the tour left it paused`);
+    await touch("btn-help");
+    expect(await exists("help-modal"), `${name}: help did not open`);
+    await check("help");
+    await touch("help-close");
+    expect(!(await exists("help-modal")), `${name}: help did not close`);
+
     for (const panel of PANELS) {
       await touch(panel === "menu" ? "phone-menu" : `phone-tab-${panel}`);
       expect(
@@ -212,6 +262,8 @@ async function checkScreen({ name, width, height }, port) {
       }
     }
 
+    await touch("stage-toggle-POWERED_DESCENT");
+    await touch("phone-menu");
     await touch("phone-preset-ALARM_1202");
     expect(!(await exists("phone-sheet")), `${name}: choosing a preset left the menu open`);
     await sleep(2500);

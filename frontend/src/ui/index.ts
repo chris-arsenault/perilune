@@ -53,6 +53,17 @@ export {
   type OrbitalFlightStats,
   type OrbitRegime,
 } from "./orbitalStats";
+export { HelpModal, type HelpModalProps } from "./HelpModal";
+export { SplashScreen, type SplashScreenProps } from "./SplashScreen";
+export {
+  DESKTOP_TOUR,
+  PHONE_TOUR,
+  startGuidedTour,
+  type GuidedTourOptions,
+  type InspectorTab,
+  type TourStep,
+} from "./guidedTour";
+export { hideIntroPermanently, isIntroHidden } from "./introPreference";
 export { PhoneShell, type PhonePanel, type PhoneShellProps } from "./PhoneShell";
 export { ScaleBar, type ScaleBarProps } from "./ScaleBar";
 export {

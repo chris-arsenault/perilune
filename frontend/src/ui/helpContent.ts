@@ -1,0 +1,357 @@
+/** The help window's text. Written for someone who has never read about the AGC. */
+
+export interface HelpTerm {
+  readonly term: string;
+  readonly text: string;
+}
+
+export interface HelpBlock {
+  readonly heading?: string;
+  readonly paragraphs?: readonly string[];
+  readonly terms?: readonly HelpTerm[];
+}
+
+export interface HelpSection {
+  readonly id: string;
+  readonly title: string;
+  readonly blocks: readonly HelpBlock[];
+}
+
+export const HELP_SECTIONS: readonly HelpSection[] = [
+  {
+    id: "about",
+    title: "What this is",
+    blocks: [
+      {
+        paragraphs: [
+          "Perilune is a simulator of Apollo 11 with the lid off. You see the spacecraft fly, and next to it you see the computer that is flying it.",
+          "Two simulations run side by side. One is the physical world: gravity, engines, fuel, and the way the vehicle turns and moves. The other is the Apollo Guidance Computer, or AGC, emulated one instruction at a time.",
+          "The two are connected only the way the real hardware was. The computer reads sensors and switches, and sends signals to engines and thrusters. It is never told where the spacecraft really is, so it can be wrong, and it can run out of time.",
+          "The name comes from perilune, the lowest point of an orbit around the Moon. That is where Eagle began its landing.",
+        ],
+      },
+      {
+        heading: "How real is it?",
+        paragraphs: [
+          "The computer's instructions, memory layout and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modelled on the originals, but they are not the 1969 code.",
+          "For the launch, one thing is deliberately different. In 1969 a separate computer inside the rocket steered the Saturn V, and the spacecraft's computer watched. Here the emulated AGC does the steering.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "learning",
+    title: "Finding your way",
+    blocks: [
+      {
+        heading: "Explanations on everything",
+        paragraphs: [
+          "Point at almost any readout, lamp or button and wait a moment. On a touch screen, press and hold it instead. A note appears with four parts:",
+        ],
+        terms: [
+          { term: "WHAT", text: "What the thing is." },
+          { term: "READ", text: "How to read it or use it." },
+          {
+            term: "NOW",
+            text: "Its value at this moment. It keeps updating while the note is open.",
+          },
+          { term: "MEANS", text: "What that value tells you, in words." },
+        ],
+      },
+      {
+        heading: "A good first ten minutes",
+        paragraphs: [
+          "Let the launch run and watch the stages drop away. Then choose DESCENT to see the landing from the start.",
+          "Next, pick the 1202 ALARM starting point and watch the computer overload, restart and carry on. Finally, start from HOVER, switch to MANUAL and try to land it yourself.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "missions",
+    title: "The two flights",
+    blocks: [
+      {
+        heading: "LAUNCH",
+        paragraphs: [
+          "16 July 1969. The Saturn V leaves Pad 39A in Florida and reaches orbit in a little under twelve minutes. It has three stages. Each one burns until it is nearly empty, drops away, and leaves a lighter vehicle for the next.",
+        ],
+        terms: [
+          {
+            term: "MAX-Q",
+            text: "The moment the air pushes hardest on the rocket. It is going fast, but the air is still thick.",
+          },
+          { term: "S-IC SEP", text: "The huge first stage finishes and falls away." },
+          { term: "S-II BURN", text: "The second stage pushes on, almost out of the atmosphere." },
+          {
+            term: "ORBIT INS",
+            text: "The third stage adds the last of the speed. The engine stops once the vehicle is fast enough to keep falling around the Earth.",
+          },
+        ],
+      },
+      {
+        heading: "DESCENT",
+        paragraphs: [
+          "20 July 1969. Eagle, the lunar module, starts about 15 km up and some 480 km from its landing site. It is moving far too fast to land, so most of the next twelve minutes is one long braking burn.",
+        ],
+        terms: [
+          {
+            term: "PDI FULL",
+            text: "The whole landing. PDI is Powered Descent Initiation, when the engine lights.",
+          },
+          {
+            term: "1202 ALARM",
+            text: "Just before the famous alarm, when the computer had more work than time.",
+          },
+          {
+            term: "HIGH GATE",
+            text: "About 2.3 km up. Eagle tips upright and the crew see the landing site for the first time.",
+          },
+          { term: "LOW GATE", text: "About 150 m up, passing a boulder field on the way in." },
+          { term: "HOVER", text: "The last half minute or so before touchdown." },
+        ],
+      },
+    ],
+  },
+  {
+    id: "view",
+    title: "The 3D view",
+    blocks: [
+      {
+        paragraphs: [
+          "The middle of the screen is the flight itself. Drag to look around. Scroll or pinch to zoom.",
+          "The camera buttons jump between useful places: following the vehicle, looking out of the crew's window, watching from the ground, and more. The choices change with the flight.",
+          "The scale bar shows how long the drawn line would be in real life at the current zoom.",
+          "LAYERS turns drawn extras on and off, such as the path flown, the path predicted, speed arrows and engine plumes.",
+        ],
+      },
+      {
+        heading: "Radio calls",
+        paragraphs: [
+          "The strip at the bottom shows what the crew and Mission Control were saying at that point in the real mission, as text.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "stats",
+    title: "The summary bar",
+    blocks: [
+      {
+        paragraphs: [
+          "The bar above the 3D view answers the first questions anyone asks: how fast, how high, how far, and how much fuel. These are the simulator's true values, not the computer's estimate.",
+        ],
+        terms: [
+          {
+            term: "VEL",
+            text: "Speed over the ground. V↓ is the up-and-down part, and is negative when descending. V→ is the sideways part.",
+          },
+          {
+            term: "ALT",
+            text: "Height. Above sea level during launch, above the ground below during the landing.",
+          },
+          { term: "DNR", text: "Launch only: how far the rocket has travelled from the pad." },
+          { term: "TGT", text: "Landing only: how far away the landing site is, and which way." },
+          {
+            term: "THR",
+            text: "Engine thrust. TWR compares it with the vehicle's weight: above 1, a vehicle pointing straight up can climb.",
+          },
+          {
+            term: "FUEL",
+            text: "Propellant left in the current stage. ΔV is how much that fuel could still change the vehicle's speed.",
+          },
+          {
+            term: "ORB",
+            text: "The orbit you would be in if the engine stopped now. Ap is its highest point, Pe its lowest. If Pe is below the surface, you are coming down.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "time",
+    title: "Time controls",
+    blocks: [
+      {
+        terms: [
+          { term: "PLAY / PAUSE", text: "Freezes the computer and the spacecraft together." },
+          {
+            term: "Speed",
+            text: "Runs the flight slower or faster than real life. The result is the same at any speed.",
+          },
+          {
+            term: "AUTO speed",
+            text: "Hurries through the quiet stretches and slows down when something is about to happen.",
+          },
+          {
+            term: "STEP 1 CYC",
+            text: "Runs exactly one computer instruction. Pause first, then watch the AGC panel. On a phone this is 1 INSTRUCTION in the menu.",
+          },
+          {
+            term: "STEP FRM",
+            text: "Moves everything on by a sixtieth of a second. On a phone this is 1 FRAME in the menu.",
+          },
+          { term: "RESET", text: "Goes back to the start of the chosen starting point." },
+          {
+            term: "GET and MET",
+            text: "Two clocks. GET, Ground Elapsed Time, counts from the launch from Earth. MET counts from the start of this part of the flight.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "dsky",
+    title: "The DSKY",
+    blocks: [
+      {
+        paragraphs: [
+          "The DSKY (say “diss-key”) is the display and keyboard the astronauts used to talk to the computer. There was no screen of text, only numbers, so they used a code of verbs and nouns.",
+          "A verb is what to do and a noun is what to do it to. Verb 06 means “show me” and noun 62 picks a set of launch numbers, so V06 N62 is “show me the launch numbers”. The answer appears in the three rows of digits.",
+        ],
+        terms: [
+          { term: "PROG", text: "The program that is running, meaning the phase of flight." },
+          { term: "VERB / NOUN", text: "The current action and its subject." },
+          { term: "R1, R2, R3", text: "Three numbers. What they mean depends on the noun." },
+          {
+            term: "COMP ACTY",
+            text: "Flickers while the computer is busy. A steady light means it has little time to spare.",
+          },
+          { term: "ENTR", text: "Finishes what you typed, like Enter." },
+          { term: "PRO", text: "“Proceed”: yes, go ahead." },
+          { term: "KEY REL", text: "Gives the display back to the program that wants it." },
+          { term: "RSET", text: "Clears the warning lamps." },
+        ],
+      },
+      {
+        heading: "Shortcut buttons",
+        paragraphs: [
+          "The buttons under the keypad type common sequences for you. In the landing, RR OVERLOAD deliberately overworks the computer so you can cause a program alarm yourself.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "alarm",
+    title: "The 1202 alarm",
+    blocks: [
+      {
+        paragraphs: [
+          "Minutes before landing, Eagle's computer reported alarm 1202. It meant: I have been given more jobs than I have room for.",
+          "The cause was a radar that was not needed for the landing. Its electronics kept interrupting the computer, stealing a slice of its time. Jobs that should have finished were still waiting when new ones arrived.",
+          "The computer was built for this. It dropped everything, restarted, and picked up only the important work: steering and the engine. That is why the landing could go on.",
+          "Nothing here is scripted to show an alarm. The radar steals time from the emulated computer, and its software runs out of room by itself. Watch CORE SETS and EXEC LOAD climb in the AGC panel, then RESTARTS go up by one.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "attitude",
+    title: "The 8-ball and the stick",
+    blocks: [
+      {
+        heading: "The 8-ball",
+        paragraphs: [
+          "The FDAI, nicknamed the 8-ball, shows which way the spacecraft is pointing. It does the job of the artificial horizon in an aeroplane.",
+          "The numbers beside it show the angles, how far off the computer thinks they are, and how fast the vehicle is turning.",
+          "GIMBAL LOCK is a warning that the vehicle has turned to an angle where the guidance platform could lose track of direction.",
+        ],
+      },
+      {
+        heading: "AUTO and MANUAL",
+        paragraphs: [
+          "In AUTO, the computer flies and a scripted crew presses the buttons the astronauts pressed. The stick on screen moves to show what the autopilot is asking for.",
+          "In MANUAL, the stick is yours. Drag it, or use the keyboard. In the landing you also control how fast you come down. The computer still helps, as it did for Neil Armstrong: you ask for a turn, and it works out which thrusters to fire.",
+        ],
+      },
+      {
+        heading: "Physics lab",
+        paragraphs: [
+          "Below the stick, the physics lab switches real-world complications on and off, such as fuel sloshing in the tanks or noise on the radar. Turn one off to see how much difference it makes.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "agc",
+    title: "Inside the computer",
+    blocks: [
+      {
+        paragraphs: [
+          "The AGC CORE panel shows the working parts of the computer. It ran about 85,000 basic steps a second and had 2,048 words of memory it could change. A present-day phone is millions of times faster.",
+          "Most values are in octal, counting with the digits 0 to 7, because that is how AGC engineers wrote them.",
+        ],
+        terms: [
+          {
+            term: "CPU registers",
+            text: "The handful of numbers the processor is working on. A holds the current result. Z holds the address of the next instruction.",
+          },
+          {
+            term: "Executive",
+            text: "The part that decides which job runs next. The most important job always goes first.",
+          },
+          {
+            term: "CORE SETS and VACS",
+            text: "The limited slots a job needs in order to run. Run out and you get a program alarm.",
+          },
+          {
+            term: "Waitlist",
+            text: "Short tasks booked to run at an exact time, like an alarm clock.",
+          },
+          {
+            term: "Instruction trace",
+            text: "The latest instructions, one per row, with the routine each belongs to.",
+          },
+          {
+            term: "Channels",
+            text: "The wires to the outside world. Each small light is one signal, such as “fire this thruster”.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "guidance",
+    title: "Guidance and vehicle",
+    blocks: [
+      {
+        heading: "DAP & GUIDANCE",
+        paragraphs: [
+          "DAP is the Digital Autopilot, the part of the software that keeps the vehicle pointing the right way.",
+          "The three square plots show how it decides. Across is how far off the vehicle is pointing, and up is how fast it is turning. The middle is perfect. When the dot strays past a line, the autopilot acts to push it back.",
+          "Below the plots are the guidance targets: where the computer is trying to go and the thrust it wants. The last part shows its sensors, including the radar during the landing.",
+        ],
+      },
+      {
+        heading: "VEHICLE & 6-DOF",
+        paragraphs: [
+          "This is the physical truth: weight, balance, fuel, engines and landing legs. 6-DOF means six degrees of freedom, the three ways to move and the three ways to turn.",
+          "Compare it with the other panels to see what the computer believes against what is really happening. The event log at the bottom lists what has happened so far.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "keys",
+    title: "Keyboard and sound",
+    blocks: [
+      {
+        terms: [
+          { term: "Space", text: "Play or pause." },
+          { term: ". (full stop)", text: "Run one computer instruction." },
+          { term: "1 to 5", text: "Choose a camera." },
+          { term: "[ and ]", text: "Show or hide the left and right panels." },
+          { term: "W and S", text: "Pitch, in MANUAL." },
+          { term: "A and D", text: "Roll, in MANUAL." },
+          { term: "Q and E", text: "Yaw, in MANUAL." },
+        ],
+      },
+      {
+        heading: "Sound",
+        paragraphs: [
+          "Browsers keep a page silent until you click or press something. After that you can switch music and effects separately, or mute everything.",
+        ],
+      },
+    ],
+  },
+];

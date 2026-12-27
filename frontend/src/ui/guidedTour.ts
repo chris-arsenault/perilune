@@ -1,0 +1,196 @@
+import { driver, type Driver } from "driver.js";
+import "driver.js/dist/driver.css";
+import type { PhonePanel } from "./PhoneShell";
+
+export type InspectorTab = "AGC" | "GUIDANCE" | "VEHICLE";
+
+export interface TourStep {
+  /** Selector of the display being explained. */
+  readonly element: string;
+  readonly title: string;
+  readonly text: string;
+  /** Desktop: the inspector tab that has to be open. */
+  readonly inspectorTab?: InspectorTab;
+  /** Phone: the panel that has to be open; none means the bare view. */
+  readonly phonePanel?: PhonePanel;
+}
+
+const STATS_TEXT =
+  "The essentials at a glance: speed, height, distance, engine thrust, fuel and the current orbit.";
+const DSKY_TEXT =
+  "The astronauts' keyboard and display. PROG is the program that is running, and the three rows of digits are its answers.";
+const AGC_TEXT =
+  "The core readout of the Apollo Guidance Computer: its registers, the jobs it is juggling, and each instruction as it runs.";
+const GUIDANCE_TEXT =
+  "How the computer steers. The plots show how far off course it is pointing, and the numbers below show where it is trying to go.";
+
+export const DESKTOP_TOUR: readonly TourStep[] = [
+  {
+    element: ".obs-center-clear",
+    title: "The flight view",
+    text: "This is the flight itself, paused while you look around. Drag to turn the camera and scroll to zoom. The camera buttons at the top right include the view from the crew's window.",
+  },
+  {
+    element: ".obs-flight-stats",
+    title: "Summary bar",
+    text: STATS_TEXT,
+  },
+  {
+    element: ".obs-stage-switch",
+    title: "Choose a flight",
+    text: "LAUNCH is the Saturn V leaving Earth. DESCENT is Eagle landing on the Moon. The PRESET buttons below jump to key moments in each.",
+  },
+  {
+    element: '[aria-label="Simulation Transport Controls"]',
+    title: "Time controls",
+    text: "Pause, step, change speed or start again. AUTO speed hurries through the quiet parts and slows down for the important ones.",
+  },
+  {
+    element: ".obs-dsky",
+    title: "DSKY",
+    text: DSKY_TEXT,
+  },
+  {
+    element: ".obs-fdai",
+    title: "8-ball",
+    text: "Shows which way the spacecraft is pointing, like the artificial horizon in an aeroplane.",
+  },
+  {
+    element: ".obs-controls",
+    title: "Hand controller",
+    text: "In AUTO this mirrors what the autopilot is doing. Choose MANUAL in the top bar and the stick is yours.",
+  },
+  {
+    element: ".obs-inspector-shell",
+    title: "AGC core",
+    text: AGC_TEXT,
+    inspectorTab: "AGC",
+  },
+  {
+    element: ".obs-inspector-shell",
+    title: "Autopilot and guidance",
+    text: GUIDANCE_TEXT,
+    inspectorTab: "GUIDANCE",
+  },
+  {
+    element: ".obs-inspector-shell",
+    title: "Vehicle",
+    text: "The physical truth: weight, fuel, engines and a log of events. Compare it with what the computer believes.",
+    inspectorTab: "VEHICLE",
+  },
+  {
+    element: ".obs-crew-banner",
+    title: "Radio calls",
+    text: "What the crew and Mission Control were saying at this point in the real mission.",
+  },
+  {
+    element: '[data-testid="btn-help"]',
+    title: "Find out more",
+    text: "Point at almost anything for an explanation of what it is and what it means right now. This button opens the full help, and you can take this tour again from there.",
+  },
+];
+
+export const PHONE_TOUR: readonly TourStep[] = [
+  {
+    element: ".obs-phone-clear",
+    title: "The flight view",
+    text: "This is the flight itself, paused while you look around. Drag to turn the camera and pinch to zoom.",
+  },
+  {
+    element: ".obs-flight-stats",
+    title: "Summary bar",
+    text: STATS_TEXT,
+  },
+  {
+    element: ".obs-phone-transport",
+    title: "Time and camera",
+    text: "Pause, change speed, or pick another camera. AUTO speed slows down for the important moments.",
+  },
+  {
+    element: ".obs-phone-sheet",
+    title: "DSKY",
+    text: DSKY_TEXT,
+    phonePanel: "DSKY",
+  },
+  {
+    element: ".obs-phone-sheet",
+    title: "Fly",
+    text: "The stick and the 8-ball, which shows where you are pointing. Choose MANUAL to fly it yourself.",
+    phonePanel: "FLY",
+  },
+  {
+    element: ".obs-phone-sheet",
+    title: "AGC core",
+    text: AGC_TEXT,
+    phonePanel: "AGC",
+  },
+  {
+    element: ".obs-phone-sheet",
+    title: "Guidance and vehicle",
+    text: GUIDANCE_TEXT,
+    phonePanel: "MORE",
+  },
+  {
+    element: '[data-testid="phone-menu"]',
+    title: "Menu",
+    text: "Switch between the launch and the Moon landing, jump to key moments, and set sound and layers.",
+  },
+  {
+    element: '[data-testid="btn-help"]',
+    title: "Find out more",
+    text: "Press and hold almost anything for an explanation. This button opens the full help, and you can take this tour again from there.",
+  },
+];
+
+export interface GuidedTourOptions {
+  readonly steps: readonly TourStep[];
+  /** Must have the step's panel on the page by the time it returns. */
+  readonly onBeforeStep: (step: TourStep) => void;
+  readonly onEnd: () => void;
+}
+
+/** Starts the tour and returns a function that ends it early. */
+export function startGuidedTour({ steps, onBeforeStep, onEnd }: GuidedTourOptions): () => void {
+  const goTo = (tour: Driver, index: number) => {
+    const step = steps[index];
+    if (!step) {
+      tour.destroy();
+      return;
+    }
+    onBeforeStep(step);
+    tour.moveTo(index);
+  };
+
+  // Showing the lower instruments scrolls their dock
+  const dock = document.querySelector(".obs-dock--left");
+  const dockScroll = dock?.scrollTop ?? 0;
+
+  const tour = driver({
+    steps: steps.map(({ element, title, text }) => ({
+      element,
+      popover: { title, description: text },
+    })),
+    animate: !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+    popoverClass: "obs-tour",
+    overlayColor: "#02040a",
+    overlayOpacity: 0.72,
+    overlayClickBehavior: "none",
+    stagePadding: 4,
+    stageRadius: 0,
+    disableActiveInteraction: true,
+    showProgress: true,
+    progressText: "{{current}} of {{total}}",
+    nextBtnText: "NEXT",
+    prevBtnText: "BACK",
+    doneBtnText: "DONE",
+    closeBtnLabel: "End tour",
+    onNextClick: (_element, _step, { driver: d, index }) => goTo(d, (index ?? 0) + 1),
+    onPrevClick: (_element, _step, { driver: d, index }) => goTo(d, Math.max(0, (index ?? 0) - 1)),
+    onDestroyed: () => {
+      if (dock) dock.scrollTop = dockScroll;
+      onEnd();
+    },
+  });
+  tour.drive();
+  return () => tour.destroy();
+}

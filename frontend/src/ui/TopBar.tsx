@@ -34,6 +34,7 @@ import {
   buildClockPopup,
   buildContactLightPopup,
   buildDockTogglePopup,
+  buildHelpButtonPopup,
   buildLaunchGLoadPopup,
   buildLaunchStageBadgePopup,
   buildLayersButtonPopup,
@@ -73,6 +74,7 @@ export interface TopBarProps {
   onToggleOverlay: (key: keyof RenderOverlayFlags) => void;
   onToggleLeftDock: () => void;
   onToggleRightDock: () => void;
+  onOpenHelp: () => void;
 }
 
 function formatLaunchStageBadge(launch: LaunchVehicleTelemetry | null, altitudeM: number): string {
@@ -114,6 +116,7 @@ export function TopBar({
   onToggleOverlay,
   onToggleLeftDock,
   onToggleRightDock,
+  onOpenHelp,
 }: TopBarProps) {
   const [overlayOpen, setOverlayOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -430,6 +433,17 @@ export function TopBar({
             )}
           >
             CORE
+          </button>
+
+          <button
+            type="button"
+            className="obs-btn obs-btn--help"
+            onClick={onOpenHelp}
+            aria-label="Help"
+            data-testid="btn-help"
+            {...explain("btn-help", buildHelpButtonPopup, "bottom")}
+          >
+            ?
           </button>
         </div>
       </div>

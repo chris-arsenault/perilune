@@ -56,6 +56,7 @@ export interface PhoneShellProps {
   openPanel: PhonePanel | null;
   onOpenPanel: (panel: PhonePanel | null) => void;
   onDismissError: () => void;
+  onOpenHelp: () => void;
   onCommand: (command: SimCommand) => void;
   onSelectStage: (stageId: MissionStageId) => void;
   onSelectPreset: (preset: SimScenarioPreset) => void;
@@ -180,7 +181,7 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
           data-testid="launch-stage-badge"
           {...explain("launch-stage", () => buildLaunchStageBadgePopup(launch, snapshot), "bottom")}
         >
-          {launch.stageName} · {launch.axialGLoad.toFixed(1)}G
+          {launch.axialGLoad.toFixed(1)} G
         </span>
       ) : (
         touchdownStatus !== "IN_FLIGHT" && (
@@ -210,13 +211,14 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
   );
 }
 
-/** Pause, speed and camera. The pickers are native selects, which phones handle best. */
+/** Pause, speed, camera and help. The pickers are native selects, which phones handle best. */
 function PhoneTransport({
   snapshot,
   activeStage,
   cameraMode,
   onCommand,
   onCameraModeChange,
+  onOpenHelp,
 }: PhoneShellProps) {
   const explain = useExplain();
   const paused = snapshot?.paused ?? true;
@@ -275,6 +277,15 @@ function PhoneTransport({
           </option>
         ))}
       </select>
+      <button
+        type="button"
+        className="obs-btn obs-btn--help"
+        onClick={onOpenHelp}
+        aria-label="Help"
+        data-testid="btn-help"
+      >
+        ?
+      </button>
     </div>
   );
 }

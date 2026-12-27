@@ -53,6 +53,7 @@ import {
   formatOctal,
   formatThrust,
 } from "./format";
+import { hideIntroPermanently } from "./introPreference";
 import {
   MISSION_STAGES,
   camerasForStage,
@@ -566,6 +567,8 @@ function createMockSimClient(): {
     },
   };
 }
+
+beforeEach(hideIntroPermanently);
 
 describe("format.ts helpers", () => {
   it("formats octal words with zero padding and masking", () => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
 import {
   DEFAULT_PERTURBATIONS,
@@ -23,20 +24,28 @@ import {
   AgcInspector,
   ControlPanel,
   CrewBanner,
+  DESKTOP_TOUR,
   DskyPanel,
   FdaiBall,
   FlightStatsBar,
   GuidanceInspector,
+  HelpModal,
   ObservatoryPopupProvider,
+  PHONE_TOUR,
   PhoneShell,
   ScaleBar,
+  SplashScreen,
   TopBar,
   VehicleInspector,
   ViewportCanvas,
   createWorkerSimClient,
   getStageUiMeta,
+  hideIntroPermanently,
+  isIntroHidden,
+  startGuidedTour,
   useExplain,
   usePhoneLayout,
+  type InspectorTab,
   type PhonePanel,
   type SimClient,
 } from "./ui";
@@ -49,7 +58,15 @@ export interface AppProps {
   rendererFactory?: (canvas: HTMLCanvasElement) => VectorRendererHandle;
 }
 
-type InspectorTab = "AGC" | "GUIDANCE" | "VEHICLE";
+/** What to put back when the tour ends. */
+interface TourSession {
+  phone: boolean;
+  wasPaused: boolean;
+  leftDockOpen: boolean;
+  rightDockOpen: boolean;
+  inspectorTab: InspectorTab;
+  phonePanel: PhonePanel | null;
+}
 
 const CAMERA_KEY_MAP: Readonly<Record<string, CameraMode>> = {
   "1": "CHASE_ORBIT",
@@ -160,11 +177,16 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const phone = usePhoneLayout();
   const [phonePanel, setPhonePanel] = useState<PhonePanel | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("AGC");
+  const [dialog, setDialog] = useState<"SPLASH" | "HELP" | null>(() =>
+    isIntroHidden() ? null : "SPLASH"
+  );
+  const [tour, setTour] = useState<TourSession | null>(null);
 
   const clientRef = useRef<SimClient | null>(null);
   const rendererHandleRef = useRef<VectorRendererHandle | null>(null);
   const soundRef = useRef<PeriluneSoundEngine | null>(null);
   const pausedRef = useRef(true);
+  const shortcutsOffRef = useRef(false);
   const operationModeRef = useRef<OperationMode>("AUTO");
   const keyFlashTimerRef = useRef<number | null>(null);
   const lastHudCommitMsRef = useRef(0);
@@ -174,6 +196,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const forceNextHudFlushRef = useRef(true);
   pausedRef.current = snapshot?.paused ?? true;
   operationModeRef.current = operationMode;
+  shortcutsOffRef.current = dialog !== null || tour !== null;
 
   const handleRendererReady = useCallback((handle: VectorRendererHandle | null) => {
     rendererHandleRef.current = handle;
@@ -333,6 +356,50 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     [flashDskyKey]
   );
 
+  const closeDialog = () => setDialog(null);
+  const openHelp = () => setDialog("HELP");
+
+  const startTour = () => {
+    setDialog(null);
+    setTour({
+      phone,
+      // Before the first snapshot the simulation is still loading, and it starts by itself
+      wasPaused: snapshot?.paused ?? false,
+      leftDockOpen,
+      rightDockOpen,
+      inspectorTab,
+      phonePanel,
+    });
+    setLeftDockOpen(true);
+    setRightDockOpen(true);
+    setPhonePanel(null);
+  };
+
+  useEffect(() => {
+    if (!tour) return;
+    sendCommand({ type: "SET_PAUSED", paused: true });
+    const stopTour = startGuidedTour({
+      steps: tour.phone ? PHONE_TOUR : DESKTOP_TOUR,
+      onBeforeStep: (step) =>
+        flushSync(() => {
+          if (step.inspectorTab) setInspectorTab(step.inspectorTab);
+          setPhonePanel(step.phonePanel ?? null);
+        }),
+      onEnd: () => setTour(null),
+    });
+    return () => {
+      stopTour();
+      setLeftDockOpen(tour.leftDockOpen);
+      setRightDockOpen(tour.rightDockOpen);
+      setInspectorTab(tour.inspectorTab);
+      setPhonePanel(tour.phonePanel);
+      if (!tour.wasPaused) sendCommand({ type: "SET_PAUSED", paused: false });
+    };
+  }, [tour, sendCommand]);
+
+  // The two layouts have different displays, so a tour cannot carry on from one to the other
+  useEffect(() => setTour(null), [phone]);
+
   const handleToggleMute = useCallback(() => {
     const engine = soundRef.current;
     if (!engine) return;
@@ -420,7 +487,13 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       k === "w" || k === "s" || k === "a" || k === "d" || k === "q" || k === "e";
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || isEditableElement(e.target)) {
+      if (
+        shortcutsOffRef.current ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        isEditableElement(e.target)
+      ) {
         return;
       }
 
@@ -578,6 +651,25 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     />
   );
 
+  const dialogs = (
+    <>
+      {dialog === "SPLASH" && (
+        <SplashScreen
+          phone={phone}
+          onClose={closeDialog}
+          onHidePermanently={() => {
+            hideIntroPermanently();
+            closeDialog();
+          }}
+          onTakeTour={startTour}
+        />
+      )}
+      {dialog === "HELP" && (
+        <HelpModal phone={phone} onClose={closeDialog} onTakeTour={startTour} />
+      )}
+    </>
+  );
+
   if (phone) {
     // Same element position as the desktop tree, so the renderer survives a layout switch
     return (
@@ -600,6 +692,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             openPanel={phonePanel}
             onOpenPanel={setPhonePanel}
             onDismissError={() => setWorkerError(null)}
+            onOpenHelp={openHelp}
             onCommand={sendCommand}
             onSelectStage={handleSelectStage}
             onSelectPreset={handleSelectPreset}
@@ -618,6 +711,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             guidance={guidanceInspector}
             vehicle={vehicleInspector}
           />
+          {dialogs}
         </div>
       </ObservatoryPopupProvider>
     );
@@ -654,6 +748,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             onToggleOverlay={handleToggleOverlay}
             onToggleLeftDock={() => setLeftDockOpen((prev) => !prev)}
             onToggleRightDock={() => setRightDockOpen((prev) => !prev)}
+            onOpenHelp={openHelp}
           />
 
           {workerError && (
@@ -708,6 +803,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
           <CrewBanner callout={snapshot?.activeCrewCallout ?? null} />
         </div>
+        {dialogs}
       </div>
     </ObservatoryPopupProvider>
   );

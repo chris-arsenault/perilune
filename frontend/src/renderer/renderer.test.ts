@@ -9,12 +9,15 @@ import {
   DEG_TO_RAD,
   IDENTITY_QUAT,
   MOON_RADIUS,
+  evaluateCanonicalTranquilityReliefM,
+  evaluateLunarCurvatureDropM,
   type AgcSnapshot,
   type CameraMode,
   type DapAxisPhasePlane,
   type LandingLegState,
   type ObservatorySnapshot,
   type RcsJetState,
+  type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
 import { CameraController } from "./camera";
@@ -35,7 +38,9 @@ import {
   buildTerrainPatchGeometry,
   computeRegionalLunarPatchKey,
   evaluateLocalReliefM,
+  evaluatePlanetaryElevationM,
   evaluatePlanetaryReliefM,
+  evaluateTerrainElevationM,
   extractMarchingSquaresContours,
   lunarCurvatureDropM,
   regionalPatchKeysEqual,
@@ -85,7 +90,7 @@ function makeMockSnapshot(positionEnuM: Vec3 = [120, -15, 85]): ObservatorySnaps
     {
       id: 1,
       label: "FWD",
-      footpadBodyM: [4.535, 0, -3.45],
+      footpadBodyM: [4.7, 0, -2.35],
       probeContact: true,
       footpadContact: false,
       strutCompressionM: 0.12,
@@ -95,7 +100,7 @@ function makeMockSnapshot(positionEnuM: Vec3 = [120, -15, 85]): ObservatorySnaps
     {
       id: 2,
       label: "PORT",
-      footpadBodyM: [0, 4.535, -3.45],
+      footpadBodyM: [0, 4.7, -2.35],
       probeContact: false,
       footpadContact: false,
       strutCompressionM: 0,
@@ -105,7 +110,7 @@ function makeMockSnapshot(positionEnuM: Vec3 = [120, -15, 85]): ObservatorySnaps
     {
       id: 3,
       label: "AFT",
-      footpadBodyM: [-4.535, 0, -3.45],
+      footpadBodyM: [-4.7, 0, -2.35],
       probeContact: false,
       footpadContact: false,
       strutCompressionM: 0,
@@ -115,7 +120,7 @@ function makeMockSnapshot(positionEnuM: Vec3 = [120, -15, 85]): ObservatorySnaps
     {
       id: 4,
       label: "STBD",
-      footpadBodyM: [0, -4.535, -3.45],
+      footpadBodyM: [0, -4.7, -2.35],
       probeContact: false,
       footpadContact: false,
       strutCompressionM: 0,
@@ -646,6 +651,45 @@ describe("LM-5 Eagle procedural topological CAD geometry", () => {
     expect(vec3Length(dir)).toBeCloseTo(1, 6);
   });
 
+  it("keeps LM-5 nozzle exit cleanly above -2.35 m footpads at nominal touchdown with zero ground penetration", () => {
+    const nozzleExit = computeGimbaledNozzleExitBodyM(0, 0);
+    // Nozzle exit sits at -2.00 m (> -2.10 m), giving 35 cm clearance above -2.35 m pads
+    // and 29 cm clearance above nominal -2.29 m compressed touchdown pads
+    expect(nozzleExit[2]).toBeGreaterThan(-2.1);
+    expect(nozzleExit[2]).toBeCloseTo(-2.0, 6);
+    expect(LM_GEOMETRY_CONSTANTS.defaultFootpadRadiusM).toBeCloseTo(4.7, 6);
+    expect(LM_GEOMETRY_CONSTANTS.defaultFootpadZM).toBeCloseTo(-2.35, 6);
+
+    const nominalCompressionM = 0.06;
+    const compressedFootpadZ = LM_GEOMETRY_CONSTANTS.defaultFootpadZM + nominalCompressionM;
+    expect(nozzleExit[2]).toBeGreaterThan(compressedFootpadZ + 0.25);
+
+    // Verify rendered central nozzle bell vertices (r < 1.0 m) also stay strictly above compressed footpads
+    const touchdownState = createDefaultLmGeometryState();
+    touchdownState.showContactProbes = false;
+    touchdownState.legs = touchdownState.legs.map((leg) => ({
+      ...leg,
+      strutCompressionM: nominalCompressionM,
+      footpadContact: true,
+      probeContact: true,
+      groundClearanceM: 0,
+    }));
+    const batch = new LineSegmentBatch();
+    buildLmWireframe(batch, touchdownState);
+    const data = batch.getDataView();
+    let minNozzleZ = Infinity;
+    for (let i = 0; i < batch.segmentCount; i++) {
+      const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+      const r0 = Math.hypot(data[o], data[o + 1]);
+      const r1 = Math.hypot(data[o + 3], data[o + 4]);
+      if (r0 < 1.0 && r1 < 1.0) {
+        minNozzleZ = Math.min(minNozzleZ, data[o + 2], data[o + 5]);
+      }
+    }
+    expect(minNozzleZ).toBeGreaterThan(-2.1);
+    expect(minNozzleZ).toBeGreaterThan(compressedFootpadZ + 0.25);
+  });
+
   it("drops internal propellant fill-ring height as dpsPropellantPct decreases and glows on probeContact", () => {
     const fullState = createDefaultLmGeometryState();
     fullState.propellant = { dpsPropellantPct: 100, sloshAngleRad: [0, 0] };
@@ -889,6 +933,56 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
     const k2 = computeRegionalLunarPatchKey(p2, k1);
     expect(regionalPatchKeysEqual(k1, k2)).toBe(true);
   });
+
+  it("matches canonical Tranquility Base relief and curvature to < 1e-6 m at touchdown coordinates", () => {
+    const physicsBoundsMeta: TerrainPatchMeta = {
+      ...DEFAULT_TERRAIN_META,
+      boundsMinEnuM: [-800, -600],
+      boundsMaxEnuM: [3000, 600],
+    };
+    const testPoints: readonly (readonly [number, number])[] = [
+      [-406.25, 21.08],
+      [0, 0],
+      [315, -10],
+    ];
+
+    for (const [x, y] of testPoints) {
+      const canonicalRelief = evaluateCanonicalTranquilityReliefM(x, y, physicsBoundsMeta.craters);
+      const canonicalCurv = evaluateLunarCurvatureDropM(x, y);
+      const canonicalEnuZ = canonicalRelief + canonicalCurv;
+
+      expect(
+        Math.abs(evaluateLocalReliefM(x, y, physicsBoundsMeta) - canonicalRelief)
+      ).toBeLessThan(1e-6);
+      expect(
+        Math.abs(evaluateTerrainElevationM(x, y, physicsBoundsMeta) - canonicalEnuZ)
+      ).toBeLessThan(1e-6);
+      expect(
+        Math.abs(evaluatePlanetaryElevationM(x, y, physicsBoundsMeta) - canonicalEnuZ)
+      ).toBeLessThan(1e-6);
+    }
+
+    // Verify LOW-altitude regional occluder is cleanly recessed underneath Tranquility Base
+    // and never pokes above the analytical lunar surface inside the patch
+    const regional = buildRegionalLunarPatch(
+      [-406.25, 21.08, evaluateTerrainElevationM(-406.25, 21.08, physicsBoundsMeta) + 3],
+      physicsBoundsMeta
+    );
+    const pos = regional.occluderMesh.positions;
+    const ox = regional.originEnuM[0];
+    const oy = regional.originEnuM[1];
+    const oz = regional.originEnuM[2];
+    const vertCount = pos.length / 3;
+    for (let i = 0; i < vertCount; i++) {
+      const wx = pos[i * 3] + ox;
+      const wy = pos[i * 3 + 1] + oy;
+      const wz = pos[i * 3 + 2] + oz;
+      if (wx >= -800 && wx <= 3000 && wy >= -600 && wy <= 600) {
+        const surfZ = evaluateTerrainElevationM(wx, wy, physicsBoundsMeta);
+        expect(wz).toBeLessThan(surfZ - 2.0);
+      }
+    }
+  });
 });
 
 describe("Dynamic telemetry overlays & starfield", () => {
@@ -923,18 +1017,18 @@ describe("Dynamic telemetry overlays & starfield", () => {
   });
 
   it("lifts compressed touchdown contact rings by strutCompressionM and aligns with CG offset", () => {
-    const snap = makeMockSnapshot([0, 0, 2.85]);
+    const snap = makeMockSnapshot([0, 0, 1.75]);
     snap.vehicle.attitude = IDENTITY_QUAT;
-    // Footpad uncompressed at Z=-3.45, compressed by 0.60 m -> Z_body = -2.85.
-    // With structural origin at posEnu - cgBodyM, world pad Z = 2.85 - cgZ + (-2.85) = -cgZ,
-    // so setting posEnu.z = 2.85 + cgZ places the compressed footpad flush at Z_world = 0.00 m.
+    // Footpad uncompressed at Z=-2.35, compressed by 0.60 m -> Z_body = -1.75.
+    // With structural origin at posEnu - cgBodyM, world pad Z = 1.75 - cgZ + (-1.75) = -cgZ,
+    // so setting posEnu.z = 1.75 + cgZ places the compressed footpad flush at Z_world = 0.00 m.
     const cgZ = snap.vehicle.mass.cgBodyM[2];
-    snap.vehicle.positionEnuM = [0, 0, 2.85 + cgZ];
+    snap.vehicle.positionEnuM = [0, 0, 1.75 + cgZ];
     snap.vehicle.legs = snap.vehicle.legs.map((leg) =>
       leg.id === 1
         ? {
             ...leg,
-            footpadBodyM: [4.535, 0, -3.45],
+            footpadBodyM: [4.7, 0, -2.35],
             strutCompressionM: 0.6,
             probeContact: true,
             footpadContact: true,
@@ -971,7 +1065,7 @@ describe("Dynamic telemetry overlays & starfield", () => {
     );
 
     expect(batch.segmentCount).toBeGreaterThan(20);
-    // Expected ring Z in world ENU = 2.85 + (-3.45 + 0.60) + 0.06 = +0.06 m
+    // Expected ring Z in world ENU = 1.75 + (-2.35 + 0.60) + 0.06 = +0.06 m
     // In camera-relative coordinates: 0.06 - camPos[2] = -4.94 m (NOT -5.54 m underground!)
     const data = batch.getDataView();
     const ringZWorld = data[2] + camPos[2];

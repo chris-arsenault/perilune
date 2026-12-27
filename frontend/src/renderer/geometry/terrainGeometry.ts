@@ -13,6 +13,8 @@ import {
   MOON_RADIUS,
   TRANQUILITY_LAT_DEG,
   TRANQUILITY_LON_DEG,
+  evaluateCanonicalTranquilityReliefM,
+  evaluateLunarCurvatureDropM,
   type CraterDef,
   type TerrainPatchMeta,
   type Vec3,
@@ -350,47 +352,20 @@ function lerpRgba(a: Rgba, b: Rgba, t: number, alphaMult = 1): Rgba {
  * Local ENU tangent plane at Tranquility Base `(0, 0)`.
  */
 export function lunarCurvatureDropM(xEastM: number, yNorthM: number): number {
-  const rSq = xEastM * xEastM + yNorthM * yNorthM;
-  const maxR = MOON_RADIUS * 0.985;
-  const clampedRSq = Math.min(rSq, maxR * maxR);
-  return Math.sqrt(MOON_RADIUS * MOON_RADIUS - clampedRSq) - MOON_RADIUS;
+  return evaluateLunarCurvatureDropM(xEastM, yNorthM);
 }
 
 /**
  * Evaluate local selenographic terrain relief (m) relative to the mean lunar
- * sphere at `(xEastM, yNorthM)` from `TerrainPatchMeta.craters` plus subtle
- * deterministic mare undulation.
+ * sphere at `(xEastM, yNorthM)` using the canonical shared Tranquility Base
+ * elevation function from `src/contracts/terrainMath.ts`.
  */
 export function evaluateLocalReliefM(
   xEastM: number,
   yNorthM: number,
   meta: TerrainPatchMeta
 ): number {
-  // Subtle low-frequency Mare Tranquillitatis undulation (~0.75 m amplitude)
-  let h =
-    0.42 * Math.sin(xEastM * 0.0065 + 0.4) * Math.cos(yNorthM * 0.0058 - 0.3) +
-    0.26 * Math.sin(xEastM * 0.014 - yNorthM * 0.011 + 1.1) +
-    0.14 * Math.cos(xEastM * 0.028 + yNorthM * 0.023);
-
-  for (const crater of meta.craters) {
-    const dx = xEastM - crater.centerEnuM[0];
-    const dy = yNorthM - crater.centerEnuM[1];
-    const r = Math.hypot(dx, dy);
-    const u = r / Math.max(crater.radiusM, 1);
-
-    if (u <= 1.0) {
-      // Smooth C1 parabolic bowl floor (-depthM at center) rising to +rimHeightM at rim (u = 1)
-      const t = u * u;
-      h += -crater.depthM * (1 - t) + crater.rimHeightM * (t * t);
-    } else if (u < 2.4) {
-      // Smooth decaying ejecta blanket outside the rim
-      const s = (u - 1.0) / 1.4;
-      const w = 1 - s;
-      h += crater.rimHeightM * w * w * (1 + 2 * s) * Math.exp(-1.15 * s);
-    }
-  }
-
-  return h;
+  return evaluateCanonicalTranquilityReliefM(xEastM, yNorthM, meta.craters);
 }
 
 /**
@@ -874,7 +849,7 @@ export function buildTerrainPatchGeometry(meta: TerrainPatchMeta): TerrainPatchG
   // =========================================================================
   // 1. SAMPLE ELEVATION FIELD & BUILD SMOOTHLY FEATHERED SOLID OCCLUDER MESH
   // =========================================================================
-  const nx = 64;
+  const nx = 96;
   const ny = 64;
   const reliefGrid = new Float32Array(nx * ny);
   const occluder = new SolidMeshBuilder();
@@ -893,11 +868,12 @@ export function buildTerrainPatchGeometry(meta: TerrainPatchMeta): TerrainPatchG
       if (relief < minRelief) minRelief = relief;
       if (relief > maxRelief) maxRelief = relief;
 
-      // Tuck outer rim smoothly from -0.10 m interior to -0.50 m at the border
-      // so the detailed patch meets the regional lunar occluder flush with zero cliff edge.
+      // Tuck outer rim smoothly from -0.18 m interior to -0.50 m at the border
+      // so coarse triangle interpolation never pokes above undulating terrain at touchdown
+      // and the detailed patch meets the regional lunar occluder flush with zero cliff edge.
       const dEdge = Math.min(x - minX, maxX - x, y - minY, maxY - y);
       const borderTuck = 1 - smoothstep01(dEdge / 80);
-      const zOcc = relief + lunarCurvatureDropM(x, y) - (0.1 + 0.4 * borderTuck);
+      const zOcc = relief + lunarCurvatureDropM(x, y) - (0.18 + 0.32 * borderTuck);
       occluder.addVertex(x, y, zOcc);
     }
   }
@@ -1336,10 +1312,10 @@ export function buildRegionalLunarPatch(
       insidePatchDepth[row + ix] = dIn;
 
       // Recess cleanly underneath the high-res Tranquility Base patch so its
-      // 64x64 occluder & West Crater -27 m bowl always win without z-fighting.
+      // occluder & West Crater -27 m bowl always win without z-fighting or poking through.
       let recessM = 0;
-      if (dIn > 0) {
-        recessM = fineCutoutMode ? 2.0 + 30.0 * smoothstep01(dIn / 220) : 2.0;
+      if (dIn >= 0) {
+        recessM = fineCutoutMode ? 2.5 + 30.0 * smoothstep01(dIn / 200) : 2.5;
       }
 
       const wzOcc = relief + curv - cfg.occDropM - recessM;
@@ -1359,10 +1335,10 @@ export function buildRegionalLunarPatch(
       // Clean cutout strictly inside Tranquility Base patch at low/mid altitudes
       if (
         fineCutoutMode &&
-        insidePatchDepth[i00] > 80 &&
-        insidePatchDepth[i10] > 80 &&
-        insidePatchDepth[i01] > 80 &&
-        insidePatchDepth[i11] > 80
+        insidePatchDepth[i00] > 40 &&
+        insidePatchDepth[i10] > 40 &&
+        insidePatchDepth[i01] > 40 &&
+        insidePatchDepth[i11] > 40
       ) {
         continue;
       }

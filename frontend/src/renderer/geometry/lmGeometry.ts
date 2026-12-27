@@ -10,7 +10,8 @@
  * - ZERO diagonal triangulation lines: every edge is an intentional structural
  *   silhouette, panel seam, truss member, hoop, or propellant ring.
  * - Matches authentic Grumman LM-5 proportions (4.27 m octagonal Descent Stage
- *   across flats, ~9.07 m footpad-to-footpad gear span, ~7.0 m total height).
+ *   across flats, 9.40 m footpad-to-footpad gear span, 35 cm nozzle-to-pad clearance
+ *   matching `src/physics/landingGear.ts`).
  * - Live articulated kinematics:
  *     * 4 landing legs (`1=+X, 2=+Y, 3=-X, 4=-Y`) compress by `leg.strutCompressionM`
  *       and light up their 1.7 m lunar contact probes on `leg.probeContact`.
@@ -44,23 +45,23 @@ export const LM_GEOMETRY_CONSTANTS = {
   /** Descent stage distance across flats = 4.27 m -> flat radius = 2.135 m. */
   descentFlatRadiusM: 2.135,
   /** Descent stage bottom heatshield Z (m). */
-  descentBottomZM: -1.62,
+  descentBottomZM: -1.28,
   /** Descent stage upper deck Z (m). */
   descentTopZM: 0.08,
   /** TRW LMDE gimbal pivot center in LM Body frame (m). */
-  nozzleGimbalPivotBodyM: [0, 0, -1.02] as Vec3,
-  /** Nozzle exit distance below gimbal pivot along local -Z (m). */
-  nozzleLengthM: 1.62,
+  nozzleGimbalPivotBodyM: [0, 0, -0.82] as Vec3,
+  /** Nozzle exit distance below gimbal pivot along local -Z (m; exit at Z = -2.00 m). */
+  nozzleLengthM: 1.18,
   /** Nozzle exit diameter = 1.48 m -> radius = 0.74 m. */
   nozzleExitRadiusM: 0.74,
   /** Commander's eye position inside the port triangular window in LM Body frame (m). */
   commanderEyeBodyM: [1.02, 0.39, 1.96] as Vec3,
   /** Landing Radar 4-beam antenna mount on aft-bottom Descent Stage (m). */
-  landingRadarMountBodyM: [-1.18, 0.0, -1.72] as Vec3,
-  /** Default uncompressed footpad radius from Z axis (m; span ~9.07 m). */
-  defaultFootpadRadiusM: 4.535,
-  /** Default uncompressed footpad dish bottom Z (m). */
-  defaultFootpadZM: -3.45,
+  landingRadarMountBodyM: [-1.18, 0.0, -1.36] as Vec3,
+  /** Default uncompressed footpad radius from Z axis (m; span = 9.40 m, matches landingGear.ts). */
+  defaultFootpadRadiusM: 4.7,
+  /** Default uncompressed footpad dish bottom Z (m; matches landingGear.ts FOOTPAD_Z_BODY_M). */
+  defaultFootpadZM: -2.35,
   /** Lunar surface contact probe length below footpad (m). */
   contactProbeLengthM: 1.7,
 } as const;
@@ -396,8 +397,8 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
   const tankPct = clamp(state.propellant.dpsPropellantPct / 100, 0, 1);
   const [sloshX, sloshY] = state.propellant.sloshAngleRad;
   const tankRadius = 0.58;
-  const tankZBot = zBot + 0.14;
-  const tankZTop = zTop - 0.12;
+  const tankZBot = zBot + 0.08;
+  const tankZTop = zTop - 0.06;
   const tankFillZ = tankZBot + (tankZTop - tankZBot) * tankPct;
   const tankCenters: readonly [number, number][] = [
     [1.26, 0], // +X Fuel tank
@@ -460,13 +461,14 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
   ];
   const nozzleGlow = heatFactor * 0.55;
 
+  const nozzleLen = LM_GEOMETRY_CONSTANTS.nozzleLengthM;
   const nozzleStations: readonly [number, number][] = [
     [0.0, 0.24], // throat collar at pivot
-    [-0.28, 0.34],
-    [-0.62, 0.51],
-    [-0.98, 0.63],
-    [-1.32, 0.7],
-    [-LM_GEOMETRY_CONSTANTS.nozzleLengthM, LM_GEOMETRY_CONSTANTS.nozzleExitRadiusM],
+    [-nozzleLen * 0.18, 0.34],
+    [-nozzleLen * 0.38, 0.5],
+    [-nozzleLen * 0.6, 0.62],
+    [-nozzleLen * 0.82, 0.69],
+    [-nozzleLen, LM_GEOMETRY_CONSTANTS.nozzleExitRadiusM],
   ];
   const nozzleRings: Vec3Mut[][] = [];
   const nozzleSegs = 16;
@@ -543,14 +545,14 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
     const comp = clamp(leg.strutCompressionM, 0, 0.85);
     // Footpad bottom moves upward by strut compression stroke
     const padCenter: Vec3 = [leg.footpadBodyM[0], leg.footpadBodyM[1], leg.footpadBodyM[2] + comp];
-    const padJoint: Vec3 = [padCenter[0], padCenter[1], padCenter[2] + 0.16];
+    const padJoint: Vec3 = [padCenter[0], padCenter[1], padCenter[2] + 0.14];
 
     // Outrigger truss anchored on Descent Stage flat face
-    const outTopL: Vec3 = [rx * flatR + tx * 0.62, ry * flatR + ty * 0.62, zTop - 0.1];
-    const outTopR: Vec3 = [rx * flatR - tx * 0.62, ry * flatR - ty * 0.62, zTop - 0.1];
-    const outBotL: Vec3 = [rx * flatR + tx * 0.62, ry * flatR + ty * 0.62, zBot + 0.12];
-    const outBotR: Vec3 = [rx * flatR - tx * 0.62, ry * flatR - ty * 0.62, zBot + 0.12];
-    const upperHinge: Vec3 = [rx * (flatR + 0.72), ry * (flatR + 0.72), zTop - 0.18];
+    const outTopL: Vec3 = [rx * flatR + tx * 0.62, ry * flatR + ty * 0.62, zTop - 0.08];
+    const outTopR: Vec3 = [rx * flatR - tx * 0.62, ry * flatR - ty * 0.62, zTop - 0.08];
+    const outBotL: Vec3 = [rx * flatR + tx * 0.62, ry * flatR + ty * 0.62, zBot + 0.1];
+    const outBotR: Vec3 = [rx * flatR - tx * 0.62, ry * flatR - ty * 0.62, zBot + 0.1];
+    const upperHinge: Vec3 = [rx * (flatR + 0.68), ry * (flatR + 0.68), zTop - 0.1];
 
     // Outrigger triangular support brackets
     batch.pushSegment(outTopL, upperHinge, PALETTE.lmSecondary, 1.2, 0);
@@ -565,8 +567,8 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
     batch.pushSegment(pistonStart, padJoint, PALETTE.lmFoilRib, 1.45, 0);
 
     // Secondary A-frame drag struts (connecting lower chassis to mid-strut collar)
-    const collar = vec3Add(upperHinge, vec3Scale(strutVec, 0.62));
-    const lowerApex: Vec3 = [rx * (flatR + 0.68), ry * (flatR + 0.68), zBot - 0.08];
+    const collar = vec3Add(upperHinge, vec3Scale(strutVec, 0.58));
+    const lowerApex: Vec3 = [rx * (flatR + 0.62), ry * (flatR + 0.62), zBot + 0.02];
     batch.pushSegment(outBotL, lowerApex, PALETTE.lmSecondary, 1.1, 0);
     batch.pushSegment(outBotR, lowerApex, PALETTE.lmSecondary, 1.1, 0);
     batch.pushSegment(lowerApex, collar, PALETTE.lmPrimary, 1.3, 0);
@@ -576,10 +578,10 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
     // Boarding ladder rails on Forward Leg 1 (+X)
     if (leg.id === 1) {
       const ladderOff = 0.24;
-      const topL: Vec3 = [upperHinge[0] + 0.08, ladderOff, upperHinge[2] - 0.15];
-      const topR: Vec3 = [upperHinge[0] + 0.08, -ladderOff, upperHinge[2] - 0.15];
-      const botL: Vec3 = [pistonStart[0] + 0.12, ladderOff, pistonStart[2] - 0.22];
-      const botR: Vec3 = [pistonStart[0] + 0.12, -ladderOff, pistonStart[2] - 0.22];
+      const topL: Vec3 = [upperHinge[0] + 0.08, ladderOff, upperHinge[2] - 0.12];
+      const topR: Vec3 = [upperHinge[0] + 0.08, -ladderOff, upperHinge[2] - 0.12];
+      const botL: Vec3 = [pistonStart[0] + 0.1, ladderOff, pistonStart[2] - 0.16];
+      const botR: Vec3 = [pistonStart[0] + 0.1, -ladderOff, pistonStart[2] - 0.16];
       batch.pushSegment(topL, botL, PALETTE.lmSecondary, 0.95, 0);
       batch.pushSegment(topR, botR, PALETTE.lmSecondary, 0.95, 0);
       for (let rung = 1; rung <= 6; rung++) {
@@ -638,10 +640,10 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
         padCenter[1] + ry * 0.42,
         padCenter[2] + 0.04,
       ];
-      // Slight bend outward when probe contacts regolith
-      const bend = leg.probeContact ? 0.28 : 0.04;
+      // Slight bend outward when probe contacts regolith; flatten along regolith on footpad touchdown
+      const bend = leg.footpadContact ? 0.38 : leg.probeContact ? 0.28 : 0.04;
       const visibleLen = leg.footpadContact
-        ? 0.25
+        ? 0.08
         : clamp(Math.min(probeLen, leg.groundClearanceM + 0.15), 0.35, probeLen);
       const probeTip: Vec3 = [
         probeRoot[0] + rx * bend,

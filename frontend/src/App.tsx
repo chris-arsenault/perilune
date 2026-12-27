@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
-import type {
-  CameraMode,
-  DskyKey,
-  ObservatorySnapshot,
-  PerturbationConfig,
-  RenderOverlayFlags,
-  SimCommand,
-  SimScenarioPreset,
-  TerrainPatchMeta,
-  VectorRendererHandle,
-  WorkerToUiMessage,
+import {
+  ZERO_VEC3,
+  type CameraMode,
+  type CameraState,
+  type DskyKey,
+  type ObservatorySnapshot,
+  type PerturbationConfig,
+  type RenderOverlayFlags,
+  type SimCommand,
+  type SimScenarioPreset,
+  type TerrainPatchMeta,
+  type VectorRendererHandle,
+  type WorkerToUiMessage,
 } from "./contracts";
 import { createDefaultOverlayFlags } from "./renderer";
 import {
@@ -19,7 +21,9 @@ import {
   CrewBanner,
   DskyPanel,
   FdaiBall,
+  FlightStatsBar,
   GuidanceInspector,
+  ScaleBar,
   TopBar,
   VehicleInspector,
   ViewportCanvas,
@@ -84,6 +88,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     activeTrackTitle: "Perilune Horizon",
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>("CHASE_ORBIT");
+  const [cameraHud, setCameraHud] = useState<{
+    state: CameraState;
+    viewportHeightPx: number;
+  } | null>(null);
   const [overlays, setOverlays] = useState<RenderOverlayFlags>(() => createDefaultOverlayFlags());
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [rightDockOpen, setRightDockOpen] = useState(true);
@@ -108,6 +116,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     if (handle && pendingHudSnapRef.current) {
       handle.updateSnapshot(pendingHudSnapRef.current);
     }
+  }, []);
+
+  const handleCameraChange = useCallback((state: CameraState, viewportHeightPx: number) => {
+    setCameraHud({ state, viewportHeightPx });
   }, []);
 
   // Mount procedural SFX + Voltaflora stage-reactive soundtrack engine
@@ -418,6 +430,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
         overlays={overlays}
         rendererFactory={rendererFactory}
         onRendererReady={handleRendererReady}
+        onCameraChange={handleCameraChange}
       />
 
       {/* Floating Observatory HUD Chrome */}
@@ -487,8 +500,17 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             </aside>
           )}
 
-          {/* Central Cinema Spacer (passes all pointer events through to WebGL2 canvas) */}
-          <div className="obs-center-clear" aria-hidden="true" />
+          {/* Central Open 3D Viewport HUD Overlay (pointer-events: none passes all drag/zoom through) */}
+          <div className="obs-center-clear">
+            <FlightStatsBar
+              vehicle={snapshot?.vehicle ?? null}
+              targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
+            />
+            <ScaleBar
+              cameraState={cameraHud?.state ?? null}
+              viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
+            />
+          </div>
 
           {/* Right Dock: Deep Process Inspectors */}
           {rightDockOpen && (

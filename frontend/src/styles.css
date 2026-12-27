@@ -113,9 +113,16 @@ body,
 }
 
 .obs-center-clear {
+  position: relative;
   flex: 1;
-  min-width: 80px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
   pointer-events: none;
+  container-type: inline-size;
+  container-name: obs-viewport-center;
 }
 
 /* ===========================
@@ -2580,6 +2587,291 @@ body,
   }
 
   .obs-topbar-perf {
+    display: none;
+  }
+}
+
+/* ===========================
+   Kerbal-Style Flight Telemetry HUD Bar
+   =========================== */
+
+.obs-flight-stats {
+  position: relative;
+  pointer-events: none;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  background: rgba(6, 10, 18, 0.82);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-hairline);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+.obs-flight-stats::before,
+.obs-flight-stats::after {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+
+.obs-flight-stats::before {
+  top: -1px;
+  left: -1px;
+  border-top: 1px solid var(--accent-cyan);
+  border-left: 1px solid var(--accent-cyan);
+}
+
+.obs-flight-stats::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 1px solid var(--accent-cyan);
+  border-right: 1px solid var(--accent-cyan);
+}
+
+.obs-flight-stats--standby {
+  opacity: 0.72;
+}
+
+.obs-fs-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border-right: 1px solid rgba(30, 45, 69, 0.8);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.obs-fs-cell:last-child {
+  border-right: none;
+}
+
+.obs-fs-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1.15;
+}
+
+.obs-fs-row--orbit {
+  gap: 8px;
+}
+
+.obs-fs-pair {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.obs-fs-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: var(--line-muted);
+}
+
+.obs-fs-val {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--line-primary);
+  letter-spacing: 0.01em;
+}
+
+.obs-fs-val--cyan {
+  color: var(--accent-cyan);
+}
+
+.obs-fs-val--amber {
+  color: var(--accent-amber);
+}
+
+.obs-fs-val--emerald {
+  color: var(--accent-emerald);
+}
+
+.obs-fs-val--crimson {
+  color: var(--accent-crimson);
+}
+
+.obs-fs-val--muted {
+  color: var(--line-muted);
+}
+
+.obs-fs-unit {
+  font-size: 9px;
+  font-weight: 500;
+  opacity: 0.8;
+}
+
+.obs-fs-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 8.5px;
+  line-height: 1.1;
+  color: var(--line-muted);
+}
+
+.obs-fs-sub-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.obs-fs-sub-key {
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: var(--line-dim);
+}
+
+.obs-fs-accent--amber {
+  color: var(--accent-amber);
+}
+
+@container obs-viewport-center (max-width: 660px) {
+  .obs-fs-cell {
+    padding: 3px 6px;
+  }
+
+  .obs-fs-val {
+    font-size: 10px;
+  }
+
+  .obs-fs-sub {
+    font-size: 8px;
+    gap: 5px;
+  }
+}
+
+@container obs-viewport-center (max-width: 550px) {
+  .obs-fs-cell--orbit {
+    display: none;
+  }
+}
+
+@container obs-viewport-center (max-width: 420px) {
+  .obs-fs-cell--thrust {
+    display: none;
+  }
+}
+
+@container obs-viewport-center (max-width: 310px) {
+  .obs-fs-cell--fuel {
+    display: none;
+  }
+}
+
+@container obs-viewport-center (max-width: 220px) {
+  .obs-flight-stats {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .obs-fs-cell--orbit,
+  .obs-fs-cell--thrust {
+    display: none;
+  }
+}
+
+/* ===========================
+   Zoom-Aware Dynamic Map Scale Bar
+   =========================== */
+
+.obs-scale-bar {
+  pointer-events: none;
+  align-self: flex-start;
+  margin-top: auto;
+  margin-left: 2px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 5px 8px 4px;
+  background: rgba(6, 10, 18, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(30, 45, 69, 0.78);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.obs-scale-bar-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 9.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.obs-scale-bar-zero {
+  font-size: 8.5px;
+  color: var(--line-dim);
+}
+
+.obs-scale-bar-mid {
+  font-size: 8px;
+  color: var(--line-muted);
+}
+
+.obs-scale-bar-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--line-primary);
+}
+
+.obs-scale-bar-svg {
+  display: block;
+  overflow: visible;
+}
+
+.obs-scale-bar-bracket {
+  stroke: var(--accent-cyan);
+  stroke-width: 1.25;
+  shape-rendering: crispEdges;
+  filter: drop-shadow(0 0 4px rgba(56, 232, 255, 0.35));
+}
+
+.obs-scale-bar-tick {
+  stroke: rgba(238, 244, 255, 0.72);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.obs-scale-bar-caption {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 8.5px;
+  line-height: 1.1;
+  letter-spacing: 0.08em;
+  color: var(--line-muted);
+  white-space: nowrap;
+}
+
+.obs-scale-bar-mode {
+  color: var(--accent-cyan);
+  font-weight: 600;
+}
+
+.obs-scale-bar-sep {
+  color: var(--line-dim);
+}
+
+.obs-scale-bar-dist {
+  color: var(--line-muted);
+}
+
+@container obs-viewport-center (max-width: 180px) {
+  .obs-scale-bar {
     display: none;
   }
 }

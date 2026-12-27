@@ -72,6 +72,8 @@ import {
   type LmActuatorCommand,
 } from "../physics";
 
+export const FIXED_TICK_SEC = 0.025; // 40 Hz deterministic closed-loop tick (1/4 of 100 ms T5RUPT, 1x of 25 ms TIME6)
+
 const MAX_PHASE_TRAIL = 60;
 const MAX_HISTORY_POINTS = 400;
 const MAX_MISSION_EVENTS = 80;
@@ -161,13 +163,15 @@ export class MissionSimulation {
   private preset: SimScenarioPreset = "PDI_FULL";
   private paused = false;
   private timeScale = 1;
+  private autoTimeScale = true;
   private controlMode: ControlMode = "PGNS_AUTO";
   private manualInput: ManualControlInput = { ...DEFAULT_MANUAL_INPUT };
 
   private latestVehicle!: VehicleState6Dof;
   private latestRadar!: LandingRadarState;
 
-  // Exact fractional MCT accumulator to keep CPU & physics clocks locked
+  // Exact fixed-timestep and fractional MCT accumulators to keep CPU & physics deterministic
+  private tickResidualSec = 0;
   private mctResidual = 0;
 
   // RR SLEW 1202 / 1201 cycle-steal injection state
@@ -222,6 +226,7 @@ export class MissionSimulation {
     this.preset = preset;
     this.controlMode = "PGNS_AUTO";
     this.manualInput = { ...DEFAULT_MANUAL_INPUT };
+    this.tickResidualSec = 0;
     this.mctResidual = 0;
 
     this.alarmWindowRemainingSec = 0;
@@ -269,6 +274,7 @@ export class MissionSimulation {
       `AGC ${this.rom.name} initialized in P${progId} at alt ${Math.round(vehicle.altitudeM)} m.`
     );
 
+    this.refreshAutoTimeScale();
     return this.getSnapshot();
   }
 
@@ -276,6 +282,7 @@ export class MissionSimulation {
   public handleCommand(cmd: SimCommand): ObservatorySnapshot {
     switch (cmd.type) {
       case "INIT":
+        this.autoTimeScale = true;
         if (cmd.perturbations) {
           this.physics.setPerturbations(cmd.perturbations);
         }
@@ -286,10 +293,15 @@ export class MissionSimulation {
         return this.getSnapshot();
 
       case "SET_TIME_SCALE":
+        this.autoTimeScale = false;
         this.timeScale = clamp(cmd.timeScale, 0.1, 16);
         return this.getSnapshot();
 
       case "SET_AUTO_TIME_SCALE":
+        this.autoTimeScale = cmd.enabled;
+        if (this.autoTimeScale) {
+          this.refreshAutoTimeScale();
+        }
         return this.getSnapshot();
 
       case "LOAD_PRESET":
@@ -299,10 +311,11 @@ export class MissionSimulation {
         return this.stepSingleInstruction();
 
       case "STEP_FRAME":
-        return this.step(cmd.dtSec);
+        return this.step(cmd.dtSec > 0 ? Math.max(cmd.dtSec, FIXED_TICK_SEC) : 0);
 
       case "DSKY_KEY":
         this.pressDskyKey(cmd.key);
+        this.refreshAutoTimeScale();
         return this.getSnapshot();
 
       case "SET_CONTROL_MODE":
@@ -320,6 +333,7 @@ export class MissionSimulation {
 
       case "INJECT_ALARM":
         this.injectAlarm(cmd.code);
+        this.refreshAutoTimeScale();
         return this.getSnapshot();
 
       case "REDESIGNATE_LPD":
@@ -356,25 +370,27 @@ export class MissionSimulation {
   }
 
   /**
-   * Advance the closed-loop AGC + 6-DOF physics simulation by `dtSec` seconds.
-   * Large `dtSec` values are internally subdivided into `<= 0.05 s` closed-loop ticks
-   * so the 10 Hz DAP and 5 Hz SERVICER stay tightly coupled to the vehicle dynamics.
+   * Advance the closed-loop AGC + 6-DOF physics simulation by `dtSec` seconds using a
+   * strict deterministic `FIXED_TICK_SEC = 0.025 s` (40 Hz) fixed-timestep accumulator.
+   * This guarantees bit-identical AGC + physics trajectories across 0.25x, 1x, 4x, 8x,
+   * 16x, AUTO warp, and headless Vitest runs regardless of caller frame cadence.
    */
   public step(dtSec: number): ObservatorySnapshot {
     const t0 = performance.now();
     if (dtSec <= 0) {
+      this.refreshAutoTimeScale();
       return this.getSnapshot();
     }
 
-    const maxTickSec = 0.05;
-    const ticks = Math.max(1, Math.ceil(dtSec / maxTickSec));
-    const h = dtSec / ticks;
+    this.tickResidualSec += dtSec;
     let totalMcts = 0;
 
-    for (let i = 0; i < ticks; i++) {
-      totalMcts += this.stepClosedLoopTick(h);
+    while (this.tickResidualSec >= FIXED_TICK_SEC - 1e-12) {
+      this.tickResidualSec = Math.max(0, this.tickResidualSec - FIXED_TICK_SEC);
+      totalMcts += this.stepClosedLoopTick(FIXED_TICK_SEC);
     }
 
+    this.refreshAutoTimeScale();
     this.perf = {
       stepMs: performance.now() - t0,
       agcCyclesPerStep: totalMcts,
@@ -525,6 +541,84 @@ export class MissionSimulation {
     return this.timeScale;
   }
 
+  /** Whether adaptive AUTO time warp is currently enabled. */
+  public isAutoTimeScale(): boolean {
+    return this.autoTimeScale;
+  }
+
+  /**
+   * Compute adaptive AUTO time multiplier:
+   * - Cruises at 8x during quiet P63 Braking intervals.
+   * - Slows to 3x approaching Radar Acquisition and High Gate, 2x during Radar lock & P64 high approach.
+   * - Slows to 1.5x for High Gate Pitchover (495..535 s).
+   * - Drops to 1x during active alarms / 1202 / 1201 windows, below 1,000 m altitude, and through
+   *   P65/P66 terminal descent, Contact Light, and P68 touchdown.
+   */
+  public computeAutoTimeScale(
+    vehicle: VehicleState6Dof,
+    phase: GuidancePhase,
+    alarmCode: number | null
+  ): number {
+    const t = vehicle.missionTimeSec;
+    const alt = vehicle.altitudeM;
+
+    if (
+      alarmCode !== null ||
+      this.alarmWindowRemainingSec > 0 ||
+      vehicle.contactLight ||
+      vehicle.touchdownStatus !== "IN_FLIGHT" ||
+      phase === "P65_AUTO_LAND" ||
+      phase === "P66_TERMINAL" ||
+      phase === "P68_LANDED" ||
+      phase === "ABORT" ||
+      alt <= 1_000
+    ) {
+      return 1;
+    }
+
+    if ((t >= 310 && t <= 338) || (t >= 544 && t <= 566)) {
+      return 1;
+    }
+
+    if (alt <= 1_200) {
+      return Math.round((1 + (alt - 1_000) / 200) * 10) / 10;
+    }
+
+    if (t >= 495 && t <= 535) {
+      return 1.5;
+    }
+
+    if (phase === "P64_APPROACH") {
+      return 2;
+    }
+
+    if ((t >= 240 && t < 275) || (t >= 475 && t < 495) || (t > 338 && t <= 340)) {
+      return 3;
+    }
+
+    if (t >= 275 && t < 310) {
+      return 2;
+    }
+
+    if (t < 240 || (t > 340 && t < 475)) {
+      return 8;
+    }
+
+    return 2;
+  }
+
+  private refreshAutoTimeScale(): void {
+    if (!this.autoTimeScale) {
+      return;
+    }
+    const e = this.cpu.memory.erasable;
+    const progId = fromAgc15(e[FSW_ERASABLE.PROG_ID]);
+    const phase = programToPhase(progId);
+    const rawAlarm = e[FSW_ERASABLE.LAST_ALARM] & 0o77777;
+    const alarmCode = rawAlarm !== 0 ? rawAlarm : null;
+    this.timeScale = this.computeAutoTimeScale(this.latestVehicle, phase, alarmCode);
+  }
+
   /** Build the complete immutable `ObservatorySnapshot` for UI and renderer. */
   public getSnapshot(): ObservatorySnapshot {
     const vehicle = this.latestVehicle;
@@ -562,6 +656,7 @@ export class MissionSimulation {
       simTimeSec: vehicle.missionTimeSec,
       paused: this.paused,
       timeScale: this.timeScale,
+      autoTimeScale: this.autoTimeScale,
       phase,
       controlMode: this.controlMode,
       perturbations: this.physics.getPerturbations(),
@@ -1211,6 +1306,16 @@ export class MissionSimulation {
     const pT = klumpp.targetPosEnuM;
     const vT = klumpp.targetVelEnuMps;
 
+    // Enforce Fritsch-Carlson monotonicity bound on downrange tangent scaling during
+    // P63/P64 approach so the predicted Klumpp curve always flows smoothly forward.
+    let tx = T;
+    const dx = p0[0] - pT[0];
+    if ((klumpp.program === 63 || klumpp.program === 64) && dx > 1 && v0[0] < -0.5) {
+      const maxTx0 = (2.8 * dx) / Math.max(0.5, -v0[0]);
+      const maxTxT = vT[0] < -0.5 ? (2.8 * dx) / Math.max(0.5, -vT[0]) : T;
+      tx = Math.max(2, Math.min(T, maxTx0, maxTxT));
+    }
+
     const points: Vec3[] = new Array<Vec3>(PREDICTED_SAMPLES + 1);
     for (let i = 0; i <= PREDICTED_SAMPLES; i++) {
       const s = i / PREDICTED_SAMPLES;
@@ -1219,10 +1324,12 @@ export class MissionSimulation {
       // Exact cubic Hermite interpolation matching (p0, v0) at s=0 and (pT, vT) at s=1
       const h00 = 2 * s3 - 3 * s2 + 1;
       const h10 = (s3 - 2 * s2 + s) * T;
+      const h10x = (s3 - 2 * s2 + s) * tx;
       const h01 = -2 * s3 + 3 * s2;
       const h11 = (s3 - s2) * T;
+      const h11x = (s3 - s2) * tx;
 
-      const x = h00 * p0[0] + h10 * v0[0] + h01 * pT[0] + h11 * vT[0];
+      const x = h00 * p0[0] + h10x * v0[0] + h01 * pT[0] + h11x * vT[0];
       const y = h00 * p0[1] + h10 * v0[1] + h01 * pT[1] + h11 * vT[1];
       let z = h00 * p0[2] + h10 * v0[2] + h01 * pT[2] + h11 * vT[2];
 

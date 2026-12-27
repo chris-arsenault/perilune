@@ -60,10 +60,14 @@ function runTick(): void {
 
   if (rawDt > 0) {
     try {
-      const scaledDt = rawDt * sim.getTimeScale();
+      const prevTimeScale = sim.getTimeScale();
+      const scaledDt = rawDt * prevTimeScale;
       const snapshot = sim.step(scaledDt);
       const nowAfter = performance.now();
-      if (nowAfter - lastEmitWallMs >= SNAPSHOT_INTERVAL_MS) {
+      if (
+        nowAfter - lastEmitWallMs >= SNAPSHOT_INTERVAL_MS ||
+        snapshot.timeScale !== prevTimeScale
+      ) {
         lastEmitWallMs = nowAfter;
         postMsg({ type: "SNAPSHOT", snapshot });
       }

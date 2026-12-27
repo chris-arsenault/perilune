@@ -1,11 +1,12 @@
 import { useCallback, useRef, useState } from "react";
 import type {
   ControlMode,
-  DapPhasePlaneState,
   DpsState,
   KlumppState,
+  OperationMode,
   PerturbationConfig,
   SimCommand,
+  StickDeflection,
 } from "../contracts";
 import { formatControlMode, formatSigned } from "./format";
 import { useExplain } from "./observatoryPopupContext";
@@ -19,13 +20,12 @@ import {
   buildRodTargetPopup,
   buildYawAxisPopup,
 } from "./popupContentFlightDeck";
-import type { OperationMode } from "./TopBar";
 
 export interface ControlPanelProps {
   operationMode: OperationMode;
   controlMode: ControlMode;
   perturbations: PerturbationConfig;
-  dap: DapPhasePlaneState | null;
+  stick: StickDeflection | null;
   dps: DpsState | null;
   klumpp: KlumppState | null;
   onCommand: (command: SimCommand) => void;
@@ -71,22 +71,6 @@ function clampUnit(v: number): number {
   return Math.max(-1, Math.min(1, v));
 }
 
-/**
- * Derive live normalized virtual-stick deflection `[-1, +1]` from the AGC's
- * own Digital Autopilot firing & attitude-error telemetry so AUTO mode visibly
- * mirrors what the onboard computer is commanding on the hand controller.
- */
-function deriveAutoAxisDeflection(
-  firing: -1 | 0 | 1,
-  errorDeg: number,
-  rateDegPerSec: number
-): number {
-  const errTerm = clampUnit(errorDeg / 12) * 0.45;
-  const rateTerm = clampUnit(-rateDegPerSec / 10) * 0.2;
-  const fireTerm = firing * 0.55;
-  return clampUnit(fireTerm + errTerm + rateTerm);
-}
-
 const STICK_SIZE = 124;
 const STICK_C = STICK_SIZE / 2;
 const STICK_R = 46;
@@ -95,7 +79,7 @@ export function ControlPanel({
   operationMode,
   controlMode,
   perturbations,
-  dap,
+  stick,
   dps,
   klumpp,
   onCommand,
@@ -115,32 +99,15 @@ export function ControlPanel({
   const stickDraggingRef = useRef(false);
   const yawDraggingRef = useRef(false);
 
-  // Compute displayed deflection: live AGC mirror in AUTO, interactive drag in MANUAL
-  const autoPitch = dap
-    ? deriveAutoAxisDeflection(
-        dap.pitch.current.firing,
-        klumpp ? klumpp.attitudeErrorDeg[1] : dap.pitch.current.angleErrorDeg,
-        dap.pitch.current.rateErrorDegPerSec
-      )
-    : 0;
-  const autoRoll = dap
-    ? deriveAutoAxisDeflection(
-        dap.roll.current.firing,
-        klumpp ? klumpp.attitudeErrorDeg[0] : dap.roll.current.angleErrorDeg,
-        dap.roll.current.rateErrorDegPerSec
-      )
-    : 0;
-  const autoYaw = dap
-    ? deriveAutoAxisDeflection(
-        dap.yaw.current.firing,
-        klumpp ? klumpp.attitudeErrorDeg[2] : dap.yaw.current.angleErrorDeg,
-        dap.yaw.current.rateErrorDegPerSec
-      )
-    : 0;
-
-  const dispPitch = isAuto ? autoPitch : manualStick.pitch;
-  const dispRoll = isAuto ? autoRoll : manualStick.roll;
-  const dispYaw = isAuto ? autoYaw : manualYaw;
+  // The snapshot carries the real deflection; the local one keeps a drag responsive
+  const dragging = manualStick.pitch !== 0 || manualStick.roll !== 0 || manualYaw !== 0;
+  const shown =
+    !isAuto && dragging
+      ? { pitch: manualStick.pitch, roll: manualStick.roll, yaw: manualYaw }
+      : (stick ?? { pitch: 0, roll: 0, yaw: 0 });
+  const dispPitch = shown.pitch;
+  const dispRoll = shown.roll;
+  const dispYaw = shown.yaw;
 
   const throttlePct = Math.max(0, Math.min(100, (dps?.throttleActual ?? 0) * 100));
   const cmdThrottlePct = Math.max(
@@ -556,7 +523,7 @@ export function ControlPanel({
                 : `COLLAPSED (${activePerturbCount}/${PERTURBATION_TOGGLES.length} active)`,
               means: physicsLabOpen
                 ? "Click any chip below to enable or bypass its physical perturbation in real time."
-                : "Click to expand the 7 physical perturbation switches and 1202 fault injector.",
+                : "Click to expand the 7 physical perturbation switches and radar overload test.",
               tone: "cyan",
             }),
             "right"
@@ -602,12 +569,12 @@ export function ControlPanel({
               <button
                 type="button"
                 className="obs-toggle-chip obs-toggle-chip--fault"
-                onClick={() => onCommand({ type: "INJECT_ALARM", code: 0o1202 })}
-                data-testid="lab-inject-1202"
-                {...explain("lab-1202", () => buildDskyMacroPopup("INJECT_1202"), "right")}
+                onClick={() => onCommand({ type: "INJECT_RR_OVERLOAD" })}
+                data-testid="lab-inject-rr-overload"
+                {...explain("lab-rr-overload", () => buildDskyMacroPopup("RR_OVERLOAD"), "right")}
               >
                 <span className="obs-toggle-dot" aria-hidden="true" />
-                <span>TEST 1202</span>
+                <span>TEST RR LOAD</span>
               </button>
             </div>
           </div>

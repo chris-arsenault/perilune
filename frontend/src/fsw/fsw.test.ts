@@ -4,9 +4,9 @@ import { AGC_FIXED_WORDS, AgcChannelIds } from "../contracts";
 import {
   buildLuminaryRom,
   cduWordToRad,
-  CREW_TAPE,
   FSW_ERASABLE,
-  getActiveCrewCallout,
+  IDLE_LOOP_MCT,
+  metersToAgcPosDP,
   MODE_FLAG_BITS,
   RADAR_CTRL_BITS,
   radToCduWord,
@@ -178,51 +178,85 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(cpu.dsky.getState().prog).toBe("66");
   });
 
-  it("trips genuine BAILOUT 0o1202 alarm on RR SLEW overload, ignores idle ENTR, and clears via KEY_REL/RSET", () => {
-    const rom = buildLuminaryRom();
+  /** Boot into a steady P63 or P64 with the crew's chosen display verb. */
+  const bootCpu = (displayVerb: number): AgcCpu => {
     const cpu = new AgcCpu();
-    cpu.loadRom(rom);
-    cpu.memory.erasable[FSW_ERASABLE.PROG_ID] = toAgc15(63);
-    cpu.memory.erasable[FSW_ERASABLE.DISP_VERB] = toAgc15(6);
-    cpu.memory.erasable[FSW_ERASABLE.DISP_NOUN] = toAgc15(68);
-    cpu.memory.erasable[FSW_ERASABLE.DSKY_VERB] = toAgc15(6);
-    cpu.memory.erasable[FSW_ERASABLE.DSKY_NOUN] = toAgc15(68);
+    cpu.loadRom(buildLuminaryRom());
+    const e = cpu.memory.erasable;
+    const [hi, lo] = metersToAgcPosDP(200_000);
+    e[FSW_ERASABLE.NAV_RX] = e[FSW_ERASABLE.NAV_DOWNR] = hi;
+    e[FSW_ERASABLE.NAV_RX + 1] = e[FSW_ERASABLE.NAV_DOWNR + 1] = lo;
+    e[FSW_ERASABLE.PROG_ID] = toAgc15(63);
+    e[FSW_ERASABLE.DISP_VERB] = e[FSW_ERASABLE.DSKY_VERB] = toAgc15(displayVerb);
+    e[FSW_ERASABLE.DISP_NOUN] = e[FSW_ERASABLE.DSKY_NOUN] = toAgc15(68);
+    cpu.advanceMcts(85_333);
+    return cpu;
+  };
 
-    // Run 100 ms so GOJAM initializes TIME3 and advances it halfway through its 200 ms period
-    cpu.advanceMcts(8_533);
-    const time3Before = cpu.memory.getHardwareCounters().time3;
-    expect(time3Before).toBeGreaterThan(0o37754);
+  /** Run `seconds` with the given share of memory cycles stolen; stop at the first alarm. */
+  const runWithSteal = (cpu: AgcCpu, share: number, seconds: number): number => {
+    for (let t = 0; t < seconds; t += 0.025) {
+      cpu.injectCycleSteal(Math.round(2_133 * share));
+      cpu.advanceMcts(2_133);
+      const alarm = cpu.memory.erasable[FSW_ERASABLE.LAST_ALARM];
+      if (alarm !== 0) return alarm;
+    }
+    return 0;
+  };
 
-    // Assert RR SLEW active-low bit 6 on Channel 0o30
-    const modeDefault = cpu.getChannel(AgcChannelIds.CHAN_MODE_FLAGS);
-    cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, modeDefault & ~MODE_FLAG_BITS.RR_SLEW);
+  it("runs without an alarm until the CPU is actually overloaded", () => {
+    const cpu = bootCpu(16);
+    expect(runWithSteal(cpu, 0.4, 5)).toBe(0);
+    expect(fromAgc15(cpu.memory.erasable[FSW_ERASABLE.RESTART_CNT])).toBe(0);
+    expect(fromAgc15(cpu.memory.erasable[FSW_ERASABLE.CORE_SETS])).toBeLessThanOrEqual(3);
+  });
 
-    cpu.advanceMcts(5_000);
+  it("runs out of core sets (1202) with a V16 monitor up and VAC areas (1201) without one", () => {
+    expect(runWithSteal(bootCpu(16), 0.78, 6)).toBe(0o1202);
+    expect(runWithSteal(bootCpu(6), 0.78, 6)).toBe(0o1201);
+  });
 
-    // Verify BAILOUT latched 0o1202, incremented restartCount, preserved TIME3 cadence,
-    // and lit PROG + RESTART lamps
-    expect(cpu.memory.erasable[FSW_ERASABLE.LAST_ALARM]).toBe(0o1202);
-    expect(fromAgc15(cpu.memory.erasable[FSW_ERASABLE.RESTART_CNT])).toBeGreaterThanOrEqual(1);
-    const time3After = cpu.memory.getHardwareCounters().time3;
-    expect(time3After).toBeGreaterThan(time3Before);
-    const dskyAlarm = cpu.dsky.getState();
-    expect(dskyAlarm.lamps.prog).toBe(true);
-    expect(dskyAlarm.lamps.restart).toBe(true);
+  it("restarts with jobs flushed and timers running, and keeps the alarm up until KEY REL", () => {
+    const cpu = bootCpu(16);
+    expect(runWithSteal(cpu, 0.78, 6)).toBe(0o1202);
+    const e = cpu.memory.erasable;
+    const servicerRuns = e[FSW_ERASABLE.SERV_CNT];
 
-    // Clear RR SLEW discrete; idle ENTR must NOT clear the active 0o1202 alarm!
-    cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, modeDefault);
+    cpu.advanceMcts(85_333);
+    expect(fromAgc15(e[FSW_ERASABLE.RESTART_CNT])).toBe(1);
+    expect(e[FSW_ERASABLE.SERV_CNT] - servicerRuns).toBeGreaterThanOrEqual(4);
+    expect(fromAgc15(e[FSW_ERASABLE.NAV_CATCHUP])).toBe(0);
+    expect(fromAgc15(e[FSW_ERASABLE.CORE_SETS])).toBeLessThanOrEqual(3);
+    expect(cpu.dsky.getState().lamps.prog).toBe(true);
+    expect(cpu.dsky.getState().lamps.restart).toBe(true);
+
+    // An idle ENTR must not clear the alarm
     cpu.pressDskyKey("ENTR");
     cpu.advanceMcts(800);
-    expect(cpu.memory.erasable[FSW_ERASABLE.LAST_ALARM]).toBe(0o1202);
+    expect(e[FSW_ERASABLE.LAST_ALARM]).toBe(0o1202);
 
-    // KEY_REL clears alarm & lamps cleanly
     cpu.pressDskyKey("KEY_REL");
     cpu.advanceMcts(800);
+    expect(e[FSW_ERASABLE.LAST_ALARM]).toBe(0);
+    expect(cpu.dsky.getState().lamps.prog).toBe(false);
+    expect(cpu.dsky.getState().lamps.restart).toBe(false);
+  });
 
-    expect(cpu.memory.erasable[FSW_ERASABLE.LAST_ALARM]).toBe(0);
-    const dskyCleared = cpu.dsky.getState();
-    expect(dskyCleared.lamps.prog).toBe(false);
-    expect(dskyCleared.lamps.restart).toBe(false);
+  it("spends IDLE_LOOP_MCT per idle pass, which CPU load telemetry relies on", () => {
+    const cpu = bootCpu(6);
+    const idleCount = () => cpu.memory.erasable[FSW_ERASABLE.IDLE_CNT];
+    const passes: number[] = [];
+    let last = -1;
+    for (let i = 0; i < 8_000; i++) {
+      const before = idleCount();
+      cpu.stepInstruction();
+      if (idleCount() !== before) {
+        const now = cpu.getRegisters().cycles;
+        if (last >= 0) passes.push(now - last);
+        last = now;
+      }
+    }
+    expect(Math.min(...passes)).toBe(IDLE_LOOP_MCT);
   });
 
   it("gates DAPEXEC TIME6 fine pulsing strictly to the tight attitude-hold zone (|e|<=1.8 deg, |w|<=1.5 deg/s)", () => {
@@ -279,16 +313,5 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(highRate.ch5).not.toBe(0);
     expect(highRate.minImp).toBe(0);
     expect(highRate.t6En).toBe(false);
-  });
-
-  it("provides ordered historical Apollo 11 crew tape callouts", () => {
-    expect(CREW_TAPE.length).toBeGreaterThanOrEqual(15);
-    for (let i = 1; i < CREW_TAPE.length; i++) {
-      expect(CREW_TAPE[i].missionTimeSec).toBeGreaterThan(CREW_TAPE[i - 1].missionTimeSec);
-    }
-    const alarmCall = getActiveCrewCallout(321);
-    expect(alarmCall?.text).toContain("1202");
-    const landedCall = getActiveCrewCallout(754);
-    expect(landedCall?.text).toContain("Eagle has landed");
   });
 });

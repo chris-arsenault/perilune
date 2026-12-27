@@ -20,6 +20,7 @@ import {
   type Mat3,
   type PropellantTankState,
   type Vec3,
+  SLOSH_MAX_ANGLE_RAD,
 } from "../contracts";
 import { buildInertiaMatrix, clamp, invertMat3 } from "./vecMath";
 
@@ -277,7 +278,6 @@ export function computeSloshMassKg(dpsPropTotalKg: number): number {
 
 const SLOSH_PENDULUM_LENGTH_M = 0.52;
 const SLOSH_DAMPING_RATIO = 0.12;
-const SLOSH_MAX_ANGLE_RAD = 0.35; // +-20 deg baffle/wall limit
 
 /**
  * Compute time derivative of the 2-axis damped propellant slosh pendulum excited by

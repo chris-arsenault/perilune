@@ -84,7 +84,7 @@ describe("Perilune shared domain contracts", () => {
     const commands: SimCommand[] = [
       { type: "INIT", preset: "PDI_FULL" },
       { type: "DSKY_KEY", key: "VERB" },
-      { type: "INJECT_ALARM", code: 0o1202 },
+      { type: "INJECT_RR_OVERLOAD" },
       { type: "REDESIGNATE_LPD", downrangeClicks: 2, crossrangeClicks: -1 },
       { type: "ROD_CLICK", deltaClicks: 1 },
       { type: "STEP_SINGLE_CYCLE" },

@@ -3,13 +3,16 @@ import {
   DEG_TO_RAD,
   MOON_RADIUS,
   RAD_TO_DEG,
+  TRANQUILITY_CRATERS,
+  TRANQUILITY_TERRAIN_META,
   evaluateCanonicalTranquilityReliefM,
   evaluateLunarCurvatureDropM,
+  evaluatePlanetaryReliefM,
+  type Vec3,
 } from "../contracts";
 import { getLocalUpUnitEnu } from "./gravity";
 import { createPresetInitialState } from "./lmPhysics";
 import {
-  TRANQUILITY_CRATERS,
   getAltitudeAboveTerrain,
   getSurfaceEnuZ,
   getTerrainMeta,
@@ -70,9 +73,10 @@ describe("terrain — Tranquility Base elevation, West Crater, curvature & rayca
     expect(zSurfaceFar).toBeLessThan(-65_000);
     expect(zSurfaceFar).toBeGreaterThan(-70_000);
 
-    // Radial altitude above terrain at exact surface point is ~0 m
+    // Relief is stacked along +Z but altitude is radial. 16 degrees around the Moon the two
+    // differ by the relief times the local slope: a few meters.
     const altAtSurface = getAltitudeAboveTerrain([480_000, 0, zSurfaceFar], false);
-    expect(Math.abs(altAtSurface)).toBeLessThan(0.5);
+    expect(Math.abs(altAtSurface)).toBeLessThan(10);
 
     // Point 1,000 m above Tranquility Base has altitude ~1,000 m
     const z0 = getSurfaceEnuZ(0, 0, false);
@@ -126,7 +130,7 @@ describe("terrain — Tranquility Base elevation, West Crater, curvature & rayca
     const z0 = getSurfaceEnuZ(0, 0, false);
     const grazeAngleRad = 70 * DEG_TO_RAD;
     const grazeDir: readonly [number, number, number] = [
-      -Math.sin(grazeAngleRad),
+      Math.sin(grazeAngleRad),
       0,
       -Math.cos(grazeAngleRad),
     ];
@@ -152,5 +156,21 @@ describe("terrain — Tranquility Base elevation, West Crater, curvature & rayca
       expect(Math.abs(sampleTerrainElevation(x, y, false) - canonicalRelief)).toBeLessThan(1e-6);
       expect(Math.abs(getSurfaceEnuZ(x, y, false) - canonicalEnuZ)).toBeLessThan(1e-6);
     }
+  });
+
+  it("uses the same regional relief as the renderer along the approach corridor", () => {
+    let maxAbsM = 0;
+    for (let east = 4_000; east <= 480_000; east += 1_700) {
+      const relief = evaluatePlanetaryReliefM(east, 0, TRANQUILITY_TERRAIN_META);
+      expect(sampleTerrainElevation(east, 0, false)).toBeCloseTo(relief, 9);
+      maxAbsM = Math.max(maxAbsM, Math.abs(relief));
+
+      const z = getSurfaceEnuZ(east, 0, false);
+      const down = vecScale(getLocalUpUnitEnu([east, 0, z]), -1);
+      const origin: Vec3 = [east - down[0] * 9_000, 0, z - down[2] * 9_000];
+      const rangeM = raycastTerrain(origin, down, 15_000, false)?.slantRangeM ?? 0;
+      expect(Math.abs(rangeM - 9_000)).toBeLessThan(10);
+    }
+    expect(maxAbsM).toBeGreaterThan(100);
   });
 });

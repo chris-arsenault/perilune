@@ -13,8 +13,10 @@
  */
 
 import {
+  DEFAULT_PERTURBATIONS,
   DEG_TO_RAD,
   MOON_RADIUS,
+  TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
   type DpsState,
   type ImuState,
@@ -82,17 +84,6 @@ import {
 /** Apollo 11 Ground Elapsed Time at Powered Descent Initiation (102:33:05 GET, s). */
 export const APOLLO11_PDI_GET_SEC = 102 * 3600 + 33 * 60 + 5; // 369,185 s
 
-/** Default high-fidelity perturbation configuration (all physical effects enabled). */
-export const DEFAULT_PERTURBATIONS: PerturbationConfig = {
-  j2Gravity: true,
-  coriolisAndCentrifugal: true,
-  sloshDamping: true,
-  cgShiftWithBurn: true,
-  radarNoise: true,
-  rrSlewAlarm1202: true,
-  boulderFieldAtLanding: true,
-};
-
 /** Actuator commands supplied to `LmPhysicsEngine.step()` each tick. */
 export interface LmActuatorCommand {
   dpsArmed: boolean;
@@ -111,8 +102,6 @@ export interface LmActuatorCommand {
   radarPowered: boolean;
   /** Landing Radar two-position antenna (`1` = braking, `2` = approach/landing). */
   radarAntennaPos: 1 | 2;
-  /** Optional active guidance target position in ENU (m) for range telemetry. */
-  targetPosEnuM?: Vec3;
 }
 
 /** Default quiescent actuator command (engines off, radar powered in Pos 2). */
@@ -382,7 +371,6 @@ export class LmPhysicsEngine {
   private radar!: LandingRadarState;
   private touchdown!: TouchdownTracker;
   private perturbations: PerturbationConfig;
-  private targetPosEnuM!: Vec3;
   private readonly rngSeed: number;
   private rng!: DeterministicNoiseRng;
 
@@ -448,7 +436,6 @@ export class LmPhysicsEngine {
     this.rcsMinImpulseCreditSec = new Float64Array(16);
     this.touchdown = createInitialTouchdownTracker();
     this.rng = new DeterministicNoiseRng(this.rngSeed);
-    this.targetPosEnuM = [0, 0, getSurfaceEnuZ(0, 0, this.perturbations.boulderFieldAtLanding)];
 
     const gearEval = evaluateLandingGearForces(
       this.posEnu,
@@ -477,21 +464,12 @@ export class LmPhysicsEngine {
     return this.getSnapshot();
   }
 
-  /** Mark mission outcome as aborted (e.g. P70/P71 abort triggered). */
-  markAborted(): void {
-    this.touchdown.status = "ABORTED";
-  }
-
   /**
    * Advance the 6-DOF vehicle dynamics, propulsion, slosh, landing gear, IMU, and 4-beam
    * Landing Radar by `dtSec` using 4th-order Runge-Kutta integration with adaptive contact
    * substepping near the lunar surface.
    */
   step(dtSec: number, cmd: LmActuatorCommand = IDLE_ACTUATOR_COMMAND): PhysicsStepResult {
-    if (cmd.targetPosEnuM) {
-      this.targetPosEnuM = cmd.targetPosEnuM;
-    }
-
     if (dtSec <= 0) {
       const state = this.getSnapshot();
       return {
@@ -871,9 +849,13 @@ export class LmPhysicsEngine {
     ];
     const horizontalSpeedMps = vecNorm(horizVec);
 
-    const slantRangeToTargetM = vecDistance(this.posEnu, this.targetPosEnuM);
-    const downrangeToTargetM = this.posEnu[0] - this.targetPosEnuM[0];
-    const crossrangeToTargetM = this.posEnu[1] - this.targetPosEnuM[1];
+    // Physics knows only the site; the telemetry layer re-bases these on the guidance target.
+    const slantRangeToTargetM = vecDistance(
+      this.posEnu,
+      TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM
+    );
+    const downrangeToTargetM = this.posEnu[0];
+    const crossrangeToTargetM = this.posEnu[1];
 
     const propellant = buildPropellantTankState(
       this.dpsFuelKg,

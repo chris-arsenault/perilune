@@ -14,28 +14,19 @@
  */
 
 import {
-  DEG_TO_RAD,
   MOON_J2,
   MOON_MU,
-  MOON_OMEGA,
+  MOON_OMEGA_VEC_ENU,
+  MOON_POLE_UNIT_ENU,
   MOON_RADIUS,
-  TRANQUILITY_LAT_DEG,
   ZERO_VEC3,
   type PerturbationConfig,
   type Vec3,
 } from "../contracts";
 import { vecAdd, vecCross, vecDot, vecNorm, vecNormSq, vecScale } from "./vecMath";
 
-const SITE_LAT_RAD = TRANQUILITY_LAT_DEG * DEG_TO_RAD;
-
 /** Moon center coordinates in Local Tranquility Base ENU frame (m). */
 export const MOON_CENTER_ENU: Vec3 = [0, 0, -MOON_RADIUS];
-
-/** Unit vector along the Moon's North rotation axis expressed in Tranquility Base ENU. */
-export const MOON_POLE_UNIT_ENU: Vec3 = [0, Math.cos(SITE_LAT_RAD), Math.sin(SITE_LAT_RAD)];
-
-/** Lunar sidereal angular velocity vector `Omega` in Tranquility Base ENU (rad / s). */
-export const MOON_OMEGA_VEC_ENU: Vec3 = vecScale(MOON_POLE_UNIT_ENU, MOON_OMEGA);
 
 /** Planetocentric radial vector `r` from Moon center to ENU position `posEnu` (m). */
 export function getRadialVectorFromMoonCenter(posEnu: Vec3): Vec3 {

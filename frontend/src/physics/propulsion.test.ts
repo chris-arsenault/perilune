@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { AgcChannelIds, DEG_TO_RAD, IDENTITY_QUAT, STANDARD_G0, ZERO_VEC3 } from "../contracts";
+import {
+  AgcChannelIds,
+  DEG_TO_RAD,
+  DPS_GIMBAL_MAX_RAD,
+  IDENTITY_QUAT,
+  STANDARD_G0,
+  ZERO_VEC3,
+} from "../contracts";
 import { IDLE_ACTUATOR_COMMAND, LmPhysicsEngine } from "./lmPhysics";
 import {
   LM5_DPS_FUEL_INITIAL_KG,
@@ -13,7 +20,6 @@ import {
   createInitialDpsState,
   createInitialRcsJets,
   decodeRcsChannelBits,
-  DPS_GIMBAL_MAX_RAD,
   DPS_GIMBAL_RATE_RAD_PER_SEC,
   DPS_MAX_THRUST_N,
   RCS_COUPLE_MASKS,

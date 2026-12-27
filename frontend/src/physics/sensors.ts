@@ -20,6 +20,7 @@
 import {
   AGC_PIPA_PULSE_MPS,
   DEG_TO_RAD,
+  RADAR_MOUNT_BODY_M,
   ZERO_VEC3,
   type ImuState,
   type LandingRadarBeam,
@@ -155,9 +156,6 @@ export function stepImu(
 // ---------------------------------------------------------------------------
 // 4-Beam Landing Radar (LR)
 // ---------------------------------------------------------------------------
-
-/** Landing Radar antenna mount position in LM structural body frame (m). */
-export const RADAR_MOUNT_BODY_M: Vec3 = [-0.65, 0, -1.75];
 
 /** Maximum valid Landing Radar slant range lock envelope (m). */
 export const RADAR_MAX_RANGE_M = 15_000;

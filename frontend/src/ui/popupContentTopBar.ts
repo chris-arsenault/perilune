@@ -5,6 +5,7 @@ import type {
   CrewTapeEvent,
   GuidancePhase,
   ObservatorySnapshot,
+  OperationMode,
   RenderOverlayFlags,
   SimScenarioPreset,
   TouchdownStatus,
@@ -29,7 +30,6 @@ import {
   formatCameraModeCaption,
   type ScaleBarMetrics,
 } from "./scaleBarMath";
-import type { OperationMode } from "./TopBar";
 
 /* ============================================================================
  * TopBar Popups
@@ -149,11 +149,11 @@ export function buildOperationModePopup(
       tone: isActive ? (isTargetAuto ? "cyan" : "amber") : "muted",
     },
     what: isTargetAuto
-      ? "Lets the Block II AGC and historical Apollo 11 crew tape fly the entire descent end-to-end while mirroring computer inputs on the HUD."
+      ? "Lets the Block II AGC and scripted Apollo 11 crew fly the entire descent end-to-end while mirroring computer inputs on the HUD."
       : "Switches Eagle into P66 manual Rate-of-Descent authority so you can steer via the vector stick, keyboard, or DSKY keypad.",
     howToRead:
-      "In AUTO, the ACA stick and DSKY flash live as the computer and crew tape act. In MANUAL, drag the stick or use W/S/A/D/Q/E and ROD ±1.",
-    now: activeMode === "AUTO" ? "AUTO (PGNS + Crew Tape)" : "MANUAL (Pilot Override)",
+      "In AUTO, the ACA stick and DSKY flash live as the computer and crew act. In MANUAL, drag the stick or use W/S/A/D/Q/E and ROD ±1.",
+    now: activeMode === "AUTO" ? "AUTO (PGNS + Crew)" : "MANUAL (Pilot Override)",
     means: isActive
       ? isTargetAuto
         ? "Onboard AGC guidance is flying Eagle hands-off and automatically clearing 1202/1201 alarms."

@@ -11,6 +11,10 @@ import {
   MOON_RADIUS,
   evaluateCanonicalTranquilityReliefM,
   evaluateLunarCurvatureDropM,
+  APOLLO11_REGIONAL_CRATERS,
+  APOLLO11_REGIONAL_MASSIFS,
+  TRANQUILITY_TERRAIN_META,
+  evaluatePlanetaryReliefM,
   type AgcSnapshot,
   type CameraMode,
   type DapAxisPhasePlane,
@@ -31,15 +35,11 @@ import {
   createDefaultLmGeometryState,
 } from "./geometry/lmGeometry";
 import {
-  APOLLO11_REGIONAL_CRATERS,
-  APOLLO11_REGIONAL_MASSIFS,
-  DEFAULT_TERRAIN_META,
   buildRegionalLunarPatch,
   buildTerrainPatchGeometry,
   computeRegionalLunarPatchKey,
   evaluateLocalReliefM,
   evaluatePlanetaryElevationM,
-  evaluatePlanetaryReliefM,
   evaluateTerrainElevationM,
   extractMarchingSquaresContours,
   lunarCurvatureDropM,
@@ -81,7 +81,8 @@ function makeMockAxis(axis: "PITCH" | "ROLL" | "YAW"): DapAxisPhasePlane {
     trail: [],
     deadbandDeg: 0.3,
     rateLimitDegPerSec: 2.0,
-    switchParabolaAccelDegPerSec2: 4.5,
+    switchLinearSec: 0.5,
+    switchQuadSec2PerDeg: 0.3,
   };
 }
 
@@ -373,7 +374,6 @@ function makeMockSnapshot(positionEnuM: Vec3 = [120, -15, 85]): ObservatorySnaps
       tgoSec: 42,
       targetPosEnuM: [-165, -20, 0],
       targetVelEnuMps: [0, 0, -1],
-      targetAccelEnuMps2: [0, 0, 0],
       commandedAccelEnuMps2: [1.5, 0.12, 2.2],
       commandedThrustEnuN: [12_300, 980, 18_040],
       commandedAttitude: IDENTITY_QUAT,
@@ -391,6 +391,7 @@ function makeMockSnapshot(positionEnuM: Vec3 = [120, -15, 85]): ObservatorySnaps
       minImpulseMode: false,
     },
     agc,
+    crew: { operationMode: "AUTO", stick: { pitch: 0, roll: 0, yaw: 0 }, lastKeypress: null },
     events: [],
     activeCrewCallout: null,
     trajectoryHistoryEnuM: [
@@ -457,7 +458,7 @@ describe("CameraController (all 5 CameraMode presets)", () => {
 
   it("computes valid finite CameraState across all 5 presets", () => {
     const controller = new CameraController();
-    controller.setTerrainMeta(DEFAULT_TERRAIN_META);
+    controller.setTerrainMeta(TRANQUILITY_TERRAIN_META);
     const snap = makeMockSnapshot([120, -15, 85]);
 
     for (const mode of allModes) {
@@ -497,13 +498,13 @@ describe("CameraController (all 5 CameraMode presets)", () => {
 
   it("places SURFACE_TRACK near actual Tranquility Base looking toward the LM", () => {
     const controller = new CameraController();
-    controller.setTerrainMeta(DEFAULT_TERRAIN_META);
+    controller.setTerrainMeta(TRANQUILITY_TERRAIN_META);
     const snap = makeMockSnapshot([200, -10, 140]);
     controller.setMode("SURFACE_TRACK");
     controller.update(snap, 1 / 60);
 
     const st = controller.getCameraState();
-    const site = DEFAULT_TERRAIN_META.actualTranquilityBaseEnuM;
+    const site = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
     const horizDistToSite = Math.hypot(st.positionEnuM[0] - site[0], st.positionEnuM[1] - site[1]);
     expect(horizDistToSite).toBeLessThan(80);
     expect(vec3Length(vec3Sub(st.targetEnuM, snap.vehicle.positionEnuM))).toBeLessThan(1e-3);
@@ -533,7 +534,7 @@ describe("CameraController (all 5 CameraMode presets)", () => {
 
   it("keeps Eagle centered with zero world-space lag at 1,700 m/s braking velocity in CHASE_ORBIT", () => {
     const controller = new CameraController();
-    controller.setTerrainMeta(DEFAULT_TERRAIN_META);
+    controller.setTerrainMeta(TRANQUILITY_TERRAIN_META);
     controller.setMode("CHASE_ORBIT");
 
     const dtSec = 1 / 60;
@@ -556,10 +557,10 @@ describe("CameraController (all 5 CameraMode presets)", () => {
 
   it("ramps FREE_ORBIT target smoothly across 1,600 m without discontinuous jumps", () => {
     const controller = new CameraController();
-    controller.setTerrainMeta(DEFAULT_TERRAIN_META);
+    controller.setTerrainMeta(TRANQUILITY_TERRAIN_META);
     controller.setMode("FREE_ORBIT");
 
-    const site = DEFAULT_TERRAIN_META.actualTranquilityBaseEnuM;
+    const site = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
     const snapJustOutside = makeMockSnapshot([site[0] + 1605, site[1], 120]);
     const snapJustInside = makeMockSnapshot([site[0] + 1595, site[1], 120]);
 
@@ -763,7 +764,7 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
   });
 
   it("builds Tranquility Base contours, West Crater hazard markers, and spherical curvature", () => {
-    const patch = buildTerrainPatchGeometry(DEFAULT_TERRAIN_META);
+    const patch = buildTerrainPatchGeometry(TRANQUILITY_TERRAIN_META);
     expect(patch.contourBatch.segmentCount).toBeGreaterThan(500);
     expect(patch.craterLabelBatch.segmentCount).toBeGreaterThan(100);
     assertAllFinite(patch.contourBatch.getDataView());
@@ -771,8 +772,12 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
     expect(patch.occluderMesh.indices.length % 3).toBe(0);
 
     // West Crater floor is clearly recessed below datum
-    const westCenter = DEFAULT_TERRAIN_META.craters[0].centerEnuM;
-    const floorRelief = evaluateLocalReliefM(westCenter[0], westCenter[1], DEFAULT_TERRAIN_META);
+    const westCenter = TRANQUILITY_TERRAIN_META.craters[0].centerEnuM;
+    const floorRelief = evaluateLocalReliefM(
+      westCenter[0],
+      westCenter[1],
+      TRANQUILITY_TERRAIN_META
+    );
     expect(floorRelief).toBeLessThan(-18);
 
     // Lunar spherical curvature drop is 0 at Tranquility Base and ~-67.6 km at 480 km uprange
@@ -796,8 +801,8 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
       [-24_000, 4_200],
     ];
     for (const [x, y] of probeCoords) {
-      const h1 = evaluatePlanetaryReliefM(x, y, DEFAULT_TERRAIN_META);
-      const h2 = evaluatePlanetaryReliefM(x, y, DEFAULT_TERRAIN_META);
+      const h1 = evaluatePlanetaryReliefM(x, y, TRANQUILITY_TERRAIN_META);
+      const h2 = evaluatePlanetaryReliefM(x, y, TRANQUILITY_TERRAIN_META);
       expect(Number.isFinite(h1)).toBe(true);
       expect(h1).toBe(h2);
     }
@@ -805,11 +810,11 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
     // 2. Named Apollo 11 landmarks produce realistic crater bowls & massif crests
     expect(APOLLO11_REGIONAL_CRATERS.length).toBeGreaterThanOrEqual(12);
     expect(APOLLO11_REGIONAL_MASSIFS.length).toBeGreaterThanOrEqual(3);
-    const maskelyneFloor = evaluatePlanetaryReliefM(340_000, 22_000, DEFAULT_TERRAIN_META);
+    const maskelyneFloor = evaluatePlanetaryReliefM(340_000, 22_000, TRANQUILITY_TERRAIN_META);
     expect(maskelyneFloor).toBeLessThan(-350);
-    const mountMarilynPeak = evaluatePlanetaryReliefM(278_000, -10_500, DEFAULT_TERRAIN_META);
+    const mountMarilynPeak = evaluatePlanetaryReliefM(278_000, -10_500, TRANQUILITY_TERRAIN_META);
     expect(mountMarilynPeak).toBeGreaterThan(300);
-    const moltkeFloor = evaluatePlanetaryReliefM(52_500, -6_800, DEFAULT_TERRAIN_META);
+    const moltkeFloor = evaluatePlanetaryReliefM(52_500, -6_800, TRANQUILITY_TERRAIN_META);
     expect(moltkeFloor).toBeLessThan(-300);
 
     // 3. Real multi-scale topographic relief variation at 480 km, 100 km, and 15 km uprange
@@ -820,7 +825,7 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
         for (let ix = -steps; ix <= steps; ix++) {
           const x = centerX + (ix / steps) * halfSpan;
           const y = (iy / steps) * halfSpan;
-          const h = evaluatePlanetaryReliefM(x, y, DEFAULT_TERRAIN_META);
+          const h = evaluatePlanetaryReliefM(x, y, TRANQUILITY_TERRAIN_META);
           expect(Number.isFinite(h)).toBe(true);
           if (h < minH) minH = h;
           if (h > maxH) maxH = h;
@@ -834,19 +839,19 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
     expect(measureReliefRange(15_000, 6_000, 8)).toBeGreaterThan(80);
 
     // 4. Exact match inside Tranquility Base patch and smooth C1 blend across its border
-    const westCenter = DEFAULT_TERRAIN_META.craters[0].centerEnuM;
-    expect(evaluatePlanetaryReliefM(westCenter[0], westCenter[1], DEFAULT_TERRAIN_META)).toBe(
-      evaluateLocalReliefM(westCenter[0], westCenter[1], DEFAULT_TERRAIN_META)
+    const westCenter = TRANQUILITY_TERRAIN_META.craters[0].centerEnuM;
+    expect(evaluatePlanetaryReliefM(westCenter[0], westCenter[1], TRANQUILITY_TERRAIN_META)).toBe(
+      evaluateLocalReliefM(westCenter[0], westCenter[1], TRANQUILITY_TERRAIN_META)
     );
-    expect(evaluatePlanetaryReliefM(0, 0, DEFAULT_TERRAIN_META)).toBe(
-      evaluateLocalReliefM(0, 0, DEFAULT_TERRAIN_META)
+    expect(evaluatePlanetaryReliefM(0, 0, TRANQUILITY_TERRAIN_META)).toBe(
+      evaluateLocalReliefM(0, 0, TRANQUILITY_TERRAIN_META)
     );
 
     // Walk across the East boundary in 5 m steps: zero cliff jump
-    const eastBorder = DEFAULT_TERRAIN_META.boundsMaxEnuM[0];
-    let prevH = evaluatePlanetaryReliefM(eastBorder - 20, 0, DEFAULT_TERRAIN_META);
+    const eastBorder = TRANQUILITY_TERRAIN_META.boundsMaxEnuM[0];
+    let prevH = evaluatePlanetaryReliefM(eastBorder - 20, 0, TRANQUILITY_TERRAIN_META);
     for (let x = eastBorder - 15; x <= eastBorder + 60; x += 5) {
-      const curH = evaluatePlanetaryReliefM(x, 0, DEFAULT_TERRAIN_META);
+      const curH = evaluatePlanetaryReliefM(x, 0, TRANQUILITY_TERRAIN_META);
       expect(Math.abs(curH - prevH)).toBeLessThan(2.5);
       prevH = curH;
     }
@@ -881,7 +886,7 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
 
     for (const st of stations) {
       const t0 = performance.now();
-      const patch = buildRegionalLunarPatch(st.pos, DEFAULT_TERRAIN_META);
+      const patch = buildRegionalLunarPatch(st.pos, TRANQUILITY_TERRAIN_META);
       const elapsedMs = performance.now() - t0;
 
       expect(patch.key.band).toBe(st.expectedBand);
@@ -936,7 +941,7 @@ describe("Terrain marching-squares contours & Tranquility Base patch", () => {
 
   it("matches canonical Tranquility Base relief and curvature to < 1e-6 m at touchdown coordinates", () => {
     const physicsBoundsMeta: TerrainPatchMeta = {
-      ...DEFAULT_TERRAIN_META,
+      ...TRANQUILITY_TERRAIN_META,
       boundsMinEnuM: [-800, -600],
       boundsMaxEnuM: [3000, 600],
     };
@@ -1000,7 +1005,7 @@ describe("Dynamic telemetry overlays & starfield", () => {
       camPos,
       "COCKPIT_LPD",
       overlays,
-      DEFAULT_TERRAIN_META,
+      TRANQUILITY_TERRAIN_META,
       12_345
     );
 
@@ -1060,7 +1065,7 @@ describe("Dynamic telemetry overlays & starfield", () => {
       camPos,
       "CHASE_ORBIT",
       overlays,
-      DEFAULT_TERRAIN_META,
+      TRANQUILITY_TERRAIN_META,
       1000
     );
 
@@ -1124,7 +1129,7 @@ describe("Dynamic telemetry overlays & starfield", () => {
       [480_018, -10, -51_192],
       "CHASE_ORBIT",
       createDefaultOverlayFlags(),
-      DEFAULT_TERRAIN_META,
+      TRANQUILITY_TERRAIN_META,
       100
     );
     expect(batch.segmentCount).toBeGreaterThan(100);
@@ -1177,7 +1182,7 @@ describe("createVectorRenderer headless WebGL2-unavailable fallback contract", (
     expect(stubCanvas.height).toBe(600);
 
     const snap = makeMockSnapshot([150, -10, 90]);
-    renderer.setTerrainMeta(DEFAULT_TERRAIN_META);
+    renderer.setTerrainMeta(TRANQUILITY_TERRAIN_META);
     renderer.updateSnapshot(snap);
     renderer.setCameraMode("RADAR_BEAM");
     renderer.orbitCamera(0.2, 0.1);

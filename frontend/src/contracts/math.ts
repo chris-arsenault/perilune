@@ -84,6 +84,20 @@ export const TRANQUILITY_LAT_DEG = 0.67408;
 /** Apollo 11 Statio Tranquillitatis selenographic longitude (degrees East). */
 export const TRANQUILITY_LON_DEG = 23.47297;
 
+/** Lunar north pole unit vector in the Tranquility Base ENU frame. */
+export const MOON_POLE_UNIT_ENU: Vec3 = [
+  0,
+  Math.cos((TRANQUILITY_LAT_DEG * Math.PI) / 180),
+  Math.sin((TRANQUILITY_LAT_DEG * Math.PI) / 180),
+];
+
+/** Lunar rotation vector in the Tranquility Base ENU frame (rad / s). */
+export const MOON_OMEGA_VEC_ENU: Vec3 = [
+  0,
+  MOON_OMEGA * MOON_POLE_UNIT_ENU[1],
+  MOON_OMEGA * MOON_POLE_UNIT_ENU[2],
+];
+
 /** Conversion factor from degrees to radians. */
 export const DEG_TO_RAD = Math.PI / 180;
 

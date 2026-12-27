@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGC_PIPA_PULSE_MPS, DEG_TO_RAD, ZERO_VEC3 } from "../contracts";
+import { AGC_PIPA_PULSE_MPS, DEG_TO_RAD, RADAR_MOUNT_BODY_M, ZERO_VEC3 } from "../contracts";
 import { IDLE_ACTUATOR_COMMAND, LmPhysicsEngine } from "./lmPhysics";
 import {
   LM5_DPS_FUEL_INITIAL_KG,
@@ -11,7 +11,6 @@ import {
   createInitialImuState,
   DeterministicNoiseRng,
   evaluateLandingRadar,
-  RADAR_MOUNT_BODY_M,
   stepImu,
 } from "./sensors";
 import { getSurfaceEnuZ } from "./terrain";

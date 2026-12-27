@@ -43,6 +43,17 @@ export interface PerturbationConfig {
   boulderFieldAtLanding: boolean;
 }
 
+/** Default high-fidelity perturbation configuration (all physical effects enabled). */
+export const DEFAULT_PERTURBATIONS: PerturbationConfig = {
+  j2Gravity: true,
+  coriolisAndCentrifugal: true,
+  sloshDamping: true,
+  cgShiftWithBurn: true,
+  radarNoise: true,
+  rrSlewAlarm1202: true,
+  boulderFieldAtLanding: true,
+};
+
 /** Descent Propulsion System (DPS) and Reaction Control System (RCS) propellant state. */
 export interface PropellantTankState {
   /** Remaining DPS Aerozine 50 fuel (kg). */
@@ -312,12 +323,6 @@ export interface ManualControlInput {
   rollRateCmd: number;
   /** Attitude Controller Assembly yaw deflection in `[-1, 1]`. */
   yawRateCmd: number;
-  /** P66 Rate-of-Descent switch click delta (m / s; +-0.3048 m/s = +-1 ft/s per click). */
-  rodDeltaMps: number;
-  /** P64 LPD downrange redesignation clicks (positive = overshoot / further west). */
-  lpdRedesignateDownrangeClicks: number;
-  /** P64 LPD crossrange redesignation clicks (positive = north / right). */
-  lpdRedesignateCrossrangeClicks: number;
   /** Direct throttle override in `[0, 1]` when in `MANUAL_DIRECT`, or `null`. */
   throttleOverride: number | null;
   /** Engine Stop pushbutton discrete. */

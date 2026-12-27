@@ -7,12 +7,12 @@ import {
   type DskyState,
   type ImuState,
   type KlumppState,
+  type OperationMode,
   type PerturbationConfig,
   type Vec3,
 } from "../contracts";
 import { formatControlMode, formatOctal, formatRadAsDeg, formatSigned, safeFinite } from "./format";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
-import type { OperationMode } from "./TopBar";
 
 /* ============================================================================
  * DSKY Panel Popups
@@ -176,7 +176,7 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
     },
     what: "Reports the active 4-digit octal Apollo Program Alarm code and cumulative restart/alarm count from the AGC Executive.",
     howToRead:
-      "1202 = Core Set overflow, 1201 = VAC overflow. In AUTO mode, the crew tape presses KEY REL ~1.6 s later; in MANUAL, press KEY REL or RSET.",
+      "1202 = Core Set overflow, 1201 = VAC overflow. In AUTO mode, the crew presses KEY REL ~1.6 s later; in MANUAL, press KEY REL or RSET.",
     now: hasAlarm
       ? `ACTIVE ALARM ${codeOct} (TOTAL #${dsky.alarmCount})`
       : `NOMINAL (TOTAL #${dsky.alarmCount})`,
@@ -445,13 +445,13 @@ export function buildDskyKeyPopup(
         : "READY FOR MANUAL INPUT",
     means:
       operationMode === "AUTO"
-        ? "In AUTO mode, keys light up automatically when the crew tape acts — you can still click any key directly."
+        ? "In AUTO mode, keys light up automatically when the scripted crew acts — you can still click any key directly."
         : "Click to transmit this authentic 5-bit keycode into the AGC KEYRUPT1 interrupt.",
     tone: isHighlighted ? "emerald" : "cyan",
   };
 }
 
-export function buildDskyMacroPopup(kind: "V37E66E" | "KEY_REL" | "INJECT_1202"): PopupContent {
+export function buildDskyMacroPopup(kind: "V37E66E" | "KEY_REL" | "RR_OVERLOAD"): PopupContent {
   if (kind === "V37E66E") {
     return {
       category: "DSKY",
@@ -480,11 +480,11 @@ export function buildDskyMacroPopup(kind: "V37E66E" | "KEY_REL" | "INJECT_1202")
   }
   return {
     category: "DSKY",
-    title: "INJECT PROGRAM ALARM 1202",
+    title: "RENDEZVOUS RADAR OVERLOAD",
     badge: { label: "FAULT TEST", tone: "crimson" },
-    what: "Triggers a genuine Block II AGC Executive Overflow (code 0o1202), saturating Core Sets and invoking Luminary's BAILOUT warm restart.",
+    what: "Lets the Rendezvous Radar steal AGC memory cycles for 2.5 s. Jobs back up until the Executive runs out of room for a new one and restarts.",
     howToRead:
-      "Watch PROG & RESTART light up, RESTARTS increment in AGC CORE, and guidance seamlessly survive the restart.",
+      "Watch core sets and VAC areas fill in AGC CORE. With a V16 monitor display up, core sets run out first (1202); without one, VAC areas do (1201).",
     now: "FAULT INJECTOR ARMED",
     means:
       "Click to test Apollo 11's legendary restart-protected guidance recovery live in mid-flight.",
@@ -823,7 +823,7 @@ const PERTURB_DOCS: Record<
   },
   rrSlewAlarm1202: {
     title: "RENDEZVOUS RADAR SLEW (1202/1201)",
-    what: "Reproduces Apollo 11's famous hardware snag: leaving the Rendezvous Radar in SLEW stole ~15% of AGC CPU cycles, causing 1202 & 1201 overflows.",
+    what: "Reproduces Apollo 11's famous hardware snag: leaving the Rendezvous Radar in SLEW stole AGC memory cycles, causing 1202 & 1201 overflows. The real theft was ~15% on a nearly full computer; this lighter flight software needs a larger one.",
     read: "Turn off to fly a clean alarm-free descent and compare EXEC LOAD in AGC CORE.",
     onMeans:
       "Authentic RR cycle-stealing interrupts are enabled (triggers 1202/1201 alarms in P63/P64).",

@@ -12,17 +12,16 @@
  * - `getSurfaceEnuZ(eastM, northM, boulderFieldEnabled)` converts `h(x, y)` into the
  *   curved-sphere Local ENU Z coordinate using the canonical shared curvature drop:
  *     `z_enu = h(x, y) + evaluateLunarCurvatureDropM(x, y)`
- *   matching `src/renderer/geometry/terrainGeometry.ts` to machine epsilon across
- *   all of Tranquility Base so physical touchdown and rendered ground never diverge.
+ *   Relief comes from `contracts/regionalTerrain.ts`, which the renderer evaluates too,
+ *   so the physical and rendered ground agree over the whole corridor (boulders aside).
  */
 
 import {
   MOON_RADIUS,
-  TRANQUILITY_LAT_DEG,
-  TRANQUILITY_LON_DEG,
-  evaluateCanonicalTranquilityReliefM,
+  TRANQUILITY_CRATERS,
+  TRANQUILITY_TERRAIN_META,
   evaluateLunarCurvatureDropM,
-  type CraterDef,
+  evaluatePlanetaryReliefM,
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
@@ -40,87 +39,10 @@ export interface TerrainRaycastHit {
   incidenceAngleRad: number;
 }
 
-/** Named historical craters around Statio Tranquillitatis & the Apollo 11 final approach. */
-export const TRANQUILITY_CRATERS: readonly CraterDef[] = [
-  {
-    id: "west-crater",
-    name: "West Crater",
-    // ~190 m diameter, ~27 m deep, boulder-strewn rim ~390 m East of Tranquility Base
-    centerEnuM: [390, -15],
-    radiusM: 95,
-    depthM: 27,
-    rimHeightM: 4.5,
-    boulderDensity: 0.95,
-  },
-  {
-    id: "little-west-crater",
-    name: "Little West Crater",
-    // ~35 m diameter crater ~58 m East of Eagle that Armstrong walked to photograph
-    centerEnuM: [58, -12],
-    radiusM: 17.5,
-    depthM: 4.8,
-    rimHeightM: 0.9,
-    boulderDensity: 0.55,
-  },
-  {
-    id: "double-crater",
-    name: "Double Crater",
-    centerEnuM: [-95, -55],
-    radiusM: 26,
-    depthM: 5.5,
-    rimHeightM: 1.0,
-    boulderDensity: 0.35,
-  },
-  {
-    id: "double-crater-south",
-    name: "Double Crater South",
-    centerEnuM: [-120, -82],
-    radiusM: 19,
-    depthM: 4.0,
-    rimHeightM: 0.8,
-    boulderDensity: 0.3,
-  },
-  {
-    id: "north-approach-crater",
-    name: "Cat Crater",
-    centerEnuM: [240, 145],
-    radiusM: 55,
-    depthM: 12.0,
-    rimHeightM: 2.2,
-    boulderDensity: 0.45,
-  },
-  {
-    id: "west-plain-crater",
-    name: "Tranquility West Crater",
-    centerEnuM: [-260, 120],
-    radiusM: 45,
-    depthM: 9.0,
-    rimHeightM: 1.6,
-    boulderDensity: 0.3,
-  },
-  {
-    id: "se-approach-crater",
-    name: "Mare Approach Crater",
-    centerEnuM: [820, -180],
-    radiusM: 125,
-    depthM: 24.0,
-    rimHeightM: 4.0,
-    boulderDensity: 0.5,
-  },
-  {
-    id: "maskelyne-w-crater",
-    name: "Maskelyne W Approach",
-    centerEnuM: [2400, 320],
-    radiusM: 260,
-    depthM: 42.0,
-    rimHeightM: 7.5,
-    boulderDensity: 0.4,
-  },
-];
-
 const BOULDER_CELL_M = 12;
-const MAX_TERRAIN_RELIEF_M = 120;
-const MIN_TERRAIN_RELIEF_M = -120;
+/** Relief envelope bracketing the raycast; the corridor spans about -780..+510 m. */
+const MAX_TERRAIN_RELIEF_M = 800;
+const MIN_TERRAIN_RELIEF_M = -1200;
 
 /** Deterministic integer hash in `[0, 1)` for procedural boulder placement. */
 function hash2D(ix: number, iy: number, salt: number): number {
@@ -216,7 +138,7 @@ export function sampleTerrainElevation(
   northM: number,
   boulderFieldEnabled = true
 ): number {
-  let h = evaluateCanonicalTranquilityReliefM(eastM, northM, TRANQUILITY_CRATERS);
+  let h = evaluatePlanetaryReliefM(eastM, northM, TRANQUILITY_TERRAIN_META);
 
   if (boulderFieldEnabled) {
     h += evaluateBoulderRelief(eastM, northM);
@@ -355,8 +277,9 @@ export function raycastTerrain(
   let t = tPrev;
   const maxSteps = 2400;
   for (let iter = 0; iter < maxSteps && t < tMax; iter++) {
-    // Adaptive step: small near terrain to catch boulders/crater rims, faster high above
-    const step = altPrev < 6 ? 0.35 : clamp(altPrev * 0.35, 0.4, 25);
+    // A step of 0.35 x altitude cannot tunnel through terrain with slopes below ~1.8,
+    // so it needs no upper cap; near the surface it shrinks to resolve boulders.
+    const step = altPrev < 6 ? 0.35 : altPrev * 0.35;
     t = Math.min(tMax, tPrev + step);
     const pCurr = vecAddScaled(originEnu, dir, t);
     const altCurr = getAltitudeAboveTerrain(pCurr, boulderFieldEnabled);
@@ -406,19 +329,5 @@ export function raycastTerrain(
 
 /** Return metadata describing the Tranquility Base terrain patch and landmarks. */
 export function getTerrainMeta(): TerrainPatchMeta {
-  const nominalEast = 315;
-  const nominalNorth = -10;
-  return {
-    originLatDeg: TRANQUILITY_LAT_DEG,
-    originLonDeg: TRANQUILITY_LON_DEG,
-    boundsMinEnuM: [-800, -600],
-    boundsMaxEnuM: [3000, 600],
-    craters: TRANQUILITY_CRATERS,
-    nominalLandingSiteEnuM: [
-      nominalEast,
-      nominalNorth,
-      getSurfaceEnuZ(nominalEast, nominalNorth, false),
-    ],
-    actualTranquilityBaseEnuM: [0, 0, getSurfaceEnuZ(0, 0, false)],
-  };
+  return TRANQUILITY_TERRAIN_META;
 }

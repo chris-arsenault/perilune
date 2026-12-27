@@ -3,6 +3,7 @@ import type { SoundEngineState } from "../audio";
 import type {
   CameraMode,
   ObservatorySnapshot,
+  OperationMode,
   RenderOverlayFlags,
   SimCommand,
   SimScenarioPreset,
@@ -32,8 +33,6 @@ import {
   buildTouchdownStatusPopup,
   buildTransportPopup,
 } from "./popupContentTopBar";
-
-export type OperationMode = "AUTO" | "MANUAL";
 
 export interface TopBarProps {
   romName: string | null;

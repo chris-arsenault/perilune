@@ -3,7 +3,7 @@
  * `LUMINARY-099-PERILUNE` (written in real Block II `.agc` assembly).
  *
  * Architecture & Bank Map:
- * - Unswitched Erasable Core (`0o0061`..`0o0317`): Navigation state (DP), Klumpp guidance,
+ * - Unswitched Erasable Core (`0o0061`..`0o0331`): Navigation state (DP), Klumpp guidance,
  *   DAP phase-plane state, Executive/Waitlist counters, DSKY display/keypad state, and
  *   disjoint Main-Thread vs ISR scratch registers.
  * - Fixed-Fixed Bank `0o02` (`0o4000`..`0o5777`): `GOJAM`, all 10 hardware interrupt vectors
@@ -91,9 +91,7 @@ export const MODE_FLAG_BITS = {
   MODE_SHIFT: 2,
   GIMBAL_LOCK: 0o00020, // 0 = middle gimbal > 70 deg warning
   WIDE_DEADBAND: 0o00040, // 0 = wide 5 deg deadband requested
-  RR_SLEW: 0o00100, // 0 = Rendezvous Radar SLEW overload active
   LANDED: 0o00200, // 0 = vehicle settled on surface
-  ALARM_1201: 0o00400, // 0 = trigger 1201 (VAC) instead of 1202 (Core Set)
 } as const;
 
 /** Channel `0o31` (`CHAN_HAND_CTRL`) active-low discrete bitmasks (0 = pulsed, 1 = idle). */
@@ -200,13 +198,13 @@ export const FSW_ERASABLE = {
   SERV_CNT: 0o0162,
   CORE_SETS: 0o0163,
   VAC_USED: 0o0164,
-  EXEC_LOAD: 0o0165,
+  IDLE_CNT: 0o0165, // DUMMYJOB passes; telemetry derives CPU load from its rate
   LAST_ALARM: 0o0166,
   RESTART_CNT: 0o0167,
-  RR_OVF_ACC: 0o0170,
+  MON_PEND: 0o0170, // scheduled V16 monitor jobs
   RESTART_LMP: 0o0171,
   PHASE_TICKS: 0o0172,
-  ALARM_COOLD: 0o0173,
+  OVF_CODE: 0o0173, // alarm code of a failed job request, 0 if none
 
   // DSKY & keypad state (SP)
   DSKY_VERB: 0o0174,
@@ -312,6 +310,28 @@ export const FSW_ERASABLE = {
   M_OLDVXL: 0o0324,
   M_OLDVYL: 0o0325,
   M_OLDVZL: 0o0326,
+  NAV_CATCHUP: 0o0327, // navigation cycles owed after a restart or a refused SERVICER
+  DAP_DB: 0o0330, // active DAP deadband (CDU LSB)
+  DAP_WMAX: 0o0331, // active DAP coast rate limit (CDU LSB/tick)
+} as const;
+
+/** Executive resource pools (Luminary: 8 core sets, 5 VAC areas). */
+export const EXEC_LIMITS = { CORE_SETS: 8, VAC_AREAS: 5 } as const;
+
+/** MCTs per DUMMYJOB pass (EXEC_LOOP with nothing to do, plus DUMMYJOB itself). */
+export const IDLE_LOOP_MCT = 45;
+
+/**
+ * Phase-plane switching law, assembled into the ROM and reported in telemetry.
+ * `S = e - (w * LINEAR + w|w| / QUAD_DIV)`, `e` in CDU LSB and `w` in CDU LSB per 100 ms tick.
+ */
+export const DAP_LAW = {
+  DEADBAND_TIGHT_LSB: 36,
+  DEADBAND_WIDE_LSB: 455,
+  RATE_LIMIT_HI_LSB: 72,
+  RATE_LIMIT_LO_LSB: 36,
+  LINEAR: 5,
+  QUAD_DIV: 3,
 } as const;
 
 /** Encode a meter coordinate into AGC DP pair `[hi, lo]` (`±524,288 m`). */
@@ -390,11 +410,11 @@ function generateErasableEquates(): string {
  */
 export const LUMINARY_SOURCE: string = `
         NAME    LUMINARY-099-PERILUNE
-        VERSION 099.4.0
+        VERSION 099.5.0
         ENTRY   GOJAM
 
 # ==============================================================================
-# ERASABLE CORE SYMBOL MAP (Unswitched E0: 0o0061..0o0306)
+# ERASABLE CORE SYMBOL MAP (Unswitched E0: 0o0061..0o0331)
 # ==============================================================================
 ${generateErasableEquates()}
 
@@ -469,12 +489,13 @@ GOJAM_INIT:
         INHINT                          # Mask interrupts during cold/warm init
         CA      ZERO                    # Clear pending job overflow flags
         TS      SERV_PEND
-        TS      RR_OVF_ACC
+        TS      MON_PEND
+        TS      OVF_CODE
+        TS      NAV_CATCHUP
+        TS      IDLE_CNT
+        TS      VAC_USED                # No VAC areas in use
         CA      K_ONE
-        TS      CORE_SETS               # 1 core set active (IDLE/EXEC)
-        TS      VAC_USED                # 1 VAC area active
-        CA      K_EXEC_BASE
-        TS      EXEC_LOAD               # Baseline ~24% CPU utilization
+        TS      CORE_SETS               # 1 core set held by the idle job
         # Arm hardware timers: T3 (200 ms), T4 (200 ms), T5 (100 ms)
         CA      K_T3_INIT
         TS      TIME3
@@ -502,7 +523,7 @@ EXEC_LOOP:
         READ    CHAN_PROCEED
         MASK    K_BIT14
         BZF     EXEC_PRO_ACT
-        TCF     EXEC_CHK_RR
+        TCF     EXEC_CHK_OVF
 EXEC_PRO_ACT:
         # Acknowledge flashing VERB/NOUN & OPR_ERR prompt on crew PRO press
         CA      ZERO
@@ -524,61 +545,50 @@ EXEC_PRO_LMP:
         TC      DSKY_LAMPS_ENTRY
         RELINT
 
-EXEC_CHK_RR:
-        # Check Rendezvous Radar SLEW overload discrete on Channel 0o30 (bit 6, active-low)
-        READ    CHAN_MODE_FLAGS
-        MASK    K_BIT6
-        BZF     EXEC_RR_OVF             # Bit 6 = 0 => RR SLEW cycle-stealing active!
-        # Edge-triggered reset: once RR_SLEW returns inactive, clear accumulator AND cooldown!
-        CA      ZERO
-        TS      RR_OVF_ACC
-        TS      ALARM_COOLD
-        TCF     EXEC_CHK_JOB
-
-EXEC_RR_OVF:
-        # Pure edge-triggered guard: trip BAILOUT once per sustained RR SLEW burst;
-        # ALARM_COOLD is cleared automatically as soon as RR_SLEW returns inactive!
-        CA      ALARM_COOLD
-        BZMF    EXEC_RR_INC
-        TCF     EXEC_CHK_JOB
-EXEC_RR_INC:
-        # Simulate Core Set / VAC exhaustion under RR SLEW counter flood
-        CA      K_CORE_MAX
-        TS      CORE_SETS               # 8/8 Core Sets saturated!
-        CA      K_VAC_MAX
-        TS      VAC_USED                # 5/5 VAC Areas saturated!
-        CA      K_LOAD_OVF
-        TS      EXEC_LOAD               # 108% executive load!
-        INCR    RR_OVF_ACC
-        CA      RR_OVF_ACC
-        AD      KM_OVF_TH               # Trip BAILOUT after short overload accumulation
-        BZMF    EXEC_CHK_JOB
-        TCF     BAILOUT                 # Authentic 1202 / 1201 Executive Overflow!
+EXEC_CHK_OVF:
+        # An interrupt could not get a core set or VAC area for a job it had to schedule.
+        # The restart waits for this job boundary so no job is cut off mid-update.
+        CA      OVF_CODE
+        BZF     EXEC_CHK_JOB
+        TCF     BAILOUT
 
 EXEC_CHK_JOB:
-        # Atomic check & decrement of SERV_PEND so ISR_T3's INCR SERV_PEND is never lost!
+        # Highest priority first: SERVICER, then the V16 monitor, then idle.
         INHINT
-        CA      SERV_PEND               # Has T3RUPT scheduled a SERVICER cycle?
-        BZMF    EXEC_NO_JOB             # No pending job -> enter DUMMYJOB idle loop
+        CA      SERV_PEND
+        BZMF    EXEC_CHK_MON
         AD      KM_ONE
         TS      SERV_PEND
         RELINT
         TCF     EXEC_RUN_SERV
+EXEC_CHK_MON:
+        CA      MON_PEND
+        BZMF    EXEC_NO_JOB
+        # Monitor job: DSKYMON in T4RUPT redraws the noun, so the job only returns its core set
+        AD      KM_ONE
+        TS      MON_PEND
+        CA      KM_ONE
+        ADS     CORE_SETS
+        RELINT
+        TCF     EXEC_LOOP
 EXEC_NO_JOB:
         RELINT
         TCF     DUMMYJOB
 EXEC_RUN_SERV:
-        # Track active executive utilization (3 core sets, 2 VAC during SERVICER)
-        CA      K_THREE
-        TS      CORE_SETS
-        CA      K_TWO
-        TS      VAC_USED
-        CA      K_LOAD_SERV
-        TS      EXEC_LOAD
         # Dispatch SERVICER Phase 1: Navigation & Radar Blending (Bank 04)
         CA      BB_BANK04
         TS      FB
         TC      NAVINT_ENTRY
+        # Repeat for navigation cycles owed after a restart: each integrates a fixed 200 ms
+        CA      NAV_CATCHUP
+        BZMF    EXEC_GUID
+        INHINT
+        CA      NAV_CATCHUP
+        AD      KM_ONE
+        TS      NAV_CATCHUP
+        RELINT
+        TCF     EXEC_RUN_SERV
+EXEC_GUID:
         # Dispatch SERVICER Phase 2: Klumpp Guidance Laws (Bank 05)
         CA      BB_BANK05
         TS      FB
@@ -587,17 +597,17 @@ EXEC_RUN_SERV:
         CA      BB_BANK10
         TS      FB
         TC      KLOUT_ENTRY
-        # Increment SERVICER counter & return to baseline executive load
         INCR    SERV_CNT
-        CA      K_ONE
-        TS      CORE_SETS
-        TS      VAC_USED
-        CA      K_EXEC_BASE
-        TS      EXEC_LOAD
+        # ENDOFJOB: return this job's core set and VAC area
+        CA      KM_ONE
+        ADS     CORE_SETS
+        CA      KM_ONE
+        ADS     VAC_USED
         TCF     EXEC_LOOP
 
         ROUTINE DUMMYJOB
 DUMMYJOB:
+        INCR    IDLE_CNT
         # Authentic Luminary DUMMYJOB idle wait between timer interrupts.
         # Uses 3-MCT DXCH instructions keeping INRUPT=0/INHINT=0/EXTR=0 so
         # T3/T4/T5/T6/KEYRUPT1 service on the exact next instruction boundary.
@@ -613,15 +623,7 @@ DUMMYJOB:
         ROUTINE BAILOUT
 BAILOUT:
         INHINT
-        # Determine 1202 (No Core Sets) vs 1201 (No VAC Areas) from Channel 0o30 bit 8
-        READ    CHAN_MODE_FLAGS
-        MASK    K_BIT8
-        BZF     BAIL_1201
-        CA      K_ALM_1202              # Octal 0o1202: Executive Overflow - No Core Sets
-        TCF     BAIL_STORE
-BAIL_1201:
-        CA      K_ALM_1201              # Octal 0o1201: Executive Overflow - No VAC Areas
-BAIL_STORE:
+        CA      OVF_CODE                # 1202 or 1201, set by the request that failed
         TS      LAST_ALARM              # Latch octal alarm code in erasable core
         TS      DSKY_R1                 # Show alarm code in DSKY R1 (V05 N09)
         CA      K_ONE
@@ -641,18 +643,18 @@ BAIL_STORE:
         WRITE   CHAN_DSKY_OUT
         CA      K_CH11_ALM
         WRITE   CHAN_DSALMOUT
-        # Warm software restart: clear overflow accumulator & reset executive metrics while
-        # PRESERVING nav state, PROG_ID, SERV_PEND, and hardware TIME3/TIME4/TIME5 cadence
-        # so SERVICER/NAVINT never drops or phase-shifts an integration tick!
+        # Software restart: every scheduled job is flushed and its core set and VAC freed.
+        # Navigation state survives, and the flushed SERVICER cycles are owed to NAVINT
+        # (Luminary restart-protects this the same way, through its phase tables).
+        CA      SERV_PEND
+        ADS     NAV_CATCHUP
         CA      ZERO
-        TS      RR_OVF_ACC
-        CA      K_COOLDOWN
-        TS      ALARM_COOLD
+        TS      SERV_PEND
+        TS      MON_PEND
+        TS      OVF_CODE
+        TS      VAC_USED
         CA      K_ONE
         TS      CORE_SETS
-        TS      VAC_USED
-        CA      K_EXEC_BASE
-        TS      EXEC_LOAD
         TCF     EXEC_START
 
 # ---- Hardware Interrupt Service Routines (Save A/L/Q -> Bank Call -> RESUME) ----
@@ -695,13 +697,25 @@ ISR_T3:
         # Reload TIME3 for next 200 ms WAITLIST SERVICER tick
         CA      K_T3_INIT
         TS      TIME3
-        # Cap SERV_PEND at 4 to prevent runaway queue growth
-        CA      SERV_PEND
-        AD      KM_FOUR
+        # FINDVAC: SERVICER needs a VAC area and a core set
+        CA      VAC_USED
+        AD      KM_VAC_LIM              # used - 4 > 0 => all 5 taken
+        BZMF    T3_VAC_OK
+        CA      K_ALM_1201
+        TCF     T3_REFUSED
+T3_VAC_OK:
+        CA      CORE_SETS
+        AD      KM_CORE_LIM             # used - 7 > 0 => all 8 taken
         BZMF    T3_ENQ
+        CA      K_ALM_1202
+T3_REFUSED:
+        TS      OVF_CODE
+        INCR    NAV_CATCHUP             # This 200 ms still has to be integrated
         TCF     T3_DONE
 T3_ENQ:
-        INCR    SERV_PEND               # Enqueue SERVICER job in Executive
+        INCR    SERV_PEND
+        INCR    VAC_USED
+        INCR    CORE_SETS
 T3_DONE:
         LXCH    LRUPT
         XCH     ARUPT
@@ -715,6 +729,22 @@ ISR_T4:
         # Reload TIME4 for next 200 ms DSKY refresh
         CA      K_T4_INIT
         TS      TIME4
+        # A V16 monitor display runs as a job: NOVAC, core set only
+        CA      DISP_VERB
+        AD      KM_V16
+        BZF     T4_MON
+        TCF     T4_DSKY
+T4_MON:
+        CA      CORE_SETS
+        AD      KM_CORE_LIM
+        BZMF    T4_MON_ENQ
+        CA      K_ALM_1202
+        TS      OVF_CODE
+        TCF     T4_DSKY
+T4_MON_ENQ:
+        INCR    MON_PEND
+        INCR    CORE_SETS
+T4_DSKY:
         CA      BB_BANK07
         TS      FB
         TC      DSKYMON_ENTRY
@@ -757,28 +787,18 @@ BB_BANK07:      BBCON   07
 BB_BANK10:      BBCON   10
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
-K_TWO:          DEC     2
-K_THREE:        DEC     3
-K_FOUR:         DEC     4
-KM_FOUR:        DEC     -4
 K_FIVE:         DEC     5
 K_EIGHT:        DEC     8
 K_NINE:         DEC     9
 K_TEN:          DEC     10
+KM_VAC_LIM:     DEC     ${1 - EXEC_LIMITS.VAC_AREAS}
+KM_CORE_LIM:    DEC     ${1 - EXEC_LIMITS.CORE_SETS}
+KM_V16:         DEC     -16
 K_T3_INIT:      OCT     37754           # Exact 200 ms (19 + 1 = 20 x 10 ms)
 K_T4_INIT:      OCT     37754           # Exact 200 ms (19 + 1 = 20 x 10 ms)
 K_T5_INIT:      OCT     37766           # Exact 100 ms (9 + 1 = 10 x 10 ms)
-K_EXEC_BASE:    DEC     24
-K_LOAD_SERV:    DEC     58
-K_LOAD_OVF:     DEC     108
-K_CORE_MAX:     DEC     8
-K_VAC_MAX:      DEC     5
-KM_OVF_TH:      DEC     -3
-K_COOLDOWN:     DEC     120             # ~2 s cooldown before next alarm can latch
 K_ALM_1202:     OCT     01202           # Executive Overflow: No Core Sets
 K_ALM_1201:     OCT     01201           # Executive Overflow: No VAC Areas
-K_BIT6:         OCT     00100           # Channel 0o30 RR_SLEW bit
-K_BIT8:         OCT     00400           # Channel 0o30 ALARM_1201 select bit
 K_BIT14:        OCT     20000           # Channel 0o32 active-low PRO key bit
 K_R12_ALM:      OCT     61400           # Relay 12 (0o14 << 11) | PROG (0o400) | RESTART (0o1000)
 K_CH11_ALM:     OCT     00262           # DSALMOUT: COMP_ACTY | KEY_REL | VN_FLASH | RESTART
@@ -2165,6 +2185,24 @@ P63_TO_P64:
         CA      G_TWO
         TS      RADAR_POS_C
         TC      UPD_RADAR_POS
+        # P64 brings up its own V06N64 display, ending any V16 monitor the crew had running
+        CA      G_K6
+        TS      DISP_VERB
+        CA      G_PROG64
+        TS      DISP_NOUN
+        CA      LAST_ALARM
+        BZF     P64_CHK_KEYS
+        TCF     P64_DISP_DONE           # Leave the alarm display up
+P64_CHK_KEYS:
+        CA      KEY_MODE
+        BZF     P64_SHOW_VN
+        TCF     P64_DISP_DONE           # Leave a half-typed crew entry alone
+P64_SHOW_VN:
+        CA      DISP_VERB
+        TS      DSKY_VERB
+        CA      DISP_NOUN
+        TS      DSKY_NOUN
+P64_DISP_DONE:
         CA      ZERO
         TS      PHASE_TICKS
         TCF     P64APPR
@@ -2934,7 +2972,6 @@ G_TWO:          DEC     2
 G_K2:           DEC     2
 G_K3:           DEC     3
 G_K4:           DEC     4
-G_K6:           DEC     6
 G_K8:           DEC     8
 G_K10:          DEC     10
 G_K16:          DEC     16
@@ -2943,6 +2980,7 @@ G_K32:          DEC     32
 G_K40:          DEC     40
 G_K45:          DEC     45
 G_K56:          DEC     56
+G_K6:           DEC     6
 G_K64:          DEC     64
 G_K80:          DEC     80
 G_K96:          DEC     96
@@ -3086,13 +3124,13 @@ DAP_RUN:
         CA      ZERO
         TS      DAP_DB_WIDE
         CA      D_DB_TIGHT              # 36 LSB = 0.40 deg
-        TS      I_TMP5                  # active deadband
+        TS      DAP_DB                  # active deadband
         TCF     DAP_CHK_RLIM
 DAP_SET_WIDE:
         CA      D_ONE
         TS      DAP_DB_WIDE
         CA      D_DB_WIDE               # 455 LSB = 5.0 deg
-        TS      I_TMP5
+        TS      DAP_DB
 
 DAP_CHK_RLIM:
         # Rate limit: 36 LSB/tick (4 deg/s) in P65/P66 (> 64), 72 LSB/tick (8 deg/s) in P63/P64 (<= 64)
@@ -3100,11 +3138,11 @@ DAP_CHK_RLIM:
         AD      DM_PROG64
         BZMF    DAP_RLIM_HI
         CA      D_RLIM_LO               # 4 deg/s (P65 & P66)
-        TS      I_TMP6
+        TS      DAP_WMAX
         TCF     DAP_CHK_MAN
 DAP_RLIM_HI:
         CA      D_RLIM_HI               # 8 deg/s (P63 & P64)
-        TS      I_TMP6
+        TS      DAP_WMAX
 
 DAP_CHK_MAN:
         # Clear full-pulse override flag (I_SIGN = 0 -> fine TIME6 allowed unless any axis exceeds hold zone)
@@ -3317,7 +3355,7 @@ DAP_OFF:
         RETURN
 
 # ---- Phase-Plane Switching Law for Single Axis ----
-# Inputs:  I_TMP0 = e (CDU LSB), I_TMP1 = w (CDU LSB/tick), I_TMP5 = DB, I_TMP6 = W_MAX
+# Inputs:  I_TMP0 = e (CDU LSB), I_TMP1 = w (CDU LSB/tick), DAP_DB, DAP_WMAX
 # Outputs: I_TMP2 = firing (-1, 0, +1), I_TMP3 = |S|, sets I_SIGN = 1 if |e| > 1.8 deg or |w| > 1.5 deg/s
 PHASE_PLANE_AXIS:
         # 0. Gate TIME6 fine pulsing: require full 100 ms pulse if |e| > 1.8 deg (164) or |w| > 1.5 deg/s (14)
@@ -3347,7 +3385,7 @@ PP_FW_ABS:
 PP_CHK_WMAX:
         # 1. Enforce coast rate limits +/- W_MAX
         CA      I_TMP1
-        SU      I_TMP6                  # w - W_MAX
+        SU      DAP_WMAX                # w - W_MAX
         BZMF    PP_CHK_WLO
         CS      D_ONE                   # w > +W_MAX -> brake with -1
         TS      I_TMP2
@@ -3356,7 +3394,7 @@ PP_CHK_WMAX:
         RETURN
 PP_CHK_WLO:
         CA      I_TMP1
-        AD      I_TMP6                  # w + W_MAX
+        AD      DAP_WMAX                # w + W_MAX
         BZMF    PP_FORCE_POS
         TCF     PP_EVAL_S
 PP_FORCE_POS:
@@ -3425,7 +3463,7 @@ PP_S_NO_OV:
         BZMF    PP_S_NEG
         TS      I_TMP4
         # S > 0: fire +1 if S > DB
-        SU      I_TMP5
+        SU      DAP_DB
         BZMF    PP_COAST
         CA      D_ONE
         TS      I_TMP2
@@ -3435,7 +3473,7 @@ PP_S_NO_OV:
 PP_S_NEG:
         CS      I_TMP3
         TS      I_TMP4                  # |S|
-        SU      I_TMP5
+        SU      DAP_DB
         BZMF    PP_COAST
         CS      D_ONE
         TS      I_TMP2
@@ -3733,13 +3771,13 @@ D_ONE:          DEC     1
 DM_ONE:         DEC     -1
 DM_PROG64:      DEC     -64
 DM_PROG68:      DEC     -68
-D_DB_TIGHT:     DEC     36              # 0.40 deg tight powered-flight deadband
-D_DB_WIDE:      DEC     455             # 5.00 deg wide coast deadband
-D_RLIM_HI:      DEC     72              # 8.0 deg/s slew rate limit (P63/P64)
-D_RLIM_LO:      DEC     36              # 4.0 deg/s terminal rate limit (P65/P66)
+D_DB_TIGHT:     DEC     ${DAP_LAW.DEADBAND_TIGHT_LSB}              # 0.40 deg tight powered-flight deadband
+D_DB_WIDE:      DEC     ${DAP_LAW.DEADBAND_WIDE_LSB}             # 5.00 deg wide coast deadband
+D_RLIM_HI:      DEC     ${DAP_LAW.RATE_LIMIT_HI_LSB}              # 8.0 deg/s slew rate limit (P63/P64)
+D_RLIM_LO:      DEC     ${DAP_LAW.RATE_LIMIT_LO_LSB}              # 4.0 deg/s terminal rate limit (P65/P66)
 D_W_SQMAX:      DEC     115             # Max |w| before squaring (115^2 = 13225 < 16383)
 DM_W_SQMAX:     DEC     -115
-D_ONE_THIRD:    DEC     5461            # 16384 / 3 for w*|w|/3 switching parabola
+D_ONE_THIRD:    DEC     ${Math.floor(16_384 / DAP_LAW.QUAD_DIV)}            # 16384 / 3 for w*|w|/3 switching parabola
 DM_4JET_TH:     DEC     -360            # -4.0 deg threshold for 4-jet couples
 DM_FINE_TH:     DEC     -164            # -1.8 deg threshold for 25 ms TIME6 fine pulse
 D_FINE_W:       DEC     14              # +1.5 deg/s rate threshold

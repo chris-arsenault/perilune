@@ -713,4 +713,17 @@ describe("Block II AGC CPU emulator (AgcCpu)", () => {
     expect(isrStep.cycle).toBe(cyclesBeforeIrq + 2); // 2-MCT RUPT entry elapsed before fetch
     expect(cpu.getRegisters().cycles).toBe(cyclesBeforeIrq + 2 + isrStep.mctCost);
   });
+
+  it("accepts hardware inputs only at counter cells", () => {
+    const cpu = new AgcCpu();
+    cpu.setInputCounter(AgcAddr.CDUX, 0o12345);
+    expect(cpu.memory.getHardwareCounters().cdux).toBe(0o12345);
+
+    cpu.pulseInputCounter(AgcAddr.PIPAX, 3);
+    cpu.pulseInputCounter(AgcAddr.PIPAX, -1);
+    expect(cpu.memory.getHardwareCounters().pipax).toBe(2);
+
+    expect(() => cpu.setInputCounter(0o0111, 1)).toThrow(RangeError);
+    expect(() => cpu.pulseInputCounter(0o0111, 1)).toThrow(RangeError);
+  });
 });

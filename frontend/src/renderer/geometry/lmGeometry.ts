@@ -20,13 +20,19 @@
  *       `propellant.dpsPropellantPct` and `propellant.sloshAngleRad`.
  */
 
-import type {
-  DpsState,
-  LandingLegId,
-  LandingLegState,
-  PropellantTankState,
-  RcsJetState,
-  Vec3,
+import {
+  CONTACT_PROBE_LENGTH_M,
+  DPS_NOZZLE_LENGTH_M,
+  DPS_NOZZLE_PIVOT_BODY_M,
+  FOOTPAD_RADIUS_M,
+  FOOTPAD_Z_BODY_M,
+  RADAR_MOUNT_BODY_M,
+  type DpsState,
+  type LandingLegId,
+  type LandingLegState,
+  type PropellantTankState,
+  type RcsJetState,
+  type Vec3,
 } from "../../contracts";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import {
@@ -49,21 +55,21 @@ export const LM_GEOMETRY_CONSTANTS = {
   /** Descent stage upper deck Z (m). */
   descentTopZM: 0.08,
   /** TRW LMDE gimbal pivot center in LM Body frame (m). */
-  nozzleGimbalPivotBodyM: [0, 0, -0.82] as Vec3,
+  nozzleGimbalPivotBodyM: DPS_NOZZLE_PIVOT_BODY_M,
   /** Nozzle exit distance below gimbal pivot along local -Z (m; exit at Z = -2.00 m). */
-  nozzleLengthM: 1.18,
+  nozzleLengthM: DPS_NOZZLE_LENGTH_M,
   /** Nozzle exit diameter = 1.48 m -> radius = 0.74 m. */
   nozzleExitRadiusM: 0.74,
   /** Commander's eye position inside the port triangular window in LM Body frame (m). */
   commanderEyeBodyM: [1.02, 0.39, 1.96] as Vec3,
   /** Landing Radar 4-beam antenna mount on aft-bottom Descent Stage (m). */
-  landingRadarMountBodyM: [-1.18, 0.0, -1.36] as Vec3,
-  /** Default uncompressed footpad radius from Z axis (m; span = 9.40 m, matches landingGear.ts). */
-  defaultFootpadRadiusM: 4.7,
-  /** Default uncompressed footpad dish bottom Z (m; matches landingGear.ts FOOTPAD_Z_BODY_M). */
-  defaultFootpadZM: -2.35,
+  landingRadarMountBodyM: RADAR_MOUNT_BODY_M,
+  /** Default uncompressed footpad radius from Z axis (m; span = 9.40 m). */
+  defaultFootpadRadiusM: FOOTPAD_RADIUS_M,
+  /** Default uncompressed footpad dish bottom Z (m). */
+  defaultFootpadZM: FOOTPAD_Z_BODY_M,
   /** Lunar surface contact probe length below footpad (m). */
-  contactProbeLengthM: 1.7,
+  contactProbeLengthM: CONTACT_PROBE_LENGTH_M,
 } as const;
 
 /** Input telemetry subset required to generate a live frame of LM-5 geometry. */

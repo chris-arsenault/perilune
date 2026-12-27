@@ -14,6 +14,10 @@
  */
 
 import {
+  CONTACT_PROBE_LENGTH_M,
+  FOOTPAD_RADIUS_M,
+  FOOTPAD_Z_BODY_M,
+  MAX_STRUT_COMPRESSION_M,
   MOON_RADIUS,
   RAD_TO_DEG,
   type LandingLegId,
@@ -34,18 +38,6 @@ import {
   vecNorm,
   vecSub,
 } from "./vecMath";
-
-/** Radial distance from LM centerline to each deployed footpad center (m). */
-export const FOOTPAD_RADIUS_M = 4.7;
-
-/** Footpad bottom Z coordinate in LM structural body frame at zero compression (m). */
-export const FOOTPAD_Z_BODY_M = -2.35;
-
-/** Length of lunar surface contact probe hanging below each footpad (m). */
-export const CONTACT_PROBE_LENGTH_M = 1.7;
-
-/** Maximum primary honeycomb crushable strut compression stroke (m; ~32 in). */
-export const MAX_STRUT_COMPRESSION_M = 0.81;
 
 /** Touchdown classification thresholds (strictly SI + deg). */
 export const TOUCHDOWN_THRESHOLDS = {

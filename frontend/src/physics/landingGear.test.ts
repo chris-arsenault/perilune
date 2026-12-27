@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { IDENTITY_QUAT, ZERO_VEC3 } from "../contracts";
+import {
+  CONTACT_PROBE_LENGTH_M,
+  FOOTPAD_Z_BODY_M,
+  IDENTITY_QUAT,
+  MAX_STRUT_COMPRESSION_M,
+  ZERO_VEC3,
+} from "../contracts";
 import {
   computeStrutSpringForceN,
-  CONTACT_PROBE_LENGTH_M,
   createInitialTouchdownTracker,
   evaluateLandingGearForces,
-  FOOTPAD_Z_BODY_M,
   HONEYCOMB_YIELD_M,
-  MAX_STRUT_COMPRESSION_M,
 } from "./landingGear";
 import { IDLE_ACTUATOR_COMMAND, LmPhysicsEngine } from "./lmPhysics";
 import { computeLmMassProperties } from "./massProperties";

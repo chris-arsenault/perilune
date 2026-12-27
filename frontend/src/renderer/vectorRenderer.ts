@@ -13,6 +13,7 @@
 import {
   DEG_TO_RAD,
   IDENTITY_QUAT,
+  TRANQUILITY_TERRAIN_META,
   type CameraMode,
   type CameraState,
   type ObservatorySnapshot,
@@ -32,7 +33,6 @@ import {
   type LmGeometryState,
 } from "./geometry/lmGeometry";
 import {
-  DEFAULT_TERRAIN_META,
   buildRegionalLunarPatch,
   buildTerrainPatchGeometry,
   computeRegionalLunarPatchKey,
@@ -79,7 +79,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   const camera = new CameraController();
   let overlays: RenderOverlayFlags = createDefaultOverlayFlags();
   let snapshot: ObservatorySnapshot | null = null;
-  let terrainMeta: TerrainPatchMeta = DEFAULT_TERRAIN_META;
+  let terrainMeta: TerrainPatchMeta = TRANQUILITY_TERRAIN_META;
   // Defer terrain contour generation until `setTerrainMeta` (or first frame) so
   // mount never blocks the UI thread building throwaway fallback geometry.
   let terrainGeo: TerrainPatchGeometry = createEmptyTerrainPatchGeometry();

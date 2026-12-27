@@ -41,7 +41,6 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
   const explain = useExplain();
   const deadband = Math.max(0.05, Math.abs(safeFinite(plane.deadbandDeg, 0.3)));
   const rateLimit = Math.max(0.5, Math.abs(safeFinite(plane.rateLimitDegPerSec, 5)));
-  const alpha = Math.max(0.2, Math.abs(safeFinite(plane.switchParabolaAccelDegPerSec2, 5)));
 
   const curE = safeFinite(plane.current.angleErrorDeg, 0);
   const curEdot = safeFinite(plane.current.rateErrorDegPerSec, 0);
@@ -88,7 +87,10 @@ function PhasePlaneChart({ plane }: { plane: DapAxisPhasePlane }) {
     const cmds: string[] = [];
     for (let i = 0; i <= steps; i++) {
       const edot = -edotMax + (i / steps) * (2 * edotMax);
-      const eVal = signDb * deadband - (edot * Math.abs(edot)) / (2 * alpha);
+      const eVal =
+        signDb * deadband +
+        edot * plane.switchLinearSec +
+        edot * Math.abs(edot) * plane.switchQuadSec2PerDeg;
       const x = toXRaw(eVal);
       const y = toYRaw(edot);
       cmds.push(`${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`);
@@ -368,7 +370,9 @@ export function GuidanceInspector({ dap, klumpp, vehicle }: GuidanceInspectorPro
                 <td className="obs-txt-amber">{axis}</td>
                 <td>{formatSigned(vehicle.velocityEnuMps[i], 2)}</td>
                 <td className="obs-txt-dim">{formatSigned(klumpp.targetVelEnuMps[i], 2)}</td>
-                <td className="obs-txt-muted">T {formatSigned(klumpp.targetAccelEnuMps2[i], 2)}</td>
+                <td className="obs-txt-muted">
+                  Δ {formatSigned(vehicle.velocityEnuMps[i] - klumpp.targetVelEnuMps[i], 2)}
+                </td>
               </tr>
             ))}
           </tbody>

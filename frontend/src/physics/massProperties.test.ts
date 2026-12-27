@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IDENTITY_QUAT, ZERO_VEC3 } from "../contracts";
+import { DPS_NOZZLE_PIVOT_BODY_M, IDENTITY_QUAT, ZERO_VEC3 } from "../contracts";
 import { IDLE_ACTUATOR_COMMAND, LmPhysicsEngine } from "./lmPhysics";
 import {
   buildInertiaAndInverse,
@@ -11,12 +11,7 @@ import {
   LM5_PDI_TOTAL_MASS_KG,
   LM5_RCS_PROP_INITIAL_KG,
 } from "./massProperties";
-import {
-  computeDpsForceAndTorque,
-  createInitialDpsState,
-  DPS_NOZZLE_PIVOT_BODY_M,
-  RCS_COUPLE_MASKS,
-} from "./propulsion";
+import { computeDpsForceAndTorque, createInitialDpsState, RCS_COUPLE_MASKS } from "./propulsion";
 import { mat3Mul } from "./vecMath";
 
 describe("massProperties — LM-5 Eagle component mass, CG shift, 3x3 inertia & slosh", () => {

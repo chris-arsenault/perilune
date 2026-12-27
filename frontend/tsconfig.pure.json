@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.pure.tsbuildinfo",
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022"],
+    "types": [],
+    "module": "ESNext",
+    "skipLibCheck": true,
+
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true,
+    "noUncheckedIndexedAccess": false
+  },
+  "include": [
+    "src/contracts",
+    "src/agc",
+    "src/physics",
+    "src/fsw",
+    "src/crew",
+    "src/sim",
+    "src/hostGlobals.d.ts"
+  ],
+  "exclude": ["src/**/*.test.ts", "src/**/*.test-helper.ts", "src/**/*.worker.ts"]
+}

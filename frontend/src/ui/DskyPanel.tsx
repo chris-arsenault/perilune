@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { DskyKey, DskyLamps, DskyState, SimCommand } from "../contracts";
+import type { DskyKey, DskyLamps, DskyState, OperationMode, SimCommand } from "../contracts";
 import { formatOctal } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import {
@@ -9,8 +9,6 @@ import {
   buildDskyLampPopup,
   buildDskyMacroPopup,
 } from "./popupContentFlightDeck";
-
-import type { OperationMode } from "./TopBar";
 
 export interface DskyPanelProps {
   dsky: DskyState | null;
@@ -567,11 +565,11 @@ export function DskyPanel({
           <button
             type="button"
             className="obs-btn obs-btn--xs obs-btn--crimson-outline"
-            onClick={() => onCommand({ type: "INJECT_ALARM", code: 0o1202 })}
-            data-testid="dsky-macro-1202"
-            {...explain("macro-1202", () => buildDskyMacroPopup("INJECT_1202"), "right")}
+            onClick={() => onCommand({ type: "INJECT_RR_OVERLOAD" })}
+            data-testid="dsky-macro-rr-overload"
+            {...explain("macro-rr-overload", () => buildDskyMacroPopup("RR_OVERLOAD"), "right")}
           >
-            INJECT 1202
+            RR OVERLOAD
           </button>
         </div>
       )}

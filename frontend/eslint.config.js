@@ -5,6 +5,59 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
+/**
+ * Which sibling modules each `src/` module may import. This is the architecture diagram:
+ * dependencies only point down this list, and only `sim` sees both the computer and the vehicle.
+ * Tests are exempt. DOM access is rejected by `tsconfig.pure.json`.
+ */
+const ALLOWED_IMPORTS = {
+  contracts: [],
+  agc: ["contracts"],
+  physics: ["contracts"],
+  fsw: ["contracts", "agc"],
+  crew: ["contracts"],
+  sim: ["contracts", "agc", "physics", "fsw", "crew"],
+  renderer: ["contracts"],
+  audio: ["contracts"],
+  ui: ["contracts", "renderer", "audio"],
+};
+
+const REACT_FREE = new Set([
+  "contracts",
+  "agc",
+  "physics",
+  "fsw",
+  "crew",
+  "sim",
+  "renderer",
+  "audio",
+]);
+
+function moduleBoundary(module, allowed) {
+  const banned = Object.keys(ALLOWED_IMPORTS).filter((m) => m !== module && !allowed.includes(m));
+  const patterns = [
+    {
+      regex: `^(\\.\\./)+(${banned.join("|")})(/|$)`,
+      message: `src/${module} may only import from: ${allowed.join(", ") || "nothing"}.`,
+    },
+    {
+      regex: "^(\\.\\./)+(App|main)$",
+      message: "Modules must not import the application shell.",
+    },
+  ];
+  if (REACT_FREE.has(module)) {
+    patterns.push({
+      regex: "^react(-dom)?(/|$)",
+      message: `src/${module} must stay free of React.`,
+    });
+  }
+  return {
+    files: [`src/${module}/**/*.{ts,tsx}`],
+    ignores: ["**/*.test.{ts,tsx}"],
+    rules: { "no-restricted-imports": ["error", { patterns }] },
+  };
+}
+
 export default tseslint.config(
   { ignores: ["dist-web", "dist", "coverage", "node_modules"] },
   {
@@ -38,37 +91,13 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/{contracts,agc,physics,fsw,sim}/**/*.ts"],
+    files: ["src/{contracts,agc,physics,fsw,crew,sim}/**/*.ts"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.es2022,
     },
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: ["react", "react/*", "react-dom", "react-dom/*"],
-              message:
-                "Simulation, AGC, physics, flight software, and contract modules must remain 100% pure TypeScript with zero React/DOM dependencies.",
-            },
-          ],
-        },
-      ],
-      "no-restricted-globals": [
-        "error",
-        {
-          name: "window",
-          message: "Pure-TS simulation/AGC/contract modules must not access DOM `window`.",
-        },
-        {
-          name: "document",
-          message: "Pure-TS simulation/AGC/contract modules must not access DOM `document`.",
-        },
-      ],
-    },
   },
+  ...Object.entries(ALLOWED_IMPORTS).map(([module, allowed]) => moduleBoundary(module, allowed)),
   {
     files: ["src/sim/**/*.worker.ts"],
     languageOptions: {

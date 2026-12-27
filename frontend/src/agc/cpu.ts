@@ -359,6 +359,7 @@ export class AgcCpu implements DskyCpuBus {
   private readonly channelWriteCapacity: number;
 
   private sourceMap: AgcSourceMap | null = null;
+  private readonly disassembly = new Map<number, ReturnType<typeof disassembleWord>>();
   private entryAddress = 0o4000;
 
   // Architectural control flip-flops
@@ -393,6 +394,7 @@ export class AgcCpu implements DskyCpuBus {
   public loadRom(rom: AgcRomImage): void {
     this.memory.loadFixedRom(rom.words);
     this.sourceMap = rom.sourceMap;
+    this.disassembly.clear();
     this.entryAddress = rom.entryAddress & 0o7777;
     this.reset(this.entryAddress);
   }
@@ -516,6 +518,28 @@ export class AgcCpu implements DskyCpuBus {
     return this.channels[ch] & AGC_MASK_15;
   }
 
+  /**
+   * Hardware input: set a counter cell (`0o24`..`0o60`) that external electronics drive,
+   * such as a CDU angle, hand controller or radar word.
+   */
+  public setInputCounter(counterAddr: number, value: AgcWord): void {
+    this.assertCounterCell(counterAddr);
+    this.memory.erasable[counterAddr] = value & AGC_MASK_15;
+  }
+
+  /** Hardware input: apply signed `PINC`/`MINC` pulses to a counter cell. */
+  public pulseInputCounter(counterAddr: number, pulses: number): void {
+    this.assertCounterCell(counterAddr);
+    for (let i = 0; i < pulses; i++) this.memory.pinc(counterAddr);
+    for (let i = 0; i > pulses; i--) this.memory.minc(counterAddr);
+  }
+
+  private assertCounterCell(addr: number): void {
+    if (addr < AgcAddr.TIME2 || addr > AgcAddr.ALTM) {
+      throw new RangeError(`0o${addr.toString(8)} is not a hardware counter cell`);
+    }
+  }
+
   /** Set an external input channel value (e.g. DSKY keypad, hand controller, radar discretes). */
   public setExternalChannel(channel: number, value: AgcWord): void {
     const ch = channel & 0o77;
@@ -603,12 +627,7 @@ export class AgcCpu implements DskyCpuBus {
     // Advance cycles and hardware timers.
     this.advanceHardwareClock(mctCost);
 
-    const dis = disassembleWord(
-      effWord,
-      extended,
-      wasIndexed ? undefined : flatAddr,
-      this.sourceMap
-    );
+    const dis = this.disassembleCached(effWord, extended, wasIndexed ? -1 : flatAddr);
 
     const entry: AgcTraceEntry = {
       cycle: fetchCycle,
@@ -632,6 +651,21 @@ export class AgcCpu implements DskyCpuBus {
     }
 
     return entry;
+  }
+
+  /** Disassembly is a pure function of the word and address, and loops repeat both constantly. */
+  private disassembleCached(
+    word: AgcWord,
+    extended: boolean,
+    flatAddr: number
+  ): ReturnType<typeof disassembleWord> {
+    const key = ((flatAddr + 1) * 2 + (extended ? 1 : 0)) * 0o200000 + (word & 0o177777);
+    let dis = this.disassembly.get(key);
+    if (!dis) {
+      dis = disassembleWord(word, extended, flatAddr < 0 ? undefined : flatAddr, this.sourceMap);
+      this.disassembly.set(key, dis);
+    }
+    return dis;
   }
 
   /**

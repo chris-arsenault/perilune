@@ -14,6 +14,7 @@
 import {
   DEG_TO_RAD,
   IDENTITY_QUAT,
+  TRANQUILITY_TERRAIN_META,
   type CameraMode,
   type CameraState,
   type ObservatorySnapshot,
@@ -22,11 +23,7 @@ import {
   type Vec3,
 } from "../contracts";
 import { LM_GEOMETRY_CONSTANTS } from "./geometry/lmGeometry";
-import {
-  DEFAULT_TERRAIN_META,
-  evaluatePlanetaryElevationM,
-  evaluateTerrainElevationM,
-} from "./geometry/terrainGeometry";
+import { evaluatePlanetaryElevationM, evaluateTerrainElevationM } from "./geometry/terrainGeometry";
 import {
   bodyPointToWorldEnu,
   clamp,
@@ -116,7 +113,7 @@ function createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
 export class CameraController {
   private mode: CameraMode = "CHASE_ORBIT";
   private readonly modeParams: Record<CameraMode, ModeOrbitParams> = createInitialModeParams();
-  private terrainMeta: TerrainPatchMeta = DEFAULT_TERRAIN_META;
+  private terrainMeta: TerrainPatchMeta = TRANQUILITY_TERRAIN_META;
 
   private positionEnuM: Vec3Mut = [12, -12, 16];
   private targetEnuM: Vec3Mut = [0, 0, 8];
@@ -201,7 +198,7 @@ export class CameraController {
         ];
         desiredPos = vec3Add(desiredTarget, offset);
         // Keep chase camera slightly above local lunar surface
-        const floorZ = this.sampleSurfaceZ(desiredPos[0], desiredPos[1], snapshot) + 0.8;
+        const floorZ = this.sampleSurfaceZ(desiredPos[0], desiredPos[1]) + 0.8;
         if (desiredPos[2] < floorZ) {
           desiredPos[2] = floorZ;
         }
@@ -265,7 +262,7 @@ export class CameraController {
         let groundFocus: Vec3Mut = [
           vehiclePos[0],
           vehiclePos[1],
-          this.sampleSurfaceZ(vehiclePos[0], vehiclePos[1], snapshot),
+          this.sampleSurfaceZ(vehiclePos[0], vehiclePos[1]),
         ];
 
         if (snapshot) {
@@ -299,7 +296,7 @@ export class CameraController {
           Math.sin(p.elevationRad) * autoDist,
         ];
         desiredPos = vec3Add(desiredTarget, offset);
-        const floorZ = this.sampleSurfaceZ(desiredPos[0], desiredPos[1], snapshot) + 1.5;
+        const floorZ = this.sampleSurfaceZ(desiredPos[0], desiredPos[1]) + 1.5;
         if (desiredPos[2] < floorZ) {
           desiredPos[2] = floorZ;
         }
@@ -320,7 +317,7 @@ export class CameraController {
           Math.sin(p.elevationRad) * p.distanceM,
         ];
         desiredPos = vec3Add(desiredTarget, offset);
-        const floorZ = this.sampleSurfaceZ(desiredPos[0], desiredPos[1], snapshot) + 3.0;
+        const floorZ = this.sampleSurfaceZ(desiredPos[0], desiredPos[1]) + 3.0;
         if (desiredPos[2] < floorZ) {
           desiredPos[2] = floorZ;
         }
@@ -354,7 +351,7 @@ export class CameraController {
         this.offsetEnuM = vec3Lerp(this.offsetEnuM, desiredOffset, alpha);
         const nextPos = vec3Add(this.targetEnuM, this.offsetEnuM);
         const floorPad = this.mode === "FREE_ORBIT" ? 3.0 : this.mode === "RADAR_BEAM" ? 1.5 : 0.8;
-        const floorZ = this.sampleSurfaceZ(nextPos[0], nextPos[1], snapshot) + floorPad;
+        const floorZ = this.sampleSurfaceZ(nextPos[0], nextPos[1]) + floorPad;
         if (nextPos[2] < floorZ) {
           nextPos[2] = floorZ;
         }
@@ -400,22 +397,7 @@ export class CameraController {
     };
   }
 
-  private sampleSurfaceZ(x: number, y: number, snapshot: ObservatorySnapshot | null): number {
-    const minX = this.terrainMeta.boundsMinEnuM[0];
-    const maxX = this.terrainMeta.boundsMaxEnuM[0];
-    const minY = this.terrainMeta.boundsMinEnuM[1];
-    const maxY = this.terrainMeta.boundsMaxEnuM[1];
-    if (x >= minX && x <= maxX && y >= minY && y <= maxY) {
-      return evaluateTerrainElevationM(x, y, this.terrainMeta);
-    }
-    const planetaryZ = evaluatePlanetaryElevationM(x, y, this.terrainMeta);
-    if (snapshot) {
-      const dx = x - snapshot.vehicle.positionEnuM[0];
-      const dy = y - snapshot.vehicle.positionEnuM[1];
-      if (dx * dx + dy * dy < 2500 * 2500) {
-        return Math.max(snapshot.vehicle.terrainElevationM, planetaryZ);
-      }
-    }
-    return planetaryZ;
+  private sampleSurfaceZ(x: number, y: number): number {
+    return evaluatePlanetaryElevationM(x, y, this.terrainMeta);
   }
 }

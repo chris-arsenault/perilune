@@ -19,6 +19,8 @@
 import {
   AgcChannelIds,
   DEG_TO_RAD,
+  DPS_GIMBAL_MAX_RAD,
+  DPS_NOZZLE_PIVOT_BODY_M,
   STANDARD_G0,
   type DpsState,
   type RcsJetState,
@@ -46,14 +48,8 @@ export const DPS_ISP_MIN_SEC = 305;
 /** Vacuum specific impulse at full throttle position (s). */
 export const DPS_ISP_MAX_SEC = 311;
 
-/** Maximum slow trim gimbal deflection in pitch and roll (+-6 deg, rad). */
-export const DPS_GIMBAL_MAX_RAD = 6 * DEG_TO_RAD;
-
 /** Electromechanical slow trim gimbal slew rate limit (0.2 deg/s, rad/s). */
 export const DPS_GIMBAL_RATE_RAD_PER_SEC = 0.2 * DEG_TO_RAD;
-
-/** DPS gimbal pivot / thrust application point in LM structural body frame (m). */
-export const DPS_NOZZLE_PIVOT_BODY_M: Vec3 = [0, 0, -1.65];
 
 // ---------------------------------------------------------------------------
 // Reaction Control System (16 x Marquardt R-4D thrusters) constants

@@ -53,6 +53,6 @@ export {
   type ScaleBarMetrics,
 } from "./scaleBarMath";
 export { createWorkerSimClient, type SimClient, type SimClientListener } from "./simClient";
-export { TopBar, type OperationMode, type TopBarProps } from "./TopBar";
+export { TopBar, type TopBarProps } from "./TopBar";
 export { VehicleInspector, type VehicleInspectorProps } from "./VehicleInspector";
 export { ViewportCanvas, type ViewportCanvasProps } from "./ViewportCanvas";

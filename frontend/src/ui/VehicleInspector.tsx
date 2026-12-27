@@ -1,4 +1,12 @@
-import { RAD_TO_DEG, type MissionEvent, type RcsQuadId, type VehicleState6Dof } from "../contracts";
+import {
+  DPS_GIMBAL_MAX_RAD,
+  MAX_STRUT_COMPRESSION_M,
+  RAD_TO_DEG,
+  SLOSH_MAX_ANGLE_RAD,
+  type MissionEvent,
+  type RcsQuadId,
+  type VehicleState6Dof,
+} from "../contracts";
 import {
   formatDistance,
   formatMet,
@@ -21,9 +29,8 @@ export interface VehicleInspectorProps {
   events: readonly MissionEvent[];
 }
 
-const MAX_STRUT_M = 0.81;
-const GIMBAL_MAX_DEG = 6;
-const SLOSH_MAX_DEG = 20;
+const GIMBAL_MAX_DEG = DPS_GIMBAL_MAX_RAD * RAD_TO_DEG;
+const SLOSH_MAX_DEG = SLOSH_MAX_ANGLE_RAD * RAD_TO_DEG;
 
 export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
   const explain = useExplain();
@@ -409,7 +416,7 @@ export function VehicleInspector({ vehicle, events }: VehicleInspectorProps) {
           {legs.map((leg) => {
             const compPct = Math.max(
               0,
-              Math.min(100, (safeFinite(leg.strutCompressionM, 0) / MAX_STRUT_M) * 100)
+              Math.min(100, (safeFinite(leg.strutCompressionM, 0) / MAX_STRUT_COMPRESSION_M) * 100)
             );
             return (
               <div

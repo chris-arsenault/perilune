@@ -14,13 +14,12 @@
  */
 
 import {
-  DEG_TO_RAD,
   MOON_MU,
-  MOON_OMEGA,
+  MOON_OMEGA_VEC_ENU,
+  MOON_POLE_UNIT_ENU,
   MOON_RADIUS,
   RAD_TO_DEG,
   STANDARD_G0,
-  TRANQUILITY_LAT_DEG,
   ZERO_VEC3,
   type Vec3,
   type VehicleState6Dof,
@@ -81,15 +80,8 @@ export interface OrbitalFlightStats {
   isSuborbital: boolean;
 }
 
-const SITE_LAT_RAD = TRANQUILITY_LAT_DEG * DEG_TO_RAD;
-
-/** Unit vector along the Moon's North spin axis in Tranquility Base ENU. */
-const POLE_Y = Math.cos(SITE_LAT_RAD);
-const POLE_Z = Math.sin(SITE_LAT_RAD);
-
-/** Lunar sidereal angular velocity components `[0, Omega_y, Omega_z]` in ENU (rad / s). */
-const OMEGA_Y = MOON_OMEGA * POLE_Y;
-const OMEGA_Z = MOON_OMEGA * POLE_Z;
+const [, POLE_Y, POLE_Z] = MOON_POLE_UNIT_ENU;
+const [, OMEGA_Y, OMEGA_Z] = MOON_OMEGA_VEC_ENU;
 
 /** Fallback vacuum specific impulse for TRW LMDE when `ispSec` is uninitialized (s). */
 const FALLBACK_DPS_ISP_SEC = 311;

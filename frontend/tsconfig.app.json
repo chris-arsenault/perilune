@@ -21,5 +21,6 @@
     "noUncheckedSideEffectImports": true,
     "noUncheckedIndexedAccess": false
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/hostGlobals.d.ts"]
 }

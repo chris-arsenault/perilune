@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
 import {
+  DEFAULT_PERTURBATIONS,
   ZERO_VEC3,
   type CameraMode,
   type CameraState,
   type DskyKey,
   type ObservatorySnapshot,
-  type PerturbationConfig,
+  type OperationMode,
   type RenderOverlayFlags,
   type SimCommand,
   type SimScenarioPreset,
@@ -30,7 +31,6 @@ import {
   ViewportCanvas,
   createWorkerSimClient,
   useExplain,
-  type OperationMode,
   type SimClient,
 } from "./ui";
 import { buildInspectorTabPopup } from "./ui/popupContentTopBar";
@@ -43,16 +43,6 @@ export interface AppProps {
 }
 
 type InspectorTab = "AGC" | "GUIDANCE" | "VEHICLE";
-
-const DEFAULT_PERTURBATIONS: PerturbationConfig = {
-  j2Gravity: true,
-  coriolisAndCentrifugal: true,
-  sloshDamping: true,
-  cgShiftWithBurn: true,
-  radarNoise: true,
-  rrSlewAlarm1202: true,
-  boulderFieldAtLanding: true,
-};
 
 const CAMERA_KEY_MAP: Readonly<Record<string, CameraMode>> = {
   "1": "CHASE_ORBIT",
@@ -224,6 +214,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.phase !== prev.phase ||
             snap.controlMode !== prev.controlMode ||
             snap.agc.dsky.alarmCode !== prev.agc.dsky.alarmCode ||
+            snap.crew.lastKeypress?.seq !== prev.crew.lastKeypress?.seq ||
             snap.vehicle.contactLight !== prev.vehicle.contactLight ||
             snap.vehicle.touchdownStatus !== prev.vehicle.touchdownStatus;
 
@@ -333,38 +324,20 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const handleOperationModeChange = useCallback(
     (mode: OperationMode) => {
       setOperationMode(mode);
-      if (mode === "AUTO") {
-        sendCommand({
-          type: "SET_MANUAL_INPUT",
-          input: { pitchRateCmd: 0, rollRateCmd: 0, yawRateCmd: 0 },
-        });
-        sendCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
-      } else {
-        sendCommand({ type: "SET_CONTROL_MODE", mode: "P66_ROD" });
-      }
+      sendCommand({ type: "SET_OPERATION_MODE", mode });
     },
     [sendCommand]
   );
 
-  // Automated crew tape DSKY response: in AUTO mode, visibly press KEY_REL on the
-  // DSKY keypad ~1.6 s after an authentic 1202/1201 alarm trips so the user sees the
-  // historical astronaut input happen live.
-  const activeAlarmCode = snapshot?.agc.dsky.alarmCode ?? null;
+  // Show and sound the keys the scripted crew presses
+  const lastKeypress = snapshot?.crew.lastKeypress ?? null;
+  const crewKey = lastKeypress?.by === "CREW" ? lastKeypress.key : null;
+  const crewKeySeq = lastKeypress?.by === "CREW" ? lastKeypress.seq : null;
   useEffect(() => {
-    if (operationMode !== "AUTO" || activeAlarmCode === null) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      if (operationModeRef.current === "AUTO") {
-        flashDskyKey("KEY_REL");
-        soundRef.current?.playDskyKey("KEY_REL");
-        clientRef.current?.send({ type: "DSKY_KEY", key: "KEY_REL" });
-      }
-    }, 1600);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [operationMode, activeAlarmCode, flashDskyKey]);
+    if (crewKey === null || crewKeySeq === null) return;
+    flashDskyKey(crewKey);
+    soundRef.current?.playDskyKey(crewKey);
+  }, [crewKey, crewKeySeq, flashDskyKey]);
 
   const handleSelectPreset = useCallback(
     (preset: SimScenarioPreset) => {
@@ -543,7 +516,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
                   operationMode={operationMode}
                   controlMode={controlMode}
                   perturbations={perturbations}
-                  dap={snapshot?.dap ?? null}
+                  stick={snapshot?.crew.stick ?? null}
                   dps={snapshot?.vehicle.dps ?? null}
                   klumpp={snapshot?.klumpp ?? null}
                   onCommand={sendCommand}

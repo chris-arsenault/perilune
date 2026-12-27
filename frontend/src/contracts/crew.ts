@@ -1,0 +1,33 @@
+/** Crew contracts: who is at the controls, and what they are doing with them. */
+
+import type { DskyKey } from "./agc";
+
+/** `AUTO`: the scripted crew acts. `MANUAL`: the person at the page acts. */
+export type OperationMode = "AUTO" | "MANUAL";
+
+/** Hand controller deflection, each axis in `[-1, 1]`. */
+export interface StickDeflection {
+  pitch: number;
+  roll: number;
+  yaw: number;
+}
+
+/** One DSKY keypress, numbered so a viewer can tell a new press from a repeated snapshot. */
+export interface CrewKeypress {
+  seq: number;
+  key: DskyKey;
+  missionTimeSec: number;
+  /** `CREW` for the scripted crew, `USER` for the person at the page. */
+  by: "CREW" | "USER";
+}
+
+/** Crew activity published with every snapshot. */
+export interface CrewTelemetry {
+  operationMode: OperationMode;
+  /**
+   * `MANUAL`: the deflection being flown. `AUTO`: the deflection that would ask for what
+   * the autopilot is doing; the real controller is centered and the AGC flies.
+   */
+  stick: StickDeflection;
+  lastKeypress: CrewKeypress | null;
+}

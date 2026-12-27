@@ -215,7 +215,8 @@ function makeMockDap(): DapPhasePlaneState {
       ],
       deadbandDeg: 0.3,
       rateLimitDegPerSec: 5.0,
-      switchParabolaAccelDegPerSec2: 4.5,
+      switchLinearSec: 0.5,
+      switchQuadSec2PerDeg: 0.3,
     },
     roll: {
       axis: "ROLL",
@@ -223,7 +224,8 @@ function makeMockDap(): DapPhasePlaneState {
       trail: [{ angleErrorDeg: -0.2, rateErrorDegPerSec: 0.2, firing: 0 }],
       deadbandDeg: 0.3,
       rateLimitDegPerSec: 5.0,
-      switchParabolaAccelDegPerSec2: 6.2,
+      switchLinearSec: 0.5,
+      switchQuadSec2PerDeg: 0.3,
     },
     yaw: {
       axis: "YAW",
@@ -234,7 +236,8 @@ function makeMockDap(): DapPhasePlaneState {
       ],
       deadbandDeg: 0.3,
       rateLimitDegPerSec: 5.0,
-      switchParabolaAccelDegPerSec2: 4.1,
+      switchLinearSec: 0.5,
+      switchQuadSec2PerDeg: 0.3,
     },
     wideDeadband: false,
     minImpulseMode: false,
@@ -247,7 +250,6 @@ function makeMockKlumpp(): KlumppState {
     tgoSec: 112.4,
     targetPosEnuM: [0, 0, 0],
     targetVelEnuMps: [0, 0, -0.9],
-    targetAccelEnuMps2: [0, 0, 1.62],
     commandedAccelEnuMps2: [0.42, -0.15, 2.35],
     commandedThrustEnuN: [3500, -1200, 19500],
     commandedAttitude: IDENTITY_QUAT,
@@ -445,6 +447,7 @@ function makeMockSnapshot(overrides?: Partial<ObservatorySnapshot>): Observatory
     klumpp: makeMockKlumpp(),
     dap: makeMockDap(),
     agc: makeMockAgc(),
+    crew: { operationMode: "AUTO", stick: { pitch: 0, roll: 0, yaw: 0 }, lastKeypress: null },
     events: [
       {
         id: "ev-1",
@@ -621,7 +624,7 @@ describe("Perilune Observatory UI Components", () => {
     const verbBtn = container.querySelector('[data-testid="dsky-key-VERB"]') as HTMLButtonElement;
     const entrBtn = container.querySelector('[data-testid="dsky-key-ENTR"]') as HTMLButtonElement;
     const macro1202 = container.querySelector(
-      '[data-testid="dsky-macro-1202"]'
+      '[data-testid="dsky-macro-rr-overload"]'
     ) as HTMLButtonElement;
 
     act(() => {
@@ -632,7 +635,7 @@ describe("Perilune Observatory UI Components", () => {
 
     expect(onCommand).toHaveBeenNthCalledWith(1, { type: "DSKY_KEY", key: "VERB" });
     expect(onCommand).toHaveBeenNthCalledWith(2, { type: "DSKY_KEY", key: "ENTR" });
-    expect(onCommand).toHaveBeenNthCalledWith(3, { type: "INJECT_ALARM", code: 0o1202 });
+    expect(onCommand).toHaveBeenNthCalledWith(3, { type: "INJECT_RR_OVERLOAD" });
   });
 
   it("AgcInspector renders registers, source-mapped trace rows, PC comment, and channel bits", () => {
@@ -664,7 +667,8 @@ describe("Perilune Observatory UI Components", () => {
   it("GuidanceInspector renders all 3 DAP phase-plane SVGs without NaN values", () => {
     const dap = makeMockDap();
     // Inject a pathological NaN/zero case on roll to verify resilience
-    dap.roll.switchParabolaAccelDegPerSec2 = 0;
+    dap.roll.switchLinearSec = 0;
+    dap.roll.switchQuadSec2PerDeg = 0;
     const klumpp = makeMockKlumpp();
     const vehicle = makeMockVehicle();
 
@@ -782,7 +786,7 @@ describe("Perilune Observatory UI Components", () => {
     act(() => {
       manualToggleBtn.click();
     });
-    expect(mock.sent).toContainEqual({ type: "SET_CONTROL_MODE", mode: "P66_ROD" });
+    expect(mock.sent).toContainEqual({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
 
     const engageP66Btn = container.querySelector(
       '[data-testid="btn-engage-p66"]'
@@ -1827,7 +1831,8 @@ describe("Custom Observatory Explanatory Popups", () => {
         axis: "PITCH",
         deadbandDeg: 0.5,
         rateLimitDegPerSec: 4,
-        switchParabolaAccelDegPerSec2: 5,
+        switchLinearSec: 0.5,
+        switchQuadSec2PerDeg: 0.3,
         current: { angleErrorDeg: 1.4, rateErrorDegPerSec: 0.8, firing: 1 },
         trail: [],
       },
@@ -1835,7 +1840,8 @@ describe("Custom Observatory Explanatory Popups", () => {
         axis: "ROLL",
         deadbandDeg: 0.5,
         rateLimitDegPerSec: 4,
-        switchParabolaAccelDegPerSec2: 5,
+        switchLinearSec: 0.5,
+        switchQuadSec2PerDeg: 0.3,
         current: { angleErrorDeg: 0.1, rateErrorDegPerSec: 0.0, firing: 0 },
         trail: [],
       },
@@ -1843,7 +1849,8 @@ describe("Custom Observatory Explanatory Popups", () => {
         axis: "YAW",
         deadbandDeg: 0.5,
         rateLimitDegPerSec: 4,
-        switchParabolaAccelDegPerSec2: 5,
+        switchLinearSec: 0.5,
+        switchQuadSec2PerDeg: 0.3,
         current: { angleErrorDeg: -0.9, rateErrorDegPerSec: -0.4, firing: -1 },
         trail: [],
       },
@@ -1857,7 +1864,6 @@ describe("Custom Observatory Explanatory Popups", () => {
       commandedAttitude: IDENTITY_QUAT,
       targetPosEnuM: [0, 0, 0],
       targetVelEnuMps: [0, 0, -2.5],
-      targetAccelEnuMps2: [0, 0, 1.62],
       attitudeErrorDeg: [0.2, 1.1, -0.4],
       lpdAngleDeg: 28.5,
       lpdTargetEnuM: [0, 0, 0],

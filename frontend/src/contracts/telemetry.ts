@@ -4,6 +4,7 @@
  */
 
 import type { AgcSnapshot, DskyKey } from "./agc";
+import type { CrewTelemetry, OperationMode } from "./crew";
 import type { Quat, Vec3 } from "./math";
 import type {
   CrewTapeEvent,
@@ -40,8 +41,6 @@ export interface KlumppState {
   targetPosEnuM: Vec3;
   /** Active guidance target velocity in ENU frame (m / s). */
   targetVelEnuMps: Vec3;
-  /** Active guidance target terminal acceleration in ENU frame (m / s^2). */
-  targetAccelEnuMps2: Vec3;
   /** Commanded net acceleration vector in ENU frame (m / s^2). */
   commandedAccelEnuMps2: Vec3;
   /** Commanded DPS thrust vector in ENU frame (N). */
@@ -83,8 +82,12 @@ export interface DapAxisPhasePlane {
   deadbandDeg: number;
   /** Maximum coast rate limit (deg / s). */
   rateLimitDegPerSec: number;
-  /** Effective RCS angular acceleration defining switching parabolas (deg / s^2). */
-  switchParabolaAccelDegPerSec2: number;
+  /**
+   * Switching curves of the flight software: jets fire outside
+   * `e = +-deadband + w * switchLinearSec + w|w| * switchQuadSec2PerDeg` (deg, deg / s).
+   */
+  switchLinearSec: number;
+  switchQuadSec2PerDeg: number;
 }
 
 /** Three-axis LM Digital Autopilot phase-plane telemetry. */
@@ -132,6 +135,7 @@ export interface ObservatorySnapshot {
   klumpp: KlumppState;
   dap: DapPhasePlaneState;
   agc: AgcSnapshot;
+  crew: CrewTelemetry;
   events: readonly MissionEvent[];
   activeCrewCallout: CrewTapeEvent | null;
   /** Downsampled historical flight path positions in ENU frame (m). */
@@ -155,10 +159,11 @@ export type SimCommand =
   | { type: "SET_AUTO_TIME_SCALE"; enabled: boolean }
   | { type: "LOAD_PRESET"; preset: SimScenarioPreset }
   | { type: "DSKY_KEY"; key: DskyKey }
+  | { type: "SET_OPERATION_MODE"; mode: OperationMode }
   | { type: "SET_CONTROL_MODE"; mode: ControlMode }
   | { type: "SET_MANUAL_INPUT"; input: Partial<ManualControlInput> }
   | { type: "SET_PERTURBATIONS"; perturbations: Partial<PerturbationConfig> }
-  | { type: "INJECT_ALARM"; code: 0o1201 | 0o1202 }
+  | { type: "INJECT_RR_OVERLOAD" }
   | { type: "REDESIGNATE_LPD"; downrangeClicks: number; crossrangeClicks: number }
   | { type: "ROD_CLICK"; deltaClicks: number }
   | { type: "ENGAGE_P66" }

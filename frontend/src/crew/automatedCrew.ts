@@ -1,0 +1,72 @@
+/**
+ * The scripted Apollo 11 crew that acts in `AUTO` mode.
+ *
+ * It sees only what a crew member sees (the clock and the DSKY) and acts only through
+ * `CrewAction`s, which the simulation feeds to the same switches and keys a person uses.
+ * Everything runs on mission time, so a flight is identical at any time warp.
+ */
+
+import type { DskyKey, SimCommand } from "../contracts";
+import { APOLLO11_PROCEDURES, type CrewProcedure } from "./procedures";
+
+/** What the crew can see. */
+export interface CrewObservation {
+  missionTimeSec: number;
+  /** DSKY `PROG` caution lamp. */
+  progLampLit: boolean;
+}
+
+/** The crew's hands: the subset of commands that are physical cockpit inputs. */
+export type CrewAction = Extract<
+  SimCommand,
+  { type: "DSKY_KEY" | "SET_MANUAL_INPUT" | "SET_CONTROL_MODE" | "ROD_CLICK" | "REDESIGNATE_LPD" }
+>;
+
+/** Time from the `PROG` lamp lighting to the crew pressing `KEY REL`. */
+export const ALARM_REACTION_SEC = 1.6;
+
+/** Time between keys in a typed sequence. */
+export const KEY_INTERVAL_SEC = 0.2;
+
+export class AutomatedCrew {
+  private pendingProcedures: CrewProcedure[] = [];
+  private keyQueue: DskyKey[] = [];
+  private nextKeySec = 0;
+  private lampSeenSec: number | null = null;
+  private alarmAnswered = false;
+
+  constructor(private readonly procedures: readonly CrewProcedure[] = APOLLO11_PROCEDURES) {}
+
+  /** Take the controls at `missionTimeSec`. Procedures already past are not replayed. */
+  public takeOver(missionTimeSec: number): void {
+    this.pendingProcedures = this.procedures.filter((p) => p.missionTimeSec >= missionTimeSec);
+    this.keyQueue = [];
+    this.nextKeySec = missionTimeSec;
+    this.lampSeenSec = null;
+    this.alarmAnswered = false;
+  }
+
+  /** Observe one tick and return the inputs made during it. */
+  public step(seen: CrewObservation): CrewAction[] {
+    const now = seen.missionTimeSec;
+
+    while (this.pendingProcedures.length > 0 && this.pendingProcedures[0].missionTimeSec <= now) {
+      this.keyQueue.push(...this.pendingProcedures[0].keys);
+      this.pendingProcedures.shift();
+    }
+
+    if (!seen.progLampLit) {
+      this.lampSeenSec = null;
+      this.alarmAnswered = false;
+    } else if (this.lampSeenSec === null) {
+      this.lampSeenSec = now;
+    } else if (!this.alarmAnswered && now - this.lampSeenSec >= ALARM_REACTION_SEC) {
+      this.alarmAnswered = true;
+      this.keyQueue = ["KEY_REL"];
+    }
+
+    if (this.keyQueue.length === 0 || now < this.nextKeySec) return [];
+    this.nextKeySec = now + KEY_INTERVAL_SEC;
+    return [{ type: "DSKY_KEY", key: this.keyQueue.shift()! }];
+  }
+}

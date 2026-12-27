@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { IDENTITY_QUAT, MOON_MU, MOON_RADIUS, ZERO_VEC3 } from "../contracts";
+import { IDENTITY_QUAT, MOON_MU, MOON_POLE_UNIT_ENU, MOON_RADIUS, ZERO_VEC3 } from "../contracts";
 import {
   computeCoriolisAndCentrifugalEnu,
   computeJ2GravityEnu,
   computePointMassGravityEnu,
   computeSpecificOrbitalEnergy,
   getAltitudeAboveDatum,
-  MOON_POLE_UNIT_ENU,
 } from "./gravity";
 import { IDLE_ACTUATOR_COMMAND, LmPhysicsEngine } from "./lmPhysics";
 import {

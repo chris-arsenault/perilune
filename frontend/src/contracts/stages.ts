@@ -9,6 +9,7 @@
 
 import type { OperationMode } from "./crew";
 import {
+  EARTH_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_KSC_FRAME_DESCRIPTOR,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   type CelestialBodyId,
@@ -100,8 +101,26 @@ export const LAUNCH_TLI_STAGE: MissionStageDescriptor = {
   },
 };
 
+/** Canonical stage descriptor for the Apollo 11 TLI, Translunar Coast & Lunar Orbit Insertion stage. */
+export const CISLUNAR_LOI_STAGE: MissionStageDescriptor = {
+  id: "CISLUNAR_LOI",
+  label: "Apollo 11 TLI, Coast & LOI",
+  shortLabel: "CISLUNAR",
+  primaryBody: "EARTH",
+  frame: EARTH_INERTIAL_FRAME_DESCRIPTOR,
+  activeVehicle: "CSM_COLUMBIA",
+  flightComputer: "CMC_COLOSSUS",
+  presets: ["TLI_FULL", "TLI_BURN", "TDE_DOCKING", "TRANSLUNAR_COAST", "LOI_BURN"],
+  maxTimeScale: 4096,
+  defaultControlMode: {
+    AUTO: "PGNS_AUTO",
+    MANUAL: "MANUAL_DIRECT",
+  },
+};
+
 const STAGE_DESCRIPTORS: Readonly<Partial<Record<MissionStageId, MissionStageDescriptor>>> = {
   LAUNCH_TLI: LAUNCH_TLI_STAGE,
+  CISLUNAR_LOI: CISLUNAR_LOI_STAGE,
   POWERED_DESCENT: POWERED_DESCENT_STAGE,
 };
 

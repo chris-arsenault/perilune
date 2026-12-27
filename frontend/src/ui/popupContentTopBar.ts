@@ -282,6 +282,42 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
         "S-IVB Burn 1 complete — Apollo 11 is in a 100 nmi Earth parking orbit checking out systems prior to TLI.",
       tone: "emerald",
     },
+    TLI_BURN: {
+      prog: "P15 Trans-Lunar Injection (TLI)",
+      summary:
+        "S-IVB single J-2 engine reignites for ~3.16 km/s delta-V to boost Apollo 11 out of Earth Parking Orbit toward the Moon.",
+      tone: "cyan",
+    },
+    TDE_DOCKING: {
+      prog: "Transposition, Docking & Extraction (TD&E)",
+      summary:
+        "CSM Columbia separates from the S-IVB, turns 180°, docks with LM Eagle inside the SLA, and extracts it for translunar flight.",
+      tone: "amber",
+    },
+    TRANSLUNAR_COAST: {
+      prog: "P23 Translunar Coast & PTC Roll",
+      summary:
+        "Docked CSM+LM stack coasts across Earth–Moon 3-body space in slow Passive Thermal Control barbecue roll toward lunar SOI.",
+      tone: "muted",
+    },
+    MCC_BURN: {
+      prog: "P40 Midcourse Correction (MCC)",
+      summary:
+        "Brief SPS burn fine-tunes the translunar corridor to hit the nominal 115 km far-side lunar perilune target.",
+      tone: "cyan",
+    },
+    LOI_BURN: {
+      prog: "P40 Lunar Orbit Insertion (LOI-1)",
+      summary:
+        "SPS fires retrograde behind the Moon during Earth LOS to capture CSM Columbia and LM Eagle into closed lunar orbit.",
+      tone: "cyan",
+    },
+    LUNAR_ORBIT: {
+      prog: "P20 Lunar Orbit Achieved",
+      summary:
+        "LOI-1 complete — Apollo 11 is captured in a stable retrograde lunar orbit preparing for descent operations.",
+      tone: "emerald",
+    },
   };
   const info = details[phase];
   const isLaunchPhase =
@@ -580,6 +616,36 @@ export function buildPresetPopup(
       what: "Starts during S-IVB Burn 1 closing on 7,793 m/s orbital velocity at 185.2 km altitude.",
       read: "Watch periapsis rise above the atmosphere and S-IVB engine cutoff (SECO-1) establish the 100 nmi Apollo 11 parking orbit.",
       start: "T+09:30 · ~184 km ALT · 1× J-2",
+    },
+    TLI_FULL: {
+      title: "FULL CISLUNAR FLIGHT (TLI → COAST → LOI)",
+      what: "Starts 10 seconds before S-IVB TLI ignition in 185.2 km Earth Parking Orbit and flies all the way to lunar orbit capture.",
+      read: "Watch J-2 TLI boost, TD&E docking, 3-day Earth–Moon 3-body coast, far-side LOS, and SPS LOI-1 capture.",
+      start: "GET 02:44:06 · 185 km EPO · S-IVB Stack",
+    },
+    TLI_BURN: {
+      title: "TRANS-LUNAR INJECTION BURN (P15)",
+      what: "Starts right at S-IVB J-2 ignition in Earth Parking Orbit for the ~3.16 km/s translunar escape burn.",
+      read: "Track Vgo countdown, prograde TVC steering, and rising apogee out past the Moon's orbit.",
+      start: "GET 02:44:16 · 185 km EPO · J-2 Active",
+    },
+    TDE_DOCKING: {
+      title: "TRANSPOSITION, DOCKING & EXTRACTION",
+      what: "Starts after TLI cutoff with CSM Columbia separated from the S-IVB facing LM Eagle inside the open SLA.",
+      read: "Monitor SM RCS 16-jet pulses, docking range and closure rate, and LM extraction.",
+      start: "GET 03:14 · Post-TLI · CSM Free",
+    },
+    TRANSLUNAR_COAST: {
+      title: "TRANSLUNAR COAST (3-BODY TRANSFER)",
+      what: "Starts 36 hours into the 3-body Earth–Moon transfer with CSM+LM docked in Passive Thermal Control roll.",
+      read: "Warp up to 4096× across cislunar space, cross the Lunar SOI, and watch lunar perilune approach.",
+      start: "GET 38:44 · Mid-Cislunar · CSM+LM",
+    },
+    LOI_BURN: {
+      title: "LUNAR ORBIT INSERTION (LOI-1)",
+      what: "Starts 10 minutes before far-side lunar perilune inside Lunar SOI, aligned retrograde for SPS ignition.",
+      read: "Watch Earth LOS behind the Moon as the SPS burns ~368 s to capture into closed retrograde lunar orbit.",
+      start: "GET 77:00 · Lunar SOI · Pre-LOI",
     },
   };
   const info = details[preset];

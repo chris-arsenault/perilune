@@ -10,36 +10,21 @@
  * `CHAN_DPS_THROTTLE 0o14`, `CHAN_ROLLJETS 0o06`).
  */
 
-import { AgcAddr, toAgc15, type AgcCpu } from "../agc";
 import {
   AgcChannelIds,
   SATURN_V_STAGES,
-  type AgcInterruptId,
-  type DskyKey,
   type LaunchVehicleTelemetry,
   type SaturnVStageIndex,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
-import { LAUNCH_ENGINE_BITS, LAUNCH_MODE_BITS, LAUNCH_SCALES, radToCduWord } from "../fsw";
+import { LAUNCH_ENGINE_BITS, LAUNCH_MODE_BITS, LAUNCH_SCALES } from "../fsw";
 import { clamp, type SaturnVActuatorCommand } from "../physics";
-import { NEUTRAL_INPUT, type CockpitSwitches } from "./agcInterface";
+import { BaseAgcHardwareInterface, decodeSigned7 } from "./agcInterfaceBase";
 
-/** Decode a 7-bit signed two's-complement integer (`0..127` -> `-64..+63`). */
-function decodeSigned7(bits7: number): number {
-  const v = bits7 & 0x7f;
-  return v >= 64 ? v - 128 : v;
-}
-
-export class LaunchVehicleInterface {
-  public switches: CockpitSwitches = {
-    controlMode: "PGNS_AUTO",
-    input: { ...NEUTRAL_INPUT },
-  };
+export class LaunchVehicleInterface extends BaseAgcHardwareInterface {
   private holdDownReleased = false;
   private towerCleared = false;
-
-  constructor(private readonly cpu: AgcCpu) {}
 
   /** Decode Saturn V actuator & staging commands strictly from AGC output channels `0o06`, `0o12`, `0o14`. */
   public readActuators(): SaturnVActuatorCommand {
@@ -100,18 +85,10 @@ export class LaunchVehicleInterface {
     pipaDeltaPulses: Vec3,
     launch?: LaunchVehicleTelemetry
   ): void {
-    // 1. Cycle-stealing PIPA pulse increments (0.0585 m/s per pulse in Saturn V body frame)
-    this.cpu.pulseInputCounter(AgcAddr.PIPAX, pipaDeltaPulses[0]);
-    this.cpu.pulseInputCounter(AgcAddr.PIPAY, pipaDeltaPulses[1]);
-    this.cpu.pulseInputCounter(AgcAddr.PIPAZ, pipaDeltaPulses[2]);
+    // 1. Cycle-stealing PIPA pulses & 15-bit 72 deg Launch REFSMMAT IMU CDU gimbal angles
+    this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
 
-    // 2. Quantized 15-bit two's-complement IMU CDU gimbal angles relative to 72 deg Launch REFSMMAT
-    const [outerX, innerY, middleZ] = vehicle.imu.gimbalAnglesRad;
-    this.cpu.setInputCounter(AgcAddr.CDUX, radToCduWord(outerX));
-    this.cpu.setInputCounter(AgcAddr.CDUY, radToCduWord(innerY));
-    this.cpu.setInputCounter(AgcAddr.CDUZ, radToCduWord(middleZ));
-
-    // 3. Discrete mode/liftoff flags & RHC counters
+    // 2. Discrete mode/liftoff flags & RHC counters
     if (launch) {
       this.holdDownReleased = launch.holdDownReleased;
       this.towerCleared = launch.towerCleared;
@@ -136,51 +113,10 @@ export class LaunchVehicleInterface {
       modeWord &= ~LAUNCH_MODE_BITS.TOWER_CLEARED;
     }
 
-    const modeCode =
-      this.switches.controlMode === "PGNS_AUTO"
-        ? 0
-        : this.switches.controlMode === "PGNS_ATT_HOLD"
-          ? 1
-          : this.switches.controlMode === "P66_ROD"
-            ? 2
-            : 3;
+    const modeCode = this.encodeControlModeBits();
     modeWord = (modeWord & ~LAUNCH_MODE_BITS.MODE_MASK) | (modeCode << LAUNCH_MODE_BITS.MODE_SHIFT);
 
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, modeWord);
-
-    this.cpu.setInputCounter(
-      AgcAddr.P_RHC,
-      toAgc15(Math.round(clamp(this.switches.input.rollRateCmd, -1, 1) * 1024))
-    );
-    this.cpu.setInputCounter(
-      AgcAddr.Q_RHC,
-      toAgc15(Math.round(clamp(this.switches.input.pitchRateCmd, -1, 1) * 1024))
-    );
-    this.cpu.setInputCounter(
-      AgcAddr.R_RHC,
-      toAgc15(Math.round(clamp(this.switches.input.yawRateCmd, -1, 1) * 1024))
-    );
-  }
-
-  /** Press a DSKY key and advance CPU instructions until the key interrupt is serviced. */
-  public pressDskyKey(key: DskyKey): void {
-    this.cpu.pressDskyKey(key);
-    if (key === "PRO") {
-      for (let i = 0; i < 400; i++) {
-        this.cpu.stepInstruction();
-      }
-      this.cpu.releaseDskyProceed();
-    } else {
-      this.runUntilServiced("KEYRUPT1", 500);
-    }
-  }
-
-  private runUntilServiced(interrupt: AgcInterruptId, maxInstructions: number): void {
-    for (let i = 0; i < maxInstructions; i++) {
-      this.cpu.stepInstruction();
-      if (!this.cpu.getPendingInterrupts().includes(interrupt) && !this.cpu.getRegisters().inrupt) {
-        break;
-      }
-    }
+    this.pushRhcCounters();
   }
 }

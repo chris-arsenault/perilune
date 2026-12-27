@@ -1,11 +1,13 @@
 /**
  * Closed-loop Apollo 11 Saturn V (SA-506) Launch to Earth Parking Orbit simulation.
  *
- * Orchestrates the exact 40 Hz (`0.025 s`) deterministic closed loop between:
+ * Extends `BaseStageSimulation` for deterministic 40 Hz (`0.025 s`) stepping, fractional
+ * MCT advancement, and common command dispatch; orchestrates:
  * - `SaturnVPhysicsEngine` (6-DOF rigid-body Earth ascent, US-76 atmosphere, transonic aero,
  *   3-stage ambient-pressure propulsion, ballistic companion spent stages, PIPA/CDU sensors)
  * - `LaunchComputerHarness` (Block II `AgcCpu` executing clean-room `COLOSSUS-249-PERILUNE`
  *   Program `P11` + Vacuum IGM + 10 Hz TVC DAP strictly across hardware I/O channels)
+ * - `FlightRecorder` (bounded mission event ring buffer + altitude-adaptive ascent trail)
  * - `getActiveLaunchCrewCallout` (authentic Apollo 11 SA-506 air-to-ground voice tape)
  *
  * 100% pure TypeScript with zero React or DOM dependencies.
@@ -13,26 +15,19 @@
 
 import type { AgcCpu } from "../agc";
 import {
-  AGC_MCT_SEC,
   DEFAULT_PERTURBATIONS,
   EARTH_RADIUS,
   LAUNCH_TLI_STAGE,
   type AgcRomImage,
   type CompanionBodyState,
-  type ControlMode,
-  type CrewKeypress,
-  type DskyKey,
   type GuidancePhase,
   type LaunchScenarioPreset,
   type LaunchVehicleTelemetry,
   type MissionEvent,
   type MissionStageDescriptor,
   type ObservatorySnapshot,
-  type OperationMode,
   type PerturbationConfig,
   type SaturnVStageIndex,
-  type SimCommand,
-  type SimPerfStats,
   type SimScenarioPreset,
   type TerrainPatchMeta,
   type Vec3,
@@ -44,17 +39,16 @@ import {
   computeEarthGravityEnu,
   getEarthAltitudeM,
   quatRotateVec,
+  rk4CombineVec3,
   SaturnVPhysicsEngine,
-  vecDistance,
+  vecAddScaled,
   type SaturnVStepResult,
 } from "../physics";
+import { BaseStageSimulation, type StageComputerHandle } from "./baseSimulation";
+import { FlightRecorder } from "./flightRecorder";
 import { LaunchComputerHarness } from "./launchComputerHarness";
-import { FIXED_TICK_SEC } from "./missionSimulation";
-import type { MissionStageController } from "./stageDirector";
 import { computeLaunchAutoTimeScale } from "./timeWarp";
 
-const MAX_HISTORY_POINTS = 400;
-const MAX_MISSION_EVENTS = 80;
 const PREDICTED_ARC_POINTS = 64;
 
 const VALID_LAUNCH_PRESETS: ReadonlySet<string> = new Set<LaunchScenarioPreset>([
@@ -87,12 +81,8 @@ function predictLaunchOrbitalArc(
   perturbations: PerturbationConfig
 ): Vec3[] {
   const points: Vec3[] = [vehicle.positionEnuM];
-  let px = vehicle.positionEnuM[0];
-  let py = vehicle.positionEnuM[1];
-  let pz = vehicle.positionEnuM[2];
-  let vx = vehicle.velocityEnuMps[0];
-  let vy = vehicle.velocityEnuMps[1];
-  let vz = vehicle.velocityEnuMps[2];
+  let pos: Vec3 = vehicle.positionEnuM;
+  let vel: Vec3 = vehicle.velocityEnuMps;
 
   if (!launch.holdDownReleased) {
     return points;
@@ -104,7 +94,7 @@ function predictLaunchOrbitalArc(
     launch.engineThrustN > 1_000 &&
     vehicle.mass.totalMassKg > 1_000;
 
-  if (!poweredBoost && Math.hypot(vx, vy, vz) < 10) {
+  if (!poweredBoost && Math.hypot(vel[0], vel[1], vel[2]) < 10) {
     return points;
   }
 
@@ -119,7 +109,6 @@ function predictLaunchOrbitalArc(
       : 180;
   const h = horizonSec / PREDICTED_ARC_POINTS;
   const halfH = 0.5 * h;
-  const w6 = h / 6;
 
   // Initial body +Z thrust direction in ENU and constant propellant burn rate for powered preview
   const bodyZEnu = quatRotateVec(vehicle.attitude, [0, 0, 1]);
@@ -166,51 +155,35 @@ function predictLaunchOrbitalArc(
 
   for (let i = 0; i < PREDICTED_ARC_POINTS; i++) {
     const t0 = i * h;
-    const a1 = evalAccel([px, py, pz], [vx, vy, vz], t0);
+    const a1 = evalAccel(pos, vel, t0);
 
-    const p2x = px + halfH * vx;
-    const p2y = py + halfH * vy;
-    const p2z = pz + halfH * vz;
-    const v2x = vx + halfH * a1[0];
-    const v2y = vy + halfH * a1[1];
-    const v2z = vz + halfH * a1[2];
-    const a2 = evalAccel([p2x, p2y, p2z], [v2x, v2y, v2z], t0 + halfH);
+    const p2 = vecAddScaled(pos, vel, halfH);
+    const v2 = vecAddScaled(vel, a1, halfH);
+    const a2 = evalAccel(p2, v2, t0 + halfH);
 
-    const p3x = px + halfH * v2x;
-    const p3y = py + halfH * v2y;
-    const p3z = pz + halfH * v2z;
-    const v3x = vx + halfH * a2[0];
-    const v3y = vy + halfH * a2[1];
-    const v3z = vz + halfH * a2[2];
-    const a3 = evalAccel([p3x, p3y, p3z], [v3x, v3y, v3z], t0 + halfH);
+    const p3 = vecAddScaled(pos, v2, halfH);
+    const v3 = vecAddScaled(vel, a2, halfH);
+    const a3 = evalAccel(p3, v3, t0 + halfH);
 
-    const p4x = px + h * v3x;
-    const p4y = py + h * v3y;
-    const p4z = pz + h * v3z;
-    const v4x = vx + h * a3[0];
-    const v4y = vy + h * a3[1];
-    const v4z = vz + h * a3[2];
-    const a4 = evalAccel([p4x, p4y, p4z], [v4x, v4y, v4z], t0 + h);
+    const p4 = vecAddScaled(pos, v3, h);
+    const v4 = vecAddScaled(vel, a3, h);
+    const a4 = evalAccel(p4, v4, t0 + h);
 
-    px += w6 * (vx + 2 * v2x + 2 * v3x + v4x);
-    py += w6 * (vy + 2 * v2y + 2 * v3y + v4y);
-    pz += w6 * (vz + 2 * v2z + 2 * v3z + v4z);
-    vx += w6 * (a1[0] + 2 * a2[0] + 2 * a3[0] + a4[0]);
-    vy += w6 * (a1[1] + 2 * a2[1] + 2 * a3[1] + a4[1]);
-    vz += w6 * (a1[2] + 2 * a2[2] + 2 * a3[2] + a4[2]);
+    pos = rk4CombineVec3(pos, vel, v2, v3, v4, h);
+    vel = rk4CombineVec3(vel, a1, a2, a3, a4, h);
 
-    const r = Math.hypot(px, py, pz + EARTH_RADIUS);
+    const r = Math.hypot(pos[0], pos[1], pos[2] + EARTH_RADIUS);
     if (r < EARTH_RADIUS) {
       const scale = EARTH_RADIUS / Math.max(1, r);
-      points.push([px * scale, py * scale, (pz + EARTH_RADIUS) * scale - EARTH_RADIUS]);
+      points.push([pos[0] * scale, pos[1] * scale, (pos[2] + EARTH_RADIUS) * scale - EARTH_RADIUS]);
       break;
     }
-    points.push([px, py, pz]);
+    points.push(pos);
   }
   return points;
 }
 
-export class LaunchSimulation implements MissionStageController {
+export class LaunchSimulation extends BaseStageSimulation {
   public readonly stage: MissionStageDescriptor = LAUNCH_TLI_STAGE;
   public readonly rom: AgcRomImage;
   public readonly cpu: AgcCpu;
@@ -218,25 +191,20 @@ export class LaunchSimulation implements MissionStageController {
   public readonly terrainMeta: TerrainPatchMeta | null = null;
 
   private readonly computer: LaunchComputerHarness;
+  private readonly recorder = new FlightRecorder({
+    idPrefix: "launch-evt",
+    maxEvents: 80,
+    maxHistoryPoints: 400,
+    minSpacingFn: (posEnuM) => {
+      const alt = getEarthAltitudeM(posEnuM);
+      return alt < 2_000 ? 50 : alt < 50_000 ? 1_000 : 12_000;
+    },
+  });
 
   private preset: LaunchScenarioPreset = "LAUNCH_FULL";
-  private operationMode: OperationMode = "AUTO";
-  private paused = false;
-  private timeScale = 1;
-  private autoTimeScale = true;
-
   private latestStep!: SaturnVStepResult;
-  private lastKeypress: CrewKeypress | null = null;
-  private keypressSeq = 0;
 
-  // Deterministic fixed-timestep & fractional MCT accumulators
-  private tickResidualSec = 0;
-  private mctResidual = 0;
-
-  // Mission event log & ascent path history
-  private eventSeq = 0;
-  private events: MissionEvent[] = [];
-  private trajectoryHistoryEnuM: Vec3[] = [];
+  // Stage transition observers
   private prevStage: SaturnVStageIndex = 1;
   private prevPhase: GuidancePhase = "S1C_BOOST";
   private prevHoldDownReleased = false;
@@ -246,12 +214,11 @@ export class LaunchSimulation implements MissionStageController {
   private prevLesAttached = true;
   private maxQLogged = false;
 
-  private perf: SimPerfStats = { stepMs: 0, agcCyclesPerStep: 0, fpsTarget: 60 };
-
   constructor(
     preset: SimScenarioPreset = "LAUNCH_FULL",
     perturbations: Partial<PerturbationConfig> = {}
   ) {
+    super();
     this.computer = new LaunchComputerHarness();
     this.rom = this.computer.rom;
     this.cpu = this.computer.cpu;
@@ -268,9 +235,7 @@ export class LaunchSimulation implements MissionStageController {
     const launchPreset = coerceLaunchPreset(preset);
     this.preset = launchPreset;
     this.computer.resetSwitches(this.stage.defaultControlMode[this.operationMode]);
-    this.tickResidualSec = 0;
-    this.mctResidual = 0;
-    this.lastKeypress = null;
+    this.resetTickAccumulators();
 
     const stepRes = this.physics.loadPreset(launchPreset);
     this.latestStep = stepRes;
@@ -282,9 +247,7 @@ export class LaunchSimulation implements MissionStageController {
       stepRes.launch
     );
 
-    this.eventSeq = 0;
-    this.events = [];
-    this.trajectoryHistoryEnuM = [stepRes.state.positionEnuM];
+    this.recorder.reset(stepRes.state.positionEnuM);
     this.prevStage = stepRes.launch.activeStage;
     this.prevPhase = phase;
     this.prevHoldDownReleased = stepRes.launch.holdDownReleased;
@@ -294,7 +257,7 @@ export class LaunchSimulation implements MissionStageController {
     this.prevLesAttached = stepRes.launch.lesAttached;
     this.maxQLogged = stepRes.state.missionTimeSec > 90;
 
-    this.addEvent(
+    this.recordEvent(
       "PHASE",
       "info",
       `Preset Loaded: ${launchPreset}`,
@@ -303,131 +266,6 @@ export class LaunchSimulation implements MissionStageController {
 
     this.refreshAutoTimeScale();
     return this.getSnapshot();
-  }
-
-  public handleCommand(cmd: SimCommand): ObservatorySnapshot {
-    switch (cmd.type) {
-      case "INIT":
-        this.autoTimeScale = true;
-        if (cmd.perturbations) {
-          this.physics.setPerturbations(cmd.perturbations);
-        }
-        this.loadPreset(cmd.preset ?? this.preset);
-        return this.getSnapshot();
-
-      case "LOAD_STAGE":
-        if (cmd.stageId === this.stage.id) {
-          this.loadPreset(cmd.preset ?? this.preset);
-        }
-        return this.getSnapshot();
-
-      case "LOAD_PRESET":
-        this.loadPreset(cmd.preset);
-        return this.getSnapshot();
-
-      case "SET_PAUSED":
-        this.paused = cmd.paused;
-        return this.getSnapshot();
-
-      case "SET_TIME_SCALE":
-        this.autoTimeScale = false;
-        this.timeScale = clamp(cmd.timeScale, 0.1, this.stage.maxTimeScale);
-        return this.getSnapshot();
-
-      case "SET_AUTO_TIME_SCALE":
-        this.autoTimeScale = cmd.enabled;
-        this.refreshAutoTimeScale();
-        return this.getSnapshot();
-
-      case "STEP_SINGLE_CYCLE":
-        return this.stepSingleInstruction();
-
-      case "STEP_FRAME":
-        return this.step(cmd.dtSec > 0 ? Math.max(cmd.dtSec, FIXED_TICK_SEC) : 0);
-
-      case "DSKY_KEY":
-        this.pressDskyKey(cmd.key, "USER");
-        return this.getSnapshot();
-
-      case "SET_OPERATION_MODE":
-        this.operationMode = cmd.mode;
-        Object.assign(this.computer.switches.input, {
-          pitchRateCmd: 0,
-          rollRateCmd: 0,
-          yawRateCmd: 0,
-        });
-        this.setControlMode(this.stage.defaultControlMode[cmd.mode]);
-        return this.getSnapshot();
-
-      case "SET_CONTROL_MODE":
-        this.setControlMode(cmd.mode);
-        return this.getSnapshot();
-
-      case "SET_MANUAL_INPUT":
-        Object.assign(this.computer.switches.input, cmd.input);
-        this.computer.pushDiscretes(this.latestStep.state);
-        return this.getSnapshot();
-
-      case "SET_PERTURBATIONS":
-        this.physics.setPerturbations(cmd.perturbations);
-        return this.getSnapshot();
-
-      case "ENGINE_STOP":
-        this.computer.switches.input.engineStop = true;
-        this.computer.pushDiscretes(this.latestStep.state);
-        this.addEvent("PROP", "warn", "ENGINE CUTOFF", "Crew asserted Engine Stop discrete.");
-        return this.getSnapshot();
-
-      // Lunar Powered Descent commands are harmless no-ops during Saturn V Launch
-      case "INJECT_RR_OVERLOAD":
-      case "REDESIGNATE_LPD":
-      case "ROD_CLICK":
-      case "ENGAGE_P66":
-        return this.getSnapshot();
-    }
-  }
-
-  public stepSingleInstruction(): ObservatorySnapshot {
-    const t0 = performance.now();
-    const entry = this.computer.stepSingleInstruction();
-    this.observe();
-    this.perf = {
-      stepMs: performance.now() - t0,
-      agcCyclesPerStep: entry.mctCost,
-      fpsTarget: 60,
-    };
-    return this.getSnapshot();
-  }
-
-  /**
-   * Advance by `dtSec` in fixed `FIXED_TICK_SEC` (0.025 s) closed-loop ticks so
-   * `1x` and `8x` produce bit-identical launch trajectories and orbital insertions.
-   */
-  public step(dtSec: number): ObservatorySnapshot {
-    const t0 = performance.now();
-    if (dtSec > 0) {
-      this.tickResidualSec += dtSec;
-      let totalMcts = 0;
-      while (this.tickResidualSec >= FIXED_TICK_SEC - 1e-12) {
-        this.tickResidualSec = Math.max(0, this.tickResidualSec - FIXED_TICK_SEC);
-        totalMcts += this.stepClosedLoopTick(FIXED_TICK_SEC);
-      }
-      this.perf = {
-        stepMs: performance.now() - t0,
-        agcCyclesPerStep: totalMcts,
-        fpsTarget: 60,
-      };
-    }
-    this.refreshAutoTimeScale();
-    return this.getSnapshot();
-  }
-
-  public isPaused(): boolean {
-    return this.paused;
-  }
-
-  public getTimeScale(): number {
-    return this.timeScale;
   }
 
   /** Diagnostic accessor for the AGC's own onboard launch navigation state. */
@@ -440,7 +278,7 @@ export class LaunchSimulation implements MissionStageController {
     const vehicle = this.latestStep.state;
     const launch = this.latestStep.launch;
     const companionBodies: readonly CompanionBodyState[] = this.latestStep.companionBodies;
-    const klumpp = this.computer.readGuidance(vehicle, false);
+    const klumpp = this.computer.readGuidance(vehicle);
     const dap = this.computer.readDap();
     const { controlMode, input } = this.computer.switches;
 
@@ -473,9 +311,9 @@ export class LaunchSimulation implements MissionStageController {
             : { pitch: input.pitchRateCmd, roll: input.rollRateCmd, yaw: input.yawRateCmd },
         lastKeypress: this.lastKeypress,
       },
-      events: [...this.events],
+      events: this.recorder.getEvents(),
       activeCrewCallout: getActiveLaunchCrewCallout(vehicle.missionTimeSec),
-      trajectoryHistoryEnuM: [...this.trajectoryHistoryEnuM],
+      trajectoryHistoryEnuM: this.recorder.getTrajectoryHistory(),
       predictedTrajectoryEnuM: predictLaunchOrbitalArc(
         vehicle,
         launch,
@@ -485,7 +323,32 @@ export class LaunchSimulation implements MissionStageController {
     };
   }
 
-  private stepClosedLoopTick(dtSec: number): number {
+  protected getComputer(): StageComputerHandle {
+    return this.computer;
+  }
+
+  protected getActiveVehicle(): VehicleState6Dof {
+    return this.latestStep.state;
+  }
+
+  protected getCurrentPreset(): SimScenarioPreset {
+    return this.preset;
+  }
+
+  protected setPerturbations(perturbations: Partial<PerturbationConfig>): void {
+    this.physics.setPerturbations(perturbations);
+  }
+
+  protected recordEvent(
+    kind: MissionEvent["kind"],
+    severity: MissionEvent["severity"],
+    title: string,
+    detail: string
+  ): void {
+    this.recorder.addEvent(this.latestStep.state.missionTimeSec, kind, severity, title, detail);
+  }
+
+  protected stepClosedLoopTick(dtSec: number): number {
     // 1. Read Saturn V actuators strictly from AGC output channels & step 6-DOF physics
     const result = this.physics.step(dtSec, this.computer.readActuators());
     this.latestStep = result;
@@ -494,47 +357,21 @@ export class LaunchSimulation implements MissionStageController {
     this.computer.pushSensors(result.state, result.pipaDeltaPulses, result.launch);
 
     // 3. Advance Block II AGC CPU by exact matching MCTs with fractional carry
-    this.mctResidual += dtSec / AGC_MCT_SEC;
-    const { mctsAdvanced } = this.computer.advanceMcts(Math.floor(this.mctResidual));
-    this.mctResidual -= mctsAdvanced;
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
 
     this.observe();
     this.computer.recordTelemetry(mctsAdvanced);
-    this.recordTrajectoryPoint(result.state);
+    this.recorder.recordPosition(result.state.positionEnuM);
     return mctsAdvanced;
   }
 
-  private pressDskyKey(key: DskyKey, by: CrewKeypress["by"]): void {
-    this.computer.pressDskyKey(key);
-    this.keypressSeq += 1;
-    this.lastKeypress = {
-      seq: this.keypressSeq,
-      key,
-      missionTimeSec: this.latestStep.state.missionTimeSec,
-      by,
-    };
-    this.observe();
-    this.addEvent("DSKY", "info", `DSKY Key: ${key}`, `Crew pressed ${key} on CMC DSKY keypad.`);
-  }
-
-  private setControlMode(mode: ControlMode): void {
-    this.computer.switches.controlMode = mode;
-    this.computer.pushDiscretes(this.latestStep.state);
-    this.addEvent(
-      "PHASE",
-      "info",
-      `Control Mode: ${mode}`,
-      `Switched Saturn V control authority to ${mode}.`
-    );
-  }
-
-  private observe(): void {
+  protected observe(): void {
     const program = this.computer.syncDisplayAlarms();
     const v = this.latestStep.state;
     const l = this.latestStep.launch;
 
     if (l.holdDownReleased && !this.prevHoldDownReleased) {
-      this.addEvent(
+      this.recordEvent(
         "STAGE",
         "success",
         "LIFTOFF — LC-39A",
@@ -544,7 +381,7 @@ export class LaunchSimulation implements MissionStageController {
     }
 
     if (l.towerCleared && !this.prevTowerCleared) {
-      this.addEvent(
+      this.recordEvent(
         "STAGE",
         "info",
         "TOWER CLEARED",
@@ -559,7 +396,7 @@ export class LaunchSimulation implements MissionStageController {
       l.aero.dynamicPressurePa < l.aero.maxQPa * 0.96
     ) {
       this.maxQLogged = true;
-      this.addEvent(
+      this.recordEvent(
         "PHASE",
         "info",
         "MAX-Q PASSED",
@@ -569,7 +406,7 @@ export class LaunchSimulation implements MissionStageController {
 
     if (l.centerEngineCutoff && !this.prevCenterCutoff) {
       const label = l.activeStage === 1 ? "S-IC IECO" : "S-II CECO";
-      this.addEvent(
+      this.recordEvent(
         "PROP",
         "info",
         label,
@@ -579,7 +416,7 @@ export class LaunchSimulation implements MissionStageController {
     this.prevCenterCutoff = l.centerEngineCutoff;
 
     if (!l.interstageAttached && this.prevInterstageAttached) {
-      this.addEvent(
+      this.recordEvent(
         "STAGE",
         "info",
         "INTERSTAGE JETTISON",
@@ -589,7 +426,7 @@ export class LaunchSimulation implements MissionStageController {
     }
 
     if (!l.lesAttached && this.prevLesAttached) {
-      this.addEvent(
+      this.recordEvent(
         "STAGE",
         "info",
         "LES TOWER JETTISON",
@@ -600,21 +437,21 @@ export class LaunchSimulation implements MissionStageController {
 
     if (l.activeStage !== this.prevStage) {
       if (l.activeStage === 2) {
-        this.addEvent(
+        this.recordEvent(
           "STAGE",
           "success",
           "S-IC / S-II STAGING",
           `S-IC separated at alt ${(v.altitudeM / 1000).toFixed(1)} km; 5x J-2 S-II ignition.`
         );
       } else if (l.activeStage === 3) {
-        this.addEvent(
+        this.recordEvent(
           "STAGE",
           "success",
           "S-II / S-IVB STAGING",
           `S-II separated at alt ${(v.altitudeM / 1000).toFixed(1)} km; single J-2 S-IVB ignition.`
         );
       } else if (l.activeStage === 4) {
-        this.addEvent(
+        this.recordEvent(
           "STAGE",
           "success",
           "SECO-1 — EARTH PARKING ORBIT",
@@ -629,44 +466,7 @@ export class LaunchSimulation implements MissionStageController {
     }
   }
 
-  private recordTrajectoryPoint(vehicle: VehicleState6Dof): void {
-    const last = this.trajectoryHistoryEnuM[this.trajectoryHistoryEnuM.length - 1];
-    const alt = getEarthAltitudeM(vehicle.positionEnuM);
-    const minSpacingM = alt < 2_000 ? 50 : alt < 50_000 ? 1_000 : 12_000;
-    if (!last || vecDistance(last, vehicle.positionEnuM) >= minSpacingM) {
-      this.trajectoryHistoryEnuM.push(vehicle.positionEnuM);
-      if (this.trajectoryHistoryEnuM.length > MAX_HISTORY_POINTS) {
-        const compacted: Vec3[] = [];
-        for (let i = 0; i < this.trajectoryHistoryEnuM.length; i += 2) {
-          compacted.push(this.trajectoryHistoryEnuM[i]);
-        }
-        compacted.push(vehicle.positionEnuM);
-        this.trajectoryHistoryEnuM = compacted;
-      }
-    }
-  }
-
-  private addEvent(
-    kind: MissionEvent["kind"],
-    severity: MissionEvent["severity"],
-    title: string,
-    detail: string
-  ): void {
-    this.eventSeq += 1;
-    this.events.push({
-      id: `launch-evt-${this.eventSeq}`,
-      missionTimeSec: this.latestStep.state.missionTimeSec,
-      kind,
-      severity,
-      title,
-      detail,
-    });
-    if (this.events.length > MAX_MISSION_EVENTS) {
-      this.events.shift();
-    }
-  }
-
-  private refreshAutoTimeScale(): void {
+  protected refreshAutoTimeScale(): void {
     if (!this.autoTimeScale) return;
     const { phase, alarmCode } = this.computer.readProgramState();
     this.timeScale = computeLaunchAutoTimeScale(

@@ -7,6 +7,7 @@
  */
 
 import type { CrewTapeEvent } from "../contracts";
+import { getActiveTapeEvent } from "./tapeLookup";
 
 /** Ordered Apollo 11 Saturn V Launch historical voice callouts (T+0 s to SECO-1 at T+699 s). */
 export const LAUNCH_CREW_TAPE: readonly CrewTapeEvent[] = [
@@ -101,15 +102,5 @@ export function getActiveLaunchCrewCallout(
   missionTimeSec: number,
   windowSec = 12
 ): CrewTapeEvent | null {
-  let latest: CrewTapeEvent | null = null;
-  for (let i = 0; i < LAUNCH_CREW_TAPE.length; i++) {
-    const evt = LAUNCH_CREW_TAPE[i];
-    if (evt.missionTimeSec <= missionTimeSec) {
-      latest = evt;
-    } else {
-      break;
-    }
-  }
-  if (!latest) return null;
-  return missionTimeSec - latest.missionTimeSec <= windowSec ? latest : null;
+  return getActiveTapeEvent(LAUNCH_CREW_TAPE, missionTimeSec, windowSec);
 }

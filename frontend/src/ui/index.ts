@@ -41,6 +41,7 @@ export {
   type OrbitalFlightStats,
   type OrbitRegime,
 } from "./orbitalStats";
+export { PhoneShell, type PhonePanel, type PhoneShellProps } from "./PhoneShell";
 export { ScaleBar, type ScaleBarProps } from "./ScaleBar";
 export {
   computeProjectedSurfaceSpanM,
@@ -56,3 +57,4 @@ export { createWorkerSimClient, type SimClient, type SimClientListener } from ".
 export { TopBar, type TopBarProps } from "./TopBar";
 export { VehicleInspector, type VehicleInspectorProps } from "./VehicleInspector";
 export { ViewportCanvas, type ViewportCanvasProps } from "./ViewportCanvas";
+export { usePhoneLayout } from "./usePhoneLayout";

@@ -18,7 +18,7 @@ All simulation, guidance, flight software, and computer emulation modules MUST r
 - `frontend/src/sim/` — Pure TypeScript headless simulation loop, the wiring between AGC and vehicle (`agcInterface.ts`), AGC telemetry decoding, scenario presets, and Web Worker entry point.
 - `frontend/src/renderer/` — WebGL2 super-HD anti-aliased wireframe & volumetric bloom renderer (LM spacecraft mesh, terrain contour mesh, radar cones, velocity/thrust vectors, LPD reticle, trajectory ribbons).
 - `frontend/src/audio/` — Web Audio sound effects and stage-reactive soundtrack.
-- `frontend/src/ui/` — React HUD, authentic Block II DSKY console, live AGC core/opcode inspector, DAP phase-plane oscilloscope, FDAI 8-ball, and mission timeline controls.
+- `frontend/src/ui/` — React HUD, authentic Block II DSKY console, live AGC core/opcode inspector, DAP phase-plane oscilloscope, FDAI 8-ball, and mission timeline controls. Phones get their own layout (`PhoneShell.tsx`): the 3D view plus one panel at a time, reusing the desktop panels.
 
 Allowed imports between these modules are listed in `ALLOWED_IMPORTS` in `frontend/eslint.config.js`, and `frontend/tsconfig.pure.json` compiles the pure modules without DOM types.
 
@@ -42,3 +42,5 @@ make ci
 ```
 
 Individual targets: `make lint`, `make lint-fix`, `make format`, `make format-check`, `make typecheck`, `make test`, `make build`, `make dev`.
+
+After changing anything visible, also run `make phone-check`. It opens the built site at phone sizes in Chrome and checks for clipped text, small touch targets, overlap and touch behaviour.

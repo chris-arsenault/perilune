@@ -25,12 +25,15 @@ import {
   FlightStatsBar,
   GuidanceInspector,
   ObservatoryPopupProvider,
+  PhoneShell,
   ScaleBar,
   TopBar,
   VehicleInspector,
   ViewportCanvas,
   createWorkerSimClient,
   useExplain,
+  usePhoneLayout,
+  type PhonePanel,
   type SimClient,
 } from "./ui";
 import { buildInspectorTabPopup } from "./ui/popupContentTopBar";
@@ -135,6 +138,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [overlays, setOverlays] = useState<RenderOverlayFlags>(() => createDefaultOverlayFlags());
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [rightDockOpen, setRightDockOpen] = useState(true);
+  const phone = usePhoneLayout();
+  const [phonePanel, setPhonePanel] = useState<PhonePanel | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("AGC");
 
   const clientRef = useRef<SimClient | null>(null);
@@ -443,19 +448,122 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const perturbations = snapshot?.perturbations ?? DEFAULT_PERTURBATIONS;
   const controlMode = snapshot?.controlMode ?? "PGNS_AUTO";
 
+  const viewport = (
+    <ViewportCanvas
+      snapshot={snapshot}
+      terrainMeta={terrainMeta}
+      cameraMode={cameraMode}
+      overlays={overlays}
+      rendererFactory={rendererFactory}
+      onRendererReady={handleRendererReady}
+      onCameraChange={handleCameraChange}
+    />
+  );
+  const dskyPanel = (
+    <DskyPanel
+      dsky={snapshot?.agc.dsky ?? null}
+      operationMode={operationMode}
+      highlightedKey={highlightedDskyKey}
+      onCommand={sendCommand}
+    />
+  );
+  const fdaiBall = (
+    <FdaiBall
+      attitude={snapshot?.vehicle.attitude ?? null}
+      eulerAnglesRad={snapshot?.vehicle.eulerAnglesRad ?? null}
+      imu={snapshot?.vehicle.imu ?? null}
+      attitudeErrorDeg={snapshot?.klumpp.attitudeErrorDeg ?? null}
+    />
+  );
+  const controlPanel = (
+    <ControlPanel
+      operationMode={operationMode}
+      controlMode={controlMode}
+      perturbations={perturbations}
+      stick={snapshot?.crew.stick ?? null}
+      dps={snapshot?.vehicle.dps ?? null}
+      klumpp={snapshot?.klumpp ?? null}
+      onCommand={sendCommand}
+    />
+  );
+  const flightStats = (
+    <FlightStatsBar
+      vehicle={snapshot?.vehicle ?? null}
+      targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
+    />
+  );
+  const scaleBar = (
+    <ScaleBar
+      cameraState={cameraHud?.state ?? null}
+      viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
+      altitudeM={snapshot?.vehicle.altitudeM ?? null}
+    />
+  );
+  const agcInspector = (
+    <AgcInspector
+      agc={snapshot?.agc ?? null}
+      agcCyclesPerStep={snapshot?.perf.agcCyclesPerStep ?? 0}
+    />
+  );
+  const guidanceInspector = (
+    <GuidanceInspector
+      dap={snapshot?.dap ?? null}
+      klumpp={snapshot?.klumpp ?? null}
+      vehicle={snapshot?.vehicle ?? null}
+    />
+  );
+  const vehicleInspector = (
+    <VehicleInspector vehicle={snapshot?.vehicle ?? null} events={snapshot?.events ?? []} />
+  );
+
+  if (phone) {
+    // Same element position as the desktop tree, so the renderer survives a layout switch
+    return (
+      <ObservatoryPopupProvider liveRevision={snapshot}>
+        <div
+          className={`obs-root obs-root--phone ${phonePanel ? "is-sheet-open" : ""}`}
+          data-testid="perilune-observatory"
+        >
+          {viewport}
+          <PhoneShell
+            romName={romName}
+            snapshot={snapshot}
+            activePreset={activePreset}
+            operationMode={operationMode}
+            soundState={soundState}
+            cameraMode={cameraMode}
+            overlays={overlays}
+            workerError={workerError}
+            openPanel={phonePanel}
+            onOpenPanel={setPhonePanel}
+            onDismissError={() => setWorkerError(null)}
+            onCommand={sendCommand}
+            onSelectPreset={handleSelectPreset}
+            onOperationModeChange={handleOperationModeChange}
+            onToggleMute={handleToggleMute}
+            onToggleMusic={handleToggleMusic}
+            onToggleSfx={handleToggleSfx}
+            onCameraModeChange={setCameraMode}
+            onToggleOverlay={handleToggleOverlay}
+            flightStats={flightStats}
+            scaleBar={scaleBar}
+            dsky={dskyPanel}
+            attitude={fdaiBall}
+            controls={controlPanel}
+            agc={agcInspector}
+            guidance={guidanceInspector}
+            vehicle={vehicleInspector}
+          />
+        </div>
+      </ObservatoryPopupProvider>
+    );
+  }
+
   return (
     <ObservatoryPopupProvider liveRevision={snapshot}>
       <div className="obs-root" data-testid="perilune-observatory">
         {/* Full-Viewport Super-HD WebGL2 Wireframe Background */}
-        <ViewportCanvas
-          snapshot={snapshot}
-          terrainMeta={terrainMeta}
-          cameraMode={cameraMode}
-          overlays={overlays}
-          rendererFactory={rendererFactory}
-          onRendererReady={handleRendererReady}
-          onCameraChange={handleCameraChange}
-        />
+        {viewport}
 
         {/* Floating Observatory HUD Chrome */}
         <div className="obs-hud-layer">
@@ -500,41 +608,16 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             {/* Left Dock: Flight Deck Console */}
             {leftDockOpen && (
               <aside className="obs-dock obs-dock--left" aria-label="Left Flight Deck Console">
-                <DskyPanel
-                  dsky={snapshot?.agc.dsky ?? null}
-                  operationMode={operationMode}
-                  highlightedKey={highlightedDskyKey}
-                  onCommand={sendCommand}
-                />
-                <FdaiBall
-                  attitude={snapshot?.vehicle.attitude ?? null}
-                  eulerAnglesRad={snapshot?.vehicle.eulerAnglesRad ?? null}
-                  imu={snapshot?.vehicle.imu ?? null}
-                  attitudeErrorDeg={snapshot?.klumpp.attitudeErrorDeg ?? null}
-                />
-                <ControlPanel
-                  operationMode={operationMode}
-                  controlMode={controlMode}
-                  perturbations={perturbations}
-                  stick={snapshot?.crew.stick ?? null}
-                  dps={snapshot?.vehicle.dps ?? null}
-                  klumpp={snapshot?.klumpp ?? null}
-                  onCommand={sendCommand}
-                />
+                {dskyPanel}
+                {fdaiBall}
+                {controlPanel}
               </aside>
             )}
 
             {/* Central Open 3D Viewport HUD Overlay (pointer-events: none passes all drag/zoom through) */}
             <div className="obs-center-clear">
-              <FlightStatsBar
-                vehicle={snapshot?.vehicle ?? null}
-                targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
-              />
-              <ScaleBar
-                cameraState={cameraHud?.state ?? null}
-                viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
-                altitudeM={snapshot?.vehicle.altitudeM ?? null}
-              />
+              {flightStats}
+              {scaleBar}
             </div>
 
             {/* Right Dock: Deep Process Inspectors */}
@@ -544,25 +627,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
                   <InspectorTabBar inspectorTab={inspectorTab} onSelect={setInspectorTab} />
 
                   <div className="obs-inspector-scroll" role="tabpanel">
-                    {inspectorTab === "AGC" && (
-                      <AgcInspector
-                        agc={snapshot?.agc ?? null}
-                        agcCyclesPerStep={snapshot?.perf.agcCyclesPerStep ?? 0}
-                      />
-                    )}
-                    {inspectorTab === "GUIDANCE" && (
-                      <GuidanceInspector
-                        dap={snapshot?.dap ?? null}
-                        klumpp={snapshot?.klumpp ?? null}
-                        vehicle={snapshot?.vehicle ?? null}
-                      />
-                    )}
-                    {inspectorTab === "VEHICLE" && (
-                      <VehicleInspector
-                        vehicle={snapshot?.vehicle ?? null}
-                        events={snapshot?.events ?? []}
-                      />
-                    )}
+                    {inspectorTab === "AGC" && agcInspector}
+                    {inspectorTab === "GUIDANCE" && guidanceInspector}
+                    {inspectorTab === "VEHICLE" && vehicleInspector}
                   </div>
                 </div>
               </aside>

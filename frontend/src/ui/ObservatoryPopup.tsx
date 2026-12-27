@@ -26,6 +26,8 @@ interface ActivePopupTarget {
 const OPEN_DELAY_MS = 170;
 const CLOSE_GRACE_MS = 95;
 const WARM_WINDOW_MS = 280;
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_SLOP_PX = 10;
 const VIEWPORT_MARGIN_PX = 10;
 const ANCHOR_GAP_PX = 10;
 
@@ -267,6 +269,11 @@ export function ObservatoryPopupProvider({
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const lastClosedAtRef = useRef<number>(0);
+  const activeAnchorRef = useRef<Element | null>(null);
+  const touchingRef = useRef(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressEventRef = useRef<TouchEvent | null>(null);
+  const longPressOpenedRef = useRef(false);
 
   const clearTimers = useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -296,6 +303,8 @@ export function ObservatoryPopupProvider({
       placement: PopupPlacement,
       immediate: boolean
     ) => {
+      // Browsers fake a hover after every tap; on touch only a long press explains
+      if (touchingRef.current && !immediate) return;
       clearTimers();
       const now = performance.now();
       const isWarm =
@@ -307,6 +316,7 @@ export function ObservatoryPopupProvider({
           return;
         }
         activeKeyRef.current = key;
+        activeAnchorRef.current = anchor;
         setActive({ key, anchor, getContent, placement });
       };
 
@@ -343,14 +353,93 @@ export function ObservatoryPopupProvider({
     }, CLOSE_GRACE_MS);
   }, []);
 
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  const beginLongPress = useCallback<ObservatoryPopupContextValue["beginLongPress"]>(
+    (key, anchor, getContent, placement, event) => {
+      // The event bubbles from the innermost explained element outward: the first one wins
+      if (longPressEventRef.current === event) return;
+      longPressEventRef.current = event;
+      cancelLongPress();
+      const held = event.target instanceof Element && event.target.closest("[data-hold-control]");
+      if (event.touches.length !== 1 || held) return;
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressOpenedRef.current = true;
+        activate(key, anchor, getContent, placement, true);
+      }, LONG_PRESS_MS);
+    },
+    [activate, cancelLongPress]
+  );
+
   useEffect(() => {
-    const onPointerDown = () => dismissNow();
+    let startX = 0;
+    let startY = 0;
+    const onPointerOver = (e: PointerEvent) => {
+      touchingRef.current = e.pointerType === "touch";
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      longPressOpenedRef.current = false;
+      startX = e.touches[0]?.clientX ?? 0;
+      startY = e.touches[0]?.clientY ?? 0;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (!t || Math.hypot(t.clientX - startX, t.clientY - startY) > LONG_PRESS_SLOP_PX) {
+        cancelLongPress();
+      }
+    };
+    // Lifting the finger after a long press must not also press the button under it
+    const swallowAfterLongPress = (e: Event) => {
+      if (!longPressOpenedRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const onContextMenu = (e: Event) => {
+      if (touchingRef.current) e.preventDefault();
+    };
+
+    window.addEventListener("pointerover", onPointerOver, true);
+    window.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
+    window.addEventListener("touchmove", onTouchMove, { capture: true, passive: true });
+    window.addEventListener("touchend", cancelLongPress, true);
+    window.addEventListener("touchcancel", cancelLongPress, true);
+    window.addEventListener("click", swallowAfterLongPress, true);
+    window.addEventListener("contextmenu", onContextMenu, true);
+    return () => {
+      cancelLongPress();
+      window.removeEventListener("pointerover", onPointerOver, true);
+      window.removeEventListener("touchstart", onTouchStart, true);
+      window.removeEventListener("touchmove", onTouchMove, true);
+      window.removeEventListener("touchend", cancelLongPress, true);
+      window.removeEventListener("touchcancel", cancelLongPress, true);
+      window.removeEventListener("click", swallowAfterLongPress, true);
+      window.removeEventListener("contextmenu", onContextMenu, true);
+    };
+  }, [cancelLongPress]);
+
+  useEffect(() => {
+    const onPointerDown = () => {
+      // A long press is over once anything else is pressed, by finger or mouse
+      longPressOpenedRef.current = false;
+      dismissNow();
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         dismissNow();
       }
     };
-    const onScroll = () => dismissNow();
+    // The opcode trace scrolls itself; only scrolling that moves the anchor matters
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && e.target.contains(activeAnchorRef.current)) {
+        dismissNow();
+      }
+    };
 
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
@@ -367,8 +456,8 @@ export function ObservatoryPopupProvider({
   }, [clearTimers, dismissNow]);
 
   const contextValue = useMemo<ObservatoryPopupContextValue>(
-    () => ({ activate, deactivate, dismissNow }),
-    [activate, deactivate, dismissNow]
+    () => ({ activate, deactivate, beginLongPress, dismissNow }),
+    [activate, deactivate, beginLongPress, dismissNow]
   );
 
   return (

@@ -1,0 +1,418 @@
+import { useState, type ReactNode } from "react";
+import type { SoundEngineState } from "../audio";
+import type {
+  CameraMode,
+  ObservatorySnapshot,
+  OperationMode,
+  RenderOverlayFlags,
+  SimCommand,
+  SimScenarioPreset,
+} from "../contracts";
+import { CrewBanner } from "./CrewBanner";
+import {
+  formatGet,
+  formatMet,
+  formatPhaseLabel,
+  formatPresetLabel,
+  formatTouchdownStatus,
+} from "./format";
+import {
+  CAMERAS,
+  formatAutoScale,
+  guidancePhaseTone,
+  OVERLAY_ITEMS,
+  PRESETS,
+  TIME_SCALES,
+  touchdownStatusTone,
+} from "./missionControls";
+import { useExplain } from "./observatoryPopupContext";
+import {
+  buildClockPopup,
+  buildOperationModePopup,
+  buildPhasePopup,
+  buildPresetPopup,
+  buildTouchdownStatusPopup,
+  buildTransportPopup,
+} from "./popupContentTopBar";
+
+export type PhonePanel = "DSKY" | "FLY" | "AGC" | "MORE" | "MENU";
+
+export interface PhoneShellProps {
+  romName: string | null;
+  snapshot: ObservatorySnapshot | null;
+  activePreset: SimScenarioPreset;
+  operationMode: OperationMode;
+  soundState: SoundEngineState;
+  cameraMode: CameraMode;
+  overlays: RenderOverlayFlags;
+  workerError: string | null;
+  /** The one open sheet, or null for an unobstructed view. */
+  openPanel: PhonePanel | null;
+  onOpenPanel: (panel: PhonePanel | null) => void;
+  onDismissError: () => void;
+  onCommand: (command: SimCommand) => void;
+  onSelectPreset: (preset: SimScenarioPreset) => void;
+  onOperationModeChange: (mode: OperationMode) => void;
+  onToggleMute: () => void;
+  onToggleMusic: () => void;
+  onToggleSfx: () => void;
+  onCameraModeChange: (mode: CameraMode) => void;
+  onToggleOverlay: (key: keyof RenderOverlayFlags) => void;
+  flightStats: ReactNode;
+  scaleBar: ReactNode;
+  dsky: ReactNode;
+  attitude: ReactNode;
+  controls: ReactNode;
+  agc: ReactNode;
+  guidance: ReactNode;
+  vehicle: ReactNode;
+}
+
+const TABS: readonly { panel: PhonePanel | null; label: string }[] = [
+  { panel: null, label: "VIEW" },
+  { panel: "DSKY", label: "DSKY" },
+  { panel: "FLY", label: "FLY" },
+  { panel: "AGC", label: "AGC" },
+  { panel: "MORE", label: "MORE" },
+];
+
+/** Phone layout: the 3D view, essential readouts, and one instrument panel at a time. */
+export function PhoneShell(props: PhoneShellProps) {
+  const { snapshot, openPanel, onOpenPanel } = props;
+
+  return (
+    <div className="obs-phone">
+      <div className="obs-phone-main">
+        <PhoneHeader {...props} />
+        {props.flightStats}
+
+        {props.workerError && (
+          <div className="obs-error-banner" role="alert" data-testid="worker-error">
+            <span className="obs-error-msg">{props.workerError}</span>
+            <button type="button" className="obs-btn" onClick={props.onDismissError}>
+              DISMISS
+            </button>
+          </div>
+        )}
+
+        <div className="obs-phone-clear">{openPanel === null && props.scaleBar}</div>
+        {snapshot?.activeCrewCallout && <CrewBanner callout={snapshot.activeCrewCallout} />}
+        <PhoneTransport {...props} />
+      </div>
+
+      {openPanel !== null && (
+        <section
+          key={openPanel}
+          className="obs-phone-sheet"
+          aria-label={`${openPanel} panel`}
+          data-testid="phone-sheet"
+        >
+          {openPanel === "DSKY" && props.dsky}
+          {openPanel === "FLY" && (
+            <>
+              <OperationModeSwitch {...props} />
+              {props.controls}
+              {props.attitude}
+            </>
+          )}
+          {openPanel === "AGC" && props.agc}
+          {openPanel === "MORE" && <MorePanel {...props} />}
+          {openPanel === "MENU" && <MenuPanel {...props} />}
+        </section>
+      )}
+
+      <nav className="obs-phone-tabs" aria-label="Panels">
+        {TABS.map(({ panel, label }) => (
+          <button
+            key={label}
+            type="button"
+            className={`obs-phone-tab ${openPanel === panel ? "is-active" : ""}`}
+            aria-pressed={openPanel === panel}
+            onClick={() => onOpenPanel(openPanel === panel ? null : panel)}
+            data-testid={`phone-tab-${label.toLowerCase()}`}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+function PhoneHeader({ snapshot, openPanel, onOpenPanel }: PhoneShellProps) {
+  const explain = useExplain();
+  const phase = snapshot?.phase ?? "PRE_PDI";
+  const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
+  const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
+
+  return (
+    <header className="obs-phone-header">
+      <span
+        className={`obs-pill obs-pill--${guidancePhaseTone(phase)}`}
+        data-testid="phase-pill"
+        {...explain("phase", () => buildPhasePopup(phase), "bottom")}
+      >
+        {formatPhaseLabel(phase)}
+      </span>
+      <span
+        className="obs-clock-val"
+        data-testid="clock-met"
+        {...explain("met", () => buildClockPopup("MET", snapshot), "bottom")}
+      >
+        {snapshot ? formatMet(snapshot.vehicle.missionTimeSec) : "T+--:--.-"}
+      </span>
+      {alarmCode !== null ? (
+        <span className="obs-alarm-badge" role="status">
+          {alarmCode.toString(8).padStart(4, "0")}
+        </span>
+      ) : (
+        touchdownStatus !== "IN_FLIGHT" && (
+          <span
+            className={`obs-pill obs-pill--${touchdownStatusTone(touchdownStatus)}`}
+            data-testid="touchdown-status"
+            {...explain(
+              "touchdown",
+              () => buildTouchdownStatusPopup(touchdownStatus, snapshot?.vehicle ?? null),
+              "bottom"
+            )}
+          >
+            {formatTouchdownStatus(touchdownStatus)}
+          </span>
+        )
+      )}
+      <button
+        type="button"
+        className={`obs-btn obs-phone-menu-btn ${openPanel === "MENU" ? "is-active" : ""}`}
+        aria-expanded={openPanel === "MENU"}
+        onClick={() => onOpenPanel(openPanel === "MENU" ? null : "MENU")}
+        data-testid="phone-menu"
+      >
+        MENU
+      </button>
+    </header>
+  );
+}
+
+/** Pause, speed and camera. The pickers are native selects, which phones handle best. */
+function PhoneTransport({ snapshot, cameraMode, onCommand, onCameraModeChange }: PhoneShellProps) {
+  const explain = useExplain();
+  const paused = snapshot?.paused ?? true;
+  const timeScale = snapshot?.timeScale ?? 1;
+  const auto = snapshot?.autoTimeScale ?? true;
+
+  return (
+    <div className="obs-phone-transport" role="group" aria-label="Playback and Camera">
+      <button
+        type="button"
+        className={`obs-btn ${paused ? "obs-btn--emerald" : "obs-btn--amber"}`}
+        onClick={() => onCommand({ type: "SET_PAUSED", paused: !paused })}
+        data-testid="btn-play-pause"
+        {...explain("play-pause", () => buildTransportPopup("PLAY_PAUSE", snapshot), "top")}
+      >
+        {paused ? "PLAY" : "PAUSE"}
+      </button>
+      <select
+        className="obs-btn obs-phone-select"
+        aria-label="Time Scale"
+        value={auto ? "AUTO" : String(timeScale)}
+        onChange={(e) =>
+          onCommand(
+            e.target.value === "AUTO"
+              ? { type: "SET_AUTO_TIME_SCALE", enabled: true }
+              : { type: "SET_TIME_SCALE", timeScale: Number(e.target.value) }
+          )
+        }
+        data-testid="phone-time-scale"
+      >
+        <option value="AUTO">{auto ? `AUTO ${formatAutoScale(timeScale)}` : "AUTO"}</option>
+        {TIME_SCALES.map((scale) => (
+          <option key={scale} value={scale}>
+            {scale}×
+          </option>
+        ))}
+      </select>
+      <select
+        className="obs-btn obs-phone-select"
+        aria-label="Camera"
+        value={cameraMode}
+        onChange={(e) => {
+          const camera = CAMERAS.find((c) => c.mode === e.target.value);
+          if (camera) onCameraModeChange(camera.mode);
+        }}
+        data-testid="phone-camera"
+      >
+        {CAMERAS.map((camera) => (
+          <option key={camera.mode} value={camera.mode}>
+            {camera.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function OperationModeSwitch({ operationMode, onOperationModeChange }: PhoneShellProps) {
+  const explain = useExplain();
+  return (
+    <div className="obs-phone-choices" role="group" aria-label="Automated or Manual Mode">
+      {(["AUTO", "MANUAL"] as const).map((mode) => (
+        <button
+          key={mode}
+          type="button"
+          className={`obs-btn ${operationMode === mode ? `is-active-${mode.toLowerCase()}` : ""}`}
+          onClick={() => onOperationModeChange(mode)}
+          aria-pressed={operationMode === mode}
+          data-testid={`mode-toggle-${mode.toLowerCase()}`}
+          {...explain(`mode-${mode}`, () => buildOperationModePopup(mode, operationMode), "top")}
+        >
+          {mode}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function MorePanel({ guidance, vehicle }: PhoneShellProps) {
+  const [view, setView] = useState<"GUIDANCE" | "VEHICLE">("GUIDANCE");
+  return (
+    <>
+      <div className="obs-phone-choices" role="group" aria-label="Inspector">
+        {(["GUIDANCE", "VEHICLE"] as const).map((name) => (
+          <button
+            key={name}
+            type="button"
+            className={`obs-btn ${view === name ? "is-active" : ""}`}
+            aria-pressed={view === name}
+            onClick={() => setView(name)}
+            data-testid={`phone-more-${name.toLowerCase()}`}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      {view === "GUIDANCE" ? guidance : vehicle}
+    </>
+  );
+}
+
+function MenuPanel({
+  romName,
+  snapshot,
+  activePreset,
+  soundState,
+  overlays,
+  onOpenPanel,
+  onCommand,
+  onSelectPreset,
+  onToggleMute,
+  onToggleMusic,
+  onToggleSfx,
+  onToggleOverlay,
+}: PhoneShellProps) {
+  const explain = useExplain();
+  const startPreset = (preset: SimScenarioPreset) => {
+    onSelectPreset(preset);
+    onOpenPanel(null);
+  };
+
+  return (
+    <div className="obs-phone-menu" data-testid="phone-menu-panel">
+      <h2 className="obs-subhead">START FROM</h2>
+      <div className="obs-phone-choices">
+        {PRESETS.map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            className={`obs-btn ${activePreset === preset ? "is-active" : ""}`}
+            aria-pressed={activePreset === preset}
+            onClick={() => startPreset(preset)}
+            data-testid={`phone-preset-${preset}`}
+            {...explain(`preset-${preset}`, () => buildPresetPopup(preset, activePreset), "top")}
+          >
+            {formatPresetLabel(preset)}
+          </button>
+        ))}
+        <button
+          type="button"
+          className="obs-btn obs-btn--crimson-outline"
+          onClick={() => startPreset(activePreset)}
+          data-testid="btn-reset"
+        >
+          RESTART
+        </button>
+      </div>
+
+      <h2 className="obs-subhead">SINGLE STEP</h2>
+      <div className="obs-phone-choices">
+        <button
+          type="button"
+          className="obs-btn"
+          onClick={() => onCommand({ type: "STEP_SINGLE_CYCLE" })}
+          data-testid="btn-step-cycle"
+        >
+          1 INSTRUCTION
+        </button>
+        <button
+          type="button"
+          className="obs-btn"
+          onClick={() => onCommand({ type: "STEP_FRAME", dtSec: 1 / 60 })}
+          data-testid="btn-step-frame"
+        >
+          1 FRAME
+        </button>
+      </div>
+
+      <h2 className="obs-subhead">SOUND</h2>
+      <div className="obs-phone-choices">
+        <button
+          type="button"
+          className={`obs-btn ${!soundState.muted && soundState.unlocked ? "is-active" : ""}`}
+          onClick={onToggleMute}
+          data-testid="btn-audio-mute"
+        >
+          {soundState.muted || !soundState.unlocked ? "SOUND OFF" : "SOUND ON"}
+        </button>
+        <button
+          type="button"
+          className={`obs-btn ${soundState.musicEnabled ? "is-active" : ""}`}
+          aria-pressed={soundState.musicEnabled}
+          onClick={onToggleMusic}
+          data-testid="btn-audio-music"
+        >
+          MUSIC
+        </button>
+        <button
+          type="button"
+          className={`obs-btn ${soundState.sfxEnabled ? "is-active" : ""}`}
+          aria-pressed={soundState.sfxEnabled}
+          onClick={onToggleSfx}
+          data-testid="btn-audio-sfx"
+        >
+          EFFECTS
+        </button>
+      </div>
+
+      <h2 className="obs-subhead">LAYERS</h2>
+      <div className="obs-phone-layers" role="group" aria-label="Overlay Layer Toggles">
+        {OVERLAY_ITEMS.map((item) => (
+          <label key={item.key} className="obs-check-row">
+            <input
+              type="checkbox"
+              checked={overlays[item.key]}
+              onChange={() => onToggleOverlay(item.key)}
+            />
+            <span className="obs-check-indicator" aria-hidden="true" />
+            <span className="obs-check-label">{item.label}</span>
+          </label>
+        ))}
+      </div>
+
+      <p className="obs-phone-about">
+        PERILUNE // LM-5 EAGLE · {romName ?? "AGC ROM INIT"}
+        <br />
+        GET {snapshot ? formatGet(snapshot.vehicle.getSec) : "---:--:--"} · Hold any readout or
+        button for an explanation.
+      </p>
+    </div>
+  );
+}

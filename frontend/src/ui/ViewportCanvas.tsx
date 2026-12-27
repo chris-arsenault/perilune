@@ -9,6 +9,11 @@ import type {
 } from "../contracts";
 import { createVectorRenderer } from "../renderer";
 
+/** Phones have dense screens and small GPUs: 1.75 draws about half the pixels 2.5 would. */
+function maxPixelRatio(): number {
+  return window.matchMedia?.("(pointer: coarse)").matches ? 1.75 : 2.5;
+}
+
 export interface ViewportCanvasProps {
   snapshot: ObservatorySnapshot | null;
   terrainMeta: TerrainPatchMeta | null;
@@ -137,7 +142,7 @@ export function ViewportCanvas({
       const rect = container.getBoundingClientRect();
       const width = Math.max(1, Math.floor(rect.width || window.innerWidth || 1));
       const height = Math.max(1, Math.floor(rect.height || window.innerHeight || 1));
-      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2.5));
+      const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, maxPixelRatio()));
       viewportHeightPx = height;
       renderer.resize(width, height, dpr);
       maybeEmitCameraState(performance.now(), true);

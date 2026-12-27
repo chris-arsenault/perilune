@@ -1,4 +1,4 @@
-.PHONY: ci lint lint-fix format format-check typecheck test build dev
+.PHONY: ci lint lint-fix format format-check typecheck test build phone-check dev
 
 ci: lint format-check typecheck test build
 
@@ -22,6 +22,10 @@ test:
 
 build:
 	pnpm --dir frontend build
+
+# Needs Chrome; set CHROME to its path if it is not on PATH as google-chrome
+phone-check: build
+	pnpm --dir frontend phone-check
 
 dev:
 	pnpm --dir frontend dev

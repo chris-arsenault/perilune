@@ -6,6 +6,7 @@ import {
   useRef,
   type FocusEvent,
   type MouseEvent,
+  type TouchEvent,
 } from "react";
 
 export type PopupCategory =
@@ -55,6 +56,7 @@ export interface ExplainBindProps {
   onMouseLeave: () => void;
   onFocus: (e: FocusEvent<Element>) => void;
   onBlur: () => void;
+  onTouchStart: (e: TouchEvent<Element>) => void;
 }
 
 export interface ObservatoryPopupContextValue {
@@ -66,6 +68,14 @@ export interface ObservatoryPopupContextValue {
     immediate: boolean
   ) => void;
   deactivate: (key: string) => void;
+  /** Touch equivalent of hovering: opens the popup if the finger stays put. */
+  beginLongPress: (
+    key: string,
+    anchor: Element,
+    getContent: PopupContentGetter,
+    placement: PopupPlacement,
+    event: globalThis.TouchEvent
+  ) => void;
   dismissNow: () => void;
 }
 
@@ -79,7 +89,7 @@ export type ExplainBinder = (
 
 /**
  * Returns a stable binder `explain(id, () => PopupContent, placement?)` that
- * attaches custom Observatory hover/focus popups to any element with zero
+ * attaches custom Observatory hover/focus/long-press popups to any element with zero
  * wrapper DOM nodes and zero idle computation cost.
  */
 export function useExplain(): ExplainBinder {
@@ -126,6 +136,15 @@ export function useExplain(): ExplainBinder {
         },
         onBlur: () => {
           ctxRef.current?.deactivate(fullKey);
+        },
+        onTouchStart: (e: TouchEvent<Element>) => {
+          ctxRef.current?.beginLongPress(
+            fullKey,
+            e.currentTarget,
+            () => gettersRef.current.get(fullKey)?.() ?? null,
+            placement,
+            e.nativeEvent
+          );
         },
       };
     },

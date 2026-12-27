@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ControlMode,
   DpsState,
@@ -205,6 +205,18 @@ export function ControlPanel({
     pushManualStick(manualStick.pitch, manualStick.roll, 0);
   };
 
+  // Closing the panel mid-drag must not leave the controller deflected
+  const pushRef = useRef(pushManualStick);
+  pushRef.current = pushManualStick;
+  useEffect(
+    () => () => {
+      if (stickDraggingRef.current || yawDraggingRef.current) {
+        pushRef.current(0, 0, 0);
+      }
+    },
+    []
+  );
+
   const dotX = STICK_C + dispRoll * STICK_R;
   const dotY = STICK_C - dispPitch * STICK_R;
   const activeColor = isAuto ? "#38e8ff" : "#ff9e2c";
@@ -246,6 +258,7 @@ export function ControlPanel({
             onPointerUp={releaseStick}
             onPointerCancel={releaseStick}
             onLostPointerCapture={releaseStick}
+            data-hold-control={isAuto ? undefined : "true"}
             data-testid="vector-aca-stick"
             {...explain(
               "aca-stick",
@@ -372,6 +385,7 @@ export function ControlPanel({
                   aria-valuenow={Number(dispYaw.toFixed(2))}
                   aria-valuemin={-1}
                   aria-valuemax={1}
+                  data-hold-control={isAuto ? undefined : "true"}
                   data-testid="vector-yaw-bar"
                 >
                   <div className="obs-yaw-center" />

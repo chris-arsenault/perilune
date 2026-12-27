@@ -1,0 +1,193 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import {
+  DEFAULT_PERTURBATIONS,
+  type SimCommand,
+  type VectorRendererHandle,
+  type WorkerToUiMessage,
+} from "../contracts";
+import { ControlPanel } from "./ControlPanel";
+import type { SimClient } from "./simClient";
+
+let container: HTMLDivElement;
+let root: Root;
+let sent: SimCommand[];
+
+const client: SimClient = {
+  send: (command) => sent.push(command),
+  subscribe: (_listener: (msg: WorkerToUiMessage) => void) => () => {},
+  dispose: () => {},
+};
+
+function createRenderer(): VectorRendererHandle {
+  return {
+    setTerrainMeta: vi.fn(),
+    updateSnapshot: vi.fn(),
+    resize: vi.fn(),
+    setCameraMode: vi.fn(),
+    setOverlays: vi.fn(),
+    orbitCamera: vi.fn(),
+    zoomCamera: vi.fn(),
+    getCameraState: vi.fn(() => ({
+      mode: "CHASE_ORBIT" as const,
+      azimuthRad: 0,
+      elevationRad: 0,
+      distanceM: 20,
+      fovDeg: 45,
+    })),
+    render: vi.fn(),
+    dispose: vi.fn(),
+  } as unknown as VectorRendererHandle;
+}
+
+function find(testId: string): HTMLElement | null {
+  return document.querySelector(`[data-testid="${testId}"]`);
+}
+
+function get(testId: string): HTMLElement {
+  const el = find(testId);
+  if (!el) throw new Error(`${testId} is not on the page`);
+  return el;
+}
+
+function touch(type: string, target: Element, at = { clientX: 5, clientY: 5 }): void {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.assign(event, { touches: type === "touchend" ? [] : [at] });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+}
+
+beforeEach(() => {
+  (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  sent = [];
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("Phone layout", () => {
+  let phone: boolean;
+  let onLayoutChange: () => void;
+
+  beforeEach(() => {
+    phone = true;
+    onLayoutChange = () => {};
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return phone && query.includes("max-width");
+      },
+      addEventListener: (_type: string, listener: () => void) => (onLayoutChange = listener),
+      removeEventListener: () => {},
+    }));
+  });
+
+  it("starts with an unobstructed view and opens one panel at a time", () => {
+    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+    expect(find("phone-sheet")).toBeNull();
+
+    act(() => get("phone-tab-dsky").click());
+    expect(find("dsky-key-VERB")).not.toBeNull();
+    expect(find("control-panel")).toBeNull();
+
+    act(() => get("phone-tab-fly").click());
+    expect(find("dsky-key-VERB")).toBeNull();
+    expect(find("control-panel")).not.toBeNull();
+
+    act(() => get("phone-tab-view").click());
+    expect(find("phone-sheet")).toBeNull();
+  });
+
+  it("loads a preset from the menu and returns to the view", () => {
+    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+    act(() => get("phone-menu").click());
+    act(() => get("phone-preset-ALARM_1202").click());
+    expect(sent).toContainEqual({ type: "LOAD_PRESET", preset: "ALARM_1202" });
+    expect(find("phone-sheet")).toBeNull();
+  });
+
+  it("keeps the renderer when the screen switches between layouts", () => {
+    const factory = vi.fn(createRenderer);
+    act(() => root.render(<App simClient={client} rendererFactory={factory} />));
+    expect(find("phone-tab-view")).not.toBeNull();
+
+    phone = false;
+    act(() => onLayoutChange());
+    expect(find("phone-tab-view")).toBeNull();
+    expect(find("btn-time-scale-auto")).not.toBeNull();
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains on a long press without pressing the button, and stays quiet on a tap", () => {
+    vi.useFakeTimers();
+    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+    const button = get("btn-play-pause");
+    const presses = () => sent.filter((c) => c.type === "SET_PAUSED").length;
+
+    touch("touchstart", button);
+    act(() => vi.advanceTimersByTime(600));
+    expect(find("observatory-popup")).not.toBeNull();
+    touch("touchend", button);
+    act(() => button.click());
+    expect(presses()).toBe(0);
+
+    act(() => window.dispatchEvent(new Event("pointerdown")));
+    expect(find("observatory-popup")).toBeNull();
+    touch("touchstart", button);
+    touch("touchend", button);
+    act(() => button.click());
+    act(() => vi.advanceTimersByTime(600));
+    expect(presses()).toBe(1);
+    expect(find("observatory-popup")).toBeNull();
+  });
+
+  it("treats a moving finger as a scroll, not a long press", () => {
+    vi.useFakeTimers();
+    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+    const button = get("btn-play-pause");
+    touch("touchstart", button);
+    touch("touchmove", button, { clientX: 5, clientY: 40 });
+    act(() => vi.advanceTimersByTime(600));
+    expect(find("observatory-popup")).toBeNull();
+  });
+});
+
+it("centres the hand controller if its panel closes mid-drag", () => {
+  act(() =>
+    root.render(
+      <ControlPanel
+        operationMode="MANUAL"
+        controlMode="P66_ROD"
+        perturbations={DEFAULT_PERTURBATIONS}
+        stick={null}
+        dps={null}
+        klumpp={null}
+        onCommand={(command) => sent.push(command)}
+      />
+    )
+  );
+  const stick = get("vector-aca-stick");
+  stick.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+  act(() => {
+    stick.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, clientX: 90, clientY: 50 })
+    );
+  });
+  expect(sent.at(-1)).toMatchObject({ input: { rollRateCmd: 0.8 } });
+
+  act(() => root.render(null));
+  expect(sent.at(-1)).toEqual({
+    type: "SET_MANUAL_INPUT",
+    input: { pitchRateCmd: 0, rollRateCmd: 0, yawRateCmd: 0 },
+  });
+});

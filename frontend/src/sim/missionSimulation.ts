@@ -50,6 +50,7 @@ import {
   FSW_ERASABLE,
   FSW_SCALES,
   getActiveCrewCallout,
+  HAND_CTRL_BITS,
   metersToAgcPosDP,
   MODE_FLAG_BITS,
   mpsToAgcVelDP,
@@ -75,9 +76,7 @@ const MAX_PHASE_TRAIL = 60;
 const MAX_HISTORY_POINTS = 400;
 const MAX_MISSION_EVENTS = 80;
 const PREDICTED_SAMPLES = 24;
-const ROD_STEP_MPS = 0.3048; // 1.0 ft/s per P66 ROD click
-const LPD_DOWNRANGE_CLICK_M = 25;
-const LPD_CROSSRANGE_CLICK_M = 20;
+const ROD_STEP_MPS = 0.3048; // ~1.0 ft/s per P66 ROD click (5 LSB in AGC 16 LSB/m/s = 0.3125 m/s)
 
 const DEFAULT_MANUAL_INPUT: ManualControlInput = {
   pitchRateCmd: 0,
@@ -381,20 +380,25 @@ export class MissionSimulation {
     return this.getSnapshot();
   }
 
-  /** Inject a DSKY keypad press and advance AGC just enough to service `KEYRUPT1`. */
+  /** Inject a DSKY keypad press and advance AGC just enough to service `KEYRUPT1` (or `PRO` on Channel `0o32`). */
   public pressDskyKey(key: DskyKey): void {
     this.cpu.pressDskyKey(key);
-    // Advance CPU up to 500 instructions so KEYRUPT1 executes and updates DSKY relays cleanly
-    for (let i = 0; i < 500; i++) {
-      this.cpu.stepInstruction();
-      const pending = this.cpu.getPendingInterrupts();
-      const regs = this.cpu.getRegisters();
-      if (!pending.includes("KEYRUPT1") && !regs.inrupt) {
-        break;
-      }
-    }
     if (key === "PRO") {
+      // Hold PRO asserted on Channel 0o32 bit 14 long enough for EXEC_LOOP to sample & refresh lamps
+      for (let i = 0; i < 400; i++) {
+        this.cpu.stepInstruction();
+      }
       this.cpu.releaseDskyProceed();
+    } else {
+      // Advance CPU up to 500 instructions so KEYRUPT1 executes and updates DSKY relays cleanly
+      for (let i = 0; i < 500; i++) {
+        this.cpu.stepInstruction();
+        const pending = this.cpu.getPendingInterrupts();
+        const regs = this.cpu.getRegisters();
+        if (!pending.includes("KEYRUPT1") && !regs.inrupt) {
+          break;
+        }
+      }
     }
     this.syncAlarmAndEvents();
     this.logEvent("DSKY", "info", `DSKY Key: ${key}`, `Crew pressed ${key} on DSKY keypad.`);
@@ -402,10 +406,17 @@ export class MissionSimulation {
 
   /** Trigger an authentic RR SLEW cycle-steal burst producing a real AGC `1202` or `1201` alarm. */
   public injectAlarm(code: 0o1201 | 0o1202): void {
+    // If a prior RR SLEW window is still active, briefly release RR_SLEW so EXEC_LOOP
+    // naturally detects a clean new RR SLEW edge with zero erasable memory pokes!
+    if (this.alarmWindowRemainingSec > 0) {
+      this.alarmWindowRemainingSec = 0;
+      this.pushDiscreteInputsToAgc(this.latestVehicle);
+      for (let i = 0; i < 60; i++) {
+        this.cpu.stepInstruction();
+      }
+    }
     this.alarmWindowCode = code;
     this.alarmWindowRemainingSec = 1.0;
-    // Clear post-restart cooldown so explicit operator/test injection trips immediately
-    this.cpu.memory.erasable[FSW_ERASABLE.ALARM_COOLD] = 0;
     this.cpu.injectCycleSteal(3_200);
     this.pushDiscreteInputsToAgc(this.latestVehicle);
   }
@@ -413,14 +424,8 @@ export class MissionSimulation {
   /** Switch active flight control authority mode (`PGNS_AUTO`, `PGNS_ATT_HOLD`, `P66_ROD`, `MANUAL_DIRECT`). */
   public setControlMode(mode: ControlMode): void {
     this.controlMode = mode;
-    if (mode === "P66_ROD") {
-      this.cpu.memory.erasable[FSW_ERASABLE.PROG_ID] = toAgc15(66);
-      // Initialize ROD rate to current vertical speed clamped to [-4.0, -0.5] m/s
-      const curVr = clamp(this.latestVehicle.verticalSpeedMps, -4.0, -0.5);
-      this.cpu.memory.erasable[FSW_ERASABLE.ROD_VR_CMD] = toAgc15(
-        Math.round(curVr * FSW_SCALES.VEL_FINE_LSB_PER_MPS)
-      );
-    }
+    // Pass mode strictly through hardware Channel 0o30 (CHAN_MODE_FLAGS);
+    // AGC KLUMPP detects P66_ROD entry and seeds ROD_VR_CMD from onboard NAV_VR!
     this.pushDiscreteInputsToAgc(this.latestVehicle);
     this.logEvent(
       "PHASE",
@@ -433,7 +438,7 @@ export class MissionSimulation {
   /** Engage Apollo 11 P66 Manual Rate-of-Descent mode (`V37E 66E` + `P66_ROD`). */
   public engageP66(): void {
     this.setControlMode("P66_ROD");
-    // Also send authentic V37E 66E DSKY sequence to update DSKY PROG display immediately
+    // Send authentic V37E 66E DSKY sequence to switch PROG 66 and update DSKY immediately
     const seq: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"];
     for (const k of seq) {
       this.cpu.pressDskyKey(k);
@@ -450,36 +455,60 @@ export class MissionSimulation {
     this.syncAlarmAndEvents();
   }
 
-  /** Apply P64 LPD downrange/crossrange redesignation clicks into AGC target offset registers. */
+  /** Pulse a single active-low bit on `CHAN_HAND_CTRL (0o31)` and assert `HANDRUPT (0o4050)`. */
+  private pulseHandCtrlBit(bitMask: number): void {
+    this.cpu.setExternalChannel(AgcChannelIds.CHAN_HAND_CTRL, 0o77777 & ~bitMask);
+    this.cpu.requestInterrupt("HANDRUPT");
+    for (let i = 0; i < 300; i++) {
+      this.cpu.stepInstruction();
+      const pending = this.cpu.getPendingInterrupts();
+      const regs = this.cpu.getRegisters();
+      if (!pending.includes("HANDRUPT") && !regs.inrupt) {
+        break;
+      }
+    }
+    this.cpu.setExternalChannel(AgcChannelIds.CHAN_HAND_CTRL, 0o77777);
+  }
+
+  /** Apply P64 LPD downrange/crossrange redesignation clicks via `CHAN_HAND_CTRL` + `HANDRUPT`. */
   public redesignateLpd(downrangeClicks: number, crossrangeClicks: number): void {
-    const curEast = fromAgc15(this.cpu.memory.erasable[FSW_ERASABLE.LPD_EAST]);
-    const curNorth = fromAgc15(this.cpu.memory.erasable[FSW_ERASABLE.LPD_NORTH]);
-    // Positive downrange click = overshoot further West (-East)
-    const nextEast = clamp(curEast - downrangeClicks * LPD_DOWNRANGE_CLICK_M, -1_500, 1_500);
-    const nextNorth = clamp(curNorth + crossrangeClicks * LPD_CROSSRANGE_CLICK_M, -1_000, 1_000);
-    this.cpu.memory.erasable[FSW_ERASABLE.LPD_EAST] = toAgc15(Math.round(nextEast));
-    this.cpu.memory.erasable[FSW_ERASABLE.LPD_NORTH] = toAgc15(Math.round(nextNorth));
+    const drCount = Math.min(60, Math.abs(Math.trunc(downrangeClicks)));
+    const drBit = downrangeClicks >= 0 ? HAND_CTRL_BITS.LPD_DR_POS : HAND_CTRL_BITS.LPD_DR_NEG;
+    for (let i = 0; i < drCount; i++) {
+      this.pulseHandCtrlBit(drBit);
+    }
+
+    const crCount = Math.min(50, Math.abs(Math.trunc(crossrangeClicks)));
+    const crBit = crossrangeClicks >= 0 ? HAND_CTRL_BITS.LPD_CR_POS : HAND_CTRL_BITS.LPD_CR_NEG;
+    for (let i = 0; i < crCount; i++) {
+      this.pulseHandCtrlBit(crBit);
+    }
+
+    const east = fromAgc15(this.cpu.memory.erasable[FSW_ERASABLE.LPD_EAST]);
+    const north = fromAgc15(this.cpu.memory.erasable[FSW_ERASABLE.LPD_NORTH]);
     this.logEvent(
       "PHASE",
       "info",
       "LPD Redesignation",
-      `Landing target shifted to E ${Math.round(nextEast)} m, N ${Math.round(nextNorth)} m.`
+      `Landing target shifted to E ${east} m, N ${north} m via HANDRUPT.`
     );
   }
 
-  /** Apply P66 Rate-of-Descent switch clicks (`±1 ft/s = ±0.3048 m/s` per click). */
+  /** Apply P66 Rate-of-Descent switch clicks (`±1 ft/s`) via `CHAN_HAND_CTRL` + `HANDRUPT`. */
   public applyRodClick(deltaClicks: number): void {
+    const count = Math.min(32, Math.abs(Math.trunc(deltaClicks)));
+    const bit = deltaClicks >= 0 ? HAND_CTRL_BITS.ROD_PLUS : HAND_CTRL_BITS.ROD_MINUS;
+    for (let i = 0; i < count; i++) {
+      this.pulseHandCtrlBit(bit);
+    }
+
     const curRaw = fromAgc15(this.cpu.memory.erasable[FSW_ERASABLE.ROD_VR_CMD]);
     const curMps = curRaw / FSW_SCALES.VEL_FINE_LSB_PER_MPS;
-    const nextMps = clamp(curMps + deltaClicks * ROD_STEP_MPS, -8.0, 2.0);
-    this.cpu.memory.erasable[FSW_ERASABLE.ROD_VR_CMD] = toAgc15(
-      Math.round(nextMps * FSW_SCALES.VEL_FINE_LSB_PER_MPS)
-    );
     this.logEvent(
       "PHASE",
       "info",
       "P66 ROD Click",
-      `Vertical descent rate target set to ${nextMps.toFixed(2)} m/s.`
+      `Vertical descent rate target set to ${curMps.toFixed(2)} m/s (${ROD_STEP_MPS.toFixed(2)} m/s step) via HANDRUPT.`
     );
   }
 
@@ -862,7 +891,10 @@ export class MissionSimulation {
     const rawAlarm = e[FSW_ERASABLE.LAST_ALARM] & 0o77777;
     const restarts = fromAgc15(e[FSW_ERASABLE.RESTART_CNT]);
 
-    if (rawAlarm !== 0 && rawAlarm !== this.prevAgcAlarmCode) {
+    if (
+      rawAlarm !== 0 &&
+      (rawAlarm !== this.prevAgcAlarmCode || restarts > this.prevRestartCount)
+    ) {
       this.cpu.dsky.latchAlarm(rawAlarm);
       const oct = rawAlarm.toString(8).padStart(4, "0");
       this.logEvent(

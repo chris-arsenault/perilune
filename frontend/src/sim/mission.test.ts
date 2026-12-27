@@ -126,6 +126,16 @@ describe("Closed-loop Block II AGC <-> 6-DOF Eagle Flight Proofs", () => {
     expect(rSnap.agc.lastAlarmCode).toBeNull();
     expect(rSnap.agc.dsky.lamps.prog).toBe(false);
 
+    // Verify recurring same-code 0o1202 alarm increments alarmCount & restarts
+    const countBefore = rSnap.agc.dsky.alarmCount;
+    recoverySim.handleCommand({ type: "INJECT_ALARM", code: 0o1202 });
+    rSnap = recoverySim.step(0.2);
+    expect(rSnap.agc.lastAlarmCode).toBe(0o1202);
+    expect(rSnap.agc.dsky.alarmCount).toBe(countBefore + 1);
+    rSnap = recoverySim.handleCommand({ type: "DSKY_KEY", key: "RSET" });
+    expect(rSnap.agc.lastAlarmCode).toBeNull();
+    expect(rSnap.agc.dsky.lamps.prog).toBe(false);
+
     // Continue flying autonomously to LANDED_NOMINAL after 1202 restart!
     for (let i = 0; i < 1200; i++) {
       rSnap = recoverySim.step(0.05);
@@ -136,7 +146,7 @@ describe("Closed-loop Block II AGC <-> 6-DOF Eagle Flight Proofs", () => {
     expect(rSnap.vehicle.dps.ignited).toBe(false);
   }, 20_000);
 
-  it("supports STEP_SINGLE_CYCLE, DSKY V37E 66E program switch, LPD redesignation, and ROD clicks", () => {
+  it("supports STEP_SINGLE_CYCLE, DSKY V37E 66E, PRO, 3-digit OPR ERR, HANDRUPT LPD/ROD, and ENGINE_STOP", () => {
     const sim = new MissionSimulation("HIGH_GATE_P64");
     const before = sim.getSnapshot();
     const cyclesBefore = before.agc.registers.cycles;
@@ -146,7 +156,7 @@ describe("Closed-loop Block II AGC <-> 6-DOF Eagle Flight Proofs", () => {
     expect(afterSingle.agc.registers.cycles - cyclesBefore).toBeLessThanOrEqual(8);
     expect(afterSingle.agc.trace.length).toBeGreaterThan(0);
 
-    // LPD redesignation shifts target West (negative East) and North
+    // LPD redesignation via HANDRUPT + Channel 0o31 shifts target West (negative East) and North
     const afterLpd = sim.handleCommand({
       type: "REDESIGNATE_LPD",
       downrangeClicks: 2,
@@ -154,6 +164,22 @@ describe("Closed-loop Block II AGC <-> 6-DOF Eagle Flight Proofs", () => {
     });
     expect(afterLpd.klumpp.redesignationOffsetEnuM[0]).toBe(-50);
     expect(afterLpd.klumpp.redesignationOffsetEnuM[1]).toBe(20);
+
+    // 3-digit DSKY entry lights OPR ERR without corrupting VERB; PRO acknowledges/clears it
+    for (const key of ["VERB", "1", "6", "9"] as const) {
+      sim.handleCommand({ type: "DSKY_KEY", key });
+    }
+    expect(sim.getSnapshot().agc.dsky.verb).toBe("16");
+    expect(sim.getSnapshot().agc.dsky.lamps.oprErr).toBe(true);
+    const afterPro = sim.handleCommand({ type: "DSKY_KEY", key: "PRO" });
+    expect(afterPro.agc.dsky.lamps.oprErr).toBe(false);
+
+    // V37E flashes VERB/NOUN awaiting program; PRO acknowledges flash
+    for (const key of ["VERB", "3", "7", "ENTR"] as const) {
+      sim.handleCommand({ type: "DSKY_KEY", key });
+    }
+    expect(sim.getSnapshot().agc.dsky.verbNounFlash).toBe(true);
+    expect(sim.handleCommand({ type: "DSKY_KEY", key: "PRO" }).agc.dsky.verbNounFlash).toBe(false);
 
     // DSKY V37E 66E switches active program from 64 -> 66
     for (const key of ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"] as const) {
@@ -164,10 +190,22 @@ describe("Closed-loop Block II AGC <-> 6-DOF Eagle Flight Proofs", () => {
     expect(afterV37.klumpp.program).toBe(66);
     expect(afterV37.agc.dsky.prog).toBe("66");
 
-    // ROD click adjusts vertical descent target
+    // Switch to P66_ROD strictly via Channel 0o30: SERVICER seeds ROD_VR_CMD from onboard NAV_VR,
+    // and HANDRUPT ROD_CLICK shifts klumpp.targetVelEnuMps[2] cleanly!
     sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "P66_ROD" });
-    const afterRod = sim.handleCommand({ type: "ROD_CLICK", deltaClicks: -2 });
-    expect(afterRod.controlMode).toBe("P66_ROD");
+    const afterModeTick = sim.step(0.25);
+    expect(afterModeTick.controlMode).toBe("P66_ROD");
+    const vrBefore = afterModeTick.klumpp.targetVelEnuMps[2];
+    sim.handleCommand({ type: "ROD_CLICK", deltaClicks: -2 });
+    const afterRodTick = sim.step(0.25);
+    expect(afterRodTick.klumpp.targetVelEnuMps[2]).toBeLessThan(vrBefore - 0.5);
+
+    // ENGINE_STOP cuts DPS throttle & ignition cleanly via Channel 0o30 -> P68_LANDED
+    sim.handleCommand({ type: "ENGINE_STOP" });
+    const afterStop = sim.step(0.3);
+    expect(afterStop.phase).toBe("P68_LANDED");
+    expect(afterStop.vehicle.dps.ignited).toBe(false);
+    expect(afterStop.vehicle.dps.throttleCmd).toBe(0);
   });
 
   it("flies full PDI_FULL (15.24 km alt, 480 km uprange, 1,695 m/s) autonomously to LANDED_NOMINAL", () => {

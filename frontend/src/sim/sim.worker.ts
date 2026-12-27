@@ -47,8 +47,8 @@ function startLoop(): void {
 
     try {
       const scaledDt = rawDt * sim.getTimeScale();
-      sim.step(scaledDt);
-      emitSnapshot();
+      const snapshot = sim.step(scaledDt);
+      postMsg({ type: "SNAPSHOT", snapshot });
     } catch (err: unknown) {
       stopLoop();
       const message = err instanceof Error ? err.message : String(err);

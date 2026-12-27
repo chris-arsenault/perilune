@@ -96,6 +96,16 @@ export const MODE_FLAG_BITS = {
   ALARM_1201: 0o00400, // 0 = trigger 1201 (VAC) instead of 1202 (Core Set)
 } as const;
 
+/** Channel `0o31` (`CHAN_HAND_CTRL`) active-low discrete bitmasks (0 = pulsed, 1 = idle). */
+export const HAND_CTRL_BITS = {
+  ROD_PLUS: 0o00001, // 0 = P66 ROD +1 ft/s click (+0.3125 m/s)
+  ROD_MINUS: 0o00002, // 0 = P66 ROD -1 ft/s click (-0.3125 m/s)
+  LPD_DR_POS: 0o00004, // 0 = P64 LPD downrange +1 click (overshoot West: LPD_EAST -= 25 m)
+  LPD_DR_NEG: 0o00010, // 0 = P64 LPD downrange -1 click (short East: LPD_EAST += 25 m)
+  LPD_CR_POS: 0o00020, // 0 = P64 LPD crossrange +1 click (North: LPD_NORTH += 20 m)
+  LPD_CR_NEG: 0o00040, // 0 = P64 LPD crossrange -1 click (South: LPD_NORTH -= 20 m)
+} as const;
+
 /** Channel `0o33` (`CHAN_RADAR_DATA`) active-low discrete bitmasks (0 = asserted, 1 = off). */
 export const RADAR_DATA_BITS = {
   RANGE_GOOD: 0o00001, // 0 = altimeter range beam locked
@@ -296,6 +306,7 @@ export const FSW_ERASABLE = {
   ML_T6: 0o0317,
   ML_T7: 0o0320,
   MASS_ACC: 0o0321,
+  PREV_MODE: 0o0322,
 } as const;
 
 /** Encode a meter coordinate into AGC DP pair `[hi, lo]` (`±524,288 m`). */
@@ -442,7 +453,7 @@ VEC_RD: RESUME                          # 0o4044: RADARRUPT
         NOOP
         NOOP
         NOOP
-VEC_HD: RESUME                          # 0o4050: HANDRUPT
+VEC_HD: TCF     ISR_HAND                # 0o4050: HANDRUPT (P66 ROD & P64 LPD clicks)
         NOOP
         NOOP
         NOOP
@@ -482,21 +493,46 @@ GOJAM_INIT:
 EXEC_START:
         RELINT                          # Enable hardware interrupts
 EXEC_LOOP:
+        # Check DSKY PRO key discrete on Channel 0o32 bit 14 (0o20000, active-low)
+        READ    CHAN_PROCEED
+        MASK    K_BIT14
+        BZF     EXEC_PRO_ACT
+        TCF     EXEC_CHK_RR
+EXEC_PRO_ACT:
+        # Acknowledge flashing VERB/NOUN & OPR_ERR prompt on crew PRO press
+        CA      ZERO
+        TS      DSKY_FLASH
+        TS      DSKY_OPRERR
+        TS      KEY_MODE
+        CA      LAST_ALARM
+        BZF     EXEC_PRO_VN
+        TCF     EXEC_PRO_LMP
+EXEC_PRO_VN:
+        CA      DISP_VERB
+        TS      DSKY_VERB
+        CA      DISP_NOUN
+        TS      DSKY_NOUN
+EXEC_PRO_LMP:
+        INHINT
+        CA      BB_BANK07
+        TS      FB
+        TC      DSKY_LAMPS_ENTRY
+        RELINT
+
+EXEC_CHK_RR:
         # Check Rendezvous Radar SLEW overload discrete on Channel 0o30 (bit 6, active-low)
         READ    CHAN_MODE_FLAGS
         MASK    K_BIT6
         BZF     EXEC_RR_OVF             # Bit 6 = 0 => RR SLEW cycle-stealing active!
+        # Edge-triggered reset: once RR_SLEW returns inactive, clear accumulator AND cooldown!
         CA      ZERO
         TS      RR_OVF_ACC
-        # Decrement alarm cooldown if nonzero
-        CA      ALARM_COOLD
-        BZMF    EXEC_CHK_JOB
-        AD      KM_ONE
         TS      ALARM_COOLD
         TCF     EXEC_CHK_JOB
 
 EXEC_RR_OVF:
-        # Only trip if not in post-restart cooldown
+        # Pure edge-triggered guard: trip BAILOUT once per sustained RR SLEW burst;
+        # ALARM_COOLD is cleared automatically as soon as RR_SLEW returns inactive!
         CA      ALARM_COOLD
         BZMF    EXEC_RR_INC
         TCF     EXEC_CHK_JOB
@@ -515,11 +551,18 @@ EXEC_RR_INC:
         TCF     BAILOUT                 # Authentic 1202 / 1201 Executive Overflow!
 
 EXEC_CHK_JOB:
+        # Atomic check & decrement of SERV_PEND so ISR_T3's INCR SERV_PEND is never lost!
+        INHINT
         CA      SERV_PEND               # Has T3RUPT scheduled a SERVICER cycle?
-        BZMF    DUMMYJOB                # No pending job -> enter DUMMYJOB idle loop
-        # Consume 1 pending SERVICER job
+        BZMF    EXEC_NO_JOB             # No pending job -> enter DUMMYJOB idle loop
         AD      KM_ONE
         TS      SERV_PEND
+        RELINT
+        TCF     EXEC_RUN_SERV
+EXEC_NO_JOB:
+        RELINT
+        TCF     DUMMYJOB
+EXEC_RUN_SERV:
         # Track active executive utilization (3 core sets, 2 VAC during SERVICER)
         CA      K_THREE
         TS      CORE_SETS
@@ -531,10 +574,14 @@ EXEC_CHK_JOB:
         CA      BB_BANK04
         TS      FB
         TC      NAVINT_ENTRY
-        # Dispatch SERVICER Phase 2: Klumpp Guidance & Throttle (Bank 05)
+        # Dispatch SERVICER Phase 2: Klumpp Guidance Laws (Bank 05)
         CA      BB_BANK05
         TS      FB
         TC      KLUMPP_ENTRY
+        # Dispatch SERVICER Phase 3: Thrust/Attitude & DSKY Output (Bank 10)
+        CA      BB_BANK10
+        TS      FB
+        TC      KLOUT_ENTRY
         # Increment SERVICER counter & return to baseline executive load
         INCR    SERV_CNT
         CA      K_ONE
@@ -690,11 +737,25 @@ ISR_KEY1:
         XCH     ARUPT
         RESUME
 
+        ROUTINE HANDRUPT
+ISR_HAND:
+        XCH     ARUPT
+        LXCH    LRUPT
+        QXCH    QRUPT
+        CA      BB_BANK06
+        TS      FB
+        TC      HANDPROC_ENTRY
+        QXCH    QRUPT
+        LXCH    LRUPT
+        XCH     ARUPT
+        RESUME
+
 # ---- Bank 02 Constants ----
 BB_BANK04:      BBCON   04
 BB_BANK05:      BBCON   05
 BB_BANK06:      BBCON   06
 BB_BANK07:      BBCON   07
+BB_BANK10:      BBCON   10
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
 K_TWO:          DEC     2
@@ -719,6 +780,7 @@ K_ALM_1202:     OCT     01202           # Executive Overflow: No Core Sets
 K_ALM_1201:     OCT     01201           # Executive Overflow: No VAC Areas
 K_BIT6:         OCT     00100           # Channel 0o30 RR_SLEW bit
 K_BIT8:         OCT     00400           # Channel 0o30 ALARM_1201 select bit
+K_BIT14:        OCT     20000           # Channel 0o32 active-low PRO key bit
 K_R12_ALM:      OCT     61400           # Relay 12 (0o14 << 11) | PROG (0o400) | RESTART (0o1000)
 K_CH11_ALM:     OCT     00262           # DSALMOUT: COMP_ACTY | KEY_REL | VN_FLASH | RESTART
 
@@ -1750,10 +1812,11 @@ RAD_LOW_SC:
         TS      M_ARG0
         CA      M_TMP0
         TC      CLAMP15
+        TS      M_TMP0                  # Persist clamped residual for BOTH NAV_RZ & NAV_ALT_FIN!
         # Strong low-alt gain W_ALT_LO = 0.25 -> delta_z_LO = err_fine * 0.25 * (512/16) = err_fine * 8!
         MP      N_K8                    # (A, L) = err_fine * 8 in DP pos!
         DAS     NAV_RZ
-        # Also refresh NAV_ALT_FIN directly toward RNRAD (25% blend) for crisp final touch!
+        # Also refresh NAV_ALT_FIN directly toward RNRAD (25% blend) using clamped residual!
         CA      M_TMP0
         TS      SR
         CA      SR
@@ -1776,26 +1839,25 @@ RAD_CHK_VEL:
 RAD_VEL_OK:
         CA      N_BIT1
         ADS     RADAR_LOCKF
-        # Strobe Channel 0o13 bits 5..4 to read 3-axis body Doppler velocity (64 LSB = 1 m/s)
-        # Preserve LR POWER + POS2 + TIME6_EN via READ/MASK/AD/WRITE!
+        # Strobe Channel 0o13 bits 5..4 ATOMICALLY via WAND/WOR so TIME6_EN (bit 15)
+        # owned by T5RUPT / TIME6 hardware is NEVER clobbered or falsely re-asserted!
         # 1. Read body Vx (MUX_VX = 0o20)
-        READ    CHAN_RADAR_CTRL
-        MASK    N_MUX_CLR
-        AD      N_MUX_VX
-        WRITE   CHAN_RADAR_CTRL
+        CA      N_MUX_CLR
+        WAND    CHAN_RADAR_CTRL
+        CA      N_MUX_VX
+        WOR     CHAN_RADAR_CTRL
         CA      RADARVEL
         TS      M_TMP0                  # v_bx (64 LSB/m/s)
         # 2. Read body Vy (MUX_VY = 0o40)
-        READ    CHAN_RADAR_CTRL
-        MASK    N_MUX_CLR
-        AD      N_MUX_VY
-        WRITE   CHAN_RADAR_CTRL
+        CA      N_MUX_CLR
+        WAND    CHAN_RADAR_CTRL
+        CA      N_MUX_VY
+        WOR     CHAN_RADAR_CTRL
         CA      RADARVEL
         TS      M_TMP1                  # v_by (64 LSB/m/s)
         # 3. Read body Vz (MUX_VZ = 0o00)
-        READ    CHAN_RADAR_CTRL
-        MASK    N_MUX_CLR
-        WRITE   CHAN_RADAR_CTRL
+        CA      N_MUX_CLR
+        WAND    CHAN_RADAR_CTRL
         CA      RADARVEL
         TS      M_TMP2                  # v_bz (64 LSB/m/s)
 
@@ -1968,9 +2030,46 @@ KLUMPP_ENTRY:
         TS      ACMD_R
         WRITE   CHAN_DPS_THROTTLE       # Hardware DPS OFF immediately!
         TS      THRUST
-        TCF     KL_DSKY_UPD
+        TCF     KL_PHASE_RET
 
 KL_NO_CUTOFF:
+        # Detect entry into P66_ROD control mode (bits 3..2 == 0o10) strictly from Channel 0o30:
+        # switch PROG_ID -> 66 and seed ROD_VR_CMD from onboard NAV_VR clamped to [-4.0, -0.5] m/s!
+        CA      M_TMP9
+        MASK    G_MODE_MASK
+        TS      M_TMP0                  # curMode
+        AD      GM_MODE_P66             # == 0o10 (P66_ROD)?
+        BZF     KL_CHK_P66_EDGE
+        TCF     KL_SAVE_MODE
+KL_CHK_P66_EDGE:
+        CA      PREV_MODE
+        AD      GM_MODE_P66
+        BZF     KL_SAVE_MODE            # Already in P66_ROD -> keep crew ROD_VR_CMD!
+        # Fresh entry into P66_ROD: switch to P66 (if airborne) & seed ROD_VR_CMD from NAV_VR
+        CA      PROG_ID
+        AD      GM_PROG68
+        BZF     KL_SAVE_MODE
+        CA      G_PROG66
+        TS      PROG_ID
+        CA      NAV_VR
+        AD      G_K64                   # NAV_VR < -64 (-4.0 m/s)?
+        BZMF    KL_ROD_FLOOR
+        CA      NAV_VR
+        AD      G_K8                    # NAV_VR > -8 (-0.5 m/s)?
+        BZMF    KL_ROD_OK
+        CS      G_K8                    # Clamp to -0.5 m/s
+        TCF     KL_ROD_ST
+KL_ROD_FLOOR:
+        CS      G_K64                   # Clamp to -4.0 m/s
+        TCF     KL_ROD_ST
+KL_ROD_OK:
+        CA      NAV_VR
+KL_ROD_ST:
+        TS      ROD_VR_CMD
+KL_SAVE_MODE:
+        CA      M_TMP0
+        TS      PREV_MODE
+
         # Dispatch by active Luminary program ID (63, 64, 65, 66, 68)
         CA      PROG_ID
         AD      GM_PROG63
@@ -2190,7 +2289,7 @@ P63_AR_ST:
 
         CA      G_ONE
         TS      DPS_IGN_FLG
-        TCF     KL_THRUST_ATT
+        TCF     KL_PHASE_RET
 
 # ---- P64_APPROACH: High Gate -> Low Gate with LPD Visibility & Redesignation ----
         ROUTINE P64APPR
@@ -2473,7 +2572,7 @@ P64_LPD_AT:
 
         CA      G_ONE
         TS      DPS_IGN_FLG
-        TCF     KL_THRUST_ATT
+        TCF     KL_PHASE_RET
 
 # ---- P65_AUTO_LAND: Final Vertical Descent & Horizontal Nulling to Touchdown ----
         ROUTINE P65LAND
@@ -2667,7 +2766,7 @@ P65_AR_ST:
 
         CA      G_ONE
         TS      DPS_IGN_FLG
-        TCF     KL_THRUST_ATT
+        TCF     KL_PHASE_RET
 
 # ---- P66_TERMINAL: Crew Rate-of-Descent (ROD) & Manual Attitude / Autonomous Flyover ----
         ROUTINE P66TERM
@@ -2717,7 +2816,7 @@ P66_AR_ST:
         LXCH    TGO_WORD
         CA      G_ONE
         TS      DPS_IGN_FLG
-        TCF     KL_THRUST_ATT
+        TCF     KL_PHASE_RET
 
 P66_AUTO_FLY:
         # Autonomous P66 terminal flyover (e.g. LOW_GATE_P66 preset at 350 m East, 150 m alt):
@@ -2763,192 +2862,16 @@ P68LAND:
         TS      TGO_WORD
         WRITE   CHAN_DPS_THROTTLE
         TS      THRUST
-        TCF     KL_DSKY_UPD
-
-# ---- Convert Commanded Acceleration (ACMD_S, ACMD_Y, ACMD_R) -> DPS Throttle & CDU Attitude ----
-        ROUTINE KLUMPP_OUT
-KL_THRUST_ATT:
-        # 1. Compute total thrust accel magnitude a_mag = sqrt(a_s^2 + a_y^2 + a_r^2)
-        #    Scale each component by 1/8 m/s^2 (>> 2 -> 256 LSB/m/s^2? No, 1024 LSB = 1 m/s^2,
-        #    full scale 16 m/s^2 = 16384! So MP directly squares in (a/16)^2 units!).
-        CA      ACMD_S
-        MP      ACMD_S
-        TS      M_TMP0
-        CA      ACMD_Y
-        MP      ACMD_Y
-        AD      M_TMP0
-        TS      M_TMP0
-        CA      ACMD_R
-        MP      ACMD_R
-        AD      M_TMP0                  # (a_mag / 16)^2 * 16384
-        TC      SQRT15                  # A = a_mag (in 1024 LSB = 1 m/s^2!)
-        TS      M_TMP0                  # a_mag (1024 LSB/m/s^2)
-
-        # 2. Compute commanded DPS throttle (0..4095) = (a_mag * MASS_EST) / DPS_MAX_THRUST
-        #    Units: a_mag_mps2 = a_mag / 1024; thrust_N = a_mag * MASS_EST / 1024.
-        #    throttle_4095 = (a_mag * MASS_EST / 1024) * 4095 / 45040
-        #                  = (a_mag * MASS_EST / 16384) * 1.4547!
-        #    CHECK NUMERICALLY!
-        #      At Hover: a_mag = 1663 (1.624 m/s^2), MASS_EST = 7100 kg:
-        #        a_mag * MASS_EST / 16384 = 720.6.
-        #        720.6 * 1.4547 = 1048 -> 1048 / 4095 = 25.6%!
-        #        Exact: 7100 * 1.624 / 45040 = 25.60%!!
-        #      At PDI: a_mag = 3072 (3.0 m/s^2), MASS_EST = 15095 kg:
-        #        3072 * 15095 / 16384 = 2830.3 -> * 1.4547 = 4117 -> clamped to 4095 (100% FTP)!!
-        #    To multiply by 1.4547 without overflow: x + (x * 0.4547) = x + MP G_K04547!
-        CA      M_TMP0
-        MP      MASS_EST                # A = (a_mag * MASS_EST) / 16384
-        TS      M_TMP1
-        MP      G_K04547                # A = 0.4547 * M_TMP1
-        AD      M_TMP1                  # A = throttle_4095
-        TS      M_TMP1
-        # Clamp throttle to [410 (10% deep throttle), 4095 (100% FTP)]
-        AD      GM_THROT_MIN
-        BZMF    KL_TH_MIN
-        CA      M_TMP1
-        AD      GM_THROT_MAX
-        BZMF    KL_TH_OK
-        CA      G_THROT_MAX
-        TCF     KL_TH_WR
-KL_TH_MIN:
-        CA      G_THROT_MIN
-        TCF     KL_TH_WR
-KL_TH_OK:
-        CA      M_TMP1
-KL_TH_WR:
-        TS      THROT_CMD
-        TS      THRUST                  # Mirror to Block II THRUST counter (0o55)
-        # Pack Channel 0o14: THROT_CMD (bits 11..0) | IGN (0o10000) | ARM (0o20000)
-        AD      G_CH14_ON
-        WRITE   CHAN_DPS_THROTTLE       # Hardware DPS Throttle + Ignition Command!
-
-        # 3. Compute Desired Attitude (CDUX_CMD, CDUY_CMD, CDUZ_CMD)
-        #    Check Control Mode on Channel 0o30:
-        #    - Mode 00 (PGNS_AUTO): Guidance commands attitude directly!
-        #    - Mode 01/10 (ATT_HOLD / P66_ROD): Crew ACA (P_RHC, Q_RHC, R_RHC) integrates attitude!
-        #    - Mode 11 (MANUAL_DIRECT): DAP drives RCS directly from ACA!
-        CA      M_TMP9
-        MASK    G_MODE_MASK
-        BZF     KL_AUTO_ATT
-        # Crew attitude hold / P66 ROD: integrate ACA hand controller (P_RHC, Q_RHC, R_RHC)
-        # P_RHC/Q_RHC/R_RHC in [-1024..+1024] -> shift >> 4 = +/- 64 CDU LSB (~0.7 deg / 0.2 s = 3.5 deg/s)
-        CA      P_RHC
-        MP      G_K1024                 # A = P_RHC / 16
-        TS      M_TMP2
-        CA      CDUX_CMD
-        MSU     ZERO                    # Signed 1's-comp CDUX_CMD
-        AD      M_TMP2
-        TC      TO_CDU2S
-        TS      CDUX_CMD
-
-        CA      Q_RHC
-        MP      G_K1024
-        TS      M_TMP2
-        CA      CDUY_CMD
-        MSU     ZERO
-        AD      M_TMP2
-        TC      TO_CDU2S
-        TS      CDUY_CMD
-
-        CA      R_RHC
-        MP      G_K1024
-        TS      M_TMP2
-        CA      CDUZ_CMD
-        MSU     ZERO
-        AD      M_TMP2
-        TC      TO_CDU2S
-        TS      CDUZ_CMD
-        TCF     KL_DSKY_UPD
-
-KL_AUTO_ATT:
-        # Desired local pitchback alpha = atan2(ACMD_S, ACMD_R)
-        # Desired REFSMMAT inner gimbal: CDUY_CMD = -(THETA_CDU + alpha)
-        CA      ACMD_S
-        TS      M_ARG0
-        CA      ACMD_R
-        TS      M_ARG1
-        TC      ATAN2                   # A = alpha (15-bit 2's comp)
-        MSU     ZERO                    # Convert alpha to signed 1's-comp
-        TS      M_TMP2
-        CA      THETA_CDU
-        MSU     ZERO                    # Signed 1's-comp theta
-        AD      M_TMP2                  # theta + alpha
-        COM                             # -(theta + alpha)
-        TC      TO_CDU2S                # Convert to 15-bit 2's-comp CDU angle!
-        TS      CDUY_CMD
-
-        # Desired roll angle CDUX_CMD = asin(ACMD_Y / max(a_mag, 0.5 m/s^2))
-        CA      M_TMP0                  # a_mag
-        AD      GM_AR_MIN_65            # >= 512 (0.5 m/s^2)
-        BZMF    KL_ROLL_Z
-        CA      ACMD_Y
-        ZL
-        DV      M_TMP0                  # sin(roll) in [-16383..+16383]
-        TS      M_ARG0
-        # Clamp |sin(roll)| <= 0.5 (max 30 deg roll)
-        CA      G_SIN30
-        TS      M_TMP2
-        CA      M_ARG0
-        TS      M_TMP3
-        CA      M_TMP2
-        TS      M_ARG0
-        CA      M_TMP3
-        TC      CLAMP15
-        TS      M_ARG0
-        TC      ASIN15
-        TS      CDUX_CMD
-        TCF     KL_YAW_Z
-KL_ROLL_Z:
-        CA      ZERO
-        TS      CDUX_CMD
-KL_YAW_Z:
-        # Keep middle gimbal CDUZ_CMD = 0 (aligned with Westward approach track, zero gimbal lock!)
-        CA      ZERO
-        TS      CDUZ_CMD
-
-# ---- Update DSKY Telemetry Registers (R1, R2, R3) unless Alarm V05N09 is displayed ----
-KL_DSKY_UPD:
-        CA      LAST_ALARM
-        BZF     KL_NORM_DSKY
-        TCF     KL_RET                  # Preserve V05 N09 alarm display until KEY_REL/RSET
-KL_NORM_DSKY:
-        CA      ZERO
-        TS      DSKY_R1_OCT
-        # Check selected display Noun (DISP_NOUN): 64 = LPD/AltRate/Alt, else 68 = Range/TGO/Vel
-        CA      DISP_NOUN
-        AD      GM_PROG64
-        BZF     KL_N64
-        # Noun 68: R1 = Downrange (x100 m), R2 = TGO (s), R3 = Speed (m/s)
-        CA      NAV_DOWNR               # 32 m/LSB -> * 32/100 = 0.32 -> MP 5243
-        MP      G_K032
-        TS      DSKY_R1
-        CA      TGO_WORD
-        MP      G_K1024                 # / 16 = integer seconds
-        TS      DSKY_R2
-        CS      NAV_VS                  # Westward speed in 8 LSB/m/s -> / 8 = m/s
-        MP      G_K2048                 # / 8
-        TS      DSKY_R3
-        TCF     KL_RET
-KL_N64:
-        # Noun 64: R1 = LPD Angle (deg), R2 = Alt Rate (0.1 m/s), R3 = Altitude (m)
-        CA      LPD_ANG
-        MP      G_K1024                 # / 16 = integer deg
-        TS      DSKY_R1
-        CA      NAV_VR                  # 16 LSB/m/s -> * 10/16 = 0.625 -> MP 10240
-        MP      G_K10240
-        TS      DSKY_R2
-        CA      NAV_ALT
-        TS      DSKY_R3
-KL_RET:
+KL_PHASE_RET:
         QXCH    M_RET2
         RETURN
 
-# ---- Helper: Update Landing Radar Antenna Position on Channel 0o13 (preserving TIME6!) ----
+# ---- Helper: Update Landing Radar Antenna Position ATOMICALLY on Channel 0o13 ----
 UPD_RADAR_POS:
-        READ    CHAN_RADAR_CTRL
-        MASK    G_POS_CLR               # Clear bit 1 (POS2), keep POWER, MUX, TIME6_EN
-        AD      RADAR_POS_C             # 0 (Pos 1) or 2 (Pos 2)
-        WRITE   CHAN_RADAR_CTRL
+        CA      G_POS_CLR               # 0o77775: clear bit 1 (POS2), preserve TIME6_EN (bit 15)!
+        WAND    CHAN_RADAR_CTRL
+        CA      RADAR_POS_C             # 0 (Pos 1) or 2 (Pos 2), bit 15 = 0
+        WOR     CHAN_RADAR_CTRL
         RETURN
 
 # ---- Bank 05 Constants ----
@@ -2958,6 +2881,7 @@ G_K2:           DEC     2
 G_K3:           DEC     3
 G_K4:           DEC     4
 G_K6:           DEC     6
+G_K8:           DEC     8
 G_K10:          DEC     10
 G_K16:          DEC     16
 G_K20:          DEC     20
@@ -3033,6 +2957,8 @@ GM_PROG63:      DEC     -63
 GM_PROG64:      DEC     -64
 GM_PROG65:      DEC     -65
 GM_PROG66:      DEC     -66
+GM_PROG68:      DEC     -68
+GM_MODE_P66:    DEC     -8              # -0o10 (P66_ROD control mode bits 3..2)
 GM_HG_S_HI:     DEC     -234
 GM_HG_TRIG_HI:  DEC     -16
 GM_K4:          DEC     -4
@@ -3111,15 +3037,15 @@ DAP_SET_WIDE:
         TS      I_TMP5
 
 DAP_CHK_RLIM:
-        # Rate limit: 36 LSB/tick (4 deg/s) in P65/P66, 72 LSB/tick (8 deg/s) in P63/P64
+        # Rate limit: 36 LSB/tick (4 deg/s) in P65/P66 (> 64), 72 LSB/tick (8 deg/s) in P63/P64 (<= 64)
         CA      PROG_ID
-        AD      DM_PROG65
+        AD      DM_PROG64
         BZMF    DAP_RLIM_HI
-        CA      D_RLIM_LO               # 4 deg/s
+        CA      D_RLIM_LO               # 4 deg/s (P65 & P66)
         TS      I_TMP6
         TCF     DAP_CHK_MAN
 DAP_RLIM_HI:
-        CA      D_RLIM_HI               # 8 deg/s
+        CA      D_RLIM_HI               # 8 deg/s (P63 & P64)
         TS      I_TMP6
 
 DAP_CHK_MAN:
@@ -3321,11 +3247,17 @@ PP_FORCE_POS:
 
 PP_EVAL_S:
         # 2. Compute switching parabola S = e - (4*w + w*|w|/4)
-        #    Note: clamp |w| <= 120 before squaring so w*|w| <= 14,400 (no overflow!)
+        #    Clamp |w| <= 115 (~12.6 deg/s) before squaring so w^2 <= 13,225 (never overflows L!)
         CA      I_TMP1
         BZMF    PP_W_NEG
         TS      I_TMP4                  # |w|
-        MP      I_TMP4                  # L = w^2 (since w <= 120, w^2 <= 14400 -> A=0, L=w^2!)
+        AD      DM_W_SQMAX
+        BZMF    PP_WP_OK
+        CA      D_W_SQMAX
+        TS      I_TMP4
+PP_WP_OK:
+        CA      I_TMP4
+        MP      I_TMP4                  # L = w^2 (<= 13225 -> A=0, L=w^2)
         LXCH    I_TMP3
         CA      I_TMP3
         TS      SR
@@ -3336,6 +3268,12 @@ PP_EVAL_S:
 PP_W_NEG:
         CS      I_TMP1
         TS      I_TMP4                  # |w|
+        AD      DM_W_SQMAX
+        BZMF    PP_WN_OK
+        CA      D_W_SQMAX
+        TS      I_TMP4
+PP_WN_OK:
+        CA      I_TMP4
         MP      I_TMP4                  # L = w^2
         LXCH    I_TMP3
         CA      I_TMP3
@@ -3351,10 +3289,22 @@ PP_ADD_4W:
         DOUBLE                          # 4*w
         AD      I_TMP3                  # 4*w + w*|w|/4
         TS      I_TMP3
+        NOOP                            # Defensive overflow guard
         # S = e - (4*w + w*|w|/4)
         CA      I_TMP0
         SU      I_TMP3
-        TS      I_TMP3                  # S (may be +/-)
+        TS      I_TMP3                  # S (may be +/-; saturate safely on overflow)
+        TCF     PP_S_NO_OV
+        # Overflow: A holds +1 or -1 -> saturate S to +/- D_BIG_S
+        BZMF    PP_S_OV_NEG
+        CA      D_BIG_S
+        TS      I_TMP3
+        TCF     PP_S_NO_OV
+PP_S_OV_NEG:
+        CS      D_BIG_S
+        TS      I_TMP3
+PP_S_NO_OV:
+        CA      I_TMP3
         # Store |S| in I_TMP4
         BZMF    PP_S_NEG
         TS      I_TMP4
@@ -3504,15 +3454,142 @@ GR_SHL: MP      D_SHL7                  # L = roll7 << 7 (bits 13..7)
         WRITE   CHAN_GIMBAL_CMD         # Hardware DPS Trim Gimbal Command (Channel 0o12)!
         RETURN
 
+# ---- HANDPROC: Authentic Block II HANDRUPT Decoder (Channel 0o31 active-low discretes) ----
+# Handles crew P66 ROD switch clicks (+/-1 ft/s = +/-5 in 16 LSB/m/s) and
+# P64 LPD redesignation clicks (downrange -/+25 m East, crossrange +/-20 m North).
+        ROUTINE HANDPROC
+HANDPROC_ENTRY:
+        QXCH    I_RET0
+        READ    CHAN_HAND_CTRL
+        TS      I_TMP7                  # Cache active-low Channel 0o31 word
+
+        # Bit 0 (0o01): ROD_PLUS (+5 LSB = +0.3125 m/s, clamp <= +32 = +2.0 m/s)
+        MASK    D_HBIT0
+        BZF     HP_ROD_PLUS
+        TCF     HP_CHK_RODM
+HP_ROD_PLUS:
+        CA      ROD_VR_CMD
+        AD      D_ROD_STEP              # +5 (1 ft/s)
+        TS      I_TMP0
+        AD      DM_ROD_MAX              # > +32 (+2.0 m/s)?
+        BZMF    HP_RP_OK
+        CA      D_ROD_MAX
+        TCF     HP_RP_ST
+HP_RP_OK:
+        CA      I_TMP0
+HP_RP_ST:
+        TS      ROD_VR_CMD
+
+HP_CHK_RODM:
+        # Bit 1 (0o02): ROD_MINUS (-5 LSB = -0.3125 m/s, clamp >= -128 = -8.0 m/s)
+        CA      I_TMP7
+        MASK    D_HBIT1
+        BZF     HP_ROD_MINUS
+        TCF     HP_CHK_DRP
+HP_ROD_MINUS:
+        CA      ROD_VR_CMD
+        AD      DM_ROD_STEP             # -5 (-1 ft/s)
+        TS      I_TMP0
+        AD      D_ROD_MIN_ABS           # +128: <= 0 => below -8.0 m/s
+        BZMF    HP_RM_FLOOR
+        CA      I_TMP0
+        TCF     HP_RM_ST
+HP_RM_FLOOR:
+        CS      D_ROD_MIN_ABS
+HP_RM_ST:
+        TS      ROD_VR_CMD
+
+HP_CHK_DRP:
+        # Bit 2 (0o04): LPD_DR_POS (overshoot West -> LPD_EAST -= 25 m, clamp >= -1500 m)
+        CA      I_TMP7
+        MASK    D_HBIT2
+        BZF     HP_DR_POS
+        TCF     HP_CHK_DRN
+HP_DR_POS:
+        CA      LPD_EAST
+        AD      DM_LPD_DR               # -25 m
+        TS      I_TMP0
+        AD      D_LPD_E_LIM             # +1500
+        BZMF    HP_DRP_FLR
+        CA      I_TMP0
+        TCF     HP_DRP_ST
+HP_DRP_FLR:
+        CS      D_LPD_E_LIM
+HP_DRP_ST:
+        TS      LPD_EAST
+
+HP_CHK_DRN:
+        # Bit 3 (0o10): LPD_DR_NEG (short East -> LPD_EAST += 25 m, clamp <= +1500 m)
+        CA      I_TMP7
+        MASK    D_HBIT3
+        BZF     HP_DR_NEG
+        TCF     HP_CHK_CRP
+HP_DR_NEG:
+        CA      LPD_EAST
+        AD      D_LPD_DR                # +25 m
+        TS      I_TMP0
+        AD      DM_LPD_E_LIM            # -1500
+        BZMF    HP_DRN_OK
+        CA      D_LPD_E_LIM
+        TCF     HP_DRN_ST
+HP_DRN_OK:
+        CA      I_TMP0
+HP_DRN_ST:
+        TS      LPD_EAST
+
+HP_CHK_CRP:
+        # Bit 4 (0o20): LPD_CR_POS (North -> LPD_NORTH += 20 m, clamp <= +1000 m)
+        CA      I_TMP7
+        MASK    D_HBIT4
+        BZF     HP_CR_POS
+        TCF     HP_CHK_CRN
+HP_CR_POS:
+        CA      LPD_NORTH
+        AD      D_LPD_CR                # +20 m
+        TS      I_TMP0
+        AD      DM_LPD_N_LIM            # -1000
+        BZMF    HP_CRP_OK
+        CA      D_LPD_N_LIM
+        TCF     HP_CRP_ST
+HP_CRP_OK:
+        CA      I_TMP0
+HP_CRP_ST:
+        TS      LPD_NORTH
+
+HP_CHK_CRN:
+        # Bit 5 (0o40): LPD_CR_NEG (South -> LPD_NORTH -= 20 m, clamp >= -1000 m)
+        CA      I_TMP7
+        MASK    D_HBIT5
+        BZF     HP_CR_NEG
+        TCF     HP_DONE
+HP_CR_NEG:
+        CA      LPD_NORTH
+        AD      DM_LPD_CR               # -20 m
+        TS      I_TMP0
+        AD      D_LPD_N_LIM             # +1000
+        BZMF    HP_CRN_FLR
+        CA      I_TMP0
+        TCF     HP_CRN_ST
+HP_CRN_FLR:
+        CS      D_LPD_N_LIM
+HP_CRN_ST:
+        TS      LPD_NORTH
+
+HP_DONE:
+        QXCH    I_RET0
+        RETURN
+
 # ---- Bank 06 Constants & Conflict-Free RCS Pure-Couple Tables ----
 D_ONE:          DEC     1
 DM_ONE:         DEC     -1
-DM_PROG65:      DEC     -65
+DM_PROG64:      DEC     -64
 DM_PROG68:      DEC     -68
 D_DB_TIGHT:     DEC     36              # 0.40 deg tight powered-flight deadband
 D_DB_WIDE:      DEC     455             # 5.00 deg wide coast deadband
 D_RLIM_HI:      DEC     72              # 8.0 deg/s slew rate limit (P63/P64)
 D_RLIM_LO:      DEC     36              # 4.0 deg/s terminal rate limit (P65/P66)
+D_W_SQMAX:      DEC     115             # Max |w| before squaring (115^2 = 13225 < 16383)
+DM_W_SQMAX:     DEC     -115
 DM_4JET_TH:     DEC     -360            # -4.0 deg threshold for 4-jet couples
 DM_FINE_TH:     DEC     -180            # -2.0 deg threshold for 25 ms TIME6 fine pulse
 D_BIG_S:        DEC     500
@@ -3529,6 +3606,26 @@ D_GIMB_LIM:     DEC     60              # +/- 5.7 deg trim gimbal clamp
 DM_GIMB_LIM:    DEC     -60
 D_MASK7:        OCT     00177
 D_SHL7:         DEC     128
+# HANDPROC (Channel 0o31) constants
+D_HBIT0:        OCT     00001
+D_HBIT1:        OCT     00002
+D_HBIT2:        OCT     00004
+D_HBIT3:        OCT     00010
+D_HBIT4:        OCT     00020
+D_HBIT5:        OCT     00040
+D_ROD_STEP:     DEC     5               # ~1 ft/s (0.3125 m/s in 16 LSB/m/s)
+DM_ROD_STEP:    DEC     -5
+D_ROD_MAX:      DEC     32              # +2.0 m/s
+DM_ROD_MAX:     DEC     -32
+D_ROD_MIN_ABS:  DEC     128             # 8.0 m/s max descent rate
+D_LPD_DR:       DEC     25              # 25 m per downrange click
+DM_LPD_DR:      DEC     -25
+D_LPD_CR:       DEC     20              # 20 m per crossrange click
+DM_LPD_CR:      DEC     -20
+D_LPD_E_LIM:    DEC     1500
+DM_LPD_E_LIM:   DEC     -1500
+D_LPD_N_LIM:    DEC     1000
+DM_LPD_N_LIM:   DEC     -1000
 
 # Channel 0o5 2-Jet Pure-Couple Table indexed by (pitch+1)*3 + (roll+1):
 #   0: P-,R- (Q2_D|Q4_U=0o110)   1: P-,R0 (Q1_U|Q2_D=0o011)   2: P-,R+ (Q1_U|Q3_D=0o041)
@@ -3727,6 +3824,21 @@ DM_R3M_WR:
         WRITE   CHAN_DSKY_OUT
 
         # 7. Relay 12 & Channel 0o11: Caution & Status Lamps
+        TC      DSKY_LAMPS_SUB
+        QXCH    I_RET0
+        RETURN
+
+# Callable entry from EXEC_PRO_ACT (Bank 02, under INHINT) to refresh V/N/Lamps on PRO key
+DSKY_LAMPS_ENTRY:
+        QXCH    I_RET0
+        CA      DSKY_VERB
+        TC      DEC_2DIG
+        CA      Y_REL10
+        TC      EMIT_2CODE
+        CA      DSKY_NOUN
+        TC      DEC_2DIG
+        CA      Y_REL09
+        TC      EMIT_2CODE
         TC      DSKY_LAMPS_SUB
         QXCH    I_RET0
         RETURN
@@ -4037,6 +4149,13 @@ KP_PUSH_DIG:
         # Ignore digits if KEY_MODE == 0
         CA      KEY_MODE
         BZF     KP_DONE
+        # Cap at 2 digits (KEY_CNT < 2) so KEY_BUF stays in 0..99 and never overflows DIGIT_TBL!
+        CA      KEY_CNT
+        AD      YM_TWO
+        BZMF    KP_CHK_FULL
+        TCF     KP_TOO_MANY
+KP_CHK_FULL:
+        BZF     KP_TOO_MANY             # Already 2 digits -> reject 3rd digit & light OPR ERR!
         # KEY_BUF = KEY_BUF * 10 + digit
         CA      KEY_BUF
         MP      Y_TEN
@@ -4057,7 +4176,15 @@ KP_ECHO_V:
         TS      DSKY_VERB
         TCF     KP_REFRESH
 
+KP_TOO_MANY:
+        CA      Y_ONE
+        TS      DSKY_OPRERR
+        TCF     KP_REFRESH
+
 KP_ENTR:
+        # Guard idle ENTR (KEY_MODE == 0) so it never clears an active alarm or corrupts V/N!
+        CA      KEY_MODE
+        BZF     KP_DONE
         # Dispatch commit based on KEY_MODE
         CA      KEY_MODE
         AD      YM_THREE                # Mode 3 = Entering new PROG after V37E!
@@ -4225,6 +4352,195 @@ DIGIT_TBL:
         OCT     00023                   # '7'
         OCT     00035                   # '8'
         OCT     00037                   # '9'
+
+# ==============================================================================
+# BANK 10 (SWITCHED 0o2000..0o3777): KLUMPP OUTPUTS (THROTTLE, ATTITUDE, DSKY)
+# ==============================================================================
+        BANK    10
+        SETLOC  2000
+
+        ROUTINE KLUMPP_OUT
+KLOUT_ENTRY:
+        QXCH    M_RET2                  # Save Bank 02 return address
+        # If DPS is off (e.g. P68_LANDED / CONTACT / ENG_STOP), skip thrust/attitude and update DSKY
+        CA      DPS_IGN_FLG
+        BZF     KL_DSKY_UPD
+
+KL_THRUST_ATT:
+        # 1. Compute total thrust accel magnitude a_mag = sqrt(a_s^2 + a_y^2 + a_r^2)
+        CA      ACMD_S
+        MP      ACMD_S
+        TS      M_TMP0
+        CA      ACMD_Y
+        MP      ACMD_Y
+        AD      M_TMP0
+        TS      M_TMP0
+        CA      ACMD_R
+        MP      ACMD_R
+        AD      M_TMP0                  # (a_mag / 16)^2 * 16384
+        TC      SQRT15                  # A = a_mag (in 1024 LSB = 1 m/s^2!)
+        TS      M_TMP0                  # a_mag (1024 LSB/m/s^2)
+
+        # 2. Compute commanded DPS throttle (0..4095) = (a_mag * MASS_EST) / DPS_MAX_THRUST
+        #    throttle_4095 = (a_mag * MASS_EST / 16384) * 1.4547 = x + 0.4547 * x
+        CA      M_TMP0
+        MP      MASS_EST
+        TS      M_TMP1
+        MP      O_K04547
+        AD      M_TMP1
+        TS      M_TMP1
+        # Clamp throttle to [410 (10% deep throttle), 4095 (100% FTP)]
+        AD      OM_THROT_MIN
+        BZMF    KL_TH_MIN
+        CA      M_TMP1
+        AD      OM_THROT_MAX
+        BZMF    KL_TH_OK
+        CA      O_THROT_MAX
+        TCF     KL_TH_WR
+KL_TH_MIN:
+        CA      O_THROT_MIN
+        TCF     KL_TH_WR
+KL_TH_OK:
+        CA      M_TMP1
+KL_TH_WR:
+        TS      THROT_CMD
+        TS      THRUST                  # Mirror to Block II THRUST counter (0o55)
+        # Pack Channel 0o14: THROT_CMD (bits 11..0) | IGN (0o10000) | ARM (0o20000)
+        AD      O_CH14_ON
+        WRITE   CHAN_DPS_THROTTLE       # Hardware DPS Throttle + Ignition Command!
+
+        # 3. Compute Desired Attitude (CDUX_CMD, CDUY_CMD, CDUZ_CMD)
+        #    Mode 00 (PGNS_AUTO): Guidance commands attitude directly
+        #    Mode 01/10 (ATT_HOLD / P66_ROD): Crew ACA (P_RHC, Q_RHC, R_RHC) integrates attitude
+        READ    CHAN_MODE_FLAGS
+        MASK    O_MODE_MASK
+        BZF     KL_AUTO_ATT
+        # Crew attitude hold / P66 ROD: integrate ACA hand controller with defensive TS NOOP guards
+        CA      P_RHC
+        MP      O_K1024                 # A = P_RHC / 16
+        TS      M_TMP2
+        CA      CDUX_CMD
+        MSU     ZERO
+        AD      M_TMP2
+        TC      TO_CDU2S
+        TS      CDUX_CMD
+        NOOP
+
+        CA      Q_RHC
+        MP      O_K1024
+        TS      M_TMP2
+        CA      CDUY_CMD
+        MSU     ZERO
+        AD      M_TMP2
+        TC      TO_CDU2S
+        TS      CDUY_CMD
+        NOOP
+
+        CA      R_RHC
+        MP      O_K1024
+        TS      M_TMP2
+        CA      CDUZ_CMD
+        MSU     ZERO
+        AD      M_TMP2
+        TC      TO_CDU2S
+        TS      CDUZ_CMD
+        NOOP
+        TCF     KL_DSKY_UPD
+
+KL_AUTO_ATT:
+        # Desired local pitchback alpha = atan2(ACMD_S, ACMD_R)
+        # Desired REFSMMAT inner gimbal: CDUY_CMD = -(THETA_CDU + alpha)
+        CA      ACMD_S
+        TS      M_ARG0
+        CA      ACMD_R
+        TS      M_ARG1
+        TC      ATAN2
+        MSU     ZERO
+        TS      M_TMP2
+        CA      THETA_CDU
+        MSU     ZERO
+        AD      M_TMP2
+        COM
+        TC      TO_CDU2S
+        TS      CDUY_CMD
+        NOOP
+
+        # Desired roll angle CDUX_CMD = asin(ACMD_Y / max(a_mag, 0.5 m/s^2))
+        CA      M_TMP0                  # a_mag
+        AD      OM_AMIN_ROLL            # >= 512 (0.5 m/s^2)
+        BZMF    KL_ROLL_Z
+        CA      ACMD_Y
+        ZL
+        DV      M_TMP0                  # sin(roll) in [-16383..+16383]
+        TS      M_TMP3
+        CA      O_SIN30                 # Clamp |sin(roll)| <= 0.5 (max 30 deg roll)
+        TS      M_ARG0
+        CA      M_TMP3
+        TC      CLAMP15
+        TS      M_ARG0
+        TC      ASIN15
+        TS      CDUX_CMD
+        NOOP
+        TCF     KL_YAW_Z
+KL_ROLL_Z:
+        CA      ZERO
+        TS      CDUX_CMD
+KL_YAW_Z:
+        CA      ZERO
+        TS      CDUZ_CMD
+
+# ---- Update DSKY Telemetry Registers (R1, R2, R3) unless Alarm V05N09 is displayed ----
+KL_DSKY_UPD:
+        CA      LAST_ALARM
+        BZF     KL_NORM_DSKY
+        TCF     KL_RET
+KL_NORM_DSKY:
+        CA      ZERO
+        TS      DSKY_R1_OCT
+        # Check selected display Noun (DISP_NOUN): 64 = LPD/AltRate/Alt, else 68 = Range/TGO/Vel
+        CA      DISP_NOUN
+        AD      OM_PROG64
+        BZF     KL_N64
+        # Noun 68: R1 = Downrange (x100 m), R2 = TGO (s), R3 = Speed (m/s)
+        CA      NAV_DOWNR
+        MP      O_K032
+        TS      DSKY_R1
+        CA      TGO_WORD
+        MP      O_K1024
+        TS      DSKY_R2
+        CS      NAV_VS
+        MP      O_K2048
+        TS      DSKY_R3
+        TCF     KL_RET
+KL_N64:
+        # Noun 64: R1 = LPD Angle (deg), R2 = Alt Rate (0.1 m/s), R3 = Altitude (m)
+        CA      LPD_ANG
+        MP      O_K1024
+        TS      DSKY_R1
+        CA      NAV_VR
+        MP      O_K10240
+        TS      DSKY_R2
+        CA      NAV_ALT
+        TS      DSKY_R3
+KL_RET:
+        QXCH    M_RET2
+        RETURN
+
+# ---- Bank 10 Constants ----
+O_K1024:        DEC     1024
+O_K2048:        DEC     2048
+O_K032:         DEC     5243
+O_K10240:       DEC     10240
+O_K04547:       DEC     7450
+O_SIN30:        DEC     8192
+O_THROT_MIN:    DEC     410
+O_THROT_MAX:    DEC     4095
+OM_THROT_MIN:   DEC     -410
+OM_THROT_MAX:   DEC     -4095
+OM_AMIN_ROLL:   DEC     -512
+OM_PROG64:      DEC     -64
+O_CH14_ON:      OCT     30000
+O_MODE_MASK:    OCT     00014
 `;
 
 let cachedRom: AgcRomImage | null = null;

@@ -29,6 +29,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
       "T3RUPT",
       "T4RUPT",
       "KEYRUPT1",
+      "HANDRUPT",
       "MATHLIB",
       "NAVINT",
       "RADARBLD",
@@ -40,6 +41,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
       "P68LAND",
       "DAPEXEC",
       "DAPGIMB",
+      "HANDPROC",
       "DSKYMON",
       "KEYPROC",
     ];
@@ -121,9 +123,19 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
       const diff = Math.atan2(Math.sin(gotRad - expectedRad), Math.cos(gotRad - expectedRad));
       expect(Math.abs(diff)).toBeLessThan(0.01); // < 0.6 deg
     }
+
+    // Test ASIN15 across [-60 deg, +60 deg]
+    for (const s of [-0.866, -0.5, 0, 0.5, 0.866]) {
+      runSubroutine("ASIN15", () => {
+        cpu.memory.erasable[FSW_ERASABLE.M_ARG0] = toAgc15Frac(s);
+      });
+      const gotRad = cduWordToRad(cpu.memory.read15(0));
+      const expectedRad = Math.asin(s);
+      expect(Math.abs(gotRad - expectedRad)).toBeLessThan(0.015);
+    }
   });
 
-  it("handles DSKY T4RUPT relay display and KEYRUPT1 V37E 66E program switching", () => {
+  it("handles DSKY T4RUPT relay display, KEYRUPT1 V37E 66E, 3-digit OPR ERR guard, and PRO", () => {
     const rom = buildLuminaryRom();
     const cpu = new AgcCpu();
     cpu.loadRom(rom);
@@ -140,6 +152,20 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(dskyBefore.verb).toBe("06");
     expect(dskyBefore.noun).toBe("68");
 
+    // 3rd digit entry must trigger OPR ERR and keep VERB safely at 2 digits ("12")
+    for (const k of ["VERB", "1", "2", "3"] as const) {
+      cpu.pressDskyKey(k);
+      cpu.advanceMcts(600);
+    }
+    expect(cpu.dsky.getState().verb).toBe("12");
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(true);
+
+    // PRO key on Channel 0o32 clears flashing / OPR ERR cleanly
+    cpu.pressDskyKey("PRO");
+    cpu.advanceMcts(800);
+    cpu.releaseDskyProceed();
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+
     // Key sequence: V 3 7 E 6 6 E
     const keys = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"] as const;
     for (const k of keys) {
@@ -151,7 +177,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(cpu.dsky.getState().prog).toBe("66");
   });
 
-  it("trips genuine BAILOUT 0o1202 alarm on RR SLEW overload and clears via KEY_REL/RSET", () => {
+  it("trips genuine BAILOUT 0o1202 alarm on RR SLEW overload, ignores idle ENTR, and clears via KEY_REL/RSET", () => {
     const rom = buildLuminaryRom();
     const cpu = new AgcCpu();
     cpu.loadRom(rom);
@@ -174,8 +200,13 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(dskyAlarm.lamps.prog).toBe(true);
     expect(dskyAlarm.lamps.restart).toBe(true);
 
-    // Clear RR SLEW discrete and press KEY_REL
+    // Clear RR SLEW discrete; idle ENTR must NOT clear the active 0o1202 alarm!
     cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, modeDefault);
+    cpu.pressDskyKey("ENTR");
+    cpu.advanceMcts(800);
+    expect(cpu.memory.erasable[FSW_ERASABLE.LAST_ALARM]).toBe(0o1202);
+
+    // KEY_REL clears alarm & lamps cleanly
     cpu.pressDskyKey("KEY_REL");
     cpu.advanceMcts(800);
 

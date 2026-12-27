@@ -69,6 +69,8 @@ export function programToPhase(progId: number): GuidancePhase {
 /** Map AGC `PROG_ID` integer to valid `KlumppState["program"]` union. */
 function clampProgramId(progId: number): KlumppState["program"] {
   if (
+    progId === 11 ||
+    progId === 15 ||
     progId === 63 ||
     progId === 64 ||
     progId === 65 ||

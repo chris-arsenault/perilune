@@ -146,6 +146,16 @@ export function formatPhaseLabel(phase: GuidancePhase): string {
       return "P68 LANDED";
     case "ABORT":
       return "P70/71 ABORT";
+    case "PRE_LAUNCH":
+      return "PRE-LAUNCH";
+    case "S1C_BOOST":
+      return "S-IC BOOST";
+    case "S2_BOOST":
+      return "S-II BOOST";
+    case "S4B_BOOST":
+      return "S-IVB BOOST";
+    case "EARTH_ORBIT":
+      return "EARTH ORBIT";
   }
 }
 
@@ -180,6 +190,16 @@ export function formatPresetLabel(preset: SimScenarioPreset): string {
       return "LOW GATE";
     case "FINAL_HOVER":
       return "HOVER";
+    case "LAUNCH_FULL":
+      return "LAUNCH";
+    case "MAX_Q":
+      return "MAX-Q";
+    case "STAGING_S1C":
+      return "S-IC SEP";
+    case "SII_BURN":
+      return "S-II BURN";
+    case "ORBIT_INSERT":
+      return "ORBIT INS";
   }
 }
 

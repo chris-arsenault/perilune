@@ -120,6 +120,36 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
         "Powered descent was aborted; staging/ascent abort logic has taken over to return to lunar orbit.",
       tone: "crimson",
     },
+    PRE_LAUNCH: {
+      prog: "Terminal Countdown & Ignition",
+      summary:
+        "Saturn V SA-506 is on KSC Launch Complex 39A hold-down arms awaiting F-1 ignition and liftoff.",
+      tone: "muted",
+    },
+    S1C_BOOST: {
+      prog: "P11 S-IC First Stage Boost",
+      summary:
+        "Five F-1 engines producing 33.85 MN lift Apollo 11 off LC-39A through roll program, Max-Q, and center engine cutoff.",
+      tone: "cyan",
+    },
+    S2_BOOST: {
+      prog: "P11 S-II Second Stage Boost",
+      summary:
+        "Five cryogenic J-2 engines drive the stack into near-vacuum after interstage and Launch Escape System jettison.",
+      tone: "cyan",
+    },
+    S4B_BOOST: {
+      prog: "P11 S-IVB Orbit Insertion",
+      summary:
+        "Single J-2 engine completes Earth Orbit Insertion (EOI) toward the 185.2 km circular parking orbit.",
+      tone: "cyan",
+    },
+    EARTH_ORBIT: {
+      prog: "P11 Earth Parking Orbit (SECO-1)",
+      summary:
+        "S-IVB Burn 1 complete — Apollo 11 is in a 100 nmi Earth parking orbit checking out systems prior to TLI.",
+      tone: "emerald",
+    },
   };
   const info = details[phase];
   return {
@@ -447,6 +477,36 @@ export function buildPresetPopup(
       what: "Drops you directly into the final ~30 seconds of vertical descent just above Tranquility Base.",
       read: "Observe 1.7 m contact probes, CONTACT LIGHT ignition, DPS cutoff, and 4-leg honeycomb strut compression.",
       start: "~30 m ALT · Final Vertical Descent",
+    },
+    LAUNCH_FULL: {
+      title: "FULL SATURN V LAUNCH (LC-39A → ORBIT)",
+      what: "Complete ~11 min 40 s Apollo 11 Saturn V SA-506 ascent from Kennedy Space Center Launch Complex 39A to 185.2 km Earth parking orbit.",
+      read: "Watch F-1 ignition, tower clear, 72° azimuth roll program, Max-Q, S-IC/S-II staging, LES jettison, and S-IVB orbital insertion.",
+      start: "T+00:00 · KSC LC-39A · 5× F-1",
+    },
+    MAX_Q: {
+      title: "MAXIMUM DYNAMIC PRESSURE (MAX-Q)",
+      what: "Starts approaching peak aerodynamic pressure (~34 kPa) at ~13 km altitude and Mach 1.7 during S-IC boost.",
+      read: "Monitor dynamic pressure q, angle of attack, wind shear torques, and F-1 gimbal authority through Max-Q.",
+      start: "T+01:05 · ~10 km ALT · Transonic / Max-Q",
+    },
+    STAGING_S1C: {
+      title: "S-IC / S-II STAGING & INTERSTAGE JETTISON",
+      what: "Begins just before S-IC center engine cutoff (T+135.2 s) and outboard cutoff/separation into S-II five J-2 ignition.",
+      read: "Observe axial G-load drop at CECO, S-IC separation, S-II ignition, interstage jettison (T+191.6 s), and LES jettison (T+197.9 s).",
+      start: "T+02:10 · ~55 km ALT · Pre-CECO",
+    },
+    SII_BURN: {
+      title: "S-II SECOND STAGE VACUUM ASCENT",
+      what: "Starts mid-S-II boost in near-vacuum with five J-2 engines driving the stack downrange over the Atlantic.",
+      read: "Track S-II center engine cutoff (T+460.6 s), orbital apoapsis/periapsis rise, and S-II/S-IVB staging.",
+      start: "T+05:30 · ~155 km ALT · 5× J-2",
+    },
+    ORBIT_INSERT: {
+      title: "S-IVB EARTH ORBIT INSERTION (SECO-1)",
+      what: "Starts during S-IVB Burn 1 closing on 7,793 m/s orbital velocity at 185.2 km altitude.",
+      read: "Watch periapsis rise above the atmosphere and S-IVB engine cutoff (SECO-1) establish the 100 nmi Apollo 11 parking orbit.",
+      start: "T+09:30 · ~184 km ALT · 1× J-2",
     },
   };
   const info = details[preset];

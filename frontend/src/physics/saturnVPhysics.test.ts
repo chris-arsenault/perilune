@@ -294,6 +294,9 @@ describe("SaturnVPhysicsEngine - Liftoff, Gravity, Presets & Sensors", () => {
     engine.loadPreset("ORBIT_INSERT");
     const yawRes = engine.step(0.2, { ...baseCmd, gimbalYawRad: 0.05 });
     expect(yawRes.state.angularVelocityBodyRadPerSec[0]).toBeGreaterThan(0.005);
+    expect(yawRes.launch.gimbalYawRad).toBeCloseTo(0.05, 8);
+    expect(yawRes.state.dps.gimbalRollRad).toBe(0);
+    expect(yawRes.state.dps.gimbalRollCmdRad).toBe(0);
 
     engine.loadPreset("ORBIT_INSERT");
     const rollRes = engine.step(0.2, { ...baseCmd, rollTorqueCmd: 1.0 });

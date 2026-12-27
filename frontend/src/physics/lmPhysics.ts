@@ -30,7 +30,18 @@ import {
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
-import { computeLunarGravityEnu, getLocalUpUnitEnu } from "./gravity";
+import {
+  computeLunarGravityEnu,
+  decomposeSurfaceVelocity,
+  getLocalUpUnitEnu,
+  MOON_TRANQUILITY_GRAVITY_FRAME,
+} from "./gravity";
+import {
+  rk4StepRigid6Dof,
+  type AuxStateAdapter,
+  type Rigid6DofDerivative,
+  type Rigid6DofState,
+} from "./integrator";
 import {
   createInitialTouchdownTracker,
   evaluateLandingGearForces,
@@ -77,7 +88,6 @@ import {
   vecAddScaled,
   vecDistance,
   vecDot,
-  vecNorm,
   vecScale,
 } from "./vecMath";
 
@@ -144,25 +154,72 @@ export interface PhysicsStepResult {
   radar: LandingRadarState;
 }
 
-interface RigidDynamicState {
-  posEnu: Vec3;
-  velEnu: Vec3;
-  quat: Quat;
-  omegaBody: Vec3;
-  sloshAngle: readonly [number, number];
-  sloshRate: readonly [number, number];
+interface SloshDerivative {
+  readonly angleDotRadPerSec: readonly [number, number];
+  readonly rateDotRadPerSec2: readonly [number, number];
 }
 
-interface RigidDerivative {
-  posDot: Vec3;
-  velDot: Vec3;
-  quatDot: Quat;
-  omegaDot: Vec3;
-  sloshAngleDot: readonly [number, number];
-  sloshRateDot: readonly [number, number];
-  specificForceBody: Vec3;
-  totalAccelEnu: Vec3;
-}
+const SLOSH_AUX_ADAPTER: AuxStateAdapter<SloshState, SloshDerivative> = {
+  advance: (base, deriv, dt) => ({
+    angleRad: [
+      base.angleRad[0] + deriv.angleDotRadPerSec[0] * dt,
+      base.angleRad[1] + deriv.angleDotRadPerSec[1] * dt,
+    ],
+    rateRadPerSec: [
+      base.rateRadPerSec[0] + deriv.rateDotRadPerSec2[0] * dt,
+      base.rateRadPerSec[1] + deriv.rateDotRadPerSec2[1] * dt,
+    ],
+  }),
+  combine: (y0, k1, k2, k3, k4, h) => {
+    const w6 = h / 6;
+    return {
+      angleRad: [
+        clamp(
+          y0.angleRad[0] +
+            w6 *
+              (k1.angleDotRadPerSec[0] +
+                2 * k2.angleDotRadPerSec[0] +
+                2 * k3.angleDotRadPerSec[0] +
+                k4.angleDotRadPerSec[0]),
+          -0.45,
+          0.45
+        ),
+        clamp(
+          y0.angleRad[1] +
+            w6 *
+              (k1.angleDotRadPerSec[1] +
+                2 * k2.angleDotRadPerSec[1] +
+                2 * k3.angleDotRadPerSec[1] +
+                k4.angleDotRadPerSec[1]),
+          -0.45,
+          0.45
+        ),
+      ],
+      rateRadPerSec: [
+        clamp(
+          y0.rateRadPerSec[0] +
+            w6 *
+              (k1.rateDotRadPerSec2[0] +
+                2 * k2.rateDotRadPerSec2[0] +
+                2 * k3.rateDotRadPerSec2[0] +
+                k4.rateDotRadPerSec2[0]),
+          -4,
+          4
+        ),
+        clamp(
+          y0.rateRadPerSec[1] +
+            w6 *
+              (k1.rateDotRadPerSec2[1] +
+                2 * k2.rateDotRadPerSec2[1] +
+                2 * k3.rateDotRadPerSec2[1] +
+                k4.rateDotRadPerSec2[1]),
+          -4,
+          4
+        ),
+      ],
+    };
+  },
+};
 
 /** Split total DPS propellant mass into Aerozine-50 fuel and N2O4 oxidizer at O/F = 1.60. */
 function splitDpsPropellant(totalDpsKg: number): { fuelKg: number; oxidizerKg: number } {
@@ -338,11 +395,6 @@ export function createPresetInitialState(preset: SimScenarioPreset): LmInitialCo
         radarAntennaPos: 2,
       });
   }
-}
-
-/** Add two 4-component quaternions `a + s * b` (unnormalized intermediate RK4 helper). */
-function quatAddScaled(a: Quat, b: Quat, s: number): Quat {
-  return [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s, a[3] + b[3] * s];
 }
 
 /**
@@ -569,16 +621,18 @@ export class LmPhysicsEngine {
     const propTorqueBody = vecAdd(dpsFT.torqueBodyNm, rcsFT.torqueBodyNm);
     const invMass = 1 / Math.max(this.mass.totalMassKg, 1);
 
-    const evaluate = (y: RigidDynamicState): RigidDerivative => {
+    const evaluate = (
+      y: Rigid6DofState & { readonly aux: SloshState }
+    ): Rigid6DofDerivative & { readonly auxDot: SloshDerivative } => {
       const qUnit = quatNormalize(y.quat);
 
       // Gravity + optional J2 + optional Coriolis/centrifugal
-      const gEnu = computeLunarGravityEnu(y.posEnu, y.velEnu, this.perturbations);
+      const gEnu = computeLunarGravityEnu(y.pos, y.vel, this.perturbations);
 
       // Landing gear contact (non-mutating during intermediate RK4 stages)
       const gear = evaluateLandingGearForces(
-        y.posEnu,
-        y.velEnu,
+        y.pos,
+        y.vel,
         qUnit,
         y.omegaBody,
         this.mass.cgBodyM,
@@ -594,12 +648,11 @@ export class LmPhysicsEngine {
       // Total linear acceleration in ENU
       const propForceEnu = quatRotateVec(qUnit, propForceBody);
       const totalNonGravEnu = vecAdd(propForceEnu, gear.forceEnuN);
-      const totalAccelEnu = vecAddScaled(gEnu, totalNonGravEnu, invMass);
+      const totalAccel = vecAddScaled(gEnu, totalNonGravEnu, invMass);
 
       // Slosh torque & total rotational torque in LM body frame
-      const sloshState: SloshState = { angleRad: y.sloshAngle, rateRadPerSec: y.sloshRate };
       const sloshTorque = computeSloshTorqueBody(
-        sloshState,
+        y.aux,
         dpsPropBefore,
         this.mass.cgBodyM,
         specificForceBody,
@@ -612,8 +665,8 @@ export class LmPhysicsEngine {
       const quatDot = quatDerivative(qUnit, y.omegaBody);
 
       // 2-axis propellant slosh pendulum ODE
-      const sloshDeriv = computeSloshDerivative(
-        sloshState,
+      const auxDot = computeSloshDerivative(
+        y.aux,
         dpsPropBefore,
         this.mass.cgBodyM,
         specificForceBody,
@@ -622,158 +675,36 @@ export class LmPhysicsEngine {
       );
 
       return {
-        posDot: y.velEnu,
-        velDot: totalAccelEnu,
+        posDot: y.vel,
+        velDot: totalAccel,
         quatDot,
         omegaDot,
-        sloshAngleDot: sloshDeriv.angleDotRadPerSec,
-        sloshRateDot: sloshDeriv.rateDotRadPerSec2,
         specificForceBody,
-        totalAccelEnu,
+        totalAccel,
+        auxDot,
       };
     };
 
-    const y0: RigidDynamicState = {
-      posEnu: this.posEnu,
-      velEnu: this.velEnu,
-      quat: this.attitude,
-      omegaBody: this.omegaBody,
-      sloshAngle: this.slosh.angleRad,
-      sloshRate: this.slosh.rateRadPerSec,
-    };
+    const rk4 = rk4StepRigid6Dof(
+      {
+        pos: this.posEnu,
+        vel: this.velEnu,
+        quat: this.attitude,
+        omegaBody: this.omegaBody,
+        aux: this.slosh,
+      },
+      h,
+      evaluate,
+      SLOSH_AUX_ADAPTER
+    );
 
-    const advance = (
-      base: RigidDynamicState,
-      d: RigidDerivative,
-      dt: number
-    ): RigidDynamicState => ({
-      posEnu: vecAddScaled(base.posEnu, d.posDot, dt),
-      velEnu: vecAddScaled(base.velEnu, d.velDot, dt),
-      quat: quatNormalize(quatAddScaled(base.quat, d.quatDot, dt)),
-      omegaBody: vecAddScaled(base.omegaBody, d.omegaDot, dt),
-      sloshAngle: [
-        base.sloshAngle[0] + d.sloshAngleDot[0] * dt,
-        base.sloshAngle[1] + d.sloshAngleDot[1] * dt,
-      ],
-      sloshRate: [
-        base.sloshRate[0] + d.sloshRateDot[0] * dt,
-        base.sloshRate[1] + d.sloshRateDot[1] * dt,
-      ],
-    });
-
-    // 4th-order Runge-Kutta stages
-    const k1 = evaluate(y0);
-    const k2 = evaluate(advance(y0, k1, 0.5 * h));
-    const k3 = evaluate(advance(y0, k2, 0.5 * h));
-    const k4 = evaluate(advance(y0, k3, h));
-
-    const w6 = h / 6;
-    this.posEnu = [
-      y0.posEnu[0] + w6 * (k1.posDot[0] + 2 * k2.posDot[0] + 2 * k3.posDot[0] + k4.posDot[0]),
-      y0.posEnu[1] + w6 * (k1.posDot[1] + 2 * k2.posDot[1] + 2 * k3.posDot[1] + k4.posDot[1]),
-      y0.posEnu[2] + w6 * (k1.posDot[2] + 2 * k2.posDot[2] + 2 * k3.posDot[2] + k4.posDot[2]),
-    ];
-    this.velEnu = [
-      y0.velEnu[0] + w6 * (k1.velDot[0] + 2 * k2.velDot[0] + 2 * k3.velDot[0] + k4.velDot[0]),
-      y0.velEnu[1] + w6 * (k1.velDot[1] + 2 * k2.velDot[1] + 2 * k3.velDot[1] + k4.velDot[1]),
-      y0.velEnu[2] + w6 * (k1.velDot[2] + 2 * k2.velDot[2] + 2 * k3.velDot[2] + k4.velDot[2]),
-    ];
-    this.attitude = quatNormalize([
-      y0.quat[0] + w6 * (k1.quatDot[0] + 2 * k2.quatDot[0] + 2 * k3.quatDot[0] + k4.quatDot[0]),
-      y0.quat[1] + w6 * (k1.quatDot[1] + 2 * k2.quatDot[1] + 2 * k3.quatDot[1] + k4.quatDot[1]),
-      y0.quat[2] + w6 * (k1.quatDot[2] + 2 * k2.quatDot[2] + 2 * k3.quatDot[2] + k4.quatDot[2]),
-      y0.quat[3] + w6 * (k1.quatDot[3] + 2 * k2.quatDot[3] + 2 * k3.quatDot[3] + k4.quatDot[3]),
-    ]);
-    this.omegaBody = [
-      y0.omegaBody[0] +
-        w6 * (k1.omegaDot[0] + 2 * k2.omegaDot[0] + 2 * k3.omegaDot[0] + k4.omegaDot[0]),
-      y0.omegaBody[1] +
-        w6 * (k1.omegaDot[1] + 2 * k2.omegaDot[1] + 2 * k3.omegaDot[1] + k4.omegaDot[1]),
-      y0.omegaBody[2] +
-        w6 * (k1.omegaDot[2] + 2 * k2.omegaDot[2] + 2 * k3.omegaDot[2] + k4.omegaDot[2]),
-    ];
-    this.slosh = {
-      angleRad: [
-        clamp(
-          y0.sloshAngle[0] +
-            w6 *
-              (k1.sloshAngleDot[0] +
-                2 * k2.sloshAngleDot[0] +
-                2 * k3.sloshAngleDot[0] +
-                k4.sloshAngleDot[0]),
-          -0.45,
-          0.45
-        ),
-        clamp(
-          y0.sloshAngle[1] +
-            w6 *
-              (k1.sloshAngleDot[1] +
-                2 * k2.sloshAngleDot[1] +
-                2 * k3.sloshAngleDot[1] +
-                k4.sloshAngleDot[1]),
-          -0.45,
-          0.45
-        ),
-      ],
-      rateRadPerSec: [
-        clamp(
-          y0.sloshRate[0] +
-            w6 *
-              (k1.sloshRateDot[0] +
-                2 * k2.sloshRateDot[0] +
-                2 * k3.sloshRateDot[0] +
-                k4.sloshRateDot[0]),
-          -4,
-          4
-        ),
-        clamp(
-          y0.sloshRate[1] +
-            w6 *
-              (k1.sloshRateDot[1] +
-                2 * k2.sloshRateDot[1] +
-                2 * k3.sloshRateDot[1] +
-                k4.sloshRateDot[1]),
-          -4,
-          4
-        ),
-      ],
-    };
-
-    // RK4-averaged acceleration & specific force over this substep
-    this.accelEnu = [
-      (k1.totalAccelEnu[0] +
-        2 * k2.totalAccelEnu[0] +
-        2 * k3.totalAccelEnu[0] +
-        k4.totalAccelEnu[0]) /
-        6,
-      (k1.totalAccelEnu[1] +
-        2 * k2.totalAccelEnu[1] +
-        2 * k3.totalAccelEnu[1] +
-        k4.totalAccelEnu[1]) /
-        6,
-      (k1.totalAccelEnu[2] +
-        2 * k2.totalAccelEnu[2] +
-        2 * k3.totalAccelEnu[2] +
-        k4.totalAccelEnu[2]) /
-        6,
-    ];
-    const avgSpecForceBody: Vec3 = [
-      (k1.specificForceBody[0] +
-        2 * k2.specificForceBody[0] +
-        2 * k3.specificForceBody[0] +
-        k4.specificForceBody[0]) /
-        6,
-      (k1.specificForceBody[1] +
-        2 * k2.specificForceBody[1] +
-        2 * k3.specificForceBody[1] +
-        k4.specificForceBody[1]) /
-        6,
-      (k1.specificForceBody[2] +
-        2 * k2.specificForceBody[2] +
-        2 * k3.specificForceBody[2] +
-        k4.specificForceBody[2]) /
-        6,
-    ];
+    this.posEnu = rk4.state.pos;
+    this.velEnu = rk4.state.vel;
+    this.attitude = rk4.state.quat;
+    this.omegaBody = rk4.state.omegaBody;
+    this.slosh = rk4.aux;
+    this.accelEnu = rk4.avgAccel;
+    const avgSpecForceBody = rk4.avgSpecificForceBody;
 
     // 4. Consume DPS & RCS propellants
     if (this.dps.massFlowKgPerSec > 0 && dpsPropBefore > 0) {
@@ -841,14 +772,11 @@ export class LmPhysicsEngine {
       this.perturbations.boulderFieldAtLanding
     );
 
-    const localUp = getLocalUpUnitEnu(this.posEnu);
-    const radialVelMps = vecDot(this.velEnu, localUp);
-    const horizVec: Vec3 = [
-      this.velEnu[0] - radialVelMps * localUp[0],
-      this.velEnu[1] - radialVelMps * localUp[1],
-      this.velEnu[2] - radialVelMps * localUp[2],
-    ];
-    const horizontalSpeedMps = vecNorm(horizVec);
+    const { verticalSpeedMps: radialVelMps, horizontalSpeedMps } = decomposeSurfaceVelocity(
+      this.posEnu,
+      this.velEnu,
+      MOON_TRANQUILITY_GRAVITY_FRAME
+    );
 
     // Physics knows only the site; the telemetry layer re-bases these on the guidance target.
     const slantRangeToTargetM = vecDistance(

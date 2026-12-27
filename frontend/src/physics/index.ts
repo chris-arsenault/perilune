@@ -7,6 +7,7 @@
 
 export * from "./atmosphere";
 export * from "./gravity";
+export * from "./integrator";
 export * from "./landingGear";
 export * from "./lmPhysics";
 export * from "./massProperties";

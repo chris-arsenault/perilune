@@ -40,8 +40,8 @@ export type SimScenarioPreset = PoweredDescentPreset | LaunchScenarioPreset;
 
 /** Allan Klumpp quartic/quadratic Powered Descent / Launch guidance telemetry. */
 export interface KlumppState {
-  /** Active AGC/CMC program number (11/15 launch & TLI; 63–66, 68 landing; 70 DPS / 71 APS abort). */
-  program: 11 | 15 | 63 | 64 | 65 | 66 | 68 | 70 | 71;
+  /** Active AGC/CMC program number (e.g., P11/P12/P15 launch & TLI, P20/P30/P40 orbital, P61–P68 landing, P70/P71 abort). */
+  program: number;
   /** Time-to-go to active phase target (s). */
   tgoSec: number;
   /** Active guidance target position in ENU frame (m). */
@@ -129,7 +129,7 @@ export interface SimPerfStats {
 /** Full immutable telemetry snapshot broadcast from simulation worker to UI and renderer. */
 export interface ObservatorySnapshot {
   /** Active mission stage & coordinate reference frame descriptor. */
-  stage?: MissionStageDescriptor;
+  stage: MissionStageDescriptor;
   /** Secondary / companion vehicles in the active reference frame (e.g. CSM Columbia). */
   companionBodies?: readonly CompanionBodyState[];
   /** Saturn V launch-stage propulsion, staging, and atmospheric telemetry (present during launch). */
@@ -190,8 +190,8 @@ export type WorkerToUiMessage =
       type: "READY";
       romName: string;
       romVersion: string;
-      terrainMeta: TerrainPatchMeta;
-      stage?: MissionStageDescriptor;
+      terrainMeta: TerrainPatchMeta | null;
+      stage: MissionStageDescriptor;
     }
   | {
       type: "SNAPSHOT";

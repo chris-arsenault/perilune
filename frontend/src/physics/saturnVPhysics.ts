@@ -27,17 +27,12 @@
  */
 
 import {
-  AGC_PIPA_PULSE_MPS,
   APOLLO11_LAUNCH_AZIMUTH_DEG,
   APOLLO_STACK_ORBIT_PAYLOAD_MASS_KG,
   DEFAULT_PERTURBATIONS,
   DEG_TO_RAD,
-  EARTH_J2,
-  EARTH_MU,
-  EARTH_OMEGA,
   EARTH_RADIUS,
   IDENTITY_QUAT,
-  KSC_LC39A_FRAME,
   RAD_TO_DEG,
   SATURN_V_GEOMETRY,
   SATURN_V_INTERSTAGE_MASS_KG,
@@ -73,27 +68,49 @@ import {
   SEA_LEVEL_PRESSURE_PA,
 } from "./atmosphere";
 import {
+  computeEarthGravityEnu,
+  decomposeSurfaceVelocity,
+  EARTH_KSC_GRAVITY_FRAME,
+  getEarthAltitudeM,
+  getEarthDownrangeM,
+  getEarthLocalUpUnitEnu,
+} from "./gravity";
+import {
+  rk4StepBallisticBody,
+  rk4StepRigid6Dof,
+  type Rigid6DofDerivative,
+  type Rigid6DofState,
+} from "./integrator";
+import { createInitialImuState, stepImu } from "./sensors";
+import {
   buildInertiaMatrix,
   clamp,
   eulerAngularAccel,
   invertMat3,
-  mat3Mul,
   quatDerivative,
   quatFromBasisEnu,
   quatInvRotateVec,
   quatNormalize,
   quatRotateVec,
   quatToEulerZYX,
-  quatToMat3,
   vecAdd,
   vecAddScaled,
-  vecCross,
   vecDot,
   vecNeg,
   vecNorm,
   vecScale,
   vecSub,
 } from "./vecMath";
+
+export {
+  computeEarthGravityEnu,
+  EARTH_OMEGA_VEC_ENU,
+  EARTH_POLE_UNIT_ENU,
+  getEarthAltitudeM,
+  getEarthDownrangeM,
+  getEarthLocalUpUnitEnu,
+  getEarthRadialVector,
+} from "./gravity";
 
 // ---------------------------------------------------------------------------
 // Public Contracts & Constants
@@ -161,22 +178,6 @@ export interface SaturnVStepResult {
   readonly pipaDeltaPulses: Vec3;
 }
 
-/** Middle Gimbal Angle (MGA) caution threshold triggering DSKY GIMBAL LOCK lamp (70 deg). */
-const IMU_GIMBAL_LOCK_WARNING_RAD = 70 * DEG_TO_RAD;
-
-/** KSC LC-39A latitude in radians. */
-const KSC_LAT_RAD = KSC_LC39A_FRAME.latDeg * DEG_TO_RAD;
-
-/** Earth North spin pole unit vector in `EARTH_KSC_ENU`. */
-export const EARTH_POLE_UNIT_ENU: Vec3 = [0, Math.cos(KSC_LAT_RAD), Math.sin(KSC_LAT_RAD)];
-
-/** Earth sidereal angular velocity vector in `EARTH_KSC_ENU` (rad / s). */
-export const EARTH_OMEGA_VEC_ENU: Vec3 = [
-  0,
-  EARTH_OMEGA * EARTH_POLE_UNIT_ENU[1],
-  EARTH_OMEGA * EARTH_POLE_UNIT_ENU[2],
-];
-
 /** Nominal 72 deg launch azimuth unit vectors at KSC LC-39A in `EARTH_KSC_ENU`. */
 const LAUNCH_AZ_RAD = APOLLO11_LAUNCH_AZIMUTH_DEG * DEG_TO_RAD;
 const LAUNCH_DOWNRANGE_UNIT_ENU: Vec3 = [Math.sin(LAUNCH_AZ_RAD), Math.cos(LAUNCH_AZ_RAD), 0];
@@ -187,7 +188,7 @@ const LAUNCH_PORT_UNIT_ENU: Vec3 = [-Math.cos(LAUNCH_AZ_RAD), Math.sin(LAUNCH_AZ
  * Aligning `Y_ref` with the pitchover axis keeps the entire 0 -> 90 deg pitchover on the
  * IMU inner gimbal with zero risk of middle-gimbal lock.
  */
-const LAUNCH_REFSMMAT_TRANSPOSE: Mat3 = [
+export const LAUNCH_REFSMMAT_TRANSPOSE: Mat3 = [
   LAUNCH_DOWNRANGE_UNIT_ENU[0],
   LAUNCH_DOWNRANGE_UNIT_ENU[1],
   0,
@@ -224,91 +225,6 @@ const STAGE_SEPARATION_RETRO_MPS = -3.0;
 
 /** Powered LES jettison tower pull-away delta-V in body frame `[+X, +Y, +Z]` (m / s). */
 const LES_JETTISON_IMPULSE_BODY_MPS: Vec3 = [2.5, 0, 12.0];
-
-// ---------------------------------------------------------------------------
-// Spherical Earth Geometry & Gravity in EARTH_KSC_ENU
-// ---------------------------------------------------------------------------
-
-/** Geocentric radial vector `r` from Earth center to `posEnu` (m). */
-export function getEarthRadialVector(posEnu: Vec3): Vec3 {
-  return [posEnu[0], posEnu[1], posEnu[2] + EARTH_RADIUS];
-}
-
-/** Exact spherical altitude `||r_earth|| - EARTH_RADIUS` above mean Earth datum (m). */
-export function getEarthAltitudeM(posEnu: Vec3): number {
-  const rx = posEnu[0];
-  const ry = posEnu[1];
-  const rz = posEnu[2] + EARTH_RADIUS;
-  return Math.hypot(rx, ry, rz) - EARTH_RADIUS;
-}
-
-/** Local radial upward unit vector `r / ||r||` at `posEnu` in `EARTH_KSC_ENU`. */
-export function getEarthLocalUpUnitEnu(posEnu: Vec3): Vec3 {
-  const rx = posEnu[0];
-  const ry = posEnu[1];
-  const rz = posEnu[2] + EARTH_RADIUS;
-  const r = Math.hypot(rx, ry, rz);
-  if (r < 1e-6) return [0, 0, 1];
-  const invR = 1 / r;
-  return [rx * invR, ry * invR, rz * invR];
-}
-
-/** Great-circle ground arc distance downrange from KSC LC-39A origin `(0, 0, 0)` (m). */
-export function getEarthDownrangeM(posEnu: Vec3): number {
-  const horiz = Math.hypot(posEnu[0], posEnu[1]);
-  const rz = posEnu[2] + EARTH_RADIUS;
-  return EARTH_RADIUS * Math.atan2(horiz, rz);
-}
-
-/**
- * Total Earth gravitational + optional J2 oblateness + optional rotating-Earth Coriolis &
- * centrifugal acceleration in `EARTH_KSC_ENU` (m / s^2).
- */
-export function computeEarthGravityEnu(
-  posEnu: Vec3,
-  velEnu: Vec3,
-  perturbations: Pick<PerturbationConfig, "j2Gravity" | "coriolisAndCentrifugal">
-): Vec3 {
-  const rx = posEnu[0];
-  const ry = posEnu[1];
-  const rz = posEnu[2] + EARTH_RADIUS;
-  const r2 = rx * rx + ry * ry + rz * rz;
-  const r = Math.sqrt(r2);
-  if (r < 1e-3) return ZERO_VEC3;
-
-  // 1. Central spherical Earth gravity: -mu / r^3 * r
-  const centralFactor = -EARTH_MU / (r2 * r);
-  let ax = rx * centralFactor;
-  let ay = ry * centralFactor;
-  let az = rz * centralFactor;
-
-  // 2. Zonal J2 oblateness harmonic
-  if (perturbations.j2Gravity) {
-    const r5 = r2 * r2 * r;
-    const zp =
-      rx * EARTH_POLE_UNIT_ENU[0] + ry * EARTH_POLE_UNIT_ENU[1] + rz * EARTH_POLE_UNIT_ENU[2];
-    const sinLatSq = (zp * zp) / r2;
-    const coeff = -1.5 * EARTH_J2 * ((EARTH_MU * EARTH_RADIUS * EARTH_RADIUS) / r5);
-    const radialScale = 1 - 5 * sinLatSq;
-    const poleScale = 2 * zp;
-    ax += coeff * (radialScale * rx + poleScale * EARTH_POLE_UNIT_ENU[0]);
-    ay += coeff * (radialScale * ry + poleScale * EARTH_POLE_UNIT_ENU[1]);
-    az += coeff * (radialScale * rz + poleScale * EARTH_POLE_UNIT_ENU[2]);
-  }
-
-  // 3. Rotating-Earth Coriolis (-2 * Omega x v) and centrifugal (-Omega x (Omega x r))
-  if (perturbations.coriolisAndCentrifugal) {
-    const rVec: Vec3 = [rx, ry, rz];
-    const coriolis = vecScale(vecCross(EARTH_OMEGA_VEC_ENU, velEnu), -2);
-    const omegaCrossR = vecCross(EARTH_OMEGA_VEC_ENU, rVec);
-    const centrifugal = vecScale(vecCross(EARTH_OMEGA_VEC_ENU, omegaCrossR), -1);
-    ax += coriolis[0] + centrifugal[0];
-    ay += coriolis[1] + centrifugal[1];
-    az += coriolis[2] + centrifugal[2];
-  }
-
-  return [ax, ay, az];
-}
 
 // ---------------------------------------------------------------------------
 // Dynamic 3-Stage Mass, CG & 3x3 Inertia Tensor
@@ -480,88 +396,6 @@ function getActiveGimbalPlaneZM(activeStage: SaturnVStageIndex): number {
   if (activeStage === 1) return SATURN_V_GEOMETRY.s1c.engineGimbalPlaneZM;
   if (activeStage === 2) return SATURN_V_GEOMETRY.s2.zBaseM;
   return SATURN_V_GEOMETRY.s4b.zBaseM;
-}
-
-// ---------------------------------------------------------------------------
-// IMU (CDU Gimbal Angles + PIPA Quantization) for KSC Launch REFSMMAT
-// ---------------------------------------------------------------------------
-
-/** Extract 3-axis CDU gimbal angles `[outerX, innerY, middleZ]` relative to the 72 deg Launch REFSMMAT. */
-function computeLaunchCduGimbalAngles(attitude: Quat): {
-  gimbalAnglesRad: Vec3;
-  gimbalLockWarning: boolean;
-} {
-  const rBodyToEnu = quatToMat3(attitude);
-  const rRel = mat3Mul(LAUNCH_REFSMMAT_TRANSPOSE, rBodyToEnu);
-
-  const sinMiddle = clamp(rRel[3], -1, 1);
-  const middleZ = Math.asin(sinMiddle);
-
-  let outerX: number;
-  let innerY: number;
-  if (Math.abs(sinMiddle) >= 1 - 1e-10) {
-    outerX = 0;
-    innerY = Math.atan2(rRel[2], rRel[8]);
-  } else {
-    outerX = Math.atan2(-rRel[5], rRel[4]);
-    innerY = Math.atan2(-rRel[6], rRel[0]);
-  }
-
-  return {
-    gimbalAnglesRad: [outerX, innerY, middleZ],
-    gimbalLockWarning: Math.abs(middleZ) > IMU_GIMBAL_LOCK_WARNING_RAD,
-  };
-}
-
-function createInitialLaunchImu(attitude: Quat, omegaBody: Vec3): ImuState {
-  const { gimbalAnglesRad, gimbalLockWarning } = computeLaunchCduGimbalAngles(attitude);
-  return {
-    gimbalAnglesRad,
-    gimbalLockWarning,
-    sensedAccelBodyMps2: ZERO_VEC3,
-    pipaVelocityAccumMps: ZERO_VEC3,
-    pipaPulsesTotal: ZERO_VEC3,
-    bodyRatesRadPerSec: omegaBody,
-  };
-}
-
-function stepLaunchImu(
-  prev: ImuState,
-  specificForceBodyMps2: Vec3,
-  attitude: Quat,
-  omegaBody: Vec3,
-  dtSec: number
-): { imu: ImuState; pipaDeltaPulses: Vec3 } {
-  const dt = Math.max(dtSec, 0);
-  const accX = prev.pipaVelocityAccumMps[0] + specificForceBodyMps2[0] * dt;
-  const accY = prev.pipaVelocityAccumMps[1] + specificForceBodyMps2[1] * dt;
-  const accZ = prev.pipaVelocityAccumMps[2] + specificForceBodyMps2[2] * dt;
-
-  const px = Math.trunc(accX / AGC_PIPA_PULSE_MPS) || 0;
-  const py = Math.trunc(accY / AGC_PIPA_PULSE_MPS) || 0;
-  const pz = Math.trunc(accZ / AGC_PIPA_PULSE_MPS) || 0;
-
-  const { gimbalAnglesRad, gimbalLockWarning } = computeLaunchCduGimbalAngles(attitude);
-
-  return {
-    imu: {
-      gimbalAnglesRad,
-      gimbalLockWarning,
-      sensedAccelBodyMps2: specificForceBodyMps2,
-      pipaVelocityAccumMps: [
-        accX - px * AGC_PIPA_PULSE_MPS,
-        accY - py * AGC_PIPA_PULSE_MPS,
-        accZ - pz * AGC_PIPA_PULSE_MPS,
-      ],
-      pipaPulsesTotal: [
-        prev.pipaPulsesTotal[0] + px,
-        prev.pipaPulsesTotal[1] + py,
-        prev.pipaPulsesTotal[2] + pz,
-      ],
-      bodyRatesRadPerSec: omegaBody,
-    },
-    pipaDeltaPulses: [px, py, pz],
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -862,24 +696,8 @@ export function createSaturnVPresetInitialCondition(
 }
 
 // ---------------------------------------------------------------------------
-// Internal RK4 & Companion Body Helpers
+// Internal Companion Body & Numeric Helpers
 // ---------------------------------------------------------------------------
-
-interface RigidState {
-  readonly posEnu: Vec3;
-  readonly velEnu: Vec3;
-  readonly quat: Quat;
-  readonly omegaBody: Vec3;
-}
-
-interface RigidDeriv {
-  readonly posDot: Vec3;
-  readonly velDot: Vec3;
-  readonly quatDot: Quat;
-  readonly omegaDot: Vec3;
-  readonly specificForceBody: Vec3;
-  readonly totalAccelEnu: Vec3;
-}
 
 interface TrackedCompanionBody {
   id: string;
@@ -888,10 +706,6 @@ interface TrackedCompanionBody {
   velEnu: Vec3;
   attitude: Quat;
   omegaBody: Vec3;
-}
-
-function quatAddScaled(a: Quat, b: Quat, s: number): Quat {
-  return [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s, a[3] + b[3] * s];
 }
 
 function finiteOrZero(value: number): number {
@@ -1019,7 +833,7 @@ export class SaturnVPhysicsEngine {
       init.centerEngineCutoff,
       aeroEval.atmosphere.pressurePa
     );
-    this.imu = createInitialLaunchImu(this.attitude, this.omegaBody);
+    this.imu = createInitialImuState(this.attitude, this.omegaBody, LAUNCH_REFSMMAT_TRANSPOSE);
 
     return this.getSnapshot();
   }
@@ -1063,14 +877,11 @@ export class SaturnVPhysicsEngine {
   getSnapshot(): SaturnVStepResult {
     const eulerAnglesRad = quatToEulerZYX(this.attitude);
     const altitudeM = Math.max(0, getEarthAltitudeM(this.posEnu));
-    const localUp = getEarthLocalUpUnitEnu(this.posEnu);
-    const radialVelMps = vecDot(this.velEnu, localUp);
-    const horizVec: Vec3 = [
-      this.velEnu[0] - radialVelMps * localUp[0],
-      this.velEnu[1] - radialVelMps * localUp[1],
-      this.velEnu[2] - radialVelMps * localUp[2],
-    ];
-    const horizontalSpeedMps = vecNorm(horizVec);
+    const { verticalSpeedMps: radialVelMps, horizontalSpeedMps } = decomposeSurfaceVelocity(
+      this.posEnu,
+      this.velEnu,
+      EARTH_KSC_GRAVITY_FRAME
+    );
     const downrangeM = getEarthDownrangeM(this.posEnu);
     const crossrangeM = vecDot(this.posEnu, LAUNCH_PORT_UNIT_ENU);
 
@@ -1103,9 +914,9 @@ export class SaturnVPhysicsEngine {
       massFlowKgPerSec: this.engineMassFlowKgPerSec,
       ispSec: this.engineIspSec,
       gimbalPitchRad: this.gimbalPitchRad,
-      gimbalRollRad: this.gimbalYawRad,
+      gimbalRollRad: 0,
       gimbalPitchCmdRad: this.gimbalPitchRad,
-      gimbalRollCmdRad: this.gimbalYawRad,
+      gimbalRollCmdRad: 0,
       chamberTempK: this.enginesActive > 0 ? 3300 : 300,
       exhaustPlumeFactor:
         this.enginesActive > 0
@@ -1470,7 +1281,14 @@ export class SaturnVPhysicsEngine {
         this.accelEnu = ZERO_VEC3;
 
         const padSpecForceBody = quatInvRotateVec(this.attitude, vecNeg(gPadEnu));
-        const imuPad = stepLaunchImu(this.imu, padSpecForceBody, this.attitude, ZERO_VEC3, h);
+        const imuPad = stepImu(
+          this.imu,
+          padSpecForceBody,
+          this.attitude,
+          ZERO_VEC3,
+          h,
+          LAUNCH_REFSMMAT_TRANSPOSE
+        );
         this.imu = imuPad.imu;
         this.missionTimeSec += h;
         this.getSec += h;
@@ -1521,12 +1339,12 @@ export class SaturnVPhysicsEngine {
     const structDampLat = 0.03 * this.mass.inertiaDiagKgM2[0];
     const structDampRoll = 0.08 * this.mass.inertiaDiagKgM2[2];
 
-    const evaluate = (y: RigidState): RigidDeriv => {
+    const evaluate = (y: Rigid6DofState): Rigid6DofDerivative => {
       const qUnit = quatNormalize(y.quat);
-      const gEnu = computeEarthGravityEnu(y.posEnu, y.velEnu, this.perturbations);
+      const gEnu = computeEarthGravityEnu(y.pos, y.vel, this.perturbations);
       const aero = evaluateSaturnVAerodynamics(
-        y.posEnu,
-        y.velEnu,
+        y.pos,
+        y.vel,
         qUnit,
         zCg,
         this.activeStage,
@@ -1536,7 +1354,7 @@ export class SaturnVPhysicsEngine {
       const nonGravForceBody = vecAdd(thrustForceBody, aero.forceBodyN);
       const specificForceBody = vecScale(nonGravForceBody, invMass);
       const nonGravForceEnu = quatRotateVec(qUnit, nonGravForceBody);
-      const totalAccelEnu = vecAddScaled(gEnu, nonGravForceEnu, invMass);
+      const totalAccel = vecAddScaled(gEnu, nonGravForceEnu, invMass);
 
       // Gate structural/slosh viscous damping on active propulsion or sensible dynamic pressure
       // so unpowered vacuum coast strictly conserves angular momentum.
@@ -1561,59 +1379,30 @@ export class SaturnVPhysicsEngine {
       const quatDot = quatDerivative(qUnit, y.omegaBody);
 
       return {
-        posDot: y.velEnu,
-        velDot: totalAccelEnu,
+        posDot: y.vel,
+        velDot: totalAccel,
         quatDot,
         omegaDot,
         specificForceBody,
-        totalAccelEnu,
+        totalAccel,
       };
     };
 
-    const y0: RigidState = {
-      posEnu: this.posEnu,
-      velEnu: this.velEnu,
-      quat: this.attitude,
-      omegaBody: this.omegaBody,
-    };
+    const rk4 = rk4StepRigid6Dof(
+      {
+        pos: this.posEnu,
+        vel: this.velEnu,
+        quat: this.attitude,
+        omegaBody: this.omegaBody,
+      },
+      h,
+      evaluate
+    );
 
-    const advance = (base: RigidState, d: RigidDeriv, dt: number): RigidState => ({
-      posEnu: vecAddScaled(base.posEnu, d.posDot, dt),
-      velEnu: vecAddScaled(base.velEnu, d.velDot, dt),
-      quat: quatNormalize(quatAddScaled(base.quat, d.quatDot, dt)),
-      omegaBody: vecAddScaled(base.omegaBody, d.omegaDot, dt),
-    });
-
-    const k1 = evaluate(y0);
-    const k2 = evaluate(advance(y0, k1, 0.5 * h));
-    const k3 = evaluate(advance(y0, k2, 0.5 * h));
-    const k4 = evaluate(advance(y0, k3, h));
-
-    const w6 = h / 6;
-    this.posEnu = [
-      y0.posEnu[0] + w6 * (k1.posDot[0] + 2 * k2.posDot[0] + 2 * k3.posDot[0] + k4.posDot[0]),
-      y0.posEnu[1] + w6 * (k1.posDot[1] + 2 * k2.posDot[1] + 2 * k3.posDot[1] + k4.posDot[1]),
-      y0.posEnu[2] + w6 * (k1.posDot[2] + 2 * k2.posDot[2] + 2 * k3.posDot[2] + k4.posDot[2]),
-    ];
-    this.velEnu = [
-      y0.velEnu[0] + w6 * (k1.velDot[0] + 2 * k2.velDot[0] + 2 * k3.velDot[0] + k4.velDot[0]),
-      y0.velEnu[1] + w6 * (k1.velDot[1] + 2 * k2.velDot[1] + 2 * k3.velDot[1] + k4.velDot[1]),
-      y0.velEnu[2] + w6 * (k1.velDot[2] + 2 * k2.velDot[2] + 2 * k3.velDot[2] + k4.velDot[2]),
-    ];
-    this.attitude = quatNormalize([
-      y0.quat[0] + w6 * (k1.quatDot[0] + 2 * k2.quatDot[0] + 2 * k3.quatDot[0] + k4.quatDot[0]),
-      y0.quat[1] + w6 * (k1.quatDot[1] + 2 * k2.quatDot[1] + 2 * k3.quatDot[1] + k4.quatDot[1]),
-      y0.quat[2] + w6 * (k1.quatDot[2] + 2 * k2.quatDot[2] + 2 * k3.quatDot[2] + k4.quatDot[2]),
-      y0.quat[3] + w6 * (k1.quatDot[3] + 2 * k2.quatDot[3] + 2 * k3.quatDot[3] + k4.quatDot[3]),
-    ]);
-    this.omegaBody = [
-      y0.omegaBody[0] +
-        w6 * (k1.omegaDot[0] + 2 * k2.omegaDot[0] + 2 * k3.omegaDot[0] + k4.omegaDot[0]),
-      y0.omegaBody[1] +
-        w6 * (k1.omegaDot[1] + 2 * k2.omegaDot[1] + 2 * k3.omegaDot[1] + k4.omegaDot[1]),
-      y0.omegaBody[2] +
-        w6 * (k1.omegaDot[2] + 2 * k2.omegaDot[2] + 2 * k3.omegaDot[2] + k4.omegaDot[2]),
-    ];
+    this.posEnu = rk4.state.pos;
+    this.velEnu = rk4.state.vel;
+    this.attitude = rk4.state.quat;
+    this.omegaBody = rk4.state.omegaBody;
 
     // Prevent tunneling below Earth datum if engines are shut off right after liftoff
     const altAfter = getEarthAltitudeM(this.posEnu);
@@ -1630,40 +1419,8 @@ export class SaturnVPhysicsEngine {
       }
     }
 
-    this.accelEnu = [
-      (k1.totalAccelEnu[0] +
-        2 * k2.totalAccelEnu[0] +
-        2 * k3.totalAccelEnu[0] +
-        k4.totalAccelEnu[0]) /
-        6,
-      (k1.totalAccelEnu[1] +
-        2 * k2.totalAccelEnu[1] +
-        2 * k3.totalAccelEnu[1] +
-        k4.totalAccelEnu[1]) /
-        6,
-      (k1.totalAccelEnu[2] +
-        2 * k2.totalAccelEnu[2] +
-        2 * k3.totalAccelEnu[2] +
-        k4.totalAccelEnu[2]) /
-        6,
-    ];
-    const avgSpecForceBody: Vec3 = [
-      (k1.specificForceBody[0] +
-        2 * k2.specificForceBody[0] +
-        2 * k3.specificForceBody[0] +
-        k4.specificForceBody[0]) /
-        6,
-      (k1.specificForceBody[1] +
-        2 * k2.specificForceBody[1] +
-        2 * k3.specificForceBody[1] +
-        k4.specificForceBody[1]) /
-        6,
-      (k1.specificForceBody[2] +
-        2 * k2.specificForceBody[2] +
-        2 * k3.specificForceBody[2] +
-        k4.specificForceBody[2]) /
-        6,
-    ];
+    this.accelEnu = rk4.avgAccel;
+    const avgSpecForceBody = rk4.avgSpecificForceBody;
 
     // 6. Consume exact active-stage propellant & refresh mass properties
     this.consumeActivePropellant(prop.massFlowKgPerSec * h);
@@ -1690,7 +1447,14 @@ export class SaturnVPhysicsEngine {
     this.stepCompanionBodies(h);
 
     // 9. Advance IMU PIPA pulse accumulators & CDU gimbal angles
-    const imuStep = stepLaunchImu(this.imu, avgSpecForceBody, this.attitude, this.omegaBody, h);
+    const imuStep = stepImu(
+      this.imu,
+      avgSpecForceBody,
+      this.attitude,
+      this.omegaBody,
+      h,
+      LAUNCH_REFSMMAT_TRANSPOSE
+    );
     this.imu = imuStep.imu;
 
     // 10. Advance clocks
@@ -1712,7 +1476,9 @@ export class SaturnVPhysicsEngine {
   }
 
   private stepCompanionBodies(h: number): void {
-    const w6 = h / 6;
+    const evalGravity = (pos: Vec3, vel: Vec3): Vec3 =>
+      computeEarthGravityEnu(pos, vel, this.perturbations);
+
     for (const c of this.companions) {
       const alt = getEarthAltitudeM(c.posEnu);
       if (alt <= 0 && vecDot(c.velEnu, getEarthLocalUpUnitEnu(c.posEnu)) <= 0) {
@@ -1721,42 +1487,15 @@ export class SaturnVPhysicsEngine {
         continue;
       }
 
-      // RK4 ballistic propagation under spherical Earth gravity
-      const a1 = computeEarthGravityEnu(c.posEnu, c.velEnu, this.perturbations);
-      const p2 = vecAddScaled(c.posEnu, c.velEnu, 0.5 * h);
-      const v2 = vecAddScaled(c.velEnu, a1, 0.5 * h);
-      const a2 = computeEarthGravityEnu(p2, v2, this.perturbations);
-
-      const p3 = vecAddScaled(c.posEnu, v2, 0.5 * h);
-      const v3 = vecAddScaled(c.velEnu, a2, 0.5 * h);
-      const a3 = computeEarthGravityEnu(p3, v3, this.perturbations);
-
-      const p4 = vecAddScaled(c.posEnu, v3, h);
-      const v4 = vecAddScaled(c.velEnu, a3, h);
-      const a4 = computeEarthGravityEnu(p4, v4, this.perturbations);
-
-      c.posEnu = [
-        c.posEnu[0] + w6 * (c.velEnu[0] + 2 * v2[0] + 2 * v3[0] + v4[0]),
-        c.posEnu[1] + w6 * (c.velEnu[1] + 2 * v2[1] + 2 * v3[1] + v4[1]),
-        c.posEnu[2] + w6 * (c.velEnu[2] + 2 * v2[2] + 2 * v3[2] + v4[2]),
-      ];
-      c.velEnu = [
-        c.velEnu[0] + w6 * (a1[0] + 2 * a2[0] + 2 * a3[0] + a4[0]),
-        c.velEnu[1] + w6 * (a1[1] + 2 * a2[1] + 2 * a3[1] + a4[1]),
-        c.velEnu[2] + w6 * (a1[2] + 2 * a2[2] + 2 * a3[2] + a4[2]),
-      ];
-
-      // Integrate free tumble attitude
-      const q1 = quatDerivative(c.attitude, c.omegaBody);
-      const q2 = quatDerivative(quatNormalize(quatAddScaled(c.attitude, q1, 0.5 * h)), c.omegaBody);
-      const q3 = quatDerivative(quatNormalize(quatAddScaled(c.attitude, q2, 0.5 * h)), c.omegaBody);
-      const q4 = quatDerivative(quatNormalize(quatAddScaled(c.attitude, q3, h)), c.omegaBody);
-      c.attitude = quatNormalize([
-        c.attitude[0] + w6 * (q1[0] + 2 * q2[0] + 2 * q3[0] + q4[0]),
-        c.attitude[1] + w6 * (q1[1] + 2 * q2[1] + 2 * q3[1] + q4[1]),
-        c.attitude[2] + w6 * (q1[2] + 2 * q2[2] + 2 * q3[2] + q4[2]),
-        c.attitude[3] + w6 * (q1[3] + 2 * q2[3] + 2 * q3[3] + q4[3]),
-      ]);
+      // RK4 ballistic propagation under spherical Earth gravity + free tumble
+      const next = rk4StepBallisticBody(
+        { pos: c.posEnu, vel: c.velEnu, attitude: c.attitude, omegaBody: c.omegaBody },
+        h,
+        evalGravity
+      );
+      c.posEnu = next.pos;
+      c.velEnu = next.vel;
+      c.attitude = next.attitude;
 
       // Clamp to Earth surface on impact
       if (getEarthAltitudeM(c.posEnu) < 0) {

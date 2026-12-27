@@ -242,16 +242,24 @@ describe("MissionSimulation commands and time warp", () => {
     expect(controller.stage.id).toBe("POWERED_DESCENT");
     expect(controller.stage.primaryBody).toBe("MOON");
     expect(controller.stage.flightComputer).toBe("LGC_LUMINARY");
+    expect(controller.terrainMeta).not.toBeNull();
 
     const snap = controller.getSnapshot();
-    expect(snap.stage?.id).toBe("POWERED_DESCENT");
+    expect(snap.stage.id).toBe("POWERED_DESCENT");
     expect(snap.companionBodies).toEqual([]);
 
     const launchCtrl = createStageController("LAUNCH_TLI", "LAUNCH_FULL");
     expect(launchCtrl.stage.id).toBe("LAUNCH_TLI");
     expect(launchCtrl.stage.primaryBody).toBe("EARTH");
     expect(launchCtrl.stage.flightComputer).toBe("CMC_COLOSSUS");
+    expect(launchCtrl.terrainMeta).toBeNull();
     expect(launchCtrl.getSnapshot().launch?.activeStage).toBe(1);
+
+    // Default arguments align with DEFAULT_STAGE_ID ("LAUNCH_TLI") and its default preset
+    const defaultCtrl = createStageController();
+    expect(defaultCtrl.stage.id).toBe("LAUNCH_TLI");
+    expect(defaultCtrl.terrainMeta).toBeNull();
+    expect(defaultCtrl.getSnapshot().launch?.activeStage).toBe(1);
 
     expect(() => createStageController("CISLUNAR_LOI")).toThrow(/not registered/i);
   });

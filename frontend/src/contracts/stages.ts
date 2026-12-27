@@ -7,6 +7,7 @@
  * 100% pure TypeScript with zero React or DOM dependencies.
  */
 
+import type { OperationMode } from "./crew";
 import {
   EARTH_KSC_FRAME_DESCRIPTOR,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
@@ -14,7 +15,7 @@ import {
   type ReferenceFrameDescriptor,
 } from "./frames";
 import type { Quat, Vec3 } from "./math";
-import type { SimScenarioPreset } from "./telemetry";
+import type { ControlMode, SimScenarioPreset } from "./telemetry";
 
 /** Major Apollo 11 mission stages supported by the Observatory architecture. */
 export type MissionStageId =
@@ -23,6 +24,9 @@ export type MissionStageId =
   | "POWERED_DESCENT"
   | "LUNAR_ASCENT_RENDEZVOUS"
   | "TEI_REENTRY_SPLASHDOWN";
+
+/** Default mission stage loaded on boot when none is explicitly specified. */
+export const DEFAULT_STAGE_ID: MissionStageId = "LAUNCH_TLI";
 
 /** Physical spacecraft stack / vehicle model simulated in a stage. */
 export type VehicleModelId = "SATURN_V" | "CSM_COLUMBIA" | "LM_EAGLE_DESCENT" | "LM_EAGLE_ASCENT";
@@ -40,6 +44,10 @@ export interface MissionStageDescriptor {
   readonly activeVehicle: VehicleModelId;
   readonly flightComputer: FlightComputerId;
   readonly presets: readonly SimScenarioPreset[];
+  /** Maximum manual time-warp multiplier permitted for this stage (e.g., 16 in ascent/descent, 1000+ in coast). */
+  readonly maxTimeScale: number;
+  /** Default control authority mode when switching between `AUTO` and `MANUAL` operation modes. */
+  readonly defaultControlMode: Readonly<Record<OperationMode, ControlMode>>;
 }
 
 /**
@@ -68,6 +76,11 @@ export const POWERED_DESCENT_STAGE: MissionStageDescriptor = {
   activeVehicle: "LM_EAGLE_DESCENT",
   flightComputer: "LGC_LUMINARY",
   presets: ["PDI_FULL", "ALARM_1202", "HIGH_GATE_P64", "LOW_GATE_P66", "FINAL_HOVER"],
+  maxTimeScale: 16,
+  defaultControlMode: {
+    AUTO: "PGNS_AUTO",
+    MANUAL: "P66_ROD",
+  },
 };
 
 /** Canonical stage descriptor for the Apollo 11 Saturn V Launch to Earth Parking Orbit stage. */
@@ -80,4 +93,33 @@ export const LAUNCH_TLI_STAGE: MissionStageDescriptor = {
   activeVehicle: "SATURN_V",
   flightComputer: "CMC_COLOSSUS",
   presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
+  maxTimeScale: 16,
+  defaultControlMode: {
+    AUTO: "PGNS_AUTO",
+    MANUAL: "MANUAL_DIRECT",
+  },
 };
+
+const STAGE_DESCRIPTORS: Readonly<Partial<Record<MissionStageId, MissionStageDescriptor>>> = {
+  LAUNCH_TLI: LAUNCH_TLI_STAGE,
+  POWERED_DESCENT: POWERED_DESCENT_STAGE,
+};
+
+/** Look up the canonical `MissionStageDescriptor` for a defined mission stage ID. */
+export function getStageDescriptor(stageId: MissionStageId): MissionStageDescriptor {
+  const descriptor = STAGE_DESCRIPTORS[stageId];
+  if (!descriptor) {
+    throw new Error(`Mission stage "${stageId}" is not defined in this build.`);
+  }
+  return descriptor;
+}
+
+/** Return the canonical default entry preset (first preset) for a mission stage. */
+export function getDefaultPresetForStage(stageId: MissionStageId): SimScenarioPreset {
+  const descriptor = getStageDescriptor(stageId);
+  const preset = descriptor.presets[0];
+  if (!preset) {
+    throw new Error(`Mission stage "${stageId}" defines no scenario presets.`);
+  }
+  return preset;
+}

@@ -40,12 +40,6 @@ import { computeAutoTimeScale } from "./timeWarp";
 
 export const FIXED_TICK_SEC = 0.025; // 40 Hz deterministic closed-loop tick (1/4 of 100 ms T5RUPT, 1x of 25 ms TIME6)
 
-/** Control mode each operator starts from. */
-const CONTROL_MODE_FOR: Record<OperationMode, ControlMode> = {
-  AUTO: "PGNS_AUTO",
-  MANUAL: "P66_ROD",
-};
-
 export class MissionSimulation implements MissionStageController {
   public readonly stage: MissionStageDescriptor = POWERED_DESCENT_STAGE;
   public readonly rom: AgcRomImage;
@@ -88,7 +82,7 @@ export class MissionSimulation implements MissionStageController {
   /** Reset vehicle, computer and records to a scenario. Who is at the controls does not change. */
   public loadPreset(preset: SimScenarioPreset): ObservatorySnapshot {
     this.preset = preset;
-    this.computer.resetSwitches(CONTROL_MODE_FOR[this.operationMode]);
+    this.computer.resetSwitches(this.stage.defaultControlMode[this.operationMode]);
     this.tickResidualSec = 0;
     this.mctResidual = 0;
     this.lastKeypress = null;
@@ -133,7 +127,7 @@ export class MissionSimulation implements MissionStageController {
 
       case "SET_TIME_SCALE":
         this.autoTimeScale = false;
-        this.timeScale = clamp(cmd.timeScale, 0.1, 16);
+        this.timeScale = clamp(cmd.timeScale, 0.1, this.stage.maxTimeScale);
         return;
 
       case "SET_AUTO_TIME_SCALE":
@@ -373,7 +367,7 @@ export class MissionSimulation implements MissionStageController {
     if (mode === "AUTO") {
       this.crew.takeOver(this.latestVehicle.missionTimeSec);
     }
-    this.setControlMode(CONTROL_MODE_FOR[mode]);
+    this.setControlMode(this.stage.defaultControlMode[mode]);
   }
 
   private setControlMode(mode: ControlMode): void {

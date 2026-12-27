@@ -1,13 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import type { LaunchVehicleTelemetry, ObservatorySnapshot } from "../contracts";
+import {
+  LAUNCH_TLI_STAGE,
+  POWERED_DESCENT_STAGE,
+  type LaunchVehicleTelemetry,
+  type MissionStageDescriptor,
+  type ObservatorySnapshot,
+} from "../contracts";
 import { PeriluneSoundEngine, SOUNDTRACK_TRACKS, phaseToSoundtrackStage } from "./soundEngine";
 
 function makeAudioTestSnapshot(
   simTimeSec: number,
   phase: ObservatorySnapshot["phase"],
-  launch?: LaunchVehicleTelemetry
+  launch?: LaunchVehicleTelemetry,
+  stage: MissionStageDescriptor = launch ? LAUNCH_TLI_STAGE : POWERED_DESCENT_STAGE
 ): ObservatorySnapshot {
   return {
+    stage,
     simTimeSec,
     paused: false,
     timeScale: 1,
@@ -149,6 +157,23 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(phaseSpy).not.toHaveBeenCalled();
 
     // Switching Descent -> Launch must NOT trigger spurious boom/chime
+    engine.updateFromSnapshot(makeAudioTestSnapshot(161.5, "S1C_BOOST", makeLaunchAudioState(1)));
+    expect(stageSepSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Switching between two non-launch stages (e.g. POWERED_DESCENT -> LUNAR_ASCENT_RENDEZVOUS)
+    // must ALSO suppress spurious phase chimes via prevStageId tracking
+    engine.updateFromSnapshot(makeAudioTestSnapshot(200.0, "P64_APPROACH", undefined));
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(200.5, "P68_LANDED", undefined, {
+        ...POWERED_DESCENT_STAGE,
+        id: "LUNAR_ASCENT_RENDEZVOUS",
+      })
+    );
+    expect(stageSepSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Return to Launch stage baseline before testing continuous live staging
     engine.updateFromSnapshot(makeAudioTestSnapshot(161.5, "S1C_BOOST", makeLaunchAudioState(1)));
     expect(stageSepSpy).not.toHaveBeenCalled();
     expect(phaseSpy).not.toHaveBeenCalled();

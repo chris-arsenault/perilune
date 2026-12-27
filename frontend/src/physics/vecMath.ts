@@ -120,6 +120,11 @@ export function quatConj(q: Quat): Quat {
   return [q[0], -q[1], -q[2], -q[3]];
 }
 
+/** Add two 4-component quaternions `a + s * b` (unnormalized intermediate RK4 helper). */
+export function quatAddScaled(a: Quat, b: Quat, s: number): Quat {
+  return [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s, a[3] + b[3] * s];
+}
+
 /** Normalize a quaternion to unit length; returns identity if degenerate. */
 export function quatNormalize(q: Quat): Quat {
   const n = Math.hypot(q[0], q[1], q[2], q[3]);

@@ -8,6 +8,8 @@
  */
 
 import {
+  DEFAULT_STAGE_ID,
+  getDefaultPresetForStage,
   LAUNCH_TLI_STAGE,
   POWERED_DESCENT_STAGE,
   type AgcRomImage,
@@ -26,7 +28,7 @@ import { MissionSimulation } from "./missionSimulation";
 export interface MissionStageController {
   readonly stage: MissionStageDescriptor;
   readonly rom: AgcRomImage;
-  readonly terrainMeta: TerrainPatchMeta;
+  readonly terrainMeta: TerrainPatchMeta | null;
   loadPreset(preset: SimScenarioPreset): ObservatorySnapshot;
   handleCommand(cmd: SimCommand): ObservatorySnapshot;
   stepSingleInstruction(): ObservatorySnapshot;
@@ -68,9 +70,9 @@ export function listRegisteredStages(): readonly MissionStageDescriptor[] {
   return Array.from(STAGE_REGISTRY.values(), (entry) => entry.descriptor);
 }
 
-/** Instantiate a stage controller by ID (defaults to `POWERED_DESCENT`). */
+/** Instantiate a stage controller by ID (defaults to `DEFAULT_STAGE_ID`). */
 export function createStageController(
-  stageId: MissionStageId = "POWERED_DESCENT",
+  stageId: MissionStageId = DEFAULT_STAGE_ID,
   preset?: SimScenarioPreset,
   perturbations?: Partial<PerturbationConfig>
 ): MissionStageController {
@@ -78,5 +80,6 @@ export function createStageController(
   if (!reg) {
     throw new Error(`Mission stage "${stageId}" is not registered in this build.`);
   }
-  return reg.create(preset, perturbations);
+  const resolvedPreset = preset ?? getDefaultPresetForStage(stageId);
+  return reg.create(resolvedPreset, perturbations);
 }

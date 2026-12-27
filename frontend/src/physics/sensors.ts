@@ -36,6 +36,7 @@ import {
   invertMat3,
   mat3Mul,
   mat3MulVec,
+  quatFromBasisEnu,
   quatRotateVec,
   quatToMat3,
   vecAdd,
@@ -51,24 +52,28 @@ import {
 export const IMU_GIMBAL_LOCK_WARNING_RAD = 70 * DEG_TO_RAD;
 
 /**
- * Apollo 11 Lunar Landing REFSMMAT orientation in Local Tranquility Base ENU:
+ * Transpose of the Apollo 11 Lunar Landing REFSMMAT orientation in Local Tranquility Base ENU:
  *   `X_ref = -X_enu` (West along approach track)
  *   `Y_ref = -Y_enu` (South / Port when facing West)
  *   `Z_ref = +Z_enu` (Local Up)
- * This is a proper right-handed rotation (`det = +1`, 180 deg yaw about `+Z`).
+ * This is a proper symmetric right-handed rotation (`det = +1`, 180 deg yaw about `+Z`).
  */
-const REFSMMAT_TRANSPOSE: Mat3 = [-1, 0, 0, 0, -1, 0, 0, 0, 1];
+export const LUNAR_REFSMMAT_TRANSPOSE: Mat3 = [-1, 0, 0, 0, -1, 0, 0, 0, 1];
 
 /**
- * Extract CDU gimbal angles `[outerX, innerY, middleZ]` (rad) from attitude `q` (body -> enu)
- * relative to the Apollo 11 REFSMMAT using intrinsic `Y (inner) -> Z (middle) -> X (outer)`.
+ * Extract CDU gimbal angles `[outerX, innerY, middleZ]` (rad) from attitude `q` (body -> frame)
+ * relative to a REFSMMAT using intrinsic `Y (inner) -> Z (middle) -> X (outer)`.
+ * Defaults to `LUNAR_REFSMMAT_TRANSPOSE`.
  */
-export function computeCduGimbalAngles(attitude: Quat): {
+export function computeCduGimbalAngles(
+  attitude: Quat,
+  refsmmatTranspose: Mat3 = LUNAR_REFSMMAT_TRANSPOSE
+): {
   gimbalAnglesRad: Vec3;
   gimbalLockWarning: boolean;
 } {
   const rBodyToEnu = quatToMat3(attitude);
-  const rRel = mat3Mul(REFSMMAT_TRANSPOSE, rBodyToEnu);
+  const rRel = mat3Mul(refsmmatTranspose, rBodyToEnu);
 
   // R_rel = R_y(innerY) * R_z(middleZ) * R_x(outerX)
   // rRel[3] = sin(middleZ)
@@ -92,9 +97,49 @@ export function computeCduGimbalAngles(attitude: Quat): {
   };
 }
 
+/**
+ * Reconstruct the Body -> Frame unit quaternion from REFSMMAT CDU gimbal angles
+ * `[outerX, innerY, middleZ]` (rad) and the REFSMMAT rotation matrix `refsmmat` (REF -> Frame).
+ * Inverse of `computeCduGimbalAngles` when `refsmmatTranspose = mat3Transpose(refsmmat)`.
+ */
+export function cduAnglesToQuat(angles: Vec3, refsmmat: Mat3 = LUNAR_REFSMMAT_TRANSPOSE): Quat {
+  const [outerX, innerY, middleZ] = angles;
+  const sx = Math.sin(outerX);
+  const cx = Math.cos(outerX);
+  const sy = Math.sin(innerY);
+  const cy = Math.cos(innerY);
+  const sz = Math.sin(middleZ);
+  const cz = Math.cos(middleZ);
+
+  // R_rel = R_y(innerY) * R_z(middleZ) * R_x(outerX)
+  const rRel: Mat3 = [
+    cy * cz,
+    -cy * sz * cx + sy * sx,
+    cy * sz * sx + sy * cx,
+    sz,
+    cz * cx,
+    -cz * sx,
+    -sy * cz,
+    sy * sz * cx + cy * sx,
+    -sy * sz * sx + cy * cx,
+  ];
+  const rBodyToFrame = mat3Mul(refsmmat, rRel);
+  const bx: Vec3 = [rBodyToFrame[0], rBodyToFrame[3], rBodyToFrame[6]];
+  const by: Vec3 = [rBodyToFrame[1], rBodyToFrame[4], rBodyToFrame[7]];
+  const bz: Vec3 = [rBodyToFrame[2], rBodyToFrame[5], rBodyToFrame[8]];
+  return quatFromBasisEnu(bx, by, bz);
+}
+
 /** Create initial zeroed IMU state for a given vehicle attitude and angular rate. */
-export function createInitialImuState(attitude: Quat, omegaBodyRadPerSec: Vec3): ImuState {
-  const { gimbalAnglesRad, gimbalLockWarning } = computeCduGimbalAngles(attitude);
+export function createInitialImuState(
+  attitude: Quat,
+  omegaBodyRadPerSec: Vec3,
+  refsmmatTranspose: Mat3 = LUNAR_REFSMMAT_TRANSPOSE
+): ImuState {
+  const { gimbalAnglesRad, gimbalLockWarning } = computeCduGimbalAngles(
+    attitude,
+    refsmmatTranspose
+  );
   return {
     gimbalAnglesRad,
     gimbalLockWarning,
@@ -109,14 +154,15 @@ export function createInitialImuState(attitude: Quat, omegaBodyRadPerSec: Vec3):
  * Advance the closed-loop IMU by `dtSec`:
  * - Integrates non-gravitational specific force `specificForceBodyMps2` into PIPA accumulators.
  * - Quantizes signed integer pulses at `AGC_PIPA_PULSE_MPS` (`0.0585 m/s` per pulse).
- * - Updates CDU gimbal angles and gimbal-lock warning flag.
+ * - Updates CDU gimbal angles and gimbal-lock warning flag relative to `refsmmatTranspose`.
  */
 export function stepImu(
   prev: ImuState,
   specificForceBodyMps2: Vec3,
   attitude: Quat,
   omegaBodyRadPerSec: Vec3,
-  dtSec: number
+  dtSec: number,
+  refsmmatTranspose: Mat3 = LUNAR_REFSMMAT_TRANSPOSE
 ): { imu: ImuState; pipaDeltaPulses: Vec3 } {
   const dt = Math.max(dtSec, 0);
 
@@ -132,7 +178,10 @@ export function stepImu(
   const remY = accY - py * AGC_PIPA_PULSE_MPS;
   const remZ = accZ - pz * AGC_PIPA_PULSE_MPS;
 
-  const { gimbalAnglesRad, gimbalLockWarning } = computeCduGimbalAngles(attitude);
+  const { gimbalAnglesRad, gimbalLockWarning } = computeCduGimbalAngles(
+    attitude,
+    refsmmatTranspose
+  );
 
   const imu: ImuState = {
     gimbalAnglesRad,

@@ -12,8 +12,10 @@ import {
   APOLLO_STACK_ORBIT_PAYLOAD_MASS_KG,
   APOLLO_STACK_PAYLOAD_MASS_KG,
   AgcChannelIds,
+  DEFAULT_STAGE_ID,
   DEG_TO_RAD,
   EARTH_BODY,
+  EARTH_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_KSC_FRAME_DESCRIPTOR,
   EARTH_OMEGA,
   EARTH_RADIUS,
@@ -22,12 +24,14 @@ import {
   KSC_LC39A_FRAME,
   LAUNCH_TLI_STAGE,
   MOON_BODY,
+  MOON_INERTIAL_FRAME_DESCRIPTOR,
   MOON_J2,
   MOON_MU,
   MOON_OMEGA,
   MOON_RADIUS,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   POWERED_DESCENT_STAGE,
+  REFERENCE_FRAME_DESCRIPTORS,
   SATURN_V_GEOMETRY,
   SATURN_V_INTERSTAGE_MASS_KG,
   SATURN_V_LES_MASS_KG,
@@ -40,6 +44,8 @@ import {
   ZERO_VEC3,
   bodyFixedToSurfaceEnu,
   getCelestialBody,
+  getDefaultPresetForStage,
+  getStageDescriptor,
   localEnuToBodyInertial,
   surfaceEnuToBodyFixed,
   type AgcSnapshot,
@@ -310,6 +316,46 @@ describe("Perilune shared domain contracts", () => {
       activeVehicle: "SATURN_V",
       flightComputer: "CMC_COLOSSUS",
       presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
+      maxTimeScale: 16,
+      defaultControlMode: {
+        AUTO: "PGNS_AUTO",
+        MANUAL: "MANUAL_DIRECT",
+      },
+    });
+    expect(POWERED_DESCENT_STAGE.maxTimeScale).toBe(16);
+    expect(POWERED_DESCENT_STAGE.defaultControlMode).toEqual({
+      AUTO: "PGNS_AUTO",
+      MANUAL: "P66_ROD",
+    });
+
+    expect(DEFAULT_STAGE_ID).toBe("LAUNCH_TLI");
+    expect(getStageDescriptor("LAUNCH_TLI")).toBe(LAUNCH_TLI_STAGE);
+    expect(getStageDescriptor("POWERED_DESCENT")).toBe(POWERED_DESCENT_STAGE);
+    expect(getDefaultPresetForStage("LAUNCH_TLI")).toBe("LAUNCH_FULL");
+    expect(getDefaultPresetForStage("POWERED_DESCENT")).toBe("PDI_FULL");
+    expect(() => getStageDescriptor("CISLUNAR_LOI")).toThrow(/not defined/i);
+
+    expect(EARTH_INERTIAL_FRAME_DESCRIPTOR).toEqual({
+      id: "EARTH_INERTIAL",
+      bodyId: "EARTH",
+      kind: "BODY_INERTIAL",
+      originLatDeg: 0,
+      originLonDeg: 0,
+      label: "Earth Inertial (ECI)",
+    });
+    expect(MOON_INERTIAL_FRAME_DESCRIPTOR).toEqual({
+      id: "MOON_INERTIAL",
+      bodyId: "MOON",
+      kind: "BODY_INERTIAL",
+      originLatDeg: 0,
+      originLonDeg: 0,
+      label: "Moon Inertial (MCI)",
+    });
+    expect(REFERENCE_FRAME_DESCRIPTORS).toEqual({
+      MOON_TRANQUILITY_ENU: MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+      MOON_INERTIAL: MOON_INERTIAL_FRAME_DESCRIPTOR,
+      EARTH_KSC_ENU: EARTH_KSC_FRAME_DESCRIPTOR,
+      EARTH_INERTIAL: EARTH_INERTIAL_FRAME_DESCRIPTOR,
     });
 
     // KSC LC-39A pad rest velocity in ECI equals Earth's eastward surface rotation (~408 m/s)
@@ -320,23 +366,16 @@ describe("Perilune shared domain contracts", () => {
       4
     );
 
-    // Compile-time structural check for Launch telemetry, MissionEvent STAGE, and READY stage
+    // Compile-time structural check for Launch telemetry, generalized Klumpp program, and nullable READY terrainMeta
     const launchPhase: ObservatorySnapshot["phase"] = "S1C_BOOST";
     const launchProg: KlumppState["program"] = 11;
+    const futureProg: KlumppState["program"] = 30;
     const stageEvent: MissionEvent["kind"] = "STAGE";
     const readyMsg: WorkerToUiMessage = {
       type: "READY",
       romName: "COLOSSUS-249",
       romVersion: "1.0",
-      terrainMeta: {
-        originLatDeg: KSC_LC39A_FRAME.latDeg,
-        originLonDeg: KSC_LC39A_FRAME.lonDeg,
-        boundsMinEnuM: [-1000, -1000],
-        boundsMaxEnuM: [1000, 1000],
-        craters: [],
-        nominalLandingSiteEnuM: ZERO_VEC3,
-        actualTranquilityBaseEnuM: ZERO_VEC3,
-      },
+      terrainMeta: null,
       stage: LAUNCH_TLI_STAGE,
     };
     const sampleLaunchTelemetry: LaunchVehicleTelemetry = {
@@ -380,8 +419,10 @@ describe("Perilune shared domain contracts", () => {
     };
     expect(launchPhase).toBe("S1C_BOOST");
     expect(launchProg).toBe(11);
+    expect(futureProg).toBe(30);
     expect(stageEvent).toBe("STAGE");
     expect(readyMsg.type).toBe("READY");
+    expect(readyMsg.terrainMeta).toBeNull();
     expect(sampleLaunchTelemetry.activeStage).toBe(1);
   });
 });

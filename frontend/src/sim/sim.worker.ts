@@ -6,7 +6,15 @@
  * high time-warp steps never pile up or flood the main thread's message queue.
  */
 
-import type { SimCommand, WorkerToUiMessage } from "../contracts";
+import {
+  DEFAULT_STAGE_ID,
+  getDefaultPresetForStage,
+  type MissionStageId,
+  type PerturbationConfig,
+  type SimCommand,
+  type SimScenarioPreset,
+  type WorkerToUiMessage,
+} from "../contracts";
 import { createStageController, type MissionStageController } from "./stageDirector";
 
 const TARGET_STEP_MS = 16; // ~60 Hz internal sim cadence
@@ -90,56 +98,46 @@ function startLoop(): void {
   scheduleNextTick(TARGET_STEP_MS);
 }
 
+function activateStage(
+  stageId: MissionStageId = DEFAULT_STAGE_ID,
+  preset?: SimScenarioPreset,
+  perturbations?: Partial<PerturbationConfig>,
+  emitInitialSnapshot = true
+): MissionStageController {
+  const resolvedPreset = preset ?? getDefaultPresetForStage(stageId);
+  const nextSim = createStageController(stageId, resolvedPreset, perturbations);
+  stopLoop();
+  sim = nextSim;
+  postMsg({
+    type: "READY",
+    romName: sim.rom.name,
+    romVersion: sim.rom.version,
+    terrainMeta: sim.terrainMeta,
+    stage: sim.stage,
+  });
+  if (emitInitialSnapshot) {
+    emitSnapshot();
+  }
+  startLoop();
+  return sim;
+}
+
 self.onmessage = (event: MessageEvent<SimCommand>): void => {
   const cmd = event.data;
   try {
     if (cmd.type === "INIT") {
-      const stageId = cmd.stageId ?? "LAUNCH_TLI";
-      const preset = cmd.preset ?? (stageId === "LAUNCH_TLI" ? "LAUNCH_FULL" : "PDI_FULL");
-      const nextSim = createStageController(stageId, preset, cmd.perturbations);
-      stopLoop();
-      sim = nextSim;
-      postMsg({
-        type: "READY",
-        romName: sim.rom.name,
-        romVersion: sim.rom.version,
-        terrainMeta: sim.terrainMeta,
-        stage: sim.stage,
-      });
-      emitSnapshot();
-      startLoop();
+      activateStage(cmd.stageId ?? DEFAULT_STAGE_ID, cmd.preset, cmd.perturbations);
       return;
     }
 
     if (cmd.type === "LOAD_STAGE") {
-      const nextSim = createStageController(cmd.stageId, cmd.preset);
-      stopLoop();
-      sim = nextSim;
-      postMsg({
-        type: "READY",
-        romName: sim.rom.name,
-        romVersion: sim.rom.version,
-        terrainMeta: sim.terrainMeta,
-        stage: sim.stage,
-      });
-      emitSnapshot();
-      startLoop();
+      activateStage(cmd.stageId, cmd.preset);
       return;
     }
 
-    if (!sim) {
-      sim = createStageController("LAUNCH_TLI", "LAUNCH_FULL");
-      postMsg({
-        type: "READY",
-        romName: sim.rom.name,
-        romVersion: sim.rom.version,
-        terrainMeta: sim.terrainMeta,
-        stage: sim.stage,
-      });
-      startLoop();
-    }
+    const activeSim = sim ?? activateStage(DEFAULT_STAGE_ID, undefined, undefined, false);
 
-    const snapshot = sim.handleCommand(cmd);
+    const snapshot = activeSim.handleCommand(cmd);
     lastEmitWallMs = performance.now();
     postMsg({ type: "SNAPSHOT", snapshot });
   } catch (err: unknown) {

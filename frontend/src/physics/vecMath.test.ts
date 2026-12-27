@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { DEG_TO_RAD, type Mat3, type Vec3 } from "../contracts";
+import { DEG_TO_RAD, IDENTITY_QUAT, ZERO_VEC3, type Mat3, type Vec3 } from "../contracts";
+import {
+  rk4CombineQuat,
+  rk4CombineVec3,
+  rk4StepBallisticBody,
+  rk4StepRigid6Dof,
+} from "./integrator";
 import {
   buildInertiaMatrix,
   eulerAngularAccel,
@@ -7,6 +13,7 @@ import {
   invertMat3,
   mat3Mul,
   mat3MulVec,
+  quatAddScaled,
   quatConj,
   quatDerivative,
   quatFromAxisAngle,
@@ -162,5 +169,59 @@ describe("vecMath — float64 vector, Hamilton quaternion & 3x3 matrix ops", () 
     const zeroTorqueDot = eulerAngularAccel(inertia, invInertia, omega, [0, 0, 0]);
     const dTdt = vecDot(omega, mat3MulVec(inertia, zeroTorqueDot));
     expect(dTdt).toBeCloseTo(0, 10);
+  });
+
+  it("exposes quatAddScaled and shared RK4 integrators for rigid 6-DOF and ballistic bodies", () => {
+    expect(quatAddScaled([1, 2, 3, 4], [0.5, -1, 2, 0.25], 2)).toEqual([2, 0, 7, 4.5]);
+    expect(rk4CombineVec3([1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0], 0.5)).toEqual([
+      1.5, 0, 0,
+    ]);
+
+    const qStep = rk4CombineQuat(
+      IDENTITY_QUAT,
+      [0, 0, 0, 0.5],
+      [0, 0, 0, 0.5],
+      [0, 0, 0, 0.5],
+      [0, 0, 0, 0.5],
+      0.01
+    );
+    expect(Math.hypot(qStep[0], qStep[1], qStep[2], qStep[3])).toBeCloseTo(1, 14);
+
+    // Constant acceleration ballistic propagation matches exact kinematics x = 0.5*a*t^2
+    let ball = {
+      pos: ZERO_VEC3,
+      vel: ZERO_VEC3,
+      attitude: IDENTITY_QUAT,
+      omegaBody: [0, 0, 1] as Vec3,
+    };
+    const steps = 100;
+    const h = 0.01;
+    for (let i = 0; i < steps; i++) {
+      ball = rk4StepBallisticBody(ball, h, () => [0, 0, -2]);
+    }
+    expect(ball.pos[2]).toBeCloseTo(-1.0, 12);
+    expect(ball.vel[2]).toBeCloseTo(-2.0, 12);
+    const rotX = quatRotateVec(ball.attitude, [1, 0, 0]);
+    expect(rotX[0]).toBeCloseTo(Math.cos(1), 10);
+    expect(rotX[1]).toBeCloseTo(Math.sin(1), 10);
+
+    // Pure 6-DOF RK4 step under constant acceleration & torque
+    const rigid = rk4StepRigid6Dof(
+      { pos: ZERO_VEC3, vel: ZERO_VEC3, quat: IDENTITY_QUAT, omegaBody: ZERO_VEC3 },
+      0.5,
+      (y) => ({
+        posDot: y.vel,
+        velDot: [0, 0, 4],
+        quatDot: quatDerivative(y.quat, y.omegaBody),
+        omegaDot: [0, 2, 0],
+        specificForceBody: [0, 0, 4],
+        totalAccel: [0, 0, 4],
+      })
+    );
+    expect(rigid.state.pos[2]).toBeCloseTo(0.5, 12);
+    expect(rigid.state.vel[2]).toBeCloseTo(2.0, 12);
+    expect(rigid.state.omegaBody[1]).toBeCloseTo(1.0, 12);
+    expect(rigid.avgAccel).toEqual([0, 0, 4]);
+    expect(rigid.avgSpecificForceBody).toEqual([0, 0, 4]);
   });
 });

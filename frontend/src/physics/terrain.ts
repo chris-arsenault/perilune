@@ -10,16 +10,18 @@
  * - `sampleTerrainElevation(eastM, northM, boulderFieldEnabled)` returns local terrain
  *   relief `h(x, y)` in meters ABOVE the spherical lunar datum (`MOON_RADIUS`).
  * - `getSurfaceEnuZ(eastM, northM, boulderFieldEnabled)` converts `h(x, y)` into the
- *   curved-sphere Local ENU Z coordinate:
- *     `z_enu = sqrt((MOON_RADIUS + h)^2 - x^2 - y^2) - MOON_RADIUS`
- *   so that `||(x, y, z_enu + MOON_RADIUS)|| === MOON_RADIUS + h` exactly across the entire
- *   480 km PDI approach corridor (where lunar curvature drops the horizon by ~67.6 km).
+ *   curved-sphere Local ENU Z coordinate using the canonical shared curvature drop:
+ *     `z_enu = h(x, y) + evaluateLunarCurvatureDropM(x, y)`
+ *   matching `src/renderer/geometry/terrainGeometry.ts` to machine epsilon across
+ *   all of Tranquility Base so physical touchdown and rendered ground never diverge.
  */
 
 import {
   MOON_RADIUS,
   TRANQUILITY_LAT_DEG,
   TRANQUILITY_LON_DEG,
+  evaluateCanonicalTranquilityReliefM,
+  evaluateLunarCurvatureDropM,
   type CraterDef,
   type TerrainPatchMeta,
   type Vec3,
@@ -128,73 +130,6 @@ function hash2D(ix: number, iy: number, salt: number): number {
   return (h >>> 0) / 4294967296;
 }
 
-/** Smooth C1 crater bowl + raised ejecta rim profile (m). */
-function evaluateCraterRelief(eastM: number, northM: number, crater: CraterDef): number {
-  const dx = eastM - crater.centerEnuM[0];
-  const dy = northM - crater.centerEnuM[1];
-  const distSq = dx * dx + dy * dy;
-  const maxInfluence = crater.radiusM * 2.5;
-  if (distSq >= maxInfluence * maxInfluence) {
-    return 0;
-  }
-
-  const u = Math.sqrt(distSq) / crater.radiusM;
-  let h = 0;
-
-  // Smooth C1 bowl depression inside rim (u <= 1): -depth at u=0, 0 with zero slope at u=1
-  if (u < 1) {
-    const t = 1 - u * u;
-    h -= crater.depthM * t * t;
-  }
-
-  // Smooth raised ejecta rim peaking near u = 1.02, tapering cleanly to 0 at u = 2.5
-  const rimDelta = (u - 1.02) / 0.34;
-  const fade = u > 1.8 ? clamp((2.5 - u) / 0.7, 0, 1) : 1;
-  const smoothFade = fade * fade * (3 - 2 * fade);
-  h += crater.rimHeightM * Math.exp(-rimDelta * rimDelta) * smoothFade;
-
-  return h;
-}
-
-/**
- * Multi-octave deterministic Mare Tranquillitatis undulation + Maskelyne approach ridges (m).
- * Gently flattened within ~16 m of actual Statio Tranquillitatis `(0, 0)` so the historical
- * touchdown plain has realistic gentle slope (~1-2 deg).
- */
-function evaluateMareUndulation(eastM: number, northM: number): number {
-  const ridgeMaskelyne =
-    eastM > 1000
-      ? 14.0 *
-        Math.exp(-Math.pow((eastM - 4800) / 1400, 2)) *
-        (0.65 + 0.35 * Math.cos(northM * 0.0011 + 0.4))
-      : 0;
-
-  const longWave =
-    2.4 * Math.sin(eastM * 0.0021 + 0.5) * Math.cos(northM * 0.0019 - 0.3) +
-    1.6 * Math.cos((eastM * 0.6 + northM * 0.8) * 0.0033);
-  const midWave =
-    0.75 * Math.sin(eastM * 0.014 - northM * 0.011 + 1.2) +
-    0.45 * Math.cos(eastM * 0.023 + northM * 0.019 - 0.7);
-  const microWave =
-    0.16 * Math.sin(eastM * 0.085 + 0.3) * Math.sin(northM * 0.092 - 0.8) +
-    0.09 * Math.cos((eastM - northM) * 0.13);
-
-  // Subtle pad attenuation around actual Tranquility Base (0, 0)
-  const r0Sq = eastM * eastM + northM * northM;
-  const padFactor = 1 - 0.72 * Math.exp(-r0Sq / (22 * 22));
-
-  // Center undulation at 0 m at actual Statio Tranquillitatis (0, 0)
-  const rawAtOrigin =
-    2.4 * Math.sin(0.5) * Math.cos(-0.3) +
-    1.6 +
-    0.75 * Math.sin(1.2) +
-    0.45 * Math.cos(-0.7) +
-    0.16 * Math.sin(0.3) * Math.sin(-0.8) +
-    0.09;
-  const centered = longWave + midWave + microWave - rawAtOrigin;
-  return centered * padFactor + ridgeMaskelyne;
-}
-
 /** Local crater ejecta boulder density in `[0, 1]` at `(eastM, northM)`. */
 function computeBoulderDensityAt(eastM: number, northM: number): number {
   // Keep actual Tranquility Base landing spot clear of large boulders within 14 m
@@ -281,11 +216,7 @@ export function sampleTerrainElevation(
   northM: number,
   boulderFieldEnabled = true
 ): number {
-  let h = evaluateMareUndulation(eastM, northM);
-
-  for (let i = 0; i < TRANQUILITY_CRATERS.length; i++) {
-    h += evaluateCraterRelief(eastM, northM, TRANQUILITY_CRATERS[i]);
-  }
+  let h = evaluateCanonicalTranquilityReliefM(eastM, northM, TRANQUILITY_CRATERS);
 
   if (boulderFieldEnabled) {
     h += evaluateBoulderRelief(eastM, northM);
@@ -305,17 +236,12 @@ export function getSurfaceHeightAboveDatum(
 
 /**
  * Compute Local ENU Z coordinate of the lunar surface at horizontal ENU `(eastM, northM)`,
- * accounting for exact spherical lunar curvature:
- *   `z_surface = sqrt((MOON_RADIUS + h)^2 - eastM^2 - northM^2) - MOON_RADIUS`.
- * Safely clamps horizontal radius if queried beyond the limb.
+ * combining canonical Tranquility Base relief and spherical lunar curvature drop:
+ *   `z_surface = h + evaluateLunarCurvatureDropM(eastM, northM)`.
  */
 export function getSurfaceEnuZ(eastM: number, northM: number, boulderFieldEnabled = true): number {
   const h = sampleTerrainElevation(eastM, northM, boulderFieldEnabled);
-  const rSurface = MOON_RADIUS + h;
-  const horizSq = eastM * eastM + northM * northM;
-  const maxHorizSq = rSurface * rSurface * 0.9999;
-  const clampedHorizSq = Math.min(horizSq, maxHorizSq);
-  return Math.sqrt(rSurface * rSurface - clampedHorizSq) - MOON_RADIUS;
+  return h + evaluateLunarCurvatureDropM(eastM, northM);
 }
 
 /**

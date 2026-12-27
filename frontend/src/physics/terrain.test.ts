@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { DEG_TO_RAD, MOON_RADIUS, RAD_TO_DEG } from "../contracts";
+import {
+  DEG_TO_RAD,
+  MOON_RADIUS,
+  RAD_TO_DEG,
+  evaluateCanonicalTranquilityReliefM,
+  evaluateLunarCurvatureDropM,
+} from "../contracts";
 import { getLocalUpUnitEnu } from "./gravity";
 import { createPresetInitialState } from "./lmPhysics";
 import {
+  TRANQUILITY_CRATERS,
   getAltitudeAboveTerrain,
   getSurfaceEnuZ,
   getTerrainMeta,
@@ -130,5 +137,20 @@ describe("terrain — Tranquility Base elevation, West Crater, curvature & rayca
     expect(hitGraze!.slantRangeM).toBeLessThan(1_530);
     expect(hitGraze!.incidenceAngleRad * RAD_TO_DEG).toBeGreaterThan(65);
     expect(hitGraze!.incidenceAngleRad * RAD_TO_DEG).toBeLessThan(75);
+  });
+
+  it("matches canonical contracts Tranquility Base relief and curvature to < 1e-6 m", () => {
+    const testPoints: readonly (readonly [number, number])[] = [
+      [-406.25, 21.08],
+      [0, 0],
+      [315, -10],
+    ];
+    for (const [x, y] of testPoints) {
+      const canonicalRelief = evaluateCanonicalTranquilityReliefM(x, y, TRANQUILITY_CRATERS);
+      const canonicalEnuZ = canonicalRelief + evaluateLunarCurvatureDropM(x, y);
+
+      expect(Math.abs(sampleTerrainElevation(x, y, false) - canonicalRelief)).toBeLessThan(1e-6);
+      expect(Math.abs(getSurfaceEnuZ(x, y, false) - canonicalEnuZ)).toBeLessThan(1e-6);
+    }
   });
 });

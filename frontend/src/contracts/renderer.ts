@@ -56,10 +56,20 @@ export interface CameraState {
   positionEnuM: Vec3;
 }
 
+/** Unobstructed viewport framing ratios passed from HUD layout to camera framing. */
+export interface ViewportSafeArea {
+  /** Unobstructed clear horizontal fraction `(width - leftDock - rightDock) / width` in `(0, 1]`. */
+  readonly clearWidthRatio: number;
+  /** Unobstructed clear vertical fraction `(height - topBar - bottomBar) / height` in `(0, 1]`. */
+  readonly clearHeightRatio: number;
+}
+
 /** Imperative handle wrapping the WebGL2 super-HD wireframe renderer instance. */
 export interface VectorRendererHandle {
   /** Resize backing framebuffer to match CSS size and devicePixelRatio. */
   resize(width: number, height: number, dpr: number): void;
+  /** Inform camera framing of the unobstructed viewport fraction between open HUD docks. */
+  setViewportSafeArea?(area: ViewportSafeArea): void;
   /** Push the latest simulation telemetry snapshot into renderer buffers. */
   updateSnapshot(snapshot: ObservatorySnapshot): void;
   /** Provide terrain crater and landing-site metadata for static mesh generation. */

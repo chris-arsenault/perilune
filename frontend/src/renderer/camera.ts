@@ -26,6 +26,7 @@ import {
   type Quat,
   type TerrainPatchMeta,
   type Vec3,
+  type ViewportSafeArea,
 } from "../contracts";
 import { isCislunarStageSnapshot, isLaunchStageSnapshot } from "./dynamicOverlay";
 import { CSM_GEOMETRY_CONSTANTS } from "./geometry/csmGeometry";
@@ -57,6 +58,8 @@ export interface ModeOrbitParams {
   azimuthRad: number;
   elevationRad: number;
   distanceM: number;
+  /** Multiplicative user zoom factor applied to bounding-sphere auto-framing in `CHASE_ORBIT` (default 1.0). */
+  zoomFactor?: number;
   fovDeg: number;
   minDistM: number;
   maxDistM: number;
@@ -74,6 +77,37 @@ export interface CameraDesiredPose {
 }
 
 /**
+ * Compute camera distance required to frame a vehicle of `boundingRadiusM`
+ * cleanly inside `fillFraction` of the limiting unobstructed viewport axis.
+ *
+ * Automatically compensates for:
+ * - Narrow / portrait aspect ratios (`aspect < 1`) where horizontal FOV shrinks
+ * - Open desktop HUD docks (`clearWidthRatio < 1`, `clearHeightRatio < 1`)
+ * - Vehicle / stack size transitions across mission stages & separations
+ */
+export function computeFramedDistanceM(
+  boundingRadiusM: number,
+  fovYDeg: number,
+  aspect: number,
+  fillFraction = 0.36,
+  clearWidthRatio = 1,
+  clearHeightRatio = 1
+): number {
+  const safeRadius = Math.max(0.5, Number.isFinite(boundingRadiusM) ? boundingRadiusM : 5);
+  const safeFov = clamp(Number.isFinite(fovYDeg) ? fovYDeg : 46, 15, 110);
+  const safeAspect = clamp(Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9, 0.35, 4.0);
+  const safeClearW = clamp(Number.isFinite(clearWidthRatio) ? clearWidthRatio : 1, 0.22, 1.0);
+  const safeClearH = clamp(Number.isFinite(clearHeightRatio) ? clearHeightRatio : 1, 0.35, 1.0);
+  const safeFill = clamp(Number.isFinite(fillFraction) ? fillFraction : 0.36, 0.15, 0.85);
+
+  const tanHalfY = Math.tan(safeFov * 0.5 * DEG_TO_RAD);
+  const effTanY = tanHalfY * safeClearH;
+  const effTanX = tanHalfY * safeAspect * safeClearW;
+  const limitingTan = Math.max(0.06, Math.min(effTanY, effTanX));
+  return safeRadius / (limitingTan * safeFill);
+}
+
+/**
  * Per-stage camera framing, local vertical, surface-floor clamp, and adaptive
  * near/far clip-plane policy keyed by `MissionStageId`.
  */
@@ -81,6 +115,8 @@ export interface CameraStageProfile {
   readonly stageId: MissionStageId;
   /** Primary celestial body mean radius (m) for horizon / cislunar far-plane scaling. */
   readonly bodyRadiusM: number;
+  /** Physical bounding radius (m) of the active spacecraft stack for automatic framing. */
+  getVehicleBoundingRadiusM(snapshot: ObservatorySnapshot | null): number;
   /** Create fresh per-mode initial orbit & FOV parameters for this stage. */
   createInitialModeParams(): Record<CameraMode, ModeOrbitParams>;
   /** Compute local radial "up" unit vector in this stage's ENU frame. */
@@ -92,7 +128,8 @@ export interface CameraStageProfile {
     mode: CameraMode,
     params: ModeOrbitParams,
     snapshot: ObservatorySnapshot | null,
-    terrainMeta: TerrainPatchMeta
+    terrainMeta: TerrainPatchMeta,
+    framedChaseDistanceM?: number
   ): CameraDesiredPose;
   /** Compute optimal perspective `[near, far]` clip planes (meters) for depth precision. */
   computeNearFar(mode: CameraMode, activeDistanceM: number): [number, number];
@@ -174,6 +211,11 @@ const POWERED_DESCENT_CAMERA_PROFILE: CameraStageProfile = {
   stageId: "POWERED_DESCENT",
   bodyRadiusM: MOON_RADIUS,
 
+  getVehicleBoundingRadiusM(): number {
+    // 9.4 m across landing footpads + RCS plume / probe clearance
+    return 5.8;
+  },
+
   createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
     return {
       CHASE_ORBIT: {
@@ -239,14 +281,15 @@ const POWERED_DESCENT_CAMERA_PROFILE: CameraStageProfile = {
     return clampAboveLunarSurface(posEnuM, clearanceM, terrainMeta);
   },
 
-  computeDesiredPose(mode, p, snapshot, terrainMeta): CameraDesiredPose {
+  computeDesiredPose(mode, p, snapshot, terrainMeta, framedChaseDistanceM): CameraDesiredPose {
     const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 12];
     const attitude: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
 
     switch (mode) {
       case "CHASE_ORBIT": {
         const target: Vec3Mut = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
-        const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, p.distanceM);
+        const chaseDist = framedChaseDistanceM ?? p.distanceM;
+        const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, chaseDist);
         const pos = clampAboveLunarSurface(vec3Add(target, offset), 0.8, terrainMeta);
         return { pos, target, up: [0, 0, 1], fovDeg: p.fovDeg, floorClearanceM: 0.8 };
       }
@@ -356,6 +399,20 @@ const LAUNCH_TLI_CAMERA_PROFILE: CameraStageProfile = {
   stageId: "LAUNCH_TLI",
   bodyRadiusM: EARTH_RADIUS,
 
+  getVehicleBoundingRadiusM(snapshot): number {
+    const stage = snapshot?.launch?.activeStage ?? 1;
+    if (stage === 1) {
+      // 110.6 m Saturn V + 120 m LC-39A Launch Umbilical Tower & F-1 plumes
+      return 64;
+    }
+    if (stage === 2) {
+      // S-II + S-IVB + CSM stack
+      return 38;
+    }
+    // S-IVB + SLA + CSM orbital stack
+    return 22;
+  },
+
   createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
     return {
       CHASE_ORBIT: {
@@ -423,7 +480,7 @@ const LAUNCH_TLI_CAMERA_PROFILE: CameraStageProfile = {
     return clampAboveEarthSurface(posEnuM, clearanceM);
   },
 
-  computeDesiredPose(mode, p, snapshot): CameraDesiredPose {
+  computeDesiredPose(mode, p, snapshot, _terrainMeta, framedChaseDistanceM): CameraDesiredPose {
     const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 42];
     const attitude: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
     const localUp = evaluateEarthLocalUpEnu(vehiclePos);
@@ -431,10 +488,11 @@ const LAUNCH_TLI_CAMERA_PROFILE: CameraStageProfile = {
     switch (mode) {
       case "CHASE_ORBIT": {
         const target: Vec3Mut = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
+        const chaseDist = framedChaseDistanceM ?? p.distanceM;
         const offset = computeLocalTangentOrbitOffset(
           p.azimuthRad,
           p.elevationRad,
-          p.distanceM,
+          chaseDist,
           localUp
         );
         const pos = clampAboveEarthSurface(vec3Add(target, offset), 3.0);
@@ -530,6 +588,20 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
   stageId: "CISLUNAR_LOI",
   bodyRadiusM: EARTH_RADIUS,
 
+  getVehicleBoundingRadiusM(snapshot): number {
+    const cfg = snapshot?.cislunar?.stackConfig ?? "SIVB_STACK";
+    if (cfg === "SIVB_STACK") {
+      // Full 38.7 m S-IVB + SLA + CSM TLI stack
+      return 22;
+    }
+    if (cfg === "CSM_FREE_TDE") {
+      // Solo CSM + open S-IVB/LM docking corridor
+      return 15;
+    }
+    // 18.5 m nose-to-nose CSM-107 + LM-5 Eagle docked stack
+    return 10.5;
+  },
+
   createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
     return {
       CHASE_ORBIT: {
@@ -599,7 +671,7 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
     return posEnuM;
   },
 
-  computeDesiredPose(mode, p, snapshot): CameraDesiredPose {
+  computeDesiredPose(mode, p, snapshot, _terrainMeta, framedChaseDistanceM): CameraDesiredPose {
     const att: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
     const cislunar = snapshot?.cislunar;
     const originEci: Vec3 = snapshot
@@ -618,9 +690,7 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
     switch (mode) {
       case "CHASE_ORBIT": {
         const target: Vec3Mut = [0, 0, 0];
-        // Frame full 37 m S-IVB stack at ~38 m and 18 m CSM+LM stack at ~24 m at default zoom
-        const stackScale = cislunar?.stackConfig === "SIVB_STACK" ? 1.1875 : 0.75;
-        const effDist = clamp(p.distanceM * stackScale, p.minDistM, p.maxDistM);
+        const effDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
         // Reference azimuth against away-from-body direction so Earth/Moon sits cleanly in backdrop
         const bodyAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
         const offset = computeEnuOrbitOffset(bodyAz + p.azimuthRad, p.elevationRad, effDist);
@@ -764,9 +834,16 @@ export class CameraController {
   private targetEnuM: Vec3Mut = [0, 0, 8];
   private offsetEnuM: Vec3Mut = [12, -12, 8];
   private upEnu: Vec3Mut = [0, 0, 1];
-  private activeDistanceM = 18.5;
+  private activeDistanceM = 45;
   private activeFovDeg = 46;
   private hasInitializedPosition = false;
+  /** Viewport aspect ratio (`cssWidth / cssHeight`), updated on resize. */
+  private viewportAspect = 16 / 9;
+  /** Unobstructed clear horizontal/vertical viewport fractions between HUD docks. */
+  private clearWidthRatio = 0.56;
+  private clearHeightRatio = 0.84;
+  /** Most recent active vehicle bounding radius (m), used to bound zoomFactor accurately. */
+  private lastBoundingRadiusM: number | null = null;
 
   private get activeProfile(): CameraStageProfile {
     return getCameraStageProfile(this.stageId);
@@ -779,6 +856,24 @@ export class CameraController {
       this.modeParamsByStage.set(this.stageId, params);
     }
     return params;
+  }
+
+  /** Update viewport aspect ratio (`width / height`) so framing adapts to narrow/portrait displays. */
+  setViewportGeometry(aspect: number, clearWidthRatio?: number, clearHeightRatio?: number): void {
+    if (Number.isFinite(aspect) && aspect > 0) {
+      this.viewportAspect = clamp(aspect, 0.35, 4.0);
+    }
+    if (clearWidthRatio !== undefined && Number.isFinite(clearWidthRatio)) {
+      this.clearWidthRatio = clamp(clearWidthRatio, 0.22, 1.0);
+    }
+    if (clearHeightRatio !== undefined && Number.isFinite(clearHeightRatio)) {
+      this.clearHeightRatio = clamp(clearHeightRatio, 0.35, 1.0);
+    }
+  }
+
+  /** Update unobstructed HUD viewport safe-area ratios when desktop docks open/close or resize. */
+  setViewportSafeArea(area: ViewportSafeArea): void {
+    this.setViewportGeometry(this.viewportAspect, area.clearWidthRatio, area.clearHeightRatio);
   }
 
   /** Update terrain metadata (used for Tranquility Base observer placement). */
@@ -833,6 +928,29 @@ export class CameraController {
       p.fovDeg = clamp(p.fovDeg * factor, 28, 78);
       return;
     }
+    if (this.mode === "CHASE_ORBIT") {
+      const refRadius =
+        this.lastBoundingRadiusM ?? this.activeProfile.getVehicleBoundingRadiusM(null);
+      const baseDist = Math.max(
+        1,
+        computeFramedDistanceM(
+          refRadius,
+          p.fovDeg,
+          this.viewportAspect,
+          0.36,
+          this.clearWidthRatio,
+          this.clearHeightRatio
+        )
+      );
+      const minZoom = p.minDistM / baseDist;
+      const maxZoom = p.maxDistM / baseDist;
+      p.zoomFactor = clamp(
+        (p.zoomFactor ?? 1) * factor,
+        Math.min(minZoom, 0.01),
+        Math.max(maxZoom, 20)
+      );
+      return;
+    }
     p.distanceM = clamp(p.distanceM * factor, p.minDistM, p.maxDistM);
   }
 
@@ -850,7 +968,28 @@ export class CameraController {
 
     const profile = this.activeProfile;
     const params = this.activeParams[this.mode];
-    const desired = profile.computeDesiredPose(this.mode, params, snapshot, this.terrainMeta);
+    const boundingRadiusM = profile.getVehicleBoundingRadiusM(snapshot);
+    this.lastBoundingRadiusM = boundingRadiusM;
+    const baseFramedDist = computeFramedDistanceM(
+      boundingRadiusM,
+      params.fovDeg,
+      this.viewportAspect,
+      0.36,
+      this.clearWidthRatio,
+      this.clearHeightRatio
+    );
+    const framedChaseDist = clamp(
+      baseFramedDist * (params.zoomFactor ?? 1),
+      params.minDistM,
+      params.maxDistM
+    );
+    const desired = profile.computeDesiredPose(
+      this.mode,
+      params,
+      snapshot,
+      this.terrainMeta,
+      framedChaseDist
+    );
     this.applySmoothing(desired, profile, dtSec);
   }
 

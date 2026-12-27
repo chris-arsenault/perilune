@@ -335,7 +335,9 @@ export function ControlPanel({
 
         {/* Right Side: Capability-Gated DPS Throttle / ROD Gauge + Yaw Axis Strip */}
         <div className="obs-aca-side">
-          <div className="obs-aca-gauge-row">
+          <div
+            className={`obs-aca-gauge-row${capabilities.hasDpsThrottle ? "" : " is-single-col"}`}
+          >
             {capabilities.hasDpsThrottle && (
               <div
                 className="obs-vbar-wrap"

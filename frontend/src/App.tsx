@@ -590,6 +590,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       terrainMeta={terrainMeta}
       cameraMode={cameraMode}
       overlays={overlays}
+      leftDockOpen={leftDockOpen}
+      rightDockOpen={rightDockOpen}
+      phone={phone}
       rendererFactory={rendererFactory}
       onRendererReady={handleRendererReady}
       onCameraChange={handleCameraChange}

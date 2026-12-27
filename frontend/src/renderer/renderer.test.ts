@@ -39,7 +39,12 @@ import {
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
-import { CAMERA_STAGE_PROFILES, CameraController, getCameraStageProfile } from "./camera";
+import {
+  CAMERA_STAGE_PROFILES,
+  CameraController,
+  computeFramedDistanceM,
+  getCameraStageProfile,
+} from "./camera";
 import {
   STAGE_OVERLAY_BUILDERS,
   buildDynamicOverlays,
@@ -636,8 +641,9 @@ describe("CameraController (all 5 CameraMode presets)", () => {
 
       // Target must remain locked onto Eagle with zero translational lag
       expect(vec3Length(vec3Sub(st.targetEnuM, snap.vehicle.positionEnuM))).toBeLessThan(1e-6);
-      // Camera eye must stay at chase orbit distance (~18.5 m), never lagging 170+ m behind
-      expect(st.distanceM).toBeCloseTo(18.5, 2);
+      // Camera eye must stay locked at its framed chase orbit distance, never lagging 170+ m behind
+      const expectedDist = computeFramedDistanceM(5.8, 46, 16 / 9, 0.36, 0.56, 0.84);
+      expect(st.distanceM).toBeCloseTo(expectedDist, 2);
     }
   });
 
@@ -1732,15 +1738,18 @@ describe("CameraController launch-stage framing & stage switching", () => {
     };
     const launchSnap = makeMockLaunchSnapshot({ positionEnuM: [0, 0, 42] });
 
-    // Start in POWERED_DESCENT CHASE_ORBIT (~18.5 m framing for LM-5 Eagle)
+    const expectedLunarDist = computeFramedDistanceM(5.8, 46, 16 / 9, 0.36, 0.56, 0.84);
+    const expectedLaunchDist = computeFramedDistanceM(64, 46, 16 / 9, 0.36, 0.56, 0.84);
+
+    // Start in POWERED_DESCENT CHASE_ORBIT (bounding-sphere framed for LM-5 Eagle)
     controller.setMode("CHASE_ORBIT");
     controller.update(lunarSnap, 1 / 60);
-    expect(controller.getCameraState().distanceM).toBeCloseTo(18.5, 1);
+    expect(controller.getCameraState().distanceM).toBeCloseTo(expectedLunarDist, 1);
 
-    // Switch to LAUNCH_TLI -> immediately snaps to ~275 m Saturn V framing (NOT stuck at 18.5 m!)
+    // Switch to LAUNCH_TLI -> immediately snaps to Saturn V + LUT bounding-sphere framing!
     controller.update(launchSnap, 1 / 60);
     const launchChase = controller.getCameraState();
-    expect(launchChase.distanceM).toBeCloseTo(275, 1);
+    expect(launchChase.distanceM).toBeCloseTo(expectedLaunchDist, 1);
     assertAllFinite(launchChase.positionEnuM);
     assertAllFinite(launchChase.targetEnuM);
 
@@ -1796,10 +1805,19 @@ describe("CameraController launch-stage framing & stage switching", () => {
     );
     expect(vec3Length(vec3Sub(stCockpit.positionEnuM, expectedCmEye))).toBeLessThan(1e-6);
 
-    // Switch back to POWERED_DESCENT CHASE_ORBIT -> snaps cleanly back to ~18.5 m (NOT stuck at 275 m!)
+    // Switch back to POWERED_DESCENT CHASE_ORBIT -> snaps cleanly back to LM framing!
     controller.setMode("CHASE_ORBIT");
     controller.update(lunarSnap, 1 / 60);
-    expect(controller.getCameraState().distanceM).toBeCloseTo(18.5, 1);
+    expect(controller.getCameraState().distanceM).toBeCloseTo(expectedLunarDist, 1);
+
+    // Narrow portrait viewport + open HUD docks automatically pull CHASE_ORBIT back proportionally
+    // across all 3 stages so spacecraft never clip behind HUD docks!
+    controller.setViewportGeometry(0.65, 0.35, 0.84);
+    controller.update(lunarSnap, 1 / 60);
+    for (let i = 0; i < 30; i++) {
+      controller.update(lunarSnap, 0.1);
+    }
+    expect(controller.getCameraState().distanceM).toBeGreaterThan(expectedLunarDist * 2.5);
   });
 });
 
@@ -2780,7 +2798,7 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
     camCtrl.update(tdeSnap, 1 / 60);
     const tdeCam = camCtrl.getCameraState();
     // Verify camera operates strictly in vehicle-relative coordinates (near [0, 0, 0], NOT 384,400 km!)
-    expect(vec3Length(tdeCam.positionEnuM)).toBeLessThan(100);
+    expect(vec3Length(tdeCam.positionEnuM)).toBeLessThan(250);
     expect(vec3Length(tdeCam.targetEnuM)).toBeLessThan(1);
 
     drawLists.reset();

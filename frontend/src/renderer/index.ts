@@ -5,6 +5,7 @@
 export {
   CAMERA_STAGE_PROFILES,
   CameraController,
+  computeFramedDistanceM,
   getCameraStageProfile,
   type CameraDesiredPose,
   type CameraStageProfile,

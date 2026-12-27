@@ -1182,6 +1182,10 @@ body,
   height: 100%;
 }
 
+.obs-aca-gauge-row.is-single-col {
+  grid-template-columns: 1fr;
+}
+
 .obs-vbar-wrap {
   display: flex;
   flex-direction: column;

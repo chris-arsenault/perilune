@@ -19,6 +19,12 @@ export interface ViewportCanvasProps {
   terrainMeta: TerrainPatchMeta | null;
   cameraMode: CameraMode;
   overlays: RenderOverlayFlags;
+  /** Desktop left dock open state (used to compute unobstructed framing safe area). */
+  leftDockOpen?: boolean;
+  /** Desktop right dock open state (used to compute unobstructed framing safe area). */
+  rightDockOpen?: boolean;
+  /** True on phone layout where panels render outside the 3D viewport instead of overlaying its sides. */
+  phone?: boolean;
   rendererFactory?: (canvas: HTMLCanvasElement) => VectorRendererHandle;
   /** Optional imperative hook so App can push 60fps snapshots without React re-renders. */
   onRendererReady?: (handle: VectorRendererHandle | null) => void;
@@ -55,6 +61,9 @@ export function ViewportCanvas({
   terrainMeta,
   cameraMode,
   overlays,
+  leftDockOpen = true,
+  rightDockOpen = true,
+  phone = false,
   rendererFactory = createVectorRenderer,
   onRendererReady,
   onCameraChange,
@@ -79,6 +88,9 @@ export function ViewportCanvas({
   latestCameraModeRef.current = cameraMode;
   const latestOverlaysRef = useRef(overlays);
   latestOverlaysRef.current = overlays;
+  const latestLayoutRef = useRef({ leftDockOpen, rightDockOpen, phone });
+  latestLayoutRef.current = { leftDockOpen, rightDockOpen, phone };
+  const syncSafeAreaRef = useRef<(() => void) | null>(null);
 
   // Mount WebGL2 renderer, ResizeObserver, pointer/wheel/touch handlers, and RAF loop.
   useEffect(() => {
@@ -138,6 +150,30 @@ export function ViewportCanvas({
       maybeEmitCameraState(performance.now(), force);
     };
 
+    const syncSafeArea = (width: number, height: number) => {
+      const {
+        leftDockOpen: leftOpen,
+        rightDockOpen: rightOpen,
+        phone: isPhone,
+      } = latestLayoutRef.current;
+      if (isPhone) {
+        renderer.setViewportSafeArea?.({
+          clearWidthRatio: 1,
+          clearHeightRatio: Math.max(0.45, Math.min(1, (height - 84) / Math.max(1, height))),
+        });
+        return;
+      }
+      const narrow = width <= 1380;
+      const leftW = leftOpen ? (narrow ? 344 : 392) : 0;
+      const rightW = rightOpen ? (narrow ? 432 : 516) : 0;
+      const clearW = Math.max(
+        0.22,
+        Math.min(1, (width - leftW - rightW - 28) / Math.max(1, width))
+      );
+      const clearH = Math.max(0.45, Math.min(1, (height - 144) / Math.max(1, height)));
+      renderer.setViewportSafeArea?.({ clearWidthRatio: clearW, clearHeightRatio: clearH });
+    };
+
     const syncSize = () => {
       const rect = container.getBoundingClientRect();
       const width = Math.max(1, Math.floor(rect.width || window.innerWidth || 1));
@@ -145,6 +181,14 @@ export function ViewportCanvas({
       const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, maxPixelRatio()));
       viewportHeightPx = height;
       renderer.resize(width, height, dpr);
+      syncSafeArea(width, height);
+      maybeEmitCameraState(performance.now(), true);
+    };
+    syncSafeAreaRef.current = () => {
+      const rect = container.getBoundingClientRect();
+      const width = Math.max(1, Math.floor(rect.width || window.innerWidth || 1));
+      const height = Math.max(1, Math.floor(rect.height || window.innerHeight || 1));
+      syncSafeArea(width, height);
       maybeEmitCameraState(performance.now(), true);
     };
     syncSize();
@@ -290,6 +334,10 @@ export function ViewportCanvas({
       rendererRef.current.setOverlays(overlays);
     }
   }, [overlays]);
+
+  useEffect(() => {
+    syncSafeAreaRef.current?.();
+  }, [leftDockOpen, rightDockOpen, phone]);
 
   return (
     <div ref={containerRef} className="obs-viewport" aria-label="3D Wireframe Observatory Viewport">

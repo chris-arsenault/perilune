@@ -21,6 +21,7 @@ import {
   type RenderOverlayFlags,
   type TerrainPatchMeta,
   type VectorRendererHandle,
+  type ViewportSafeArea,
 } from "../contracts";
 import { BloomPipeline } from "./bloomPipeline";
 import { CameraController } from "./camera";
@@ -72,6 +73,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
 
   let cssWidth = Math.max(1, Math.floor(canvas.clientWidth || canvas.width || 1));
   let cssHeight = Math.max(1, Math.floor(canvas.clientHeight || canvas.height || 1));
+  camera.setViewportGeometry(cssWidth / cssHeight);
   let dpr = 1;
   let fbWidth = Math.max(1, Math.round(cssWidth * dpr));
   let fbHeight = Math.max(1, Math.round(cssHeight * dpr));
@@ -340,9 +342,14 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       canvas.width = fbWidth;
       canvas.height = fbHeight;
     }
+    camera.setViewportGeometry(cssWidth / cssHeight);
     if (sharedGpu && !contextLost) {
       sharedGpu.bloomPipeline.resize(fbWidth, fbHeight);
     }
+  };
+
+  const setViewportSafeArea = (area: ViewportSafeArea): void => {
+    camera.setViewportSafeArea(area);
   };
 
   const updateSnapshot = (nextSnapshot: ObservatorySnapshot): void => {
@@ -424,6 +431,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
 
   return {
     resize,
+    setViewportSafeArea,
     updateSnapshot,
     setTerrainMeta,
     setCameraMode,

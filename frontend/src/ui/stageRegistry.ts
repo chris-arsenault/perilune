@@ -515,8 +515,8 @@ const CISLUNAR_CAMERAS: readonly StageCameraMeta[] = [
     label: "CHASE",
     keyHint: "1",
     title: "CSM-107 CHASE ORBIT CAMERA",
-    what: "External tracking camera anchored to CSM-107 Columbia (with S-IVB during TLI or LM-5 Eagle after TD&E) with smooth orbital pan and zoom.",
-    read: "Drag anywhere on the 3D viewport to inspect the Command/Service Module, S-IVB SLA petals, or docked LM-5 Eagle.",
+    what: "External tracking camera locked tightly onto CSM-107 Columbia (6 m–2,500 m around the S-IVB, CSM, or LM-5 stack) with true 1:1 real-scale Earth and Moon rendered in the celestial backdrop.",
+    read: "Drag to inspect the spacecraft close-up and scroll to zoom. Automatically switches to 1:1 MAP during long coasts and high-warp orbits—click CHASE or press M to override anytime.",
   },
   {
     mode: "COCKPIT_LPD",
@@ -544,11 +544,11 @@ const CISLUNAR_CAMERAS: readonly StageCameraMeta[] = [
   },
   {
     mode: "FREE_ORBIT",
-    label: "CISLUNAR",
-    keyHint: "5",
-    title: "EARTH–MOON CISLUNAR OVERVIEW",
-    what: "Wide 3-body orbital overview spanning Earth, Moon, the Lunar Sphere of Influence, and Apollo 11's full figure-eight cislunar transfer arc.",
-    read: "Zoom out across hundreds of megameters to watch Columbia traverse the 384,400 km Earth–Moon corridor at high time warp.",
+    label: "MAP",
+    keyHint: "5 · M",
+    title: "SYSTEM MAP (1:1 SCALE)",
+    what: "KSP-style true 1:1 real-scale Earth–Moon System Map (Earth 6,371 km radius, Moon 1,737 km radius, 384,400 km separation) showing the Lunar SOI and Apollo 11's full 3-body transfer arc.",
+    read: "Zoom smoothly from close-up orbit all the way out to 3,500,000 km. Switch SYS / EARTH / SHIP / MOON focus targets in the bottom-left Map bar (or press Tab), and press M anytime to toggle CHASE ↔ MAP.",
   },
 ];
 
@@ -644,8 +644,8 @@ const RETURN_CAMERAS: readonly StageCameraMeta[] = [
     label: "CHASE",
     keyHint: "1",
     title: "CM-107 COLUMBIA RETURN CHASE CAMERA",
-    what: "External tracking camera anchored to CSM-107 / CM-107 Columbia from far-side TEI and Service Module jettison through glowing plasma reentry, drogue/main chutes, and Pacific splashdown.",
-    read: "Drag anywhere on the 3D viewport to inspect the glowing AVCOAT blunt heat shield, ionized plasma wake, 12-jet CM-RCS pulses, and three 25.4 m Ringsail parachutes.",
+    what: "External tracking camera locked tightly onto CSM-107 / CM-107 Columbia (6 m–2,500 m) with true 1:1 real-scale Earth and Moon in the backdrop during cislunar return, transitioning seamlessly through glowing AVCOAT plasma reentry, chutes, and Pacific splashdown.",
+    read: "Drag to inspect the spacecraft, plasma wake, and Ringsail parachutes. Auto-switches to 1:1 MAP during Transearth Coast and back to CHASE for burns and Entry Interface—click CHASE or press M to override anytime.",
   },
   {
     mode: "COCKPIT_LPD",
@@ -673,11 +673,11 @@ const RETURN_CAMERAS: readonly StageCameraMeta[] = [
   },
   {
     mode: "FREE_ORBIT",
-    label: "ORBIT",
-    keyHint: "5",
-    title: "TRANSEARTH & PACIFIC ENTRY OVERVIEW",
-    what: "Unconstrained wide orbital overview spanning the Moon-to-Earth transearth return corridor, Earth's curved limb, and the 2,400 km lifting atmospheric entry arc.",
-    read: "Zoom out to inspect the far-side TEI escape arc, 3-body transearth coast, Entry Interface corridor (-6.48°), and Pacific recovery target.",
+    label: "MAP",
+    keyHint: "5 · M",
+    title: "SYSTEM MAP (1:1 SCALE)",
+    what: "KSP-style true 1:1 real-scale Earth–Moon System Map (Earth 6,371 km / Moon 1,737 km, zoomable out to 3,500,000 km) during cislunar return, transitioning into a free orbital overview around CM-107 during Pacific atmospheric recovery.",
+    read: "Use SYS / EARTH / SHIP / MOON focus targets (or press Tab) during Transearth spaceflight to inspect the TEI escape and Earth entry corridor, and press M anytime to toggle CHASE ↔ MAP.",
   },
 ];
 

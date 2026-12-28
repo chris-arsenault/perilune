@@ -10,6 +10,7 @@ import type {
   LaunchVehicleTelemetry,
   LvdcAuthority,
   LvdcSnapshot,
+  MapFocusTarget,
   MissionContinuityTelemetry,
   MissionStageId,
   ObservatorySnapshot,
@@ -1179,10 +1180,14 @@ export function buildCameraPopup(
     getStageUiMeta(stageId).cameras.find((c) => c.mode === cam.mode) ??
     STAGE_UI_META.POWERED_DESCENT.cameras.find((c) => c.mode === cam.mode)!;
   const isActive = cam.mode === activeMode;
+  const multiKey = cam.keyHint.includes("·");
   return {
     category: "VIEWPORT",
     title: stageCam.title,
-    badge: { label: isActive ? "ACTIVE" : `KEY ${cam.keyHint}`, tone: isActive ? "cyan" : "muted" },
+    badge: {
+      label: isActive ? "ACTIVE" : multiKey ? `KEYS ${cam.keyHint}` : `KEY ${cam.keyHint}`,
+      tone: isActive ? "cyan" : "muted",
+    },
     what: stageCam.what,
     howToRead: stageCam.read,
     now: isActive
@@ -1192,7 +1197,78 @@ export function buildCameraPopup(
       ? "3D wireframe viewport is currently using this camera perspective."
       : `Click or press ${cam.keyHint} to switch the viewport to ${stageCam.label}.`,
     tone: isActive ? "cyan" : "muted",
-    hint: `SHORTCUT: ${cam.keyHint} KEY · DRAG TO ORBIT · SCROLL TO ZOOM`,
+    hint: multiKey
+      ? `SHORTCUTS: ${cam.keyHint} · DRAG TO ORBIT · SCROLL TO ZOOM`
+      : `SHORTCUT: ${cam.keyHint} KEY · DRAG TO ORBIT · SCROLL TO ZOOM`,
+  };
+}
+
+export function buildMapFocusPopup(
+  focus: MapFocusTarget,
+  activeFocus: MapFocusTarget
+): PopupContent {
+  const isActive = focus === activeFocus;
+  const copy: Record<
+    MapFocusTarget,
+    { title: string; label: string; what: string; read: string; activeMeans: string }
+  > = {
+    SYSTEM: {
+      title: "MAP FOCUS: EARTH–MOON (1:1)",
+      label: "SYS",
+      what: "Frames the entire 384,400 km Earth–Moon corridor at true 1:1 real scale (Earth 6,371 km radius, Moon 1,737 km radius), including the Lunar SOI and complete 3-body transfer arc.",
+      read: "Drag to inspect inclination and perilune geometry; scroll freely from close-up out to 3,500,000 km from any target.",
+      activeMeans: "1:1 System Map is centered on the full Earth–Moon cislunar corridor.",
+    },
+    EARTH: {
+      title: "MAP FOCUS: EARTH (1:1)",
+      label: "EARTH",
+      what: "Centers the 1:1 System Map on Earth (6,371 km true radius) to inspect the 185 km Earth Parking Orbit, TLI departure hyperbola, or incoming Transearth Entry Interface corridor.",
+      read: "Zoom in tight on Earth's Rayleigh atmosphere and orbit track, or scroll out up to 3,500,000 km across cislunar space.",
+      activeMeans: "1:1 System Map is focused on Earth at true planetary scale.",
+    },
+    SHIP: {
+      title: "MAP FOCUS: SPACECRAFT (1:1)",
+      label: "SHIP",
+      what: "Centers the 1:1 System Map directly on the active Apollo spacecraft icon while preserving true-scale Earth, Moon, and 3-body trajectory arcs.",
+      read: "Scroll in toward the vehicle or zoom smoothly out to 3,500,000 km; press M or click CHASE for close-up 6 m–2,500 m spacecraft inspection.",
+      activeMeans: "1:1 System Map is tracking the spacecraft's live orbital position.",
+    },
+    MOON: {
+      title: "MAP FOCUS: MOON (1:1)",
+      label: "MOON",
+      what: "Centers the 1:1 System Map on the Moon (1,737 km true radius) to inspect Lunar SOI entry, far-side LOI-1 capture, 110 km lunar orbit, DOI, and TEI departure.",
+      read: "Zoom in close to lunar perilune and far-side occultation geometry, or scroll out up to 3,500,000 km to see Earth across the void.",
+      activeMeans: "1:1 System Map is focused on the Moon at true selenocentric scale.",
+    },
+  };
+  const info = copy[focus];
+  return {
+    category: "VIEWPORT",
+    title: info.title,
+    badge: { label: isActive ? "FOCUSED" : info.label, tone: isActive ? "cyan" : "muted" },
+    what: info.what,
+    howToRead: info.read,
+    now: isActive ? `ACTIVE FOCUS — ${info.label}` : `STANDBY (CURRENT: ${activeFocus})`,
+    means: isActive
+      ? info.activeMeans
+      : `Click or press Tab to focus the 1:1 System Map on ${info.label}.`,
+    tone: isActive ? "cyan" : "muted",
+    hint: "SHORTCUT: TAB TO CYCLE FOCUS · M TO TOGGLE CHASE ↔ MAP",
+  };
+}
+
+export function buildMapReturnChasePopup(): PopupContent {
+  return {
+    category: "VIEWPORT",
+    title: "RETURN TO SPACECRAFT CHASE VIEW",
+    badge: { label: "KEY M", tone: "emerald" },
+    what: "Exits 1:1 System Map view immediately and snaps back to the close-up spacecraft CHASE camera (6 m–2,500 m) with true-scale Earth and Moon in the backdrop.",
+    howToRead:
+      "Pins CHASE for the current flight phase so auto-switch stays in close-up until the next major mission transition.",
+    now: "MAP VIEW ACTIVE",
+    means: "Click or press M to fly right back to the spacecraft.",
+    tone: "emerald",
+    hint: "SHORTCUT: M OR 1 KEY",
   };
 }
 

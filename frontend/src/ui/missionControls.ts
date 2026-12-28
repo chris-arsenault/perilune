@@ -1,9 +1,12 @@
 /** Choices and status colours shared by the desktop top bar and the phone controls. */
 
 import type {
+  CameraMode,
   GuidancePhase,
   LvdcAuthority,
+  MapFocusTarget,
   MissionStageId,
+  ReferenceFrameId,
   SimScenarioPreset,
   VehicleState6Dof,
 } from "../contracts";
@@ -92,6 +95,94 @@ export function formatAutoScale(scale: number): string {
 export const CAMERAS: readonly StageCameraMeta[] = STAGE_UI_META.POWERED_DESCENT.cameras;
 
 export const OVERLAY_ITEMS: readonly StageOverlayMeta[] = STAGE_UI_META.POWERED_DESCENT.overlays;
+
+/** Ordered KSP-style 1:1 System Map focus targets cycled by `Tab` and shown in `MapFocusBar`. */
+export const MAP_FOCUS_TARGETS: readonly MapFocusTarget[] = ["SYSTEM", "EARTH", "SHIP", "MOON"];
+
+/** Recommended camera mode & optional Map focus target for the active mission regime. */
+export interface RecommendedCameraState {
+  readonly mode: CameraMode;
+  readonly mapFocus?: MapFocusTarget;
+  readonly regimeKey: string;
+}
+
+/**
+ * Returns `true` when the active stage and coordinate frame support the 1:1 real-scale
+ * Earth–Moon ECI System Map (`FREE_ORBIT` with `SYS / EARTH / SHIP / MOON` focus targets).
+ */
+export function isEciMapAvailable(
+  stageId: MissionStageId,
+  referenceFrame?: ReferenceFrameId
+): boolean {
+  return (
+    stageId === "CISLUNAR_LOI" ||
+    (stageId === "TEI_REENTRY_SPLASHDOWN" && referenceFrame !== "EARTH_RECOVERY_ENU")
+  );
+}
+
+/**
+ * Pure KSP-style camera recommendation policy:
+ * - Auto-switches to 1:1 real-scale `MAP` (`FREE_ORBIT`) on long cislunar/transearth coasts
+ *   and high-warp (`>= 32×`) Earth/Lunar parking orbits.
+ * - Auto-switches back to close-up `CHASE` (`CHASE_ORBIT`) for burns, docking, undocking,
+ *   lunar descent/ascent, launch, and atmospheric reentry.
+ *
+ * The returned `regimeKey` lets the UI apply transitions once per regime while respecting
+ * manual user overrides within the current regime.
+ */
+export function computeRecommendedCameraForMissionState(
+  stageId: MissionStageId,
+  phase: GuidancePhase,
+  timeScale: number,
+  referenceFrame?: ReferenceFrameId
+): RecommendedCameraState {
+  if (stageId === "CISLUNAR_LOI") {
+    if (phase === "TRANSLUNAR_COAST") {
+      return {
+        mode: "FREE_ORBIT",
+        mapFocus: "SYSTEM",
+        regimeKey: "CISLUNAR_LOI:TRANSLUNAR_COAST:MAP",
+      };
+    }
+    if (phase === "EARTH_ORBIT" && timeScale >= 32) {
+      return {
+        mode: "FREE_ORBIT",
+        mapFocus: "EARTH",
+        regimeKey: "CISLUNAR_LOI:EARTH_ORBIT:MAP_COAST",
+      };
+    }
+    if (phase === "LUNAR_ORBIT" && timeScale >= 32) {
+      return {
+        mode: "FREE_ORBIT",
+        mapFocus: "MOON",
+        regimeKey: "CISLUNAR_LOI:LUNAR_ORBIT:MAP_COAST",
+      };
+    }
+    return {
+      mode: "CHASE_ORBIT",
+      regimeKey: `CISLUNAR_LOI:${phase}:CHASE`,
+    };
+  }
+
+  if (stageId === "TEI_REENTRY_SPLASHDOWN") {
+    if (phase === "TRANSEARTH_COAST" && referenceFrame !== "EARTH_RECOVERY_ENU") {
+      return {
+        mode: "FREE_ORBIT",
+        mapFocus: "SYSTEM",
+        regimeKey: "TEI_REENTRY_SPLASHDOWN:TRANSEARTH_COAST:MAP",
+      };
+    }
+    return {
+      mode: "CHASE_ORBIT",
+      regimeKey: `TEI_REENTRY_SPLASHDOWN:${phase}:CHASE`,
+    };
+  }
+
+  return {
+    mode: "CHASE_ORBIT",
+    regimeKey: `${stageId}:FLIGHT:CHASE`,
+  };
+}
 
 export function touchdownStatusTone(status: VehicleState6Dof["touchdownStatus"]): StatusTone {
   switch (status) {

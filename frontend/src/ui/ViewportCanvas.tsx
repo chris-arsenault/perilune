@@ -4,6 +4,7 @@ import {
   type CameraMode,
   type CameraState,
   type GraphicsSettings,
+  type MapFocusTarget,
   type ObservatorySnapshot,
   type RenderOverlayFlags,
   type TerrainPatchMeta,
@@ -20,6 +21,8 @@ export interface ViewportCanvasProps {
   snapshot: ObservatorySnapshot | null;
   terrainMeta: TerrainPatchMeta | null;
   cameraMode: CameraMode;
+  /** KSP-style 1:1 System Map focus target (`SYSTEM` | `EARTH` | `SHIP` | `MOON`). */
+  mapFocus?: MapFocusTarget;
   overlays: RenderOverlayFlags;
   /** Toggleable Chimera HD rendering engine upgrades (defaults to all 8 enabled). */
   graphics?: GraphicsSettings;
@@ -64,6 +67,7 @@ export function ViewportCanvas({
   snapshot,
   terrainMeta,
   cameraMode,
+  mapFocus = "SYSTEM",
   overlays,
   graphics = DEFAULT_GRAPHICS_SETTINGS,
   leftDockOpen = true,
@@ -91,6 +95,8 @@ export function ViewportCanvas({
   latestTerrainRef.current = terrainMeta;
   const latestCameraModeRef = useRef(cameraMode);
   latestCameraModeRef.current = cameraMode;
+  const latestMapFocusRef = useRef(mapFocus);
+  latestMapFocusRef.current = mapFocus;
   const latestOverlaysRef = useRef(overlays);
   latestOverlaysRef.current = overlays;
   const latestGraphicsRef = useRef(graphics);
@@ -116,6 +122,7 @@ export function ViewportCanvas({
       renderer.setTerrainMeta(latestTerrainRef.current);
     }
     renderer.setCameraMode(latestCameraModeRef.current);
+    renderer.setMapFocus?.(latestMapFocusRef.current);
     renderer.setOverlays(latestOverlaysRef.current);
     renderer.setGraphicsSettings?.(latestGraphicsRef.current);
     if (latestSnapshotRef.current) {
@@ -336,6 +343,13 @@ export function ViewportCanvas({
       checkCameraRef.current?.(true);
     }
   }, [cameraMode]);
+
+  useEffect(() => {
+    if (rendererRef.current) {
+      rendererRef.current.setMapFocus?.(mapFocus);
+      checkCameraRef.current?.(true);
+    }
+  }, [mapFocus]);
 
   useEffect(() => {
     if (rendererRef.current) {

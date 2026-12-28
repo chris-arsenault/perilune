@@ -39,6 +39,8 @@ function createRenderer(): VectorRendererHandle {
     updateSnapshot: vi.fn(),
     resize: vi.fn(),
     setCameraMode: vi.fn(),
+    setMapFocus: vi.fn(),
+    getMapFocus: vi.fn(() => "SYSTEM" as const),
     setOverlays: vi.fn(),
     setGraphicsSettings: vi.fn(),
     getGraphicsSettings: vi.fn(),
@@ -50,6 +52,8 @@ function createRenderer(): VectorRendererHandle {
       elevationRad: 0,
       distanceM: 20,
       fovDeg: 45,
+      targetEnuM: [0, 0, 0] as const,
+      positionEnuM: [20, 0, 5] as const,
     })),
     render: vi.fn(),
     dispose: vi.fn(),
@@ -514,6 +518,81 @@ describe("Phone layout", () => {
     );
     expect(entryWarpValues).not.toContain("4096");
     expect(entryWarpValues).toContain("16");
+  });
+
+  it("renders MapFocusBar in ECI MAP view on phone, wires focus & CHASE buttons, and hides it in sheets and EARTH_RECOVERY_ENU", () => {
+    let emit: (msg: WorkerToUiMessage) => void = () => {};
+    const liveClient: SimClient = {
+      send: (command) => sent.push(command),
+      subscribe: (listener) => {
+        emit = listener;
+        return () => {};
+      },
+      dispose: () => {},
+    };
+    const renderer = createRenderer();
+    const baseCislunar = createStageController("CISLUNAR_LOI", "TLI_FULL").getSnapshot();
+
+    act(() => root.render(<App simClient={liveClient} rendererFactory={() => renderer} />));
+
+    // Translunar Coast auto-switches to FREE_ORBIT (MAP) and renders MapFocusBar in unobstructed view
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseCislunar,
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "TRANSLUNAR_COAST",
+          timeScale: 512,
+        },
+      })
+    );
+    expect(find("map-focus-bar")).not.toBeNull();
+    expect(renderer.setCameraMode).toHaveBeenLastCalledWith("FREE_ORBIT");
+    expect(renderer.setMapFocus).toHaveBeenLastCalledWith("SYSTEM");
+
+    // Phone camera dropdown reflects "MAP" label
+    const camSelect = get("phone-camera") as HTMLSelectElement;
+    expect(Array.from(camSelect.options).map((o) => o.textContent)).toContain("MAP");
+
+    // Tapping EARTH / MOON focus buttons updates renderer.setMapFocus
+    act(() => get("map-focus-EARTH").click());
+    expect(renderer.setMapFocus).toHaveBeenLastCalledWith("EARTH");
+    act(() => get("map-focus-MOON").click());
+    expect(renderer.setMapFocus).toHaveBeenLastCalledWith("MOON");
+
+    // Opening a phone sheet hides MapFocusBar; closing restores it
+    act(() => get("phone-tab-dsky").click());
+    expect(find("map-focus-bar")).toBeNull();
+    act(() => get("phone-tab-view").click());
+    expect(find("map-focus-bar")).not.toBeNull();
+
+    // Tapping CHASE button returns to CHASE_ORBIT and hides MapFocusBar
+    act(() => get("btn-map-return-chase").click());
+    expect(renderer.setCameraMode).toHaveBeenLastCalledWith("CHASE_ORBIT");
+    expect(find("map-focus-bar")).toBeNull();
+
+    // EARTH_RECOVERY_ENU hides MapFocusBar even if FREE_ORBIT is manually selected
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseCislunar,
+          stage: {
+            ...TEI_REENTRY_SPLASHDOWN_STAGE,
+            frame: EARTH_RECOVERY_FRAME_DESCRIPTOR,
+            maxTimeScale: 16,
+          },
+          phase: "ENTRY_INTERFACE",
+          timeScale: 1,
+        },
+      })
+    );
+    act(() => {
+      camSelect.value = "FREE_ORBIT";
+      camSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(find("map-focus-bar")).toBeNull();
   });
 });
 

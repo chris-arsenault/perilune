@@ -215,7 +215,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         paragraphs: [
           "The middle of the screen is the flight itself. Drag to look around. Scroll or pinch to zoom.",
-          "The camera buttons jump between useful places: following the vehicle, looking out of the crew's window, watching from the ground, and more. The choices change with the flight.",
+          "The camera buttons jump between useful places: following the vehicle (CHASE), looking out of the crew's window, watching from the ground, and switching to the KSP-style 1:1 real-scale System MAP (Earth 6,371 km radius, Moon 1,737 km radius, zoomable out to 3,500,000 km). The choices adapt automatically to each mission leg.",
+          "During deep-space coasts (Translunar Coast, Transearth Coast) and high-warp parking orbits (32× and above), Perilune automatically pulls out to the 1:1 System MAP and returns smoothly to close-up CHASE for burns, docking, lunar landing/ascent, and reentry. Press M (or click any camera button) to override at any time; in System MAP, use the bottom-left SYS | EARTH | SHIP | MOON strip (or press Tab) to focus any body or jump straight back to CHASE.",
           "The scale bar shows how long the drawn line would be in real life at the current zoom.",
           "LAYERS turns drawn extras on and off, such as the path flown, the path predicted, speed arrows and engine plumes.",
           "GFX opens the Chimera HD Rendering Engine panel where you can switch in one click between ULTRA (ALL ON) and CLASSIC (WIREFRAME), or toggle each of the 8 shader upgrades individually.",
@@ -527,6 +528,14 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "Space", text: "Play or pause." },
           { term: ". (full stop)", text: "Run one computer instruction." },
           { term: "1 to 5", text: "Choose a camera." },
+          {
+            term: "M",
+            text: "Toggle between close-up CHASE view and 1:1 real-scale System MAP view (overrides auto-switch for the current flight phase).",
+          },
+          {
+            term: "Tab",
+            text: "Cycle SYS / EARTH / SHIP / MOON focus targets while in 1:1 System MAP view.",
+          },
           { term: "[ and ]", text: "Show or hide the left and right panels." },
           { term: "W and S", text: "Pitch, in MANUAL." },
           {

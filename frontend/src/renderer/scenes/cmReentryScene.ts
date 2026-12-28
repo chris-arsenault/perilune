@@ -34,6 +34,7 @@ import {
   TRANQUILITY_TERRAIN_META,
   type CameraState,
   type CompanionBodyState,
+  type GraphicsSettings,
   type MissionStageId,
   type ObservatorySnapshot,
   type Quat,
@@ -65,6 +66,12 @@ import {
   type CsmAssemblyGeometry,
 } from "../geometry/csmGeometry";
 import { buildLmAscentStageGeometry, type LmStageAssemblyGeometry } from "../geometry/lmGeometry";
+import {
+  APOLLO11_SUN_DIR_ECI,
+  PACIFIC_DAWN_SUN_DIR_ENU,
+  computeCislunarSunVisibility,
+  transformPointMat4Into,
+} from "../lightingMath";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
@@ -76,8 +83,14 @@ import {
   type Mat4,
   type Vec3Mut,
 } from "../math";
-import { PALETTE, XRAY_RGB } from "../palette";
-import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } from "./types";
+import { PALETTE, RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import {
+  SURFACE_MATERIAL_KIND,
+  type CompanionGpuEntry,
+  type SceneContext,
+  type SceneDrawLists,
+  type SceneDriver,
+} from "./types";
 
 interface CmReentryGpu {
   readonly csmLineGpu: GpuLineBuffer;
@@ -280,7 +293,6 @@ export class CmReentryScene implements SceneDriver {
   private readonly moonMvpMat = new Float32Array(16);
   private readonly pacificModelMat = new Float32Array(16);
   private readonly pacificMvpMat = new Float32Array(16);
-  private readonly compModelMat = new Float32Array(16);
 
   // Pre-allocated Float64 scratch vectors (zero per-frame allocations)
   private readonly structOriginScratch: Vec3Mut = [0, 0, 0];
@@ -292,6 +304,7 @@ export class CmReentryScene implements SceneDriver {
   private readonly cmPosCamRel: Vec3Mut = [0, 0, 0];
   private readonly velDirScratch: Vec3Mut = [0, 0, -1];
   private readonly chuteUpScratch: Vec3Mut = [0, 0, 1];
+  private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
 
   constructor() {
     // Constant local transform placing docked LM-5 Ascent Stage nose-to-nose flush
@@ -360,7 +373,7 @@ export class CmReentryScene implements SceneDriver {
     this.pacificGeo = getCachedPacificRecoveryGeometry();
     const pacificLineGpu = linePipeline.createLineBuffer();
     pacificLineGpu.upload(this.pacificGeo.wireframe, gl.STATIC_DRAW);
-    const pacificOccluderGpu = linePipeline.createSolidMesh(this.pacificGeo.occluder);
+    const pacificOccluderGpu = linePipeline.createSolidMesh(this.pacificGeo.occluder, false);
 
     // 8. Dynamic overlay & additive plume/plasma buffers
     const worldOverlayGpu = linePipeline.createLineBuffer();
@@ -433,7 +446,8 @@ export class CmReentryScene implements SceneDriver {
     overlays: RenderOverlayFlags,
     viewProjMat: Mat4,
     nowMs: number,
-    drawLists: SceneDrawLists
+    drawLists: SceneDrawLists,
+    _graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
@@ -525,8 +539,8 @@ export class CmReentryScene implements SceneDriver {
         if (comp.docked) {
           if (!isCmSolo && isLmComp && !drewLmAscent) {
             const slot = drawLists.acquireCompanionSlot(res.lmAscentCompanion);
-            mat4Multiply(this.vehicleModelMat, this.lmDockedLocalMat, this.compModelMat);
-            mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+            mat4Multiply(this.vehicleModelMat, this.lmDockedLocalMat, slot.modelMat);
+            mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
             drewLmAscent = true;
           }
           continue;
@@ -559,16 +573,16 @@ export class CmReentryScene implements SceneDriver {
 
         const compGpu = this.resolveCompanionGpu(res, comp);
         const slot = drawLists.acquireCompanionSlot(compGpu);
-        mat4ModelBodyToCamRel(this.compVehRel, comp.attitude, camPosRel, this.compModelMat);
-        mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+        mat4ModelBodyToCamRel(this.compVehRel, comp.attitude, camPosRel, slot.modelMat);
+        mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
       }
     }
     // Keep LM-5 Ascent Stage visually mated nose-to-nose during pre-jettison LM_JETTISON
     // even when no explicit docked companion entry is attached to the snapshot!
     if (!isCmSolo && !drewLmAscent && reentry?.lmJettisoned === false) {
       const slot = drawLists.acquireCompanionSlot(res.lmAscentCompanion);
-      mat4Multiply(this.vehicleModelMat, this.lmDockedLocalMat, this.compModelMat);
-      mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+      mat4Multiply(this.vehicleModelMat, this.lmDockedLocalMat, slot.modelMat);
+      mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
     }
 
     // 3. Dual-Body Earth & Moon Spheres (Angular-Size-Preserving & Occlusion-Safe!)
@@ -731,19 +745,76 @@ export class CmReentryScene implements SceneDriver {
     const isCockpit = camera.mode === "COCKPIT_LPD";
     drawLists.bloomIntensity = 0.94;
 
-    // PASS 1: Solid Matte-Void Depth Occluders
-    drawLists.pushOccluder(res.earthOccluderGpu, this.earthMvpMat);
-    drawLists.pushOccluder(res.moonOccluderGpu, this.moonMvpMat);
+    // Lighting context: historical July 1969 inertial Sun + Earth/Moon umbra & penumbra + SPS plume spill
+    const sunVis = computeCislunarSunVisibility(originEci, moonPosEci, APOLLO11_SUN_DIR_ECI);
+    drawLists.setSunLighting(APOLLO11_SUN_DIR_ECI, sunVis);
+    drawLists.setAmbientBounce(0.2, 0.34, 0.56, 0.16);
+    drawLists.lighting.timeSec = nowMs * 0.001;
+
+    if (overlays.thrustAndRcsPlumes && !isCmSolo && Boolean(reentry?.spsIgnited)) {
+      transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.2, this.plumeLightPosScratch);
+      drawLists.setPlumeLight(
+        this.plumeLightPosScratch[0],
+        this.plumeLightPosScratch[1],
+        this.plumeLightPosScratch[2],
+        1.0,
+        0.56,
+        0.32,
+        0.95,
+        30
+      );
+    }
+
+    // PASS 1: Lit Dark Technical Surfaces & Depth Occluders
+    drawLists.pushOccluder(
+      res.earthOccluderGpu,
+      this.earthMvpMat,
+      this.earthModelMat,
+      SURFACE_MATERIAL_KIND.EARTH_GLOBE,
+      RIM_RGB.earth,
+      0.68,
+      true,
+      SILHOUETTE_RGBA.earth,
+      1.35
+    );
+    drawLists.pushOccluder(
+      res.moonOccluderGpu,
+      this.moonMvpMat,
+      this.moonModelMat,
+      SURFACE_MATERIAL_KIND.MOON_GLOBE,
+      RIM_RGB.moon,
+      0.52,
+      true,
+      SILHOUETTE_RGBA.moon,
+      1.25
+    );
     if (!isCockpit) {
       drawLists.pushOccluder(
         isCmSolo ? res.cmSoloOccluderGpu : res.csmOccluderGpu,
-        this.vehicleMvpMat
+        this.vehicleMvpMat,
+        this.vehicleModelMat,
+        SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+        RIM_RGB.vehicle,
+        0.55,
+        true,
+        SILHOUETTE_RGBA.vehicle,
+        1.35
       );
     }
     for (let i = 0; i < drawLists.companionCount; i++) {
       const item = drawLists.companions[i];
       if (item.gpu) {
-        drawLists.pushOccluder(item.gpu.occluderGpu, item.mvp);
+        drawLists.pushOccluder(
+          item.gpu.occluderGpu,
+          item.mvp,
+          item.modelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.vehicle,
+          0.45,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.25
+        );
       }
     }
 
@@ -985,12 +1056,52 @@ export class CmReentryScene implements SceneDriver {
     const isCockpit = camera.mode === "COCKPIT_LPD";
     drawLists.bloomIntensity = 0.94 + 0.28 * plasmaIntensity;
 
-    // PASS 1: Solid Matte-Void Depth Occluders (Curved Earth + USS Hornet + CM-107 Solo)
+    // Lighting context: Pacific dawn Sun + incandescent hypersonic plasma bow-shock spill light
+    const heatFactor = Math.max(plasmaIntensity, tempHeat);
+    drawLists.setSunLighting(PACIFIC_DAWN_SUN_DIR_ENU, 1.0);
+    drawLists.setAmbientBounce(0.18, 0.42, 0.62, 0.24);
+    drawLists.lighting.reentryHeatFactor = heatFactor;
+    drawLists.lighting.timeSec = nowMs * 0.001;
+
+    if (plasmaIntensity > 0.01 || tempHeat > 0.12) {
+      transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.4, this.plumeLightPosScratch);
+      drawLists.setPlumeLight(
+        this.plumeLightPosScratch[0],
+        this.plumeLightPosScratch[1],
+        this.plumeLightPosScratch[2],
+        1.0,
+        0.42,
+        0.16,
+        0.4 + 1.35 * Math.max(plasmaIntensity, tempHeat * 0.6),
+        32
+      );
+    }
+
+    // PASS 1: Lit Dark Technical Surfaces & Depth Occluders (Pacific Ocean + USS Hornet + CM-107 Solo)
     if (this.pacificGeo) {
-      drawLists.pushOccluder(res.pacificOccluderGpu, this.pacificMvpMat);
+      drawLists.pushOccluder(
+        res.pacificOccluderGpu,
+        this.pacificMvpMat,
+        this.pacificModelMat,
+        SURFACE_MATERIAL_KIND.OCEAN,
+        RIM_RGB.ocean,
+        0.36,
+        false
+      );
     }
     if (!isCockpit) {
-      drawLists.pushOccluder(res.cmSoloOccluderGpu, this.vehicleMvpMat);
+      const hotPlasma = plasmaIntensity > 0.08;
+      drawLists.pushOccluder(
+        res.cmSoloOccluderGpu,
+        this.vehicleMvpMat,
+        this.vehicleModelMat,
+        SURFACE_MATERIAL_KIND.HEATSHIELD,
+        hotPlasma ? RIM_RGB.reentryHot : RIM_RGB.vehicle,
+        0.55 + 0.35 * plasmaIntensity,
+        true,
+        hotPlasma ? SILHOUETTE_RGBA.reentryHot : SILHOUETTE_RGBA.vehicle,
+        1.45
+      );
     }
 
     // PASS 2: Chimera X-Ray Back-Edges

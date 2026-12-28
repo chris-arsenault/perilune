@@ -3,6 +3,12 @@
  */
 
 export {
+  CLASSIC_GRAPHICS_SETTINGS,
+  DEFAULT_GRAPHICS_SETTINGS,
+  createDefaultGraphicsSettings,
+  type GraphicsSettings,
+} from "../contracts";
+export {
   CAMERA_STAGE_PROFILES,
   CameraController,
   computeFramedDistanceM,
@@ -153,10 +159,24 @@ export {
   type TerrainPatchGeometry,
 } from "./geometry/terrainGeometry";
 export {
+  APOLLO11_SUN_DIR_ECI,
+  KSC_LAUNCH_SUN_DIR_ENU,
+  PACIFIC_DAWN_SUN_DIR_ENU,
+  SOLAR_ANGULAR_RADIUS_RAD,
+  TRANQUILITY_SUN_DIR_ENU,
+  computeCislunarSunVisibility,
+  computePlanetaryEclipseFactor,
+  transformPointMat4Into,
+} from "./lightingMath";
+export {
   LINE_INSTANCE_STRIDE_BYTES,
   LINE_INSTANCE_STRIDE_FLOATS,
   LineSegmentBatch,
+  SILHOUETTE_INSTANCE_STRIDE_BYTES,
+  SILHOUETTE_INSTANCE_STRIDE_FLOATS,
   SolidMeshBuilder,
+  computeSolidMeshNormals,
+  extractSilhouetteEdges,
   type SolidMeshData,
 } from "./lineBuffer";
 export {
@@ -177,6 +197,16 @@ export {
   worldToCameraRelativeF32,
   type Mat4,
 } from "./math";
-export { PALETTE, XRAY_RGB, hexToRgba, withAlpha, type Rgb, type Rgba } from "./palette";
+export {
+  PALETTE,
+  RIM_RGB,
+  SILHOUETTE_RGBA,
+  XRAY_RGB,
+  hexToRgba,
+  withAlpha,
+  type Rgb,
+  type Rgba,
+} from "./palette";
+export { SURFACE_MATERIAL_KIND, type SceneLightingState, type SurfaceMaterialKind } from "./scenes";
 export { generateStarfieldData } from "./starfield";
 export { createVectorRenderer } from "./vectorRenderer";

@@ -8,6 +8,7 @@ import {
   IDENTITY_QUAT,
   TRANQUILITY_TERRAIN_META,
   type CameraState,
+  type GraphicsSettings,
   type MissionStageId,
   type ObservatorySnapshot,
   type Quat,
@@ -37,6 +38,7 @@ import {
   type RegionalLunarPatch,
   type TerrainPatchGeometry,
 } from "../geometry/terrainGeometry";
+import { TRANQUILITY_SUN_DIR_ENU, transformPointMat4Into } from "../lightingMath";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
@@ -48,8 +50,14 @@ import {
   type Mat4,
   type Vec3Mut,
 } from "../math";
-import { XRAY_RGB } from "../palette";
-import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } from "./types";
+import { RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import {
+  SURFACE_MATERIAL_KIND,
+  type CompanionGpuEntry,
+  type SceneContext,
+  type SceneDrawLists,
+  type SceneDriver,
+} from "./types";
 
 interface LunarDescentGpu {
   readonly lmLineGpu: GpuLineBuffer;
@@ -122,8 +130,8 @@ export class LunarDescentScene implements SceneDriver {
   private readonly terrainMvpMat = new Float32Array(16);
   private readonly regionalModelMat = new Float32Array(16);
   private readonly regionalMvpMat = new Float32Array(16);
-  private readonly compModelMat = new Float32Array(16);
   private readonly compDrawPosEnu: Vec3Mut = [0, 0, 0];
+  private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
 
   initGpu(ctx: SceneContext): void {
     if (this.gpu) {
@@ -139,13 +147,14 @@ export class LunarDescentScene implements SceneDriver {
     const terrainCraterGpu = linePipeline.createLineBuffer();
     terrainContourGpu.upload(this.terrainGeo.contourBatch, gl.STATIC_DRAW);
     terrainCraterGpu.upload(this.terrainGeo.craterLabelBatch, gl.STATIC_DRAW);
-    const terrainOccluderGpu = linePipeline.createSolidMesh(this.terrainGeo.occluderMesh);
+    const terrainOccluderGpu = linePipeline.createSolidMesh(this.terrainGeo.occluderMesh, false);
     this.terrainDirty = false;
 
     const regionalWireGpu = linePipeline.createLineBuffer();
     const regionalCraterGpu = linePipeline.createLineBuffer();
     const regionalOccluderGpu = linePipeline.createSolidMesh(
-      this.regionalPatch ? this.regionalPatch.occluderMesh : new SolidMeshBuilder().build()
+      this.regionalPatch ? this.regionalPatch.occluderMesh : new SolidMeshBuilder().build(),
+      false
     );
     if (this.regionalPatch) {
       regionalWireGpu.upload(this.regionalPatch.wireframeBatch, gl.DYNAMIC_DRAW);
@@ -240,7 +249,8 @@ export class LunarDescentScene implements SceneDriver {
     overlays: RenderOverlayFlags,
     viewProjMat: Mat4,
     nowMs: number,
-    drawLists: SceneDrawLists
+    drawLists: SceneDrawLists,
+    _graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
@@ -343,9 +353,9 @@ export class LunarDescentScene implements SceneDriver {
           this.compDrawPosEnu,
           comp.attitude,
           camera.positionEnuM,
-          this.compModelMat
+          slot.modelMat
         );
-        mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+        mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
       }
     }
 
@@ -369,18 +379,78 @@ export class LunarDescentScene implements SceneDriver {
     const isCockpit = camera.mode === "COCKPIT_LPD";
     drawLists.bloomIntensity = 0.9;
 
-    // PASS 1 (+ Pass 4 depth pre-pass): Solid Matte-Void Depth Occluders
-    if (this.regionalPatch) {
-      drawLists.pushOccluder(res.regionalOccluderGpu, this.regionalMvpMat);
+    // Lighting context: historical Apollo 11 13.8 deg East grazing Sun + dynamic DPS plume spill
+    drawLists.setSunLighting(TRANQUILITY_SUN_DIR_ENU, 1.0);
+    drawLists.setAmbientBounce(0.32, 0.42, 0.56, 0.16);
+    drawLists.lighting.timeSec = nowMs * 0.001;
+
+    if (
+      overlays.thrustAndRcsPlumes &&
+      snapshot &&
+      snapshot.vehicle.dps.ignited &&
+      snapshot.vehicle.dps.throttleActual > 0.02
+    ) {
+      transformPointMat4Into(this.lmModelMat, 0, 0, -2.6, this.plumeLightPosScratch);
+      drawLists.setPlumeLight(
+        this.plumeLightPosScratch[0],
+        this.plumeLightPosScratch[1],
+        this.plumeLightPosScratch[2],
+        1.0,
+        0.68,
+        0.26,
+        0.45 + 0.95 * snapshot.vehicle.dps.throttleActual,
+        42
+      );
     }
-    drawLists.pushOccluder(res.terrainOccluderGpu, this.terrainMvpMat);
+
+    // PASS 1 (+ Pass 4 depth pre-pass): Lit Dark Technical Surfaces & Depth Occluders
+    if (this.regionalPatch) {
+      drawLists.pushOccluder(
+        res.regionalOccluderGpu,
+        this.regionalMvpMat,
+        this.regionalModelMat,
+        SURFACE_MATERIAL_KIND.LUNAR_TERRAIN,
+        RIM_RGB.lunarTerrain,
+        0.28,
+        false
+      );
+    }
+    drawLists.pushOccluder(
+      res.terrainOccluderGpu,
+      this.terrainMvpMat,
+      this.terrainModelMat,
+      SURFACE_MATERIAL_KIND.LUNAR_TERRAIN,
+      RIM_RGB.lunarTerrain,
+      0.25,
+      false
+    );
     if (!isCockpit) {
-      drawLists.pushOccluder(res.lmOccluderGpu, this.lmMvpMat);
+      drawLists.pushOccluder(
+        res.lmOccluderGpu,
+        this.lmMvpMat,
+        this.lmModelMat,
+        SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+        RIM_RGB.lm,
+        0.56,
+        true,
+        SILHOUETTE_RGBA.vehicle,
+        1.4
+      );
     }
     for (let i = 0; i < drawLists.companionCount; i++) {
       const item = drawLists.companions[i];
       if (item.gpu) {
-        drawLists.pushOccluder(item.gpu.occluderGpu, item.mvp);
+        drawLists.pushOccluder(
+          item.gpu.occluderGpu,
+          item.mvp,
+          item.modelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.vehicle,
+          0.45,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.25
+        );
       }
     }
 

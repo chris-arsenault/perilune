@@ -22,6 +22,7 @@ import {
   type CameraState,
   type CislunarStackConfig,
   type CompanionBodyState,
+  type GraphicsSettings,
   type MissionStageId,
   type ObservatorySnapshot,
   type Quat,
@@ -54,6 +55,11 @@ import {
   createDefaultLmGeometryState,
   type LmGeometryState,
 } from "../geometry/lmGeometry";
+import {
+  APOLLO11_SUN_DIR_ECI,
+  computeCislunarSunVisibility,
+  transformPointMat4Into,
+} from "../lightingMath";
 import { LineSegmentBatch } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
@@ -64,8 +70,14 @@ import {
   type Mat4,
   type Vec3Mut,
 } from "../math";
-import { PALETTE, XRAY_RGB } from "../palette";
-import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } from "./types";
+import { PALETTE, RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import {
+  SURFACE_MATERIAL_KIND,
+  type CompanionGpuEntry,
+  type SceneContext,
+  type SceneDrawLists,
+  type SceneDriver,
+} from "./types";
 
 interface CislunarGpuResources {
   readonly csmFreeLineGpu: GpuLineBuffer;
@@ -224,7 +236,6 @@ export class CislunarScene implements SceneDriver {
   private readonly earthMvpMat = new Float32Array(16);
   private readonly moonModelMat = new Float32Array(16);
   private readonly moonMvpMat = new Float32Array(16);
-  private readonly compModelMat = new Float32Array(16);
 
   // Pre-allocated Float64 scratch vectors (zero per-frame allocations)
   private readonly structOriginVehRel: Vec3Mut = [0, 0, 0];
@@ -233,6 +244,7 @@ export class CislunarScene implements SceneDriver {
   private readonly moonCamRel: Vec3Mut = [0, 0, 0];
   private readonly earthProxyCenter: Vec3Mut = [0, 0, 0];
   private readonly moonProxyCenter: Vec3Mut = [0, 0, 0];
+  private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
 
   constructor() {
     // Constant local shift placing CSM-107 atop S-IVB + SLA in `SIVB_STACK` (+27.0 m along +Z)
@@ -396,7 +408,8 @@ export class CislunarScene implements SceneDriver {
     overlays: RenderOverlayFlags,
     viewProjMat: Mat4,
     nowMs: number,
-    drawLists: SceneDrawLists
+    drawLists: SceneDrawLists,
+    _graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
@@ -555,8 +568,8 @@ export class CislunarScene implements SceneDriver {
 
         const compGpu = this.resolveCompanionGpu(res, comp);
         const slot = drawLists.acquireCompanionSlot(compGpu);
-        mat4ModelBodyToCamRel(this.compVehRel, comp.attitude, camPosRel, this.compModelMat);
-        mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+        mat4ModelBodyToCamRel(this.compVehRel, comp.attitude, camPosRel, slot.modelMat);
+        mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
       }
     }
 
@@ -732,29 +745,167 @@ export class CislunarScene implements SceneDriver {
     const isCockpit = camera.mode === "COCKPIT_LPD";
     drawLists.bloomIntensity = 0.94;
 
+    // Lighting context: historical July 1969 inertial Sun + exact Earth/Moon umbra & penumbra
+    const sunVis = computeCislunarSunVisibility(originEci, moonPosEci, APOLLO11_SUN_DIR_ECI);
+    drawLists.setSunLighting(APOLLO11_SUN_DIR_ECI, sunVis);
+    drawLists.setAmbientBounce(0.2, 0.34, 0.56, 0.16);
+    drawLists.lighting.timeSec = nowMs * 0.001;
+
+    // Dynamic engine plume spill light (J-2 TLI / SPS LOI / LM DPS DOI)
+    if (overlays.thrustAndRcsPlumes) {
+      const j2Active =
+        stackConfig === "SIVB_STACK" &&
+        !lmSep.primaryIsLm &&
+        Boolean(cislunar && cislunar.activeEngine === "J2_TLI" && cislunar.engineIgnited);
+      const spsActive =
+        !lmSep.primaryIsLm &&
+        stackConfig !== "SIVB_STACK" &&
+        Boolean(cislunar && cislunar.activeEngine === "SPS" && cislunar.engineIgnited) &&
+        snapshot?.phase !== "DOI_BURN";
+
+      if (j2Active) {
+        transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.5, this.plumeLightPosScratch);
+        drawLists.setPlumeLight(
+          this.plumeLightPosScratch[0],
+          this.plumeLightPosScratch[1],
+          this.plumeLightPosScratch[2],
+          0.42,
+          0.84,
+          1.0,
+          1.05,
+          48
+        );
+      } else if (spsActive) {
+        transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.2, this.plumeLightPosScratch);
+        drawLists.setPlumeLight(
+          this.plumeLightPosScratch[0],
+          this.plumeLightPosScratch[1],
+          this.plumeLightPosScratch[2],
+          1.0,
+          0.56,
+          0.32,
+          0.95,
+          30
+        );
+      } else if (lmDpsHot) {
+        const lmMat = lmSep.primaryIsLm ? this.vehicleModelMat : this.lmDockedModelMat;
+        transformPointMat4Into(lmMat, 0, 0, -2.4, this.plumeLightPosScratch);
+        drawLists.setPlumeLight(
+          this.plumeLightPosScratch[0],
+          this.plumeLightPosScratch[1],
+          this.plumeLightPosScratch[2],
+          1.0,
+          0.66,
+          0.26,
+          0.95,
+          26
+        );
+      }
+    }
+
     // =========================================================================
-    // PASS 1 (+ Pass 4 depth pre-pass): Solid Matte-Void Depth Occluders
+    // PASS 1 (+ Pass 4 depth pre-pass): Lit Dark Technical Surfaces & Occluders
     // =========================================================================
-    drawLists.pushOccluder(res.earthOccluderGpu, this.earthMvpMat);
-    drawLists.pushOccluder(res.moonOccluderGpu, this.moonMvpMat);
+    drawLists.pushOccluder(
+      res.earthOccluderGpu,
+      this.earthMvpMat,
+      this.earthModelMat,
+      SURFACE_MATERIAL_KIND.EARTH_GLOBE,
+      RIM_RGB.earth,
+      0.68,
+      true,
+      SILHOUETTE_RGBA.earth,
+      1.35
+    );
+    drawLists.pushOccluder(
+      res.moonOccluderGpu,
+      this.moonMvpMat,
+      this.moonModelMat,
+      SURFACE_MATERIAL_KIND.MOON_GLOBE,
+      RIM_RGB.moon,
+      0.52,
+      true,
+      SILHOUETTE_RGBA.moon,
+      1.25
+    );
 
     if (!isCockpit) {
       if (lmSep.primaryIsLm) {
-        drawLists.pushOccluder(res.lmOccluderGpu, this.vehicleMvpMat);
+        drawLists.pushOccluder(
+          res.lmOccluderGpu,
+          this.vehicleMvpMat,
+          this.vehicleModelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.lm,
+          0.56,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.35
+        );
       } else if (stackConfig === "SIVB_STACK") {
-        drawLists.pushOccluder(res.s4bClosedOccluderGpu, this.vehicleMvpMat);
-        drawLists.pushOccluder(res.csmOccluderGpu, this.csmSubMvpMat);
+        drawLists.pushOccluder(
+          res.s4bClosedOccluderGpu,
+          this.vehicleMvpMat,
+          this.vehicleModelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.vehicle,
+          0.52,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.35
+        );
+        drawLists.pushOccluder(
+          res.csmOccluderGpu,
+          this.csmSubMvpMat,
+          this.csmSubModelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.vehicle,
+          0.55,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.35
+        );
       } else {
-        drawLists.pushOccluder(res.csmOccluderGpu, this.vehicleMvpMat);
+        drawLists.pushOccluder(
+          res.csmOccluderGpu,
+          this.vehicleMvpMat,
+          this.vehicleModelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.vehicle,
+          0.55,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.35
+        );
         if (drawDockedOrSyntheticLm) {
-          drawLists.pushOccluder(res.lmOccluderGpu, this.lmDockedMvpMat);
+          drawLists.pushOccluder(
+            res.lmOccluderGpu,
+            this.lmDockedMvpMat,
+            this.lmDockedModelMat,
+            SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+            RIM_RGB.lm,
+            0.54,
+            true,
+            SILHOUETTE_RGBA.vehicle,
+            1.3
+          );
         }
       }
     }
     for (let i = 0; i < drawLists.companionCount; i++) {
       const item = drawLists.companions[i];
       if (item.gpu) {
-        drawLists.pushOccluder(item.gpu.occluderGpu, item.mvp);
+        drawLists.pushOccluder(
+          item.gpu.occluderGpu,
+          item.mvp,
+          item.modelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.vehicle,
+          0.45,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.25
+        );
       }
     }
 

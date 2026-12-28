@@ -211,3 +211,37 @@ export const XRAY_RGB: {
   moon: [PALETTE.moonGlobeXray[0], PALETTE.moonGlobeXray[1], PALETTE.moonGlobeXray[2]],
   stowedLm: [PALETTE.lmStowedCyan[0], PALETTE.lmStowedCyan[1], PALETTE.lmStowedCyan[2]],
 };
+
+/** Precomputed RGB 3-tuples for Pass 1 Fresnel grazing silhouette rims (zero per-frame allocations). */
+export const RIM_RGB: {
+  readonly vehicle: Rgb;
+  readonly lm: Rgb;
+  readonly earth: Rgb;
+  readonly moon: Rgb;
+  readonly lunarTerrain: Rgb;
+  readonly ocean: Rgb;
+  readonly kscPad: Rgb;
+  readonly reentryHot: Rgb;
+} = {
+  vehicle: [0.36, 0.72, 0.98],
+  lm: [0.46, 0.76, 0.96],
+  earth: [0.28, 0.72, 1.0],
+  moon: [0.68, 0.76, 0.88],
+  lunarTerrain: [0.32, 0.56, 0.82],
+  ocean: [0.22, 0.62, 0.88],
+  kscPad: [0.44, 0.58, 0.76],
+  reentryHot: [1.0, 0.44, 0.16],
+};
+
+/** Precomputed RGBA 4-tuples for Pass 3 dynamic GPU silhouette contours (zero per-frame allocations). */
+export const SILHOUETTE_RGBA: {
+  readonly vehicle: Rgba;
+  readonly earth: Rgba;
+  readonly moon: Rgba;
+  readonly reentryHot: Rgba;
+} = {
+  vehicle: hexToRgba("#7cc8ff", 0.78),
+  earth: hexToRgba("#5cb6ff", 0.76),
+  moon: hexToRgba("#b8c8de", 0.64),
+  reentryHot: hexToRgba("#ff7a33", 0.88),
+};

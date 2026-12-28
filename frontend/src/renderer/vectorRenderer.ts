@@ -15,8 +15,10 @@
 import {
   DEG_TO_RAD,
   TRANQUILITY_TERRAIN_META,
+  createDefaultGraphicsSettings,
   type CameraMode,
   type CameraState,
+  type GraphicsSettings,
   type ObservatorySnapshot,
   type RenderOverlayFlags,
   type TerrainPatchMeta,
@@ -26,10 +28,16 @@ import {
 import { BloomPipeline } from "./bloomPipeline";
 import { CameraController } from "./camera";
 import { createDefaultOverlayFlags } from "./dynamicOverlay";
-import { LinePipeline, type LineDrawOptions } from "./linePipeline";
-import { mat4LookAtCameraRelative, mat4Multiply, mat4Perspective, type Vec3Mut } from "./math";
-import { PALETTE } from "./palette";
 import {
+  LinePipeline,
+  type LineDrawOptions,
+  type SilhouetteDrawOptions,
+  type SolidSurfaceDrawOptions,
+} from "./linePipeline";
+import { mat4LookAtCameraRelative, mat4Multiply, mat4Perspective, type Vec3Mut } from "./math";
+import { PALETTE, RIM_RGB, SILHOUETTE_RGBA } from "./palette";
+import {
+  SURFACE_MATERIAL_KIND,
   SceneDrawLists,
   createSceneDriver,
   resolveSceneDriverStageId,
@@ -52,6 +60,7 @@ interface SharedGpuResources {
 export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererHandle {
   const camera = new CameraController();
   let overlays: RenderOverlayFlags = createDefaultOverlayFlags();
+  let graphics: GraphicsSettings = createDefaultGraphicsSettings();
   let snapshot: ObservatorySnapshot | null = null;
   let terrainMeta: TerrainPatchMeta = TRANQUILITY_TERRAIN_META;
   let hasExplicitTerrain = false;
@@ -69,6 +78,26 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     widthPxRes: 1,
     heightPxRes: 1,
     dpr: 1,
+  };
+  const surfaceDrawOpts: SolidSurfaceDrawOptions = {
+    mvp: viewProjMat,
+    modelMat: viewProjMat,
+    baseColor: PALETTE.voidBg,
+    surfaceKind: SURFACE_MATERIAL_KIND.VOID_FLAT,
+    rimColor: RIM_RGB.vehicle,
+    rimIntensity: 0,
+    lighting: drawLists.lighting,
+    graphics,
+  };
+  const silhouetteDrawOpts: SilhouetteDrawOptions = {
+    mvp: viewProjMat,
+    modelMat: viewProjMat,
+    widthPxRes: 1,
+    heightPxRes: 1,
+    dpr: 1,
+    color: SILHOUETTE_RGBA.vehicle,
+    widthPx: 1.25,
+    distanceTaper: 0.00004,
   };
 
   let cssWidth = Math.max(1, Math.floor(canvas.clientWidth || canvas.width || 1));
@@ -199,7 +228,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     }
 
     // =========================================================================
-    // PASS 1: Solid Matte-Void Depth Occluders (hidden-line mask)
+    // PASS 1: Lit Dark Technical Surfaces / Matte-Void Depth Occluders
     // =========================================================================
     ctx.enable(ctx.DEPTH_TEST);
     ctx.depthFunc(ctx.LEQUAL);
@@ -209,10 +238,19 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     ctx.enable(ctx.POLYGON_OFFSET_FILL);
     ctx.polygonOffset(1.4, 2.0);
 
+    surfaceDrawOpts.baseColor = PALETTE.voidBg;
+    surfaceDrawOpts.lighting = drawLists.lighting;
+    surfaceDrawOpts.graphics = graphics;
+
     for (let i = 0; i < drawLists.occluderCount; i++) {
       const slot = drawLists.occluders[i];
       if (slot.mesh) {
-        linePipeline.drawSolidOccluder(slot.mesh, slot.mvp, PALETTE.voidBg);
+        surfaceDrawOpts.mvp = slot.mvp;
+        surfaceDrawOpts.modelMat = slot.modelMat;
+        surfaceDrawOpts.surfaceKind = slot.surfaceKind;
+        surfaceDrawOpts.rimColor = slot.rimColor;
+        surfaceDrawOpts.rimIntensity = slot.rimIntensity;
+        linePipeline.drawSolidSurface(slot.mesh, surfaceDrawOpts);
       }
     }
     ctx.disable(ctx.POLYGON_OFFSET_FILL);
@@ -266,6 +304,29 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       drawOpts.mvp = slot.mvp;
       drawOpts.distanceTaper = slot.distanceTaper;
       linePipeline.drawLines(slot.buffer, drawOpts);
+    }
+
+    // PASS 3a: Dynamic View-Dependent GPU Silhouette Contours
+    if (graphics.silhouetteContours) {
+      silhouetteDrawOpts.widthPxRes = fbWidth;
+      silhouetteDrawOpts.heightPxRes = fbHeight;
+      silhouetteDrawOpts.dpr = dpr;
+      for (let i = 0; i < drawLists.occluderCount; i++) {
+        const slot = drawLists.occluders[i];
+        if (!slot.drawSilhouette || !slot.mesh || slot.mesh.silhouetteEdgeCount === 0) {
+          continue;
+        }
+        silhouetteDrawOpts.mvp = slot.mvp;
+        silhouetteDrawOpts.modelMat = slot.modelMat;
+        silhouetteDrawOpts.color = slot.silhouetteColor;
+        silhouetteDrawOpts.widthPx = slot.silhouetteWidthPx;
+        silhouetteDrawOpts.distanceTaper =
+          slot.surfaceKind === SURFACE_MATERIAL_KIND.EARTH_GLOBE ||
+          slot.surfaceKind === SURFACE_MATERIAL_KIND.MOON_GLOBE
+            ? 0
+            : 0.00004;
+        linePipeline.drawSilhouettes(slot.mesh, silhouetteDrawOpts);
+      }
     }
 
     if (drawLists.additiveLineCount > 0) {
@@ -388,6 +449,12 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     overlays = { ...overlays, ...flags };
   };
 
+  const setGraphicsSettings = (settings: Partial<GraphicsSettings>): void => {
+    graphics = { ...graphics, ...settings };
+  };
+
+  const getGraphicsSettings = (): GraphicsSettings => ({ ...graphics });
+
   const getCameraState = (): CameraState => camera.getCameraState();
 
   const render = (nowMs: number): void => {
@@ -421,7 +488,18 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
 
     const scene = ensureActiveScene(sharedGpu);
     drawLists.reset();
-    scene.prepareFrame(sharedGpu.sceneCtx, snapshot, cam, overlays, viewProjMat, nowMs, drawLists);
+    drawLists.graphics = graphics;
+    drawLists.lighting.timeSec = nowMs * 0.001;
+    scene.prepareFrame(
+      sharedGpu.sceneCtx,
+      snapshot,
+      cam,
+      overlays,
+      viewProjMat,
+      nowMs,
+      drawLists,
+      graphics
+    );
     executeFourPassPipeline(gl, sharedGpu);
   };
 
@@ -444,6 +522,8 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     orbitCamera,
     zoomCamera,
     setOverlays,
+    setGraphicsSettings,
+    getGraphicsSettings,
     getCameraState,
     render,
     dispose,

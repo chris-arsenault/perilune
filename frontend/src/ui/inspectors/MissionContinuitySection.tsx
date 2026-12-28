@@ -4,6 +4,7 @@ import {
   type AscentRendezvousTelemetry,
   type CislunarTelemetry,
   type MissionContinuityTelemetry,
+  type ReentryTelemetry,
 } from "../../contracts";
 import { formatGet, formatMass, safeFinite } from "../format";
 import { useExplain } from "../observatoryPopupContext";
@@ -14,6 +15,7 @@ import {
   buildMissionHandoffPopup,
   buildMissionManeuverWindowsPopup,
   buildMissionPropellantTreePopup,
+  buildMissionSmJettisonPopup,
   buildMissionStagingPopup,
 } from "../popupContentInspectors";
 
@@ -21,6 +23,7 @@ export interface MissionContinuitySectionProps {
   mission: MissionContinuityTelemetry;
   cislunar?: CislunarTelemetry | null;
   ascent?: AscentRendezvousTelemetry | null;
+  reentry?: ReentryTelemetry | null;
 }
 
 const S1C_INITIAL_PROP_KG = SATURN_V_STAGES[0].propellantMassKg;
@@ -53,8 +56,14 @@ function formatGearStatus(frac: number): { label: string; toneClass: string } {
 function formatDockStatus(
   mission: MissionContinuityTelemetry,
   cislunar: CislunarTelemetry | null,
-  ascent: AscentRendezvousTelemetry | null
+  ascent: AscentRendezvousTelemetry | null,
+  reentry: ReentryTelemetry | null
 ): { label: string; toneClass: string } {
+  if (mission.activeLeg === "RETURN" || reentry) {
+    return reentry && !reentry.lmJettisoned
+      ? { label: "DOCKED PRE-TEI", toneClass: "obs-txt-emerald" }
+      : { label: "LM JETTISONED", toneClass: "obs-txt-cyan" };
+  }
   if (ascent?.docked) {
     return { label: "HARD DOCKED", toneClass: "obs-txt-emerald" };
   }
@@ -83,23 +92,37 @@ export function MissionContinuitySection({
   mission,
   cislunar = null,
   ascent = null,
+  reentry = null,
 }: MissionContinuitySectionProps) {
   const explain = useExplain();
   const { propellants } = mission;
   const gear = formatGearStatus(propellants.lmGearDeployFrac);
-  const dock = formatDockStatus(mission, cislunar, ascent);
+  const dock = formatDockStatus(mission, cislunar, ascent, reentry);
   const lmStaged = Boolean(propellants.lmStaged || ascent?.staged);
   const showLmStaging =
     propellants.lmStaged !== undefined || mission.activeLeg === "ASCENT" || ascent !== null;
+  const smJettisoned = Boolean(
+    propellants.smJettisoned || mission.smJettisoned || reentry?.smJettisoned
+  );
+  const showSmJettison =
+    propellants.smJettisoned !== undefined ||
+    mission.smJettisoned !== undefined ||
+    mission.activeLeg === "RETURN" ||
+    reentry !== null;
   const lmDpsTotalKg =
     Math.max(0, safeFinite(propellants.lmDpsFuelKg, 0)) +
     Math.max(0, safeFinite(propellants.lmDpsOxKg, 0));
   const hasAscentWindow = mission.ascentWindowSec !== null && mission.ascentWindowSec !== undefined;
+  const hasTeiWindow = mission.teiWindowSec !== null && mission.teiWindowSec !== undefined;
+  const hasMccReturn =
+    mission.mccReturnDeltaVMps !== null && mission.mccReturnDeltaVMps !== undefined;
   const hasWindows =
     mission.tliWindowSec !== null ||
     mission.mcc2DeltaVMps !== null ||
     mission.doiWindowSec !== null ||
-    hasAscentWindow;
+    hasAscentWindow ||
+    hasTeiWindow ||
+    hasMccReturn;
 
   const propRows: readonly {
     id: string;
@@ -192,7 +215,7 @@ export function MissionContinuitySection({
             data-testid="mission-lm-dock-status"
             {...explain(
               "mission-lm-dock",
-              () => buildMissionDockPopup(mission, cislunar, ascent),
+              () => buildMissionDockPopup(mission, cislunar, ascent, reentry),
               "left"
             )}
           >
@@ -212,6 +235,22 @@ export function MissionContinuitySection({
               <span>LM STAGING</span>
               <span className={`obs-val ${lmStaged ? "obs-txt-amber" : "obs-txt-dim"}`}>
                 {lmStaged ? "LM STAGED" : "MATED"}
+              </span>
+            </div>
+          )}
+          {showSmJettison && (
+            <div
+              className="obs-kv"
+              data-testid="mission-sm-jettison-status"
+              {...explain(
+                "mission-sm-jettison",
+                () => buildMissionSmJettisonPopup(mission, reentry),
+                "left"
+              )}
+            >
+              <span>SM JETTISON</span>
+              <span className={`obs-val ${smJettisoned ? "obs-txt-amber" : "obs-txt-cyan"}`}>
+                {smJettisoned ? "SM JETTISONED" : "ATTACHED"}
               </span>
             </div>
           )}
@@ -264,6 +303,20 @@ export function MissionContinuitySection({
                 <span>ASCENT WINDOW</span>
                 <span className="obs-val obs-txt-emerald">
                   GET {formatGet(mission.ascentWindowSec!)}
+                </span>
+              </div>
+            )}
+            {hasTeiWindow && (
+              <div className="obs-kv" data-testid="mission-tei-window">
+                <span>TEI WINDOW</span>
+                <span className="obs-val obs-txt-cyan">GET {formatGet(mission.teiWindowSec!)}</span>
+              </div>
+            )}
+            {hasMccReturn && (
+              <div className="obs-kv" data-testid="mission-mcc5-dv">
+                <span>MCC-5 ΔV</span>
+                <span className="obs-val obs-txt-amber">
+                  {safeFinite(mission.mccReturnDeltaVMps!, 0).toFixed(2)} m/s
                 </span>
               </div>
             )}

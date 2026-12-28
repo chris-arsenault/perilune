@@ -16,6 +16,7 @@ import {
   formatPhaseLabel,
   formatPresetLabel,
   formatTouchdownStatus,
+  safeFinite,
 } from "./format";
 import {
   MISSION_STAGES,
@@ -39,6 +40,7 @@ import {
   buildOperationModePopup,
   buildPhasePopup,
   buildPresetPopup,
+  buildReentryStatusBadgePopup,
   buildStageSwitchPopup,
   buildTouchdownStatusPopup,
   buildTransportPopup,
@@ -158,9 +160,52 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
   const launch = stageMeta.capabilities.hasAero ? (snapshot?.launch ?? null) : null;
   const cislunar = stageMeta.capabilities.hasCislunar ? (snapshot?.cislunar ?? null) : null;
   const ascent = stageMeta.capabilities.hasAscent ? (snapshot?.ascent ?? null) : null;
+  const reentry = stageMeta.capabilities.hasReentry ? (snapshot?.reentry ?? null) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
+  const reentryBadgeBlackout = Boolean(reentry?.commBlackout);
+  const reentryBadgeLabel = reentryBadgeBlackout
+    ? "COMM BLACKOUT"
+    : reentry?.splashedDown || phase === "SPLASHDOWN"
+      ? "SPLASHDOWN"
+      : reentry?.mainChutesDeployed || phase === "MAIN_CHUTES"
+        ? "3× MAINS"
+        : reentry?.drogueDeployed || phase === "DROGUE_DEPLOY"
+          ? "DROGUES"
+          : phase === "ENTRY_PLASMA"
+            ? `PLASMA · ${safeFinite(reentry?.gLoad ?? 0, 0).toFixed(1)}G`
+            : phase === "ENTRY_INTERFACE"
+              ? "ENTRY EI"
+              : reentry?.smJettisoned || phase === "SM_JETTISON"
+                ? "SM JETTISON"
+                : reentry?.spsIgnited || phase === "TEI_BURN"
+                  ? "TEI SPS"
+                  : phase === "MCC_RETURN_BURN"
+                    ? "MCC-5"
+                    : phase === "TRANSEARTH_COAST"
+                      ? "TEC COAST"
+                      : "LM JETTISON";
+  const reentryBadgeTone = reentryBadgeBlackout
+    ? "crimson"
+    : reentry?.splashedDown ||
+        phase === "SPLASHDOWN" ||
+        reentry?.mainChutesDeployed ||
+        phase === "MAIN_CHUTES"
+      ? "emerald"
+      : phase === "ENTRY_PLASMA"
+        ? "crimson"
+        : reentry?.drogueDeployed || phase === "DROGUE_DEPLOY"
+          ? "cyan"
+          : reentry?.smJettisoned ||
+              reentry?.spsIgnited ||
+              phase === "SM_JETTISON" ||
+              phase === "ENTRY_INTERFACE" ||
+              phase === "TEI_BURN"
+            ? "amber"
+            : phase === "MCC_RETURN_BURN" || phase === "TRANSEARTH_COAST"
+              ? "cyan"
+              : "muted";
   const ascentBadgeLabel =
     ascent?.docked || phase === "DOCKED_LUNAR_ORBIT"
       ? "HARD DOCK"
@@ -238,6 +283,18 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
           {...explain("ascent-status", () => buildAscentStatusBadgePopup(phase, ascent), "bottom")}
         >
           {ascentBadgeLabel}
+        </span>
+      ) : stageMeta.capabilities.hasReentry ? (
+        <span
+          className={`obs-pill obs-pill--${reentryBadgeTone} ${reentryBadgeBlackout ? "obs-pill--blackout-flash" : ""}`}
+          data-testid="reentry-status-badge"
+          {...explain(
+            "reentry-status",
+            () => buildReentryStatusBadgePopup(phase, reentry),
+            "bottom"
+          )}
+        >
+          {reentryBadgeLabel}
         </span>
       ) : (
         touchdownStatus !== "IN_FLIGHT" && (

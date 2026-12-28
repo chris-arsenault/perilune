@@ -13,6 +13,7 @@ import type {
   MissionStageId,
   ObservatorySnapshot,
   OperationMode,
+  ReentryTelemetry,
   RenderOverlayFlags,
   SimScenarioPreset,
   TouchdownStatus,
@@ -61,11 +62,13 @@ export function buildDockTogglePopup(
       ? "Shows or hides the left Flight Deck console (Block II DSKY, FDAI 8-Ball, and Hand Controller / Physics Lab)."
       : capabilities.hasLpd
         ? "Shows or hides the right Deep Process Inspector (Block II AGC core, DAP & Klumpp guidance, and 6-DOF vehicle telemetry)."
-        : capabilities.hasAscent
-          ? "Shows or hides the right Deep Process Inspector (Block II LGC core, P12 / P32–P35 ascent & rendezvous guidance, and 6-DOF LM-5 Ascent Stage telemetry)."
-          : capabilities.hasCislunar
-            ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P15 / P40 cislunar guidance, and 6-DOF CSM-107 Columbia telemetry)."
-            : "Shows or hides the right Deep Process Inspector (Block II CMC core, P11 / IGM ascent guidance, and 6-DOF Saturn V telemetry).",
+        : capabilities.hasReentry
+          ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P40 TEI & P61–P67 lifting entry guidance, and 6-DOF CM-107 Columbia return telemetry)."
+          : capabilities.hasAscent
+            ? "Shows or hides the right Deep Process Inspector (Block II LGC core, P12 / P32–P35 ascent & rendezvous guidance, and 6-DOF LM-5 Ascent Stage telemetry)."
+            : capabilities.hasCislunar
+              ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P15 / P40 cislunar guidance, and 6-DOF CSM-107 Columbia telemetry)."
+              : "Shows or hides the right Deep Process Inspector (Block II CMC core, P11 / IGM ascent guidance, and 6-DOF Saturn V telemetry).",
     howToRead:
       "Highlighted cyan means the dock is visible. Collapse either dock to widen the 3D vector wireframe viewport.",
     now: open ? "VISIBLE" : "COLLAPSED",
@@ -109,9 +112,11 @@ export function buildRomBadgePopup(
     ? "IBM LVDC steers Saturn V TVC & staging in AUTO while Block II CMC executes real opcodes over hardware channels in P11 Monitor (taking over as CMC BACKUP in MANUAL)."
     : capabilities.hasCislunar
       ? "IBM LVDC steers S-IVB TLI until SECO-2 detachment; Block II CMC Colossus runs real opcodes over hardware channels as P15 Monitor during TLI and 100% primary thereafter."
-      : capabilities.hasAscent
-        ? "Every RS-18 APS ignition/cutoff, 16-jet RCS rendezvous burn, and DSKY update comes strictly from this Block II LGC executing real opcodes across P12 & P32–P35."
-        : "Every steering command, DPS throttle setting, and DSKY update comes strictly from this Block II LGC executing real opcodes over hardware channels.";
+      : capabilities.hasReentry
+        ? "Every AJ10-137 SPS TEI burn, Service Module jettison, 12-jet CM-RCS lifting bank reversal, and DSKY update comes strictly from this Block II CMC executing real opcodes across P40 & P61–P67."
+        : capabilities.hasAscent
+          ? "Every RS-18 APS ignition/cutoff, 16-jet RCS rendezvous burn, and DSKY update comes strictly from this Block II LGC executing real opcodes across P12 & P32–P35."
+          : "Every steering command, DPS throttle setting, and DSKY update comes strictly from this Block II LGC executing real opcodes over hardware channels.";
   return {
     category: "MISSION",
     title: popupCopy.computerTitle,
@@ -228,12 +233,12 @@ export function buildContinuousMissionBadgePopup(
       label: `${mission.activeLeg} · ${mission.handoffCount} HO`,
       tone,
     },
-    what: "Apollo 11 flies continuously from KSC LC-39A through Earth Orbit, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM Undocking, DOI, Powered Descent, Tranquility Base liftoff, and Coelliptic Rendezvous docking with CSM-107 Columbia without resetting state or propellant.",
+    what: "Apollo 11 flies continuously from KSC LC-39A through Earth Orbit, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM Undocking, DOI, Powered Descent, Tranquility Base liftoff, Coelliptic Rendezvous docking, TEI, Reentry, and Pacific Ocean Splashdown without resetting state or propellant.",
     howToRead:
-      "The LAUNCH · CISLUNAR · DESCENT · ASCENT stage tabs advance automatically as exact coordinate handoffs occur; clicking any stage or preset jumps directly to that exploration/debug checkpoint and continues seamlessly forward from there.",
+      "The LAUNCH · CISLUNAR · DESCENT · ASCENT · RETURN stage tabs advance automatically as exact coordinate handoffs occur; clicking any stage or preset jumps directly to that exploration/debug checkpoint and continues seamlessly forward from there.",
     now: `ACTIVE LEG: ${mission.activeLeg} (${stageMeta.descriptor.shortLabel}) · GET ${formatGet(mission.missionElapsedSec)} · ${mission.handoffCount} exact handoff${mission.handoffCount === 1 ? "" : "s"}`,
     means: mission.continuousMission
-      ? "Running the unbroken LC-39A → Tranquility Base → Lunar Orbit Hard Dock mission with LM-5 stowed inside the SLA from T+0 and full propellant continuity."
+      ? "Running the unbroken 195-hour LC-39A → Tranquility Base → Lunar Orbit Hard Dock → Pacific Splashdown mission with full propellant continuity."
       : "Started from a jump-in checkpoint and flying continuously forward across upcoming mission legs.",
     tone,
   };
@@ -256,7 +261,7 @@ export function buildStageSwitchPopup(
     },
     what: popupCopy.stageWhat,
     howToRead:
-      "Tracks live leg progression (LAUNCH → CISLUNAR → DESCENT → ASCENT) automatically during continuous flight. Clicking another stage jumps straight to that leg as an exploration/debug checkpoint and continues seamlessly forward.",
+      "Tracks live leg progression (LAUNCH → CISLUNAR → DESCENT → ASCENT → RETURN) automatically during continuous flight. Clicking another stage jumps straight to that leg as an exploration/debug checkpoint and continues seamlessly forward.",
     now: isActive ? popupCopy.stageActiveNow : popupCopy.stageStandbyNow,
     means: isActive ? popupCopy.stageActiveMeans : popupCopy.stageStandbyMeans,
     tone: activeTone,
@@ -566,6 +571,152 @@ export function buildAscentRadarBadgePopup(ascent: AscentRendezvousTelemetry | n
   };
 }
 
+export function buildReentryStatusBadgePopup(
+  phase: GuidancePhase,
+  reentry: ReentryTelemetry | null
+): PopupContent {
+  if (!reentry) {
+    return {
+      category: "VEHICLE",
+      title: "CM-107 RETURN & ENTRY STATUS",
+      badge: { label: "STANDBY", tone: "muted" },
+      what: "Displays the active Stage 5 return propulsion, Service Module separation, atmospheric plasma heating, parachute deployment, or Pacific splashdown milestone.",
+      howToRead:
+        "Progresses TEI SPS → TEC COAST → SM JETTISON → PLASMA · x.xG → DROGUES → 3× MAINS → SPLASHDOWN.",
+      now: "INITIALIZING STAGE 5 RETURN",
+      means: "Loading CSM-107 / CM-107 Columbia return telemetry.",
+      tone: "muted",
+    };
+  }
+  const gLoad = safeFinite(reentry.gLoad, 0);
+  const peakG = safeFinite(reentry.peakGLoad, 0);
+  const tempK = Math.round(safeFinite(reentry.heatShieldTempK, 300));
+  const tone: PopupTone =
+    reentry.splashedDown ||
+    phase === "SPLASHDOWN" ||
+    reentry.mainChutesDeployed ||
+    phase === "MAIN_CHUTES"
+      ? "emerald"
+      : phase === "ENTRY_PLASMA" || reentry.commBlackout
+        ? "crimson"
+        : reentry.drogueDeployed || phase === "DROGUE_DEPLOY"
+          ? "cyan"
+          : reentry.smJettisoned ||
+              reentry.spsIgnited ||
+              phase === "SM_JETTISON" ||
+              phase === "ENTRY_INTERFACE" ||
+              phase === "TEI_BURN"
+            ? "amber"
+            : phase === "MCC_RETURN_BURN" || phase === "TRANSEARTH_COAST"
+              ? "cyan"
+              : "muted";
+  const label =
+    reentry.splashedDown || phase === "SPLASHDOWN"
+      ? "SPLASHDOWN"
+      : reentry.mainChutesDeployed || phase === "MAIN_CHUTES"
+        ? "3× MAINS"
+        : reentry.drogueDeployed || phase === "DROGUE_DEPLOY"
+          ? "DROGUES"
+          : phase === "ENTRY_PLASMA"
+            ? `PLASMA · ${gLoad.toFixed(1)}G`
+            : phase === "ENTRY_INTERFACE"
+              ? "ENTRY EI"
+              : reentry.smJettisoned || phase === "SM_JETTISON"
+                ? "SM JETTISON"
+                : reentry.spsIgnited || phase === "TEI_BURN"
+                  ? "TEI SPS"
+                  : phase === "MCC_RETURN_BURN"
+                    ? "MCC-5"
+                    : phase === "TRANSEARTH_COAST"
+                      ? "TEC COAST"
+                      : "LM JETTISON";
+  const means = reentry.splashedDown
+    ? `CM-107 Columbia has splashed down safely in the Pacific Recovery Zone (${formatHudDistance(reentry.rangeToHornetM)} from USS Hornet CV-12).`
+    : reentry.mainChutesDeployed
+      ? `Three 25.4 m Ringsail main parachutes inflated (${Math.round(safeFinite(reentry.mainChutesDeployFrac, 0) * 100)}%) slowing CM-107 toward ~9 m/s Pacific splashdown.`
+      : reentry.drogueDeployed
+        ? `Two 5.0 m conical ribbon drogue chutes stabilizing descent (${Math.round(safeFinite(reentry.drogueDeployFrac, 0) * 100)}%) ahead of 10,000 ft main chute opening.`
+        : phase === "ENTRY_PLASMA" || reentry.plasmaIntensity > 0.05
+          ? `Hypersonic lifting entry at ${gLoad.toFixed(2)} G (peak ${peakG.toFixed(2)} G) with AVCOAT shield at ${tempK} K.`
+          : phase === "ENTRY_INTERFACE"
+            ? `Crossing 400,000 ft Entry Interface (121.92 km) at ${formatHudSpeed(reentry.earthSpeedMps)} m/s with blunt AVCOAT shield aligned.`
+            : reentry.smJettisoned
+              ? "Service Module jettisoned — CM-107 flying solo blunt heat-shield forward on 12-jet CM-RCS."
+              : phase === "MCC_RETURN_BURN"
+                ? `Executing return midcourse trim (MCC-5) to lock the -6.48° Entry Interface corridor.`
+                : reentry.spsIgnited
+                  ? `AJ10-137 SPS firing for Trans-Earth Injection (${safeFinite(reentry.teiVgoMps, 0).toFixed(1)} m/s Vgo remaining).`
+                  : phase === "LM_JETTISON"
+                    ? "Jettisoning LM-5 Eagle Ascent Stage in lunar orbit ahead of far-side Trans-Earth Injection."
+                    : `Coasting across Transearth space ${formatHudDistance(reentry.earthDistanceM)} from Earth.`;
+  return {
+    category: "VEHICLE",
+    title: "CM-107 RETURN & REENTRY STATUS",
+    badge: { label, tone },
+    what: "Live milestone annunciator for Apollo 11 Stage 5: far-side TEI SPS burn, Service Module jettison, hypersonic plasma G-load, drogue/main chutes, and Pacific splashdown.",
+    howToRead:
+      "Amber during SPS TEI & SM jettison, crimson during hypersonic plasma heating, cyan under drogues, emerald under 3× Ringsail mains and at Pacific splashdown.",
+    now: `${label} · ${gLoad.toFixed(2)} G · AVCOAT ${tempK} K · Hornet ${formatHudDistance(reentry.rangeToHornetM)}`,
+    means,
+    tone,
+  };
+}
+
+export function buildReentryCommBadgePopup(
+  phase: GuidancePhase,
+  reentry: ReentryTelemetry | null
+): PopupContent {
+  if (!reentry) {
+    return {
+      category: "SENSOR",
+      title: "S-BAND COMMUNICATIONS & RECOVERY LINK",
+      badge: { label: "STANDBY", tone: "muted" },
+      what: "Monitors S-band radio link integrity through ionized hypersonic plasma blackout and recovery beacon range to USS Hornet (CV-12).",
+      howToRead:
+        "COMM BLACKOUT flashes crimson whenever stagnation heat flux ionizes the bow-shock sheath above 15 W/cm², blocking S-band telemetry.",
+      now: "AWAITING TELEMETRY",
+      means: "Initializing Stage 5 communications status.",
+      tone: "muted",
+    };
+  }
+  const flux = safeFinite(reentry.heatFluxWcm2, 0);
+  const blackout = Boolean(reentry.commBlackout);
+  const splashed = Boolean(reentry.splashedDown || phase === "SPLASHDOWN");
+  const tone: PopupTone = blackout
+    ? "crimson"
+    : splashed
+      ? "emerald"
+      : reentry.drogueDeployed || reentry.mainChutesDeployed
+        ? "cyan"
+        : reentry.smJettisoned
+          ? "amber"
+          : "emerald";
+  const label = blackout
+    ? "COMM BLACKOUT"
+    : splashed
+      ? "USS HORNET"
+      : reentry.drogueDeployed || reentry.mainChutesDeployed
+        ? `HRNT ${formatHudDistance(reentry.rangeToHornetM)}`
+        : reentry.smJettisoned
+          ? "CM-107 SOLO"
+          : "S-BAND AOS";
+  return {
+    category: "SENSOR",
+    title: blackout ? "S-BAND PLASMA COMM BLACKOUT" : "S-BAND LINK & USS HORNET RECOVERY",
+    badge: { label, tone },
+    what: "Tracks S-band radio blackout caused by ionized hypersonic plasma around CM-107 (>15 W/cm² stagnation heat flux) and surface range to USS Hornet (CV-12).",
+    howToRead:
+      "Flashing crimson COMM BLACKOUT indicates plasma sheath ionization blocking Mission Control voice & telemetry; S-BAND AOS / USS HORNET confirms clear acquisition.",
+    now: `${label} · Flux ${flux.toFixed(1)} W/cm² · Hornet ${formatHudDistance(reentry.rangeToHornetM)}`,
+    means: blackout
+      ? `Ionized bow-shock plasma (${flux.toFixed(1)} W/cm²) is blocking S-band voice & telemetry — CMC Colossus flies autonomously through blackout.`
+      : splashed
+        ? `Recovery beacon active — USS Hornet (CV-12) recovery helicopters inbound (${formatHudDistance(reentry.rangeToHornetM)}).`
+        : "S-band radio link nominal with Mission Control Houston.",
+    tone,
+  };
+}
+
 export function buildPhasePopup(phase: GuidancePhase): PopupContent {
   const details: Record<GuidancePhase, { prog: string; summary: string; tone: PopupTone }> = {
     PRE_PDI: {
@@ -829,6 +980,17 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     phase === "TPF_BRAKING" ||
     phase === "LUNAR_DOCKING" ||
     phase === "DOCKED_LUNAR_ORBIT";
+  const isReentryPhase =
+    phase === "LM_JETTISON" ||
+    phase === "TEI_BURN" ||
+    phase === "TRANSEARTH_COAST" ||
+    phase === "MCC_RETURN_BURN" ||
+    phase === "SM_JETTISON" ||
+    phase === "ENTRY_INTERFACE" ||
+    phase === "ENTRY_PLASMA" ||
+    phase === "DROGUE_DEPLOY" ||
+    phase === "MAIN_CHUTES" ||
+    phase === "SPLASHDOWN";
   return {
     category: "MISSION",
     title: "ACTIVE MISSION PHASE",
@@ -839,14 +1001,18 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
         ? "Displays the active Apollo 11 cislunar & lunar-orbit phase (LVDC-steered S-IVB TLI with CMC P15 Monitor → CMC Primary P20 TD&E Docking → P00 Coast & PTC → P40 MCC/LOI-1 → P20 Lunar Orbit → LM Undocking → P30/P40 DOI)."
         : isAscentPhase
           ? "Displays the active Apollo 11 Lunar Ascent & Rendezvous program executing inside Block II LGC Luminary (Surface Stay → P12 Powered Ascent → Ascent Orbit → P32 CSI → P33 CDH → P34 TPI 26.6° → P35 TPF Braking → Lunar Docking → Hard Dock)."
-          : "Displays the current Apollo 11 Powered Descent program executing inside the Block II LGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
+          : isReentryPhase
+            ? "Displays the active Apollo 11 Return, Reentry & Splashdown phase flown by Block II CMC Colossus (LM Jettison → P40 TEI SPS → P00/P23 Transearth Coast & MCC-5 → P61/P62 SM Jettison → P63 Entry Interface → P64/P67 Lifting Plasma Entry → Drogues → 3× Main Ringsails → Pacific Splashdown)."
+            : "Displays the current Apollo 11 Powered Descent program executing inside the Block II LGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
     howToRead: isLaunchPhase
       ? "Muted on pad, cyan during active S-IC/S-II/S-IVB powered ascent, emerald upon SECO-1 Earth Parking Orbit insertion."
       : isCislunarPhase
         ? "Cyan during active TLI/MCC/LOI-1/DOI burns, amber during TD&E docking & LM Undocking, muted during long coast, emerald once captured in Lunar Orbit."
         : isAscentPhase
           ? "Emerald on Tranquility Base stay and at Hard Dock with Columbia, cyan during P12/CSI/CDH/TPI maneuvers, muted in orbital coast, amber during TPF braking & final docking."
-          : "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
+          : isReentryPhase
+            ? "Cyan during TEI/MCC-5/Drogues, muted in Transearth Coast, amber at SM Jettison & Entry Interface, crimson during hypersonic plasma heating & S-band blackout, emerald under 3× main chutes and at Pacific splashdown."
+            : "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
     now: `${formatPhaseLabel(phase)} — ${info.prog}`,
     means: info.summary,
     tone: info.tone,
@@ -873,7 +1039,9 @@ export function buildOperationModePopup(
       ? "In AUTO, LGC Luminary flies and AutomatedCrew keys the DSKY (V16 N68, KEY REL). In MANUAL, AutomatedCrew yields control so you can fly with the stick, W/S/A/D/Q/E, and ROD ±1."
       : capabilities.hasAscent
         ? "In AUTO, Block II LGC Luminary flies P12 Ascent & P32–P35 Rendezvous while AutomatedCrew keys the DSKY (V16 N76, V16 N81, KEY REL). In MANUAL, AutomatedCrew yields control so you can steer the 16-jet LM RCS with the stick, W/S/A/D/Q/E, and DSKY."
-        : "In AUTO, the primary flight computer steers and AutomatedCrew presses real DSKY keys. In MANUAL, steering transfers to Block II CMC (CMC BACKUP during Saturn V/TLI) and AutomatedCrew yields the stick and DSKY to you.",
+        : capabilities.hasReentry
+          ? "In AUTO, Block II CMC Colossus flies P40 TEI, Transearth Coast, and P61–P67 Lifting Entry bank reversals via 12-jet CM-RCS while AutomatedCrew keys the DSKY (V16 N40, V16 N64, KEY REL). In MANUAL, AutomatedCrew yields control so you can roll CM-107's bank angle and steer the 12-jet CM-RCS with the stick, W/S/A/D/Q/E, and DSKY."
+          : "In AUTO, the primary flight computer steers and AutomatedCrew presses real DSKY keys. In MANUAL, steering transfers to Block II CMC (CMC BACKUP during Saturn V/TLI) and AutomatedCrew yields the stick and DSKY to you.",
     now:
       activeMode === "AUTO" ? "AUTO (Flight Computer + AutomatedCrew)" : "MANUAL (Pilot Override)",
     means: isActive
@@ -1162,16 +1330,16 @@ export function buildPresetPopup(
       start: "GET 77:00 · Lunar SOI · Pre-LOI",
     },
     FULL_MISSION: {
-      title: "FULL MISSION (LC-39A → MOON → DOCK)",
-      what: "Primary continuous zero-reset Apollo 11 mission from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM-5 undocking & gear deploy, DOI, Powered Descent touchdown, lunar liftoff, and lunar-orbit hard dock with CSM-107 Columbia.",
-      read: "Every leg transition is an exact mathematical frame handoff preserving 6-DOF state, GET, and all propellant tanks carried from Pad 39A with zero checkpoint resets.",
-      start: "GET 00:00:00 · KSC LC-39A · Primary Full Mission",
+      title: "FULL MISSION (LC-39A → MOON → PACIFIC)",
+      what: "Primary continuous 195-hour zero-reset Apollo 11 mission from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM-5 undocking & gear deploy, DOI, Powered Descent touchdown, lunar liftoff, lunar-orbit hard dock with CSM-107 Columbia, far-side TEI, Transearth Coast, SM jettison, lifting plasma reentry, parachutes, and Pacific Ocean splashdown near USS Hornet (CV-12).",
+      read: "Every leg transition across all 5 stages is an exact mathematical frame handoff preserving 6-DOF state, GET, and all propellant tanks carried from Pad 39A with zero checkpoint resets.",
+      start: "GET 00:00:00 · KSC LC-39A · Primary 195h Full Mission",
     },
     LUNAR_ORBIT_DOI: {
       title: "LUNAR ORBIT → UNDOCK & DOI",
-      what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, seamless Powered Descent, and lunar ascent & rendezvous back to Columbia.",
-      read: "Watch Columbia remain overhead in 110 km orbit as Eagle deploys its landing gear, lowers perilune to 15.2 km, lands at Tranquility Base, and later lifts off to re-dock.",
-      start: "110 km Lunar Orbit · Undock, DOI → Landing → Ascent",
+      what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, seamless Powered Descent, lunar ascent & docking, far-side TEI, reentry, and Pacific splashdown.",
+      read: "Watch Columbia remain overhead in 110 km orbit as Eagle deploys its landing gear, lowers perilune to 15.2 km, lands at Tranquility Base, lifts off to re-dock, and returns home to the Pacific.",
+      start: "110 km Lunar Orbit · Undock, DOI → Landing → Ascent → Return",
     },
     ASCENT_FULL: {
       title: "FULL LUNAR ASCENT & RENDEZVOUS",
@@ -1253,10 +1421,10 @@ export function buildPresetPopup(
     now: isActive ? `ACTIVE (${info.start})` : `READY (${info.start})`,
     means: isActive
       ? isPrimaryFullMission
-        ? "Primary continuous LC-39A → Moon mission is loaded."
+        ? "Primary 195-hour continuous LC-39A → Moon → Pacific Splashdown mission is loaded."
         : "This jump-in exploration/debug checkpoint is loaded and continues seamlessly forward."
       : isPrimaryFullMission
-        ? "Click to restart the primary continuous Apollo 11 full mission from Pad 39A T+0."
+        ? "Click to restart the primary 195-hour continuous Apollo 11 full mission from Pad 39A T+0."
         : "Click to jump directly to this exploration/debug checkpoint (the mission continues seamlessly forward from here).",
     tone: isActive ? "cyan" : isPrimaryFullMission ? "emerald" : "muted",
   };
@@ -1395,9 +1563,9 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch) and a 9-track stage-adaptive Voltaflora soundtrack.",
+      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a 9-track stage-adaptive Voltaflora soundtrack.",
       howToRead:
-        "Music crossfades automatically across all 9 mission cues spanning Saturn V Launch, Cislunar Coast & LOI, Lunar Powered Descent, and Lunar Ascent & Rendezvous.",
+        "Music crossfades automatically across all 9 mission cues spanning Saturn V Launch, Cislunar Coast & LOI, Lunar Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Pacific Splashdown.",
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked
@@ -1417,7 +1585,7 @@ export function buildAudioPopup(
       category: "TRANSPORT",
       title: "STAGE-REACTIVE SOUNDTRACK",
       badge: { label: soundState.musicEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-      what: "Toggles the 9-track Voltaflora mission soundtrack (3 Saturn V Launch + 2 Cislunar/LOI + 4 Lunar Powered Descent cues) that crossfades smoothly across flight phases.",
+      what: "Toggles the 9-track Voltaflora mission soundtrack spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with smooth equal-power crossfades.",
       howToRead:
         "Independent from cockpit SFX — mute music while keeping DSKY beeps and thruster audio.",
       now: soundState.musicEnabled ? `ON (${soundState.activeTrackTitle})` : "OFF",
@@ -1434,7 +1602,7 @@ export function buildAudioPopup(
     category: "TRANSPORT",
     title: "COCKPIT & ENGINE SFX",
     badge: { label: soundState.sfxEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-    what: "Toggles synthesized Web Audio hardware feedback: DSKY key boops, 1202/1201 alarm tones, DPS rumble, RCS pulses, and contact light chimes.",
+    what: "Toggles synthesized Web Audio hardware feedback: DSKY key boops, 1202/1201 alarm tones, F-1/J-2/SPS/DPS/APS engine rumble, RCS pulses, contact light chimes, SM jettison, reentry plasma roar, S-band blackout static/AOS, parachutes, and Pacific splashdown.",
     howToRead:
       "Audible cues let you hear RCS thruster firing, throttle changes, and alarms even while focusing on the 3D viewport.",
     now: soundState.sfxEnabled ? "ON" : "OFF",
@@ -1476,30 +1644,240 @@ export function buildFlightStatPopup(
   vehicle: VehicleState6Dof | null,
   launch: LaunchVehicleTelemetry | null = null,
   cislunar: CislunarTelemetry | null = null,
-  ascent: AscentRendezvousTelemetry | null = null
+  ascent: AscentRendezvousTelemetry | null = null,
+  reentry: ReentryTelemetry | null = null,
+  isRecoveryEnu = false
 ): PopupContent {
   if (!stats || !vehicle) {
     return {
       category: "TELEMETRY",
       title: `${cell} TELEMETRY`,
       badge: { label: "STANDBY", tone: "muted" },
-      what: cislunar
-        ? "Real-time 3-body cislunar telemetry derived from CSM-107 Columbia's Earth–Moon inertial state vector."
-        : ascent
-          ? "Real-time Lunar Ascent & Rendezvous telemetry derived from LM-5 Eagle Ascent Stage's 6-DOF lunar state vector."
-          : launch
-            ? "Real-time computed ascent telemetry derived from Saturn V SA-506's 6-DOF Earth-centered state vector."
-            : "Real-time computed flight telemetry derived from Eagle's 6-DOF lunar state vector.",
+      what: reentry
+        ? "Real-time Stage 5 TEI, Reentry & Splashdown telemetry derived from CM-107 Columbia's 6-DOF Earth-return state vector."
+        : cislunar
+          ? "Real-time 3-body cislunar telemetry derived from CSM-107 Columbia's Earth–Moon inertial state vector."
+          : ascent
+            ? "Real-time Lunar Ascent & Rendezvous telemetry derived from LM-5 Eagle Ascent Stage's 6-DOF lunar state vector."
+            : launch
+              ? "Real-time computed ascent telemetry derived from Saturn V SA-506's 6-DOF Earth-centered state vector."
+              : "Real-time computed flight telemetry derived from Eagle's 6-DOF lunar state vector.",
       howToRead: "Populates automatically once the simulation worker initializes.",
       now: "AWAITING TELEMETRY",
-      means: cislunar
-        ? "Worker is initializing the Apollo 11 cislunar state."
-        : ascent
-          ? "Worker is initializing the Lunar Ascent & Rendezvous state."
-          : launch
-            ? "Worker is initializing the Saturn V launch state."
-            : "Worker is initializing the powered descent state.",
+      means: reentry
+        ? "Worker is initializing the Apollo 11 TEI & Reentry state."
+        : cislunar
+          ? "Worker is initializing the Apollo 11 cislunar state."
+          : ascent
+            ? "Worker is initializing the Lunar Ascent & Rendezvous state."
+            : launch
+              ? "Worker is initializing the Saturn V launch state."
+              : "Worker is initializing the powered descent state.",
       tone: "muted",
+    };
+  }
+
+  if (reentry) {
+    const gLoad = safeFinite(reentry.gLoad, 0);
+    const mach = safeFinite(reentry.machNumber, 0);
+    const tempK = Math.round(safeFinite(reentry.heatShieldTempK, 300));
+    const gammaDeg = safeFinite(reentry.flightPathAngleDeg, 0);
+
+    if (cell === "VEL") {
+      const tone: PopupTone = reentry.splashedDown
+        ? "emerald"
+        : reentry.commBlackout
+          ? "crimson"
+          : reentry.mainChutesDeployed
+            ? "emerald"
+            : "cyan";
+      return {
+        category: "TELEMETRY",
+        title: isRecoveryEnu ? "ENTRY / CHUTE DESCENT VELOCITY" : "EARTH-RETURN VELOCITY",
+        badge: {
+          label: reentry.splashedDown
+            ? "SPLASHDOWN"
+            : reentry.mainChutesDeployed
+              ? "CHUTES"
+              : isRecoveryEnu
+                ? `M ${mach.toFixed(1)}`
+                : "ECI RETURN",
+          tone,
+        },
+        what: isRecoveryEnu
+          ? "CM-107 Columbia atmospheric velocity over the Pacific Recovery Zone, including Mach number and vertical sink rate under drogues and 3× Ringsail main chutes."
+          : "CSM-107 Columbia Earth-centered inertial velocity across far-side TEI escape and 60-hour Transearth Coast accelerating toward ~11.0 km/s at Entry Interface.",
+        howToRead:
+          "Enters 400,000 ft Entry Interface at ~11.0 km/s (Mach ~36), decelerates through hypersonic plasma to subsonic speeds by 24,000 ft drogues, and settles to ~9.0 m/s under 3× Ringsail mains.",
+        now: `${formatHudSpeed(stats.surfaceSpeedMps)} m/s (V↓ ${formatHudSpeed(stats.verticalSpeedMps, true)} · V→ ${formatHudSpeed(stats.horizontalSpeedMps)} · γ ${gammaDeg.toFixed(2)}°)`,
+        means: reentry.splashedDown
+          ? `Splashed down safely in the Pacific Ocean at ${formatHudSpeed(reentry.splashdownSpeedMps ?? 0)} m/s.`
+          : isRecoveryEnu
+            ? `Descending at Mach ${mach.toFixed(1)} with ${gLoad.toFixed(2)} G aerodynamic deceleration.`
+            : `Closing on Earth along the transearth return corridor (γ = ${gammaDeg.toFixed(2)}°).`,
+        tone,
+      };
+    }
+
+    if (cell === "ALT") {
+      const tone: PopupTone = reentry.splashedDown
+        ? "emerald"
+        : reentry.commBlackout
+          ? "crimson"
+          : isRecoveryEnu
+            ? "amber"
+            : "cyan";
+      return {
+        category: "TELEMETRY",
+        title: isRecoveryEnu ? "PACIFIC ENTRY ALTITUDE & AVCOAT" : "EARTH ALTITUDE & EI CORRIDOR",
+        badge: {
+          label: reentry.commBlackout ? "BLACKOUT" : isRecoveryEnu ? `${tempK} K` : "EARTH ALT",
+          tone,
+        },
+        what: isRecoveryEnu
+          ? "Geometric altitude above the Pacific Ocean alongside AVCOAT heat-shield surface temperature and S-band plasma blackout status."
+          : "Radial altitude above Earth's mean radius descending from lunar distance (~384 Mm) down to 121.92 km Entry Interface (400,000 ft).",
+        howToRead:
+          "400,000 ft (121.92 km) marks Entry Interface; peak heating occurs near 55–65 km; drogues fire at 24,000 ft (7.3 km); 3× Ringsail mains open at 10,000 ft (3.0 km).",
+        now: `${formatHudDistance(stats.altitudeM)} · AVCOAT ${tempK} K · ${reentry.commBlackout ? "S-BAND BLACKOUT" : "S-BAND AOS"}`,
+        means: reentry.splashedDown
+          ? "Floating on the Pacific Ocean surface near USS Hornet (CV-12)."
+          : isRecoveryEnu
+            ? `At ${formatHudDistance(stats.altitudeM)} over the Pacific Recovery Zone (AVCOAT shield ${tempK} K).`
+            : `${formatHudDistance(reentry.earthAltitudeM)} above Earth approaching Entry Interface (121.92 km).`,
+        tone,
+      };
+    }
+
+    if (cell === "TGT") {
+      const showHornetTarget = isRecoveryEnu || reentry.smJettisoned;
+      const tone: PopupTone = reentry.splashedDown ? "emerald" : "cyan";
+      return {
+        category: "TELEMETRY",
+        title: showHornetTarget ? "RANGE TO USS HORNET (CV-12)" : "EARTH RANGE & FLIGHT PATH (γ)",
+        badge: {
+          label: showHornetTarget
+            ? formatHudDistance(reentry.rangeToHornetM)
+            : `γ ${gammaDeg.toFixed(2)}°`,
+          tone,
+        },
+        what: showHornetTarget
+          ? "Great-circle surface distance from CM-107 Columbia to the USS Hornet (CV-12) Pacific Recovery Zone (13°19' N, 169°09' W)."
+          : "Distance to Earth's center alongside inertial flight-path angle γ targeting Apollo 11's -6.48° Entry Interface corridor.",
+        howToRead:
+          "Nominal Apollo 11 Entry Interface corridor spans -5.3° (shallow skip-out) to -7.7° (steep G-limit); bank reversals steer ~2,400 km downrange directly onto USS Hornet.",
+        now: showHornetTarget
+          ? `USS Hornet ${formatHudDistance(reentry.rangeToHornetM)} · ${gLoad.toFixed(2)} G · Bank ${safeFinite(reentry.bankAngleDeg, 0).toFixed(0)}°`
+          : `Earth ${formatHudDistance(reentry.earthDistanceM)} · γ ${gammaDeg.toFixed(2)}° · Hornet ${formatHudDistance(reentry.rangeToHornetM)}`,
+        means: reentry.splashedDown
+          ? `Splashed down ${formatHudDistance(reentry.rangeToHornetM)} from USS Hornet (CV-12).`
+          : showHornetTarget
+            ? `Closing on USS Hornet recovery zone (${formatHudDistance(reentry.rangeToHornetM)} surface range).`
+            : `Returning from the Moon ${formatHudDistance(reentry.earthDistanceM)} from Earth (γ ${gammaDeg.toFixed(2)}°).`,
+        tone,
+      };
+    }
+
+    if (cell === "THR") {
+      const { thrustN, ispSec, statusTag, engineLabel } = stats.propulsion;
+      const safeVgo = Math.round(safeFinite(reentry.teiVgoMps, 0));
+      const active = thrustN > 50;
+      const tone: PopupTone = reentry.commBlackout
+        ? "crimson"
+        : active
+          ? "amber"
+          : reentry.splashedDown
+            ? "emerald"
+            : "muted";
+      return {
+        category: "TELEMETRY",
+        title: isRecoveryEnu ? "AERODYNAMIC G-LOAD & CM-RCS" : `${engineLabel} THRUST & TEI VGO`,
+        badge: {
+          label: isRecoveryEnu ? `${gLoad.toFixed(1)}G` : statusTag,
+          tone,
+        },
+        what: isRecoveryEnu
+          ? "Sensed atmospheric deceleration G-load (peaking ~6.5 G) and 12-jet CM-RCS thruster output steering CM-107's lifting bank angle."
+          : "Instantaneous AJ10-137 SPS vacuum thrust (91.2 kN) and remaining Velocity-to-be-Gained (Vgo) during far-side TEI and MCC-5.",
+        howToRead: isRecoveryEnu
+          ? "During plasma entry, aerodynamic drag supplies up to ~6.5 G braking while 12-jet CM-RCS rolls the blunt heat shield to steer lift."
+          : "During far-side TEI, SPS burns ~990 m/s for ~150 s to escape lunar orbit onto the Earth return corridor.",
+        now: isRecoveryEnu
+          ? `${gLoad.toFixed(2)} G (Peak ${safeFinite(reentry.peakGLoad, 0).toFixed(2)} G) · CM-RCS ${formatThrust(thrustN)}`
+          : `${formatThrust(thrustN)} (${engineLabel} · Isp ${safeFinite(ispSec, 0).toFixed(1)} s) · Vgo ${safeVgo} m/s`,
+        means: isRecoveryEnu
+          ? `Aerodynamic braking at ${gLoad.toFixed(2)} G (Mach ${mach.toFixed(1)}); 12-jet CM-RCS managing bank & attitude.`
+          : active
+            ? `${engineLabel} firing at ${formatThrust(thrustN)} with ${safeVgo} m/s Vgo remaining.`
+            : "SPS shut down — coasting along Earth return corridor.",
+        tone,
+      };
+    }
+
+    if (cell === "FUEL") {
+      const {
+        propellantPct: pct,
+        propellantKg,
+        remainingDeltaVMps: dv,
+        engineLabel,
+      } = stats.propulsion;
+      const tone: PopupTone = pct < 5 ? "crimson" : pct < 15 ? "amber" : "emerald";
+      return {
+        category: "TELEMETRY",
+        title: `${engineLabel} PROPELLANT & ΔV BUDGET`,
+        badge: { label: `${pct.toFixed(1)}%`, tone },
+        what: reentry.smJettisoned
+          ? "Remaining hypergolic propellant in CM-107's dual 6-jet SE-8 CM-RCS rings (110 kg loaded) for atmospheric bank reversals and attitude damping."
+          : "Remaining Aerozine-50/N₂O₄ propellant in CSM-107's AJ10-137 Service Propulsion System carried continuously from T+0 through LOI-1 and TEI.",
+        howToRead:
+          "Before SM jettison, SPS propels far-side TEI and MCC-5. After SM jettison, 12-jet CM-RCS holds ~110 kg dedicated solely to entry bank control.",
+        now: `${engineLabel}: ${pct.toFixed(1)}% (${formatMass(propellantKg)}) · ΔV ${Math.round(dv)} m/s`,
+        means: `${formatMass(propellantKg)} of ${engineLabel} propellant remaining (~${Math.round(dv)} m/s Tsiolkovsky ΔV).`,
+        tone,
+      };
+    }
+
+    // ORB in Return/Reentry mode
+    const apText = formatApsisLabel(stats.apoapsisM, "Ap", stats.orbitRegime);
+    const peText = formatApsisLabel(stats.periapsisM, "Pe", stats.orbitRegime);
+    const tone: PopupTone = reentry.splashedDown
+      ? "emerald"
+      : reentry.commBlackout
+        ? "crimson"
+        : isRecoveryEnu
+          ? "amber"
+          : "cyan";
+    return {
+      category: "TELEMETRY",
+      title: reentry.splashedDown
+        ? "PACIFIC SPLASHDOWN RECOVERY"
+        : isRecoveryEnu
+          ? "ATMOSPHERIC ENTRY PROFILE"
+          : "EARTH-RETURN TRAJECTORY",
+      badge: {
+        label: reentry.splashedDown
+          ? "PACIFIC"
+          : isRecoveryEnu
+            ? `L/D ${safeFinite(reentry.liftToDrag, 0).toFixed(2)}`
+            : stats.orbitRegime,
+        tone,
+      },
+      what: isRecoveryEnu
+        ? "Atmospheric entry aerodynamic state (Mach, G-load, AVCOAT temperature, L/D) over the Pacific Recovery Zone."
+        : "Earth-centered Keplerian return trajectory (Apogee, Perigee, and predicted Entry Interface corridor).",
+      howToRead:
+        "During Transearth Coast, vacuum Earth perigee sits near ~35–45 km to slice cleanly through the -6.48° Entry Interface corridor; after EI, aerodynamic drag captures CM-107 onto Pacific splashdown.",
+      now: reentry.splashedDown
+        ? `SPLASHDOWN · USS HORNET ${formatHudDistance(reentry.rangeToHornetM)}`
+        : isRecoveryEnu
+          ? `M ${mach.toFixed(1)} · ${gLoad.toFixed(2)}G · AVCOAT ${tempK} K · L/D ${safeFinite(reentry.liftToDrag, 0).toFixed(2)}`
+          : `Ap ${apText} · Pe ${peText} · γ ${gammaDeg.toFixed(2)}°`,
+      means: reentry.splashedDown
+        ? "Apollo 11 home safely in the Pacific Ocean — recovery operations underway aboard USS Hornet (CV-12)."
+        : isRecoveryEnu
+          ? `Flying lifting atmospheric entry (L/D ${safeFinite(reentry.liftToDrag, 0).toFixed(2)}) toward USS Hornet.`
+          : "Coasting on the Earth-return transearth trajectory toward the Pacific Entry Interface corridor.",
+      tone,
     };
   }
 

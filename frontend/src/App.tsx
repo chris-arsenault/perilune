@@ -8,6 +8,7 @@ import {
   LAUNCH_TLI_STAGE,
   LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
+  TEI_REENTRY_SPLASHDOWN_STAGE,
   TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
   getDefaultPresetForStage,
@@ -156,6 +157,7 @@ const STAGE_DESCRIPTOR_LIST = [
   CISLUNAR_LOI_STAGE,
   POWERED_DESCENT_STAGE,
   LUNAR_ASCENT_RENDEZVOUS_STAGE,
+  TEI_REENTRY_SPLASHDOWN_STAGE,
 ] as const;
 
 function findStageForPreset(preset: SimScenarioPreset): MissionStageId | null {
@@ -167,12 +169,12 @@ function findStageForPreset(preset: SimScenarioPreset): MissionStageId | null {
   return null;
 }
 
-function fallbackRomNameForComputer(computer: FlightComputerId): string {
+function fallbackRomNameForComputer(computer: FlightComputerId, stageId?: MissionStageId): string {
   switch (computer) {
     case "LVDC":
       return "COLOSSUS-249-SATURN";
     case "CMC_COLOSSUS":
-      return "COLOSSUS-249-CISLUNAR";
+      return stageId === "TEI_REENTRY_SPLASHDOWN" ? "COLOSSUS-249-RETURN" : "COLOSSUS-249-CISLUNAR";
     case "LGC_LUMINARY":
       return "LUMINARY-099-PERILUNE";
   }
@@ -296,7 +298,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
               (prev === "LUNAR_ORBIT_DOI" &&
                 (stage.id === "CISLUNAR_LOI" ||
                   stage.id === "POWERED_DESCENT" ||
-                  stage.id === "LUNAR_ASCENT_RENDEZVOUS")) ||
+                  stage.id === "LUNAR_ASCENT_RENDEZVOUS" ||
+                  stage.id === "TEI_REENTRY_SPLASHDOWN")) ||
               stage.presets.includes(prev)
                 ? prev
                 : (stage.presets[0] ?? prev)
@@ -339,10 +342,14 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.autoTimeScale !== prev.autoTimeScale ||
             snap.phase !== prev.phase ||
             snap.stage?.id !== prev.stage?.id ||
+            snap.stage?.maxTimeScale !== prev.stage?.maxTimeScale ||
+            snap.stage?.frame.id !== prev.stage?.frame.id ||
             snap.mission?.activeLeg !== prev.mission?.activeLeg ||
             snap.mission?.handoffCount !== prev.mission?.handoffCount ||
             snap.mission?.propellants.lmUndocked !== prev.mission?.propellants.lmUndocked ||
             snap.mission?.propellants.lmStaged !== prev.mission?.propellants.lmStaged ||
+            snap.mission?.propellants.smJettisoned !== prev.mission?.propellants.smJettisoned ||
+            snap.mission?.smJettisoned !== prev.mission?.smJettisoned ||
             snap.launch?.activeStage !== prev.launch?.activeStage ||
             snap.cislunar?.stackConfig !== prev.cislunar?.stackConfig ||
             snap.cislunar?.dominantBody !== prev.cislunar?.dominantBody ||
@@ -353,6 +360,13 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.ascent?.radarLocked !== prev.ascent?.radarLocked ||
             snap.ascent?.docked !== prev.ascent?.docked ||
             snap.ascent?.activeManeuver !== prev.ascent?.activeManeuver ||
+            snap.reentry?.lmJettisoned !== prev.reentry?.lmJettisoned ||
+            snap.reentry?.smJettisoned !== prev.reentry?.smJettisoned ||
+            snap.reentry?.spsIgnited !== prev.reentry?.spsIgnited ||
+            snap.reentry?.commBlackout !== prev.reentry?.commBlackout ||
+            snap.reentry?.drogueDeployed !== prev.reentry?.drogueDeployed ||
+            snap.reentry?.mainChutesDeployed !== prev.reentry?.mainChutesDeployed ||
+            snap.reentry?.splashedDown !== prev.reentry?.splashedDown ||
             snap.lvdc?.authority !== prev.lvdc?.authority ||
             snap.lvdc?.mode !== prev.lvdc?.mode ||
             snap.controlMode !== prev.controlMode ||
@@ -667,6 +681,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     ? (snapshot?.cislunar ?? null)
     : null;
   const activeAscent = activeStageMeta.capabilities.hasAscent ? (snapshot?.ascent ?? null) : null;
+  const activeReentry = activeStageMeta.capabilities.hasReentry
+    ? (snapshot?.reentry ?? null)
+    : null;
   const activeLvdc =
     (activeStageMeta.capabilities.hasAero || activeStageMeta.capabilities.hasCislunar) &&
     snapshot?.stage.id === activeStage
@@ -685,7 +702,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     romName !== null && (romStageId === null || romStageId === activeStage)
       ? romName
       : snapshot?.stage.id === activeStage
-        ? fallbackRomNameForComputer(snapshot.stage.flightComputer)
+        ? fallbackRomNameForComputer(snapshot.stage.flightComputer, activeStage)
         : romName;
 
   const viewport = (
@@ -739,6 +756,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       launch={activeLaunch}
       cislunar={activeCislunar}
       ascent={activeAscent}
+      reentry={activeReentry}
       stageId={activeStage}
       phase={snapshot?.phase}
     />
@@ -768,6 +786,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       launch={activeLaunch}
       cislunar={activeCislunar}
       ascent={activeAscent}
+      reentry={activeReentry}
       lvdc={activeLvdc}
       mission={snapshot?.mission ?? null}
     />
@@ -781,6 +800,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       launch={activeLaunch}
       cislunar={activeCislunar}
       ascent={activeAscent}
+      reentry={activeReentry}
       lvdc={activeLvdc}
       mission={snapshot?.mission ?? null}
     />

@@ -11,7 +11,6 @@
 import { SOUNDTRACK_TRACKS, type SoundtrackStageId } from "../audio";
 import {
   DEFAULT_STAGE_ID,
-  EARTH_KSC_FRAME_DESCRIPTOR,
   getDefaultPresetForStage,
   getStageDescriptor,
   type CameraMode,
@@ -77,6 +76,7 @@ export interface StageCapabilities {
   readonly hasLaunchStaging: boolean;
   readonly hasCislunar: boolean;
   readonly hasAscent: boolean;
+  readonly hasReentry: boolean;
   readonly hasContactProbes: boolean;
   readonly hasRrOverload: boolean;
   readonly manualControlModes: readonly ControlMode[];
@@ -337,6 +337,72 @@ const ASCENT_DSKY_MACROS: readonly StageDskyMacro[] = [
   KEY_REL_MACRO,
 ];
 
+const RETURN_DSKY_MACROS: readonly StageDskyMacro[] = [
+  {
+    id: "V16N64",
+    label: "V16 N64",
+    testId: "dsky-macro-v16n64",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "1", "6", "NOUN", "6", "4", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 16 NOUN 64 (ENTRY MONITOR)",
+      badgeLabel: "N64 ENTRY",
+      badgeTone: "amber",
+      what: "Types the paced 7-key Apollo 11 Atmospheric Entry sequence (V-1-6-N-6-4-E) through CH15 to monitor Block II CMC Colossus Entry Guidance: Sensed Drag Deceleration (G), Inertial Velocity (Vi), and Range-to-Go to Splashdown.",
+      howToRead:
+        "Watch R1 (drag G-load climbing toward ~6.5 G), R2 (inertial speed braking from 11.0 km/s), and R3 (range-to-go closing on USS Hornet CV-12).",
+      now: "READY — 7-KEY SEQUENCE",
+      means:
+        "Click to monitor live CMC P63–P67 Entry Guidance telemetry via genuine DSKY keystrokes.",
+      tone: "amber",
+    },
+  },
+  {
+    id: "V16N40",
+    label: "V16 N40",
+    testId: "dsky-macro-v16n40",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "1", "6", "NOUN", "4", "0", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 16 NOUN 40 (TEI BURN MONITOR)",
+      badgeLabel: "N40 TEI",
+      badgeTone: "cyan",
+      what: "Types the paced 7-key Apollo 11 Trans-Earth Injection sequence (V-1-6-N-4-0-E) through CH15 to monitor P40 AJ10-137 SPS burn parameters: Time-to-Ignition/Cutoff, Velocity-to-be-Gained (Vgo), and Burn Duration.",
+      howToRead:
+        "Watch Vgo count down to 0.0 m/s during the far-side TEI SPS burn (~990 m/s) and MCC-5 return midcourse trim.",
+      now: "READY — 7-KEY SEQUENCE",
+      means:
+        "Click to monitor live CMC P40 TEI / MCC-5 burn telemetry via genuine DSKY keystrokes.",
+      tone: "cyan",
+    },
+  },
+  {
+    id: "V37E63E",
+    label: "V37E 63E",
+    testId: "dsky-macro-v37e63e",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "3", "7", "ENTR", "6", "3", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 37 ENTR 63 ENTR (P63 ENTRY INIT)",
+      badgeLabel: "P63",
+      badgeTone: "amber",
+      what: "Types the paced 7-key Apollo program change sequence (V-3-7-E-6-3-E) through CH15 to command Block II CMC Colossus Program 63 (Entry Initialization at 400,000 ft Entry Interface).",
+      howToRead:
+        "PROG updates to 63 while Colossus arms 0.05 G atmospheric sensing, commands initial lifting bank attitude, and prepares transition into P64 Entry Guidance.",
+      now: "READY — 7-KEY SEQUENCE",
+      means: "Click to command CMC Program 63 Entry Initialization via genuine DSKY keystrokes.",
+      tone: "amber",
+    },
+  },
+  KEY_REL_MACRO,
+];
+
 const DESCENT_DSKY_MACROS: readonly StageDskyMacro[] = [
   {
     id: "V37E66E",
@@ -572,6 +638,49 @@ const DESCENT_CAMERAS: readonly StageCameraMeta[] = [
   },
 ];
 
+const RETURN_CAMERAS: readonly StageCameraMeta[] = [
+  {
+    mode: "CHASE_ORBIT",
+    label: "CHASE",
+    keyHint: "1",
+    title: "CM-107 COLUMBIA RETURN CHASE CAMERA",
+    what: "External tracking camera anchored to CSM-107 / CM-107 Columbia from far-side TEI and Service Module jettison through glowing plasma reentry, drogue/main chutes, and Pacific splashdown.",
+    read: "Drag anywhere on the 3D viewport to inspect the glowing AVCOAT blunt heat shield, ionized plasma wake, 12-jet CM-RCS pulses, and three 25.4 m Ringsail parachutes.",
+  },
+  {
+    mode: "COCKPIT_LPD",
+    label: "CM WINDOW",
+    keyHint: "2",
+    title: "COMMAND MODULE ENTRY WINDOW VIEW",
+    what: "Looks outward from CM-107 Columbia's crew window as the capsule banks through ionized reentry plasma, Earth's bright blue limb, parachute opening, and the Pacific Ocean surface.",
+    read: "Watch Earth's horizon roll as CMC Colossus commands lifting bank reversals to hold peak G near ~6.5 G and guide toward USS Hornet.",
+  },
+  {
+    mode: "SURFACE_TRACK",
+    label: "HORNET",
+    keyHint: "3",
+    title: "USS HORNET (CV-12) RECOVERY TRACKER",
+    what: "Fixed Pacific Recovery Zone surface camera positioned near USS Hornet (CV-12) watching CM-107 streak through the upper atmosphere, open drogues and three Ringsails, and splash down.",
+    read: "Best for watching the final parachute descent over the Pacific Ocean grid and soft ~9 m/s water contact.",
+  },
+  {
+    mode: "RADAR_BEAM",
+    label: "ENTRY AXIS",
+    keyHint: "4",
+    title: "HEAT SHIELD & ENTRY CORRIDOR AXIS VIEW",
+    what: "Tactical oblique camera aligned along the active TEI thrust vector or hypersonic stagnation/lift-drag entry axis.",
+    read: "Watch the offset-CG ~22° trim angle of attack, AVCOAT bow-shock plasma sheath, and bank-angle lift steering live.",
+  },
+  {
+    mode: "FREE_ORBIT",
+    label: "ORBIT",
+    keyHint: "5",
+    title: "TRANSEARTH & PACIFIC ENTRY OVERVIEW",
+    what: "Unconstrained wide orbital overview spanning the Moon-to-Earth transearth return corridor, Earth's curved limb, and the 2,400 km lifting atmospheric entry arc.",
+    read: "Zoom out to inspect the far-side TEI escape arc, 3-body transearth coast, Entry Interface corridor (-6.48°), and Pacific recovery target.",
+  },
+];
+
 const LAUNCH_OVERLAYS: readonly StageOverlayMeta[] = [
   {
     key: "terrainContours",
@@ -788,6 +897,57 @@ const DESCENT_OVERLAYS: readonly StageOverlayMeta[] = [
   },
 ];
 
+const RETURN_OVERLAYS: readonly StageOverlayMeta[] = [
+  {
+    key: "terrainContours",
+    label: "Earth & Pacific Grid",
+    what: "Draws Earth's wireframe limb, atmospheric Entry Interface shell (121.92 km), and the Pacific Recovery Zone ocean surface grid.",
+    read: "Use the Earth limb and Pacific surface grid to gauge Entry Interface grazing angle, plasma braking altitude, and splashdown descent.",
+  },
+  {
+    key: "craterLabels",
+    label: "USS Hornet Beacon",
+    what: "Marks the USS Hornet (CV-12) Pacific Recovery Zone target beacon (13°19' N, 169°09' W) and splashdown aimpoint.",
+    read: "Track CM-107's lifting bank-angle crossrange/downrange convergence directly onto the recovery carrier.",
+  },
+  {
+    key: "velocityVectors",
+    label: "Vel / Lift / Drag Vectors",
+    what: "Draws 3D arrows from CM-107 showing velocity, aerodynamic drag deceleration, and bank-steered lift vector.",
+    read: "Observe how rolling the capsule's bank angle rotates the lift vector up, sideways, or down to steer range and cap peak G-load.",
+  },
+  {
+    key: "thrustAndRcsPlumes",
+    label: "SPS / CM-RCS / Plasma",
+    what: "Renders the AJ10-137 SPS vacuum plume during TEI & MCC-5, 16-jet SM-RCS / 12-jet CM-RCS attitude pulses, and hypersonic AVCOAT plasma sheath glow.",
+    read: "Watch ionized plasma glow intensify past ~1,500 K during S-band blackout and subside ahead of drogue mortar firing.",
+  },
+  {
+    key: "trajectoryRibbon",
+    label: "Return Track Ribbon",
+    what: "Traces Columbia's 3D return path from far-side lunar orbit TEI across cislunar space, down through atmospheric entry, and into the Pacific.",
+    read: "Inspect the transearth transfer curve and lifting hypersonic deceleration arc.",
+  },
+  {
+    key: "predictedPath",
+    label: "Predicted Entry Arc",
+    what: "Projects Columbia's forward transearth corridor or atmospheric lifting descent path toward the Pacific Recovery Zone.",
+    read: "Verify Entry Interface corridor capture (-6.48° nominal) and predicted splashdown convergence on USS Hornet.",
+  },
+  {
+    key: "starfield",
+    label: "Inertial Starfield",
+    what: "Renders the deep-space inertial star background occluded cleanly behind Earth and the Moon.",
+    read: "Provides attitude reference during far-side TEI, PTC barbecue roll, SM jettison turnaround, and bank-angle reversals.",
+  },
+  {
+    key: "bloomGlow",
+    label: "HDR Vector Bloom",
+    what: "Applies HDR phosphor vector bloom to bright SPS plumes, glowing AVCOAT plasma wakes, and recovery vectors.",
+    read: "Disable for ultra-crisp raw hairlines or slightly lower GPU fill-rate on integrated graphics.",
+  },
+];
+
 const LAUNCH_META: StageUiMeta = {
   descriptor: getStageDescriptor("LAUNCH_TLI"),
   selectable: true,
@@ -812,6 +972,7 @@ const LAUNCH_META: StageUiMeta = {
     hasLaunchStaging: true,
     hasCislunar: false,
     hasAscent: false,
+    hasReentry: false,
     hasContactProbes: false,
     hasRrOverload: false,
     manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -913,6 +1074,7 @@ const CISLUNAR_META: StageUiMeta = {
     hasLaunchStaging: false,
     hasCislunar: true,
     hasAscent: false,
+    hasReentry: false,
     hasContactProbes: false,
     hasRrOverload: false,
     manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -1011,6 +1173,7 @@ const DESCENT_META: StageUiMeta = {
     hasLaunchStaging: false,
     hasCislunar: false,
     hasAscent: false,
+    hasReentry: false,
     hasContactProbes: true,
     hasRrOverload: true,
     manualControlModes: ["P66_ROD", "PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -1114,6 +1277,7 @@ const ASCENT_META: StageUiMeta = {
     hasLaunchStaging: false,
     hasCislunar: false,
     hasAscent: true,
+    hasReentry: false,
     hasContactProbes: false,
     hasRrOverload: false,
     manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -1188,38 +1352,116 @@ const ASCENT_META: StageUiMeta = {
   },
 };
 
-const REENTRY_PLACEHOLDER_DESCRIPTOR: MissionStageDescriptor = {
-  id: "TEI_REENTRY_SPLASHDOWN",
-  label: "Apollo 11 TEI, Reentry & Splashdown",
-  shortLabel: "REENTRY",
-  primaryBody: "EARTH",
-  frame: EARTH_KSC_FRAME_DESCRIPTOR,
-  activeVehicle: "CSM_COLUMBIA",
-  flightComputer: "CMC_COLOSSUS",
-  presets: ["ORBIT_INSERT"],
-  maxTimeScale: 16,
-  defaultControlMode: { AUTO: "PGNS_AUTO", MANUAL: "PGNS_ATT_HOLD" },
+const RETURN_META: StageUiMeta = {
+  descriptor: getStageDescriptor("TEI_REENTRY_SPLASHDOWN"),
+  selectable: true,
+  defaultPreset: getDefaultPresetForStage("TEI_REENTRY_SPLASHDOWN"),
+  defaultPhase: "LM_JETTISON",
+  brandTitle: "PERILUNE // CM-107 RETURN",
+  stageAccentClass: "is-active-return",
+  vehicleShortName: "CM-107",
+  vehicleFullName: "CM-107 Columbia",
+  surfaceLabel: "PACIFIC SURF",
+  surfaceName: "the Pacific Ocean",
+  siteStandbyLabel: "USS HORNET",
+  altitudeStandbyLabel: "EARTH ALT",
+  initialSoundTrackId: "cislunar-coast",
+  initialSoundTrackTitle: SOUNDTRACK_TRACKS["cislunar-coast"].title,
+  capabilities: {
+    hasLandingRadar: false,
+    hasLpd: false,
+    hasRod: false,
+    hasDpsThrottle: false,
+    hasAero: false,
+    hasLaunchStaging: false,
+    hasCislunar: false,
+    hasAscent: false,
+    hasReentry: true,
+    hasContactProbes: false,
+    hasRrOverload: false,
+    manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
+    availablePerturbations: ["j2Gravity", "coriolisAndCentrifugal"],
+    dskyMacros: RETURN_DSKY_MACROS,
+  },
+  cameras: RETURN_CAMERAS,
+  overlays: RETURN_OVERLAYS,
+  popupCopy: {
+    stageTitle: "STAGE: TEI, REENTRY & PACIFIC SPLASHDOWN",
+    stageTone: "violet",
+    stageWhat:
+      "Switches the Observatory to July 22–24, 1969 — CSM-107 Columbia jettisoning Eagle's Ascent Stage, firing the far-side AJ10-137 SPS for Trans-Earth Injection (TEI), coasting 60 hours across Earth–Moon space, jettisoning the Service Module, riding the ~2,700 K AVCOAT heat shield through S-band plasma blackout, and descending under 2 drogues & 3 Ringsail main chutes to Pacific splashdown near USS Hornet (CV-12).",
+    stageActiveNow: "TEI, REENTRY & SPLASHDOWN ACTIVE",
+    stageStandbyNow: "STANDBY — CLICK FOR EARTH RETURN & SPLASHDOWN",
+    stageActiveMeans:
+      "Simulating CSM-107 / CM-107 Columbia 6-DOF return flight: far-side TEI SPS burn, 3-body Transearth Coast (up to 4096×), SM jettison, hypersonic lifting bank-angle entry (L/D 0.30, AVCOAT ablation, S-band blackout), ELS parachutes, and Pacific splashdown.",
+    stageStandbyMeans:
+      "Click to load CSM-107 Columbia in 110 km lunar orbit ready for LM jettison and far-side Trans-Earth Injection (TEI_FULL).",
+    computerTitle: "BLOCK II CMC COLOSSUS (P40 / P61–P67)",
+    romWhat:
+      "Identifies the Block II Command Module Computer (CMC COLOSSUS-249) executing 100% primary closed-loop guidance across P30/P40 TEI & MCC-5, P00/P23 Transearth Coast, and P61–P67 lifting atmospheric entry via 12-jet CM-RCS bank control.",
+    romActiveMeans:
+      "Block II CMC Colossus is 100% primary across far-side TEI, Transearth Coast, SM jettison, and P63–P67 lifting reentry bank reversals, driving the SPS, 16-jet SM-RCS, and 12-jet CM-RCS through hardware I/O channels.",
+    autoWhat:
+      "Lets Block II CMC Colossus fly 100% primary return & entry guidance (P40 TEI → P00/P23 Coast → P61/P62 SM Sep → P63/P64/P67 Lifting Entry & Chutes) while scripted AutomatedCrew enters real DSKY sequences (V16 N40, V16 N64, KEY REL).",
+    autoMeans:
+      "CMC Colossus is flying far-side TEI, Transearth Coast, lifting bank-angle entry, and Pacific splashdown hands-off while AutomatedCrew keys the DSKY.",
+    manualWhat:
+      "Hands attitude and bank-angle authority to manual pilot override (AutomatedCrew yields DSKY control to you) so your stick, keyboard, and DSKY inputs command Columbia's SM-RCS / 12-jet CM-RCS directly.",
+    manualMeans:
+      "Manual override active — your stick, keyboard, and DSKY inputs command CM-107 Columbia's bank angle and attitude directly through the CMC hand-controller channel.",
+    manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL (BANK) · Q/E YAW",
+    getWhat:
+      "Official Apollo 11 Ground Elapsed Time counting hours:minutes:seconds since Saturn V liftoff on July 16, 1969 (TEI ignited at 135:23:42 GET; Entry Interface at 195:03:05 GET; Splashdown at 195:18:35 GET).",
+    getRead:
+      "Matches Apollo 11 return milestones: 135:23:42 Far-Side TEI, ~155:24 Transearth Coast / MCC-5, 194:48 SM Jettison, 195:03:05 Entry Interface (400,000 ft), 195:18:35 Pacific Splashdown.",
+    metWhat: "Return stage elapsed timer measured relative to Stage 5 start / far-side TEI epoch.",
+    metRead:
+      "Tracks the ~150 s TEI burn, ~60-hour Transearth Coast (warpable up to 4096×), and the ~15-minute atmospheric entry & parachute descent (clamped to 16× at Entry Interface).",
+    metZeroMeans:
+      "In 110 km lunar orbit aboard CSM-107 Columbia preparing for LM-5 jettison and far-side TEI.",
+    metCompletePhase: "SPLASHDOWN",
+    metCompletePrefix: "Pacific Ocean splashdown confirmed near USS Hornet at",
+    metRunningSuffix: "seconds elapsed in TEI, Reentry & Splashdown.",
+    agcTabWhat:
+      "Exposes the live Block II CMC Colossus internals during TEI, Transearth Coast, and P61–P67 Atmospheric Entry: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
+    agcTabRead:
+      "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus steers far-side TEI and commands lifting bank-angle reversals through plasma reentry.",
+    guidanceTabTitle: "CMC P40 TEI & P61–P67 ENTRY GUIDANCE",
+    guidanceTabWhat:
+      "Visualizes the 3-axis SM-RCS / 12-jet CM-RCS Digital Autopilot phase planes, Block II CMC P40 TEI & P61–P67 lifting entry guidance (bank command vs actual, EI corridor perigee & gamma), and CMC IMU gimbals & PIPAs.",
+    guidanceTabRead:
+      "Track active program progression (P40 TEI → P61 Entry Prep → P62 CM/SM Sep → P63 Entry Init → P64 Entry Guid → P67 Final Phase) and monitor bank-angle tracking in Earth Inertial and Pacific Recovery ENU frames.",
+    guidanceTabMeans:
+      "Currently displaying live CMC phase planes, P40 TEI / P61–P67 lifting entry bank guidance, EI corridor predictions, and IMU sensors.",
+    vehicleTabWhat:
+      "Shows CSM-107 / CM-107 Columbia return stack status (LM/SM jettison, AJ10-137 SPS), AVCOAT heat-shield temperature, stagnation heat flux, ablation, S-band comm blackout, G-load, bank/L/D, Earth Landing System parachutes (2 drogues, 3 Ringsail mains), USS Hornet range, 12-jet CM-RCS, and full 5-leg mission continuity.",
+    vehicleTabRead:
+      "Monitor AVCOAT temperature climbing past 2,700 K during S-band blackout, watch drogues deploy at 24,000 ft and 3 mains open at 10,000 ft, and track closing range to USS Hornet (CV-12).",
+    vehicleTabMeans:
+      "Currently displaying live 6-DOF CM-107 return propulsion, hypersonic AVCOAT thermal/aero telemetry, ELS parachutes, and recovery tracking.",
+    controlAutoNote:
+      "CMC Colossus steering P40 TEI & P61–P67 Lifting Entry via 12-jet CM-RCS with AutomatedCrew on DSKY. Switch to MANUAL to roll bank angle yourself.",
+    engineStopTitle: "AJ10-137 SPS ENGINE CUTOFF",
+    engineStopWhat:
+      "Master cockpit cutoff button that immediately shuts down CSM-107 Columbia's 91.2 kN AJ10-137 Service Propulsion System engine during TEI or MCC-5.",
+    engineStopRead:
+      "Cutting off the SPS early during far-side TEI leaves Columbia short of lunar escape velocity! Inactive after Service Module jettison.",
+    engineStopMeans: "Click to command immediate AJ10-137 SPS engine shutdown.",
+  },
 };
 
 /**
  * Canonical UI metadata & capability registry indexed by `MissionStageId`.
- * Implemented stages (`LAUNCH_TLI`, `CISLUNAR_LOI`, `POWERED_DESCENT`, `LUNAR_ASCENT_RENDEZVOUS`)
- * are backed directly by `getStageDescriptor` / `getDefaultPresetForStage` from `../contracts`
- * in chronological order.
+ * All 5 Apollo 11 stages (`LAUNCH_TLI`, `CISLUNAR_LOI`, `POWERED_DESCENT`,
+ * `LUNAR_ASCENT_RENDEZVOUS`, `TEI_REENTRY_SPLASHDOWN`) are backed directly by
+ * `getStageDescriptor` / `getDefaultPresetForStage` from `../contracts` in chronological order.
  */
 export const STAGE_UI_META: Readonly<Record<MissionStageId, StageUiMeta>> = {
   LAUNCH_TLI: LAUNCH_META,
   CISLUNAR_LOI: CISLUNAR_META,
   POWERED_DESCENT: DESCENT_META,
   LUNAR_ASCENT_RENDEZVOUS: ASCENT_META,
-  TEI_REENTRY_SPLASHDOWN: {
-    ...LAUNCH_META,
-    descriptor: REENTRY_PLACEHOLDER_DESCRIPTOR,
-    selectable: false,
-    brandTitle: "PERILUNE // CSM-107 COLUMBIA",
-    vehicleShortName: "CM",
-    vehicleFullName: "Apollo 11 Command Module",
-  },
+  TEI_REENTRY_SPLASHDOWN: RETURN_META,
 };
 
 /** Ordered list of playable mission stages displayed in the UI stage switcher. */

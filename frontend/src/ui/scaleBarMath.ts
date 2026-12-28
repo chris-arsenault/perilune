@@ -7,7 +7,7 @@
  * 100% pure TypeScript with zero React or DOM dependencies.
  */
 
-import type { CameraMode, MissionStageId } from "../contracts";
+import type { CameraMode, MissionStageId, ReferenceFrameDescriptor } from "../contracts";
 import { safeFinite } from "./format";
 import { getStageUiMeta } from "./stageRegistry";
 
@@ -107,14 +107,16 @@ export function formatCameraModeCaption(
 export function formatScaleReferencePlane(
   mode: CameraMode,
   altitudeM?: number | null,
-  stageId: MissionStageId = "POWERED_DESCENT"
+  stageId: MissionStageId = "POWERED_DESCENT",
+  frame?: ReferenceFrameDescriptor
 ): string {
   const meta = getStageUiMeta(stageId);
   const alt = altitudeM !== undefined && altitudeM !== null ? safeFinite(altitudeM, 0) : null;
+  const isBodyInertial = (frame ?? meta.descriptor.frame).kind === "BODY_INERTIAL";
   if (mode === "COCKPIT_LPD") {
-    return meta.surfaceLabel;
+    return isBodyInertial ? "AT FOCUS" : meta.surfaceLabel;
   }
-  if (alt !== null && alt <= 30) {
+  if (!isBodyInertial && alt !== null && alt <= 30) {
     return meta.surfaceLabel;
   }
   if (mode === "FREE_ORBIT") {

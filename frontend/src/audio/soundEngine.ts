@@ -255,7 +255,7 @@ export class PeriluneSoundEngine {
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
 
-  // Continuous DPS engine shudder nodes
+  // Continuous DPS / engine shudder nodes
   private dpsNoiseSrc: AudioBufferSourceNode | null = null;
   private dpsNoiseFilter: BiquadFilterNode | null = null;
   private dpsSubOsc1: OscillatorNode | null = null;
@@ -263,6 +263,10 @@ export class PeriluneSoundEngine {
   private dpsShudderLfo: OscillatorNode | null = null;
   private dpsShudderLfoGain: GainNode | null = null;
   private dpsGain: GainNode | null = null;
+  // Continuous hypersonic reentry plasma roar nodes
+  private plasmaNoiseSrc: AudioBufferSourceNode | null = null;
+  private plasmaFilter: BiquadFilterNode | null = null;
+  private plasmaGain: GainNode | null = null;
   private whiteNoiseBuf: AudioBuffer | null = null;
 
   private decks = new Map<SoundtrackStageId, TrackDeck>();
@@ -283,6 +287,11 @@ export class PeriluneSoundEngine {
   private prevAscentStaged = false;
   private prevAscentRadarLocked = false;
   private prevAscentDocked = false;
+  private prevSmJettisoned = false;
+  private prevCommBlackout = false;
+  private prevDrogueDeployed = false;
+  private prevMainChutesDeployed = false;
+  private prevSplashedDown = false;
   private prevHandoffCount: number | null = null;
   private prevMissionElapsedSec = -1;
   private prevRadarGood = false;
@@ -441,6 +450,28 @@ export class PeriluneSoundEngine {
     this.dpsShudderLfo = lfo;
     this.dpsShudderLfoGain = lfoGain;
     this.dpsGain = dpsGain;
+
+    // Continuous hypersonic reentry plasma turbulent roar (bandpass-filtered white/brown noise)
+    const plasmaGain = ctx.createGain();
+    plasmaGain.gain.value = 0;
+    plasmaGain.connect(sfx);
+
+    const plasmaSrc = ctx.createBufferSource();
+    plasmaSrc.buffer = this.whiteNoiseBuf;
+    plasmaSrc.loop = true;
+
+    const plasmaFilter = ctx.createBiquadFilter();
+    plasmaFilter.type = "bandpass";
+    plasmaFilter.frequency.value = 420;
+    plasmaFilter.Q.value = 0.85;
+
+    plasmaSrc.connect(plasmaFilter);
+    plasmaFilter.connect(plasmaGain);
+    plasmaSrc.start();
+
+    this.plasmaNoiseSrc = plasmaSrc;
+    this.plasmaFilter = plasmaFilter;
+    this.plasmaGain = plasmaGain;
   }
 
   private ensureTrackDeck(stage: SoundtrackStageId): TrackDeck | null {
@@ -614,7 +645,8 @@ export class PeriluneSoundEngine {
       phase === "P68_LANDED" ||
       phase === "EARTH_ORBIT" ||
       phase === "LUNAR_ORBIT" ||
-      phase === "DOCKED_LUNAR_ORBIT"
+      phase === "DOCKED_LUNAR_ORBIT" ||
+      phase === "SPLASHDOWN"
         ? [587.33, 880.0, 1174.66]
         : phase === "ABORT"
           ? [622.25, 466.16]
@@ -995,6 +1027,267 @@ export class PeriluneSoundEngine {
     chime.stop(now + 0.27);
   }
 
+  /** Play pyrotechnic Service Module separation clunk & umbilical guillotine snap prior to EI. */
+  public playSmJettison(): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    this.triggerClick(ctx, out, now, 0.26);
+
+    const clunk = ctx.createOscillator();
+    clunk.type = "triangle";
+    clunk.frequency.setValueAtTime(132, now);
+    clunk.frequency.exponentialRampToValueAtTime(34, now + 0.24);
+
+    const clunkEnv = ctx.createGain();
+    clunkEnv.gain.setValueAtTime(0.0001, now);
+    clunkEnv.gain.linearRampToValueAtTime(0.28, now + 0.006);
+    clunkEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+
+    clunk.connect(clunkEnv);
+    clunkEnv.connect(out);
+    clunk.start(now);
+    clunk.stop(now + 0.3);
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(680, now);
+    bp.frequency.exponentialRampToValueAtTime(190, now + 0.2);
+    bp.Q.value = 1.2;
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now);
+    nEnv.gain.linearRampToValueAtTime(0.2, now + 0.008);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    src.connect(bp);
+    bp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now, 0, 0.25);
+  }
+
+  /** Play S-band RF static burst and carrier-drop cut entering plasma communications blackout. */
+  public playCommBlackoutStart(): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(2200, now);
+    bp.frequency.exponentialRampToValueAtTime(650, now + 0.28);
+    bp.Q.value = 1.5;
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now);
+    nEnv.gain.linearRampToValueAtTime(0.18, now + 0.015);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+
+    src.connect(bp);
+    bp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now, 0, 0.34);
+
+    // Falling S-band carrier drop tone
+    const carrier = ctx.createOscillator();
+    carrier.type = "sine";
+    carrier.frequency.setValueAtTime(1020, now);
+    carrier.frequency.exponentialRampToValueAtTime(340, now + 0.22);
+
+    const cEnv = ctx.createGain();
+    cEnv.gain.setValueAtTime(0.0001, now);
+    cEnv.gain.linearRampToValueAtTime(0.08, now + 0.01);
+    cEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    carrier.connect(cEnv);
+    cEnv.connect(out);
+    carrier.start(now);
+    carrier.stop(now + 0.26);
+  }
+
+  /** Play crisp S-band acquisition-of-signal chime exiting plasma communications blackout. */
+  public playCommBlackoutEnd(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    [659.25, 987.77, 1318.51].forEach((freq, i) => {
+      const t0 = now + i * 0.06;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.1, t0 + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
+  }
+
+  /** Play drogue parachute mortar thump and supersonic-to-subsonic ribbon canopy inflation. */
+  public playDrogueDeploy(): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    // Mortar charge thump
+    const thump = ctx.createOscillator();
+    thump.type = "triangle";
+    thump.frequency.setValueAtTime(125, now);
+    thump.frequency.exponentialRampToValueAtTime(38, now + 0.16);
+
+    const tEnv = ctx.createGain();
+    tEnv.gain.setValueAtTime(0.0001, now);
+    tEnv.gain.linearRampToValueAtTime(0.24, now + 0.005);
+    tEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+    thump.connect(tEnv);
+    tEnv.connect(out);
+    thump.start(now);
+    thump.stop(now + 0.2);
+
+    // Drogue canopy billow whoosh
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(920, now + 0.03);
+    lp.frequency.exponentialRampToValueAtTime(240, now + 0.36);
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now + 0.03);
+    nEnv.gain.linearRampToValueAtTime(0.18, now + 0.08);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    src.connect(lp);
+    lp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now + 0.03, 0, 0.38);
+  }
+
+  /** Play 3× Ringsail main parachute reefing/opening snap and billow. */
+  public playMainChutesDeploy(): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    // Crisp reefing line snap + deep canopy opening thump
+    this.triggerClick(ctx, out, now, 0.22);
+
+    const snap = ctx.createOscillator();
+    snap.type = "triangle";
+    snap.frequency.setValueAtTime(160, now + 0.02);
+    snap.frequency.exponentialRampToValueAtTime(48, now + 0.22);
+
+    const sEnv = ctx.createGain();
+    sEnv.gain.setValueAtTime(0.0001, now + 0.02);
+    sEnv.gain.linearRampToValueAtTime(0.22, now + 0.03);
+    sEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+
+    snap.connect(sEnv);
+    sEnv.connect(out);
+    snap.start(now + 0.02);
+    snap.stop(now + 0.26);
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(1100, now + 0.02);
+    lp.frequency.exponentialRampToValueAtTime(210, now + 0.45);
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now + 0.02);
+    nEnv.gain.linearRampToValueAtTime(0.22, now + 0.09);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+
+    src.connect(lp);
+    lp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now + 0.02, 0, 0.48);
+  }
+
+  /** Play Pacific Ocean water impact splash + triumphant Apollo 11 recovery chord. */
+  public playSplashdown(): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    // Low water-hull impact thump
+    const thump = ctx.createOscillator();
+    thump.type = "triangle";
+    thump.frequency.setValueAtTime(92, now);
+    thump.frequency.exponentialRampToValueAtTime(26, now + 0.34);
+
+    const tEnv = ctx.createGain();
+    tEnv.gain.setValueAtTime(0.0001, now);
+    tEnv.gain.linearRampToValueAtTime(0.3, now + 0.01);
+    tEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+
+    thump.connect(tEnv);
+    tEnv.connect(out);
+    thump.start(now);
+    thump.stop(now + 0.4);
+
+    // Pacific splash spray burst
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(1400, now);
+    bp.frequency.exponentialRampToValueAtTime(320, now + 0.75);
+    bp.Q.value = 0.7;
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now);
+    nEnv.gain.linearRampToValueAtTime(0.26, now + 0.025);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.8);
+
+    src.connect(bp);
+    bp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now, 0, 0.85);
+
+    // Warm triumphant major recovery chord (D major: D5, F#5, A5, D6)
+    [587.33, 739.99, 880.0, 1174.66].forEach((freq, idx) => {
+      const t0 = now + 0.16 + idx * 0.07;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.11, t0 + 0.018);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.72);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.76);
+    });
+  }
+
   /** Play low-frequency metallic strut & regolith touchdown shudder. */
   private playTouchdownShudder(impactSpeedMps: number): void {
     if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
@@ -1086,6 +1379,11 @@ export class PeriluneSoundEngine {
     const ascentStaged = Boolean(snapshot.ascent?.staged);
     const ascentRadarLocked = Boolean(snapshot.ascent?.radarLocked);
     const ascentDocked = Boolean(snapshot.ascent?.docked);
+    const smJettisoned = Boolean(snapshot.reentry?.smJettisoned);
+    const commBlackout = Boolean(snapshot.reentry?.commBlackout);
+    const drogueDeployed = Boolean(snapshot.reentry?.drogueDeployed);
+    const mainChutesDeployed = Boolean(snapshot.reentry?.mainChutesDeployed);
+    const splashedDown = Boolean(snapshot.reentry?.splashedDown);
     const mission = snapshot.mission ?? null;
     const lmUndocked = Boolean(mission?.propellants.lmUndocked);
     const gearLocked = (mission?.propellants.lmGearDeployFrac ?? 0) >= 0.999;
@@ -1098,7 +1396,9 @@ export class PeriluneSoundEngine {
           ? "CISLUNAR_LOI"
           : snapshot.ascent
             ? "LUNAR_ASCENT_RENDEZVOUS"
-            : "POWERED_DESCENT");
+            : snapshot.reentry
+              ? "TEI_REENTRY_SPLASHDOWN"
+              : "POWERED_DESCENT");
     const safeTimeScale =
       Number.isFinite(snapshot.timeScale) && snapshot.timeScale > 0 ? snapshot.timeScale : 1;
     const effectiveScale = Math.max(safeTimeScale, this.prevTimeScale);
@@ -1109,34 +1409,73 @@ export class PeriluneSoundEngine {
       this.prevMissionElapsedSec >= 0;
     const clockNow = useMissionClock ? mission.missionElapsedSec : snapshot.simTimeSec;
     const clockPrev = useMissionClock ? this.prevMissionElapsedSec : this.prevSimTime;
+    const clockMonotonicInStep =
+      clockNow >= clockPrev - 0.5 && clockNow - clockPrev <= maxContinuousStepSec;
+    // Cap same-handoffCount fallback steps at 150 s (>2x a single 4096x frame, while rejecting
+    // manual ~900 s preset jumps such as SM_JETTISON -> ENTRY_INTERFACE at 4096x warp).
+    const sameCountFallbackMaxStepSec = Math.min(maxContinuousStepSec, 150);
+    const sameCountClockMonotonic =
+      useMissionClock &&
+      clockNow >= clockPrev - 0.5 &&
+      clockNow - clockPrev <= sameCountFallbackMaxStepSec;
+    const handoffNonDecreasing =
+      handoffCount === null ||
+      this.prevHandoffCount === null ||
+      handoffCount >= this.prevHandoffCount;
     const continuousSurfaceAscentHandoff =
       mission !== null &&
       useMissionClock &&
       handoffCount !== null &&
       this.prevHandoffCount !== null &&
       handoffCount >= this.prevHandoffCount &&
-      clockNow >= clockPrev - 0.5 &&
-      clockNow - clockPrev <= maxContinuousStepSec &&
+      clockMonotonicInStep &&
       this.prevStageId === "POWERED_DESCENT" &&
       stageId === "LUNAR_ASCENT_RENDEZVOUS" &&
       this.prevPhase === "P68_LANDED" &&
       (snapshot.phase === "SURFACE_STAY" || snapshot.phase === "ASCENT_BURN");
+    const continuousDockedTeiHandoff =
+      handoffNonDecreasing &&
+      sameCountClockMonotonic &&
+      this.prevStageId === "LUNAR_ASCENT_RENDEZVOUS" &&
+      stageId === "TEI_REENTRY_SPLASHDOWN" &&
+      this.prevPhase === "DOCKED_LUNAR_ORBIT" &&
+      (snapshot.phase === "LM_JETTISON" || snapshot.phase === "TEI_BURN");
+    const continuousSmEiHandoff =
+      handoffNonDecreasing &&
+      sameCountClockMonotonic &&
+      this.prevStageId === "TEI_REENTRY_SPLASHDOWN" &&
+      stageId === "TEI_REENTRY_SPLASHDOWN" &&
+      this.prevPhase === "SM_JETTISON" &&
+      (snapshot.phase === "ENTRY_INTERFACE" || snapshot.phase === "ENTRY_PLASMA");
     const continuousHandoff =
       (handoffCount !== null &&
         this.prevHandoffCount !== null &&
         handoffCount > this.prevHandoffCount &&
         (!useMissionClock || clockNow >= clockPrev - 0.5)) ||
-      continuousSurfaceAscentHandoff;
+      continuousSurfaceAscentHandoff ||
+      continuousDockedTeiHandoff ||
+      continuousSmEiHandoff;
     const handoffReset =
       handoffCount !== null &&
       this.prevHandoffCount !== null &&
       handoffCount < this.prevHandoffCount;
     const stageChanged =
       this.prevStageId !== null && stageId !== this.prevStageId && !continuousHandoff;
+    const smEiPresetJump =
+      this.prevStageId === "TEI_REENTRY_SPLASHDOWN" &&
+      stageId === "TEI_REENTRY_SPLASHDOWN" &&
+      this.prevPhase === "SM_JETTISON" &&
+      (snapshot.phase === "ENTRY_INTERFACE" || snapshot.phase === "ENTRY_PLASMA") &&
+      !continuousHandoff &&
+      Math.abs(clockNow - clockPrev) > sameCountFallbackMaxStepSec;
+    const simTimeRewound = this.prevSimTime >= 0 && snapshot.simTimeSec < this.prevSimTime - 0.5;
     const timeJumped =
       this.prevPhase !== null &&
       !continuousHandoff &&
-      (clockPrev > clockNow + 0.5 || Math.abs(clockNow - clockPrev) > maxContinuousStepSec);
+      (clockPrev > clockNow + 0.5 ||
+        Math.abs(clockNow - clockPrev) > maxContinuousStepSec ||
+        smEiPresetJump ||
+        simTimeRewound);
     const isReset = this.prevPhase === null || stageChanged || timeJumped || handoffReset;
     this.prevSimTime = snapshot.simTimeSec;
     this.prevMissionElapsedSec =
@@ -1231,6 +1570,26 @@ export class PeriluneSoundEngine {
           this.dpsShudderLfoGain.gain.setTargetAtTime(12 + 20 * drive, now, 0.09);
           this.dpsSubOsc1?.frequency.setTargetAtTime(44, now, 0.1);
         }
+      } else if (snapshot.reentry) {
+        const reentry = snapshot.reentry;
+        const safeThrustN = Number.isFinite(reentry.spsThrustN)
+          ? Math.max(0, reentry.spsThrustN)
+          : 0;
+        const spsBurning =
+          !snapshot.paused &&
+          !reentry.smJettisoned &&
+          Boolean(reentry.spsIgnited) &&
+          safeThrustN > 50;
+        if (!spsBurning) {
+          this.dpsGain.gain.setTargetAtTime(0, now, 0.07);
+        } else {
+          // Smooth hypergolic AJ10-137 SPS vacuum hum (~91.2 kN) during TEI / MCC-5
+          const drive = Math.min(1, Math.pow(safeThrustN / 91_188, 0.5));
+          this.dpsGain.gain.setTargetAtTime(0.04 + 0.17 * drive, now, 0.07);
+          this.dpsNoiseFilter.frequency.setTargetAtTime(105 + 125 * drive, now, 0.08);
+          this.dpsShudderLfoGain.gain.setTargetAtTime(8 + 18 * drive, now, 0.1);
+          this.dpsSubOsc1?.frequency.setTargetAtTime(42, now, 0.12);
+        }
       } else {
         const throttle =
           !snapshot.paused && snapshot.vehicle.dps.ignited
@@ -1248,6 +1607,31 @@ export class PeriluneSoundEngine {
         this.dpsNoiseFilter.frequency.setTargetAtTime(targetCutoff, now, 0.08);
         this.dpsShudderLfoGain.gain.setTargetAtTime(targetLfoDepth, now, 0.1);
         this.dpsSubOsc1?.frequency.setTargetAtTime(34, now, 0.12);
+      }
+    }
+
+    // 2b. Continuous hypersonic atmospheric entry plasma roar (Stage 5)
+    if (this.ctx && this.plasmaGain && this.plasmaFilter) {
+      const now = this.ctx.currentTime;
+      if (snapshot.reentry && !snapshot.paused && !snapshot.reentry.splashedDown) {
+        const safePlasma = Number.isFinite(snapshot.reentry.plasmaIntensity)
+          ? Math.max(0, Math.min(1, snapshot.reentry.plasmaIntensity))
+          : 0;
+        const safeQPa = Number.isFinite(snapshot.reentry.dynamicPressurePa)
+          ? Math.max(0, snapshot.reentry.dynamicPressurePa)
+          : 0;
+        const qFactor = Math.min(1, safeQPa / 28_000);
+        const plasmaDrive = Math.min(1, Math.max(safePlasma, qFactor * 0.75));
+        if (plasmaDrive > 0.015) {
+          const targetGain = 0.03 + 0.28 * Math.pow(plasmaDrive, 0.85);
+          const targetFreq = 260 + 620 * safePlasma + 240 * qFactor;
+          this.plasmaGain.gain.setTargetAtTime(targetGain, now, 0.09);
+          this.plasmaFilter.frequency.setTargetAtTime(targetFreq, now, 0.1);
+        } else {
+          this.plasmaGain.gain.setTargetAtTime(0, now, 0.1);
+        }
+      } else {
+        this.plasmaGain.gain.setTargetAtTime(0, now, 0.08);
       }
     }
 
@@ -1298,6 +1682,31 @@ export class PeriluneSoundEngine {
         this.playGearDeployLock();
       }
 
+      // Stage 5 Service Module jettison pyrotechnic clunk
+      if (smJettisoned && !this.prevSmJettisoned) {
+        this.playSmJettison();
+      }
+
+      // Stage 5 S-band plasma communications blackout static cut & recovery acquisition chime
+      if (commBlackout && !this.prevCommBlackout) {
+        this.playCommBlackoutStart();
+      } else if (!commBlackout && this.prevCommBlackout) {
+        this.playCommBlackoutEnd();
+      }
+
+      // Stage 5 Earth Landing System drogue mortar thump & main Ringsail opening snap
+      if (drogueDeployed && !this.prevDrogueDeployed) {
+        this.playDrogueDeploy();
+      }
+      if (mainChutesDeployed && !this.prevMainChutesDeployed) {
+        this.playMainChutesDeploy();
+      }
+
+      // Stage 5 Pacific Ocean splashdown splash + triumphant recovery chord
+      if (splashedDown && !this.prevSplashedDown) {
+        this.playSplashdown();
+      }
+
       // Landing Radar acquisition chime
       if (snapshot.vehicle.radar.dataGood && !this.prevRadarGood) {
         this.playRadarLock();
@@ -1340,6 +1749,11 @@ export class PeriluneSoundEngine {
     this.prevAscentStaged = ascentStaged;
     this.prevAscentRadarLocked = ascentRadarLocked;
     this.prevAscentDocked = ascentDocked;
+    this.prevSmJettisoned = smJettisoned;
+    this.prevCommBlackout = commBlackout;
+    this.prevDrogueDeployed = drogueDeployed;
+    this.prevMainChutesDeployed = mainChutesDeployed;
+    this.prevSplashedDown = splashedDown;
     this.prevHandoffCount = handoffCount;
     this.prevRadarGood = snapshot.vehicle.radar.dataGood;
     this.prevContactLight = snapshot.vehicle.contactLight;
@@ -1365,6 +1779,7 @@ export class PeriluneSoundEngine {
       this.dpsSubOsc1?.stop();
       this.dpsSubOsc2?.stop();
       this.dpsShudderLfo?.stop();
+      this.plasmaNoiseSrc?.stop();
     } catch {
       // Ignore already-stopped source nodes
     }
@@ -1375,6 +1790,9 @@ export class PeriluneSoundEngine {
     this.dpsShudderLfoGain = null;
     this.dpsNoiseFilter = null;
     this.dpsGain = null;
+    this.plasmaNoiseSrc = null;
+    this.plasmaFilter = null;
+    this.plasmaGain = null;
 
     if (this.ctx) {
       void this.ctx.close().catch(() => undefined);

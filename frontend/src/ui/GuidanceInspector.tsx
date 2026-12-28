@@ -11,6 +11,7 @@ import {
   type LvdcSnapshot,
   type MissionContinuityTelemetry,
   type MissionStageId,
+  type ReentryTelemetry,
   type ReferenceFrameDescriptor,
   type VehicleState6Dof,
 } from "../contracts";
@@ -33,6 +34,8 @@ import {
   buildMissionManeuverWindowsPopup,
   buildPhasePlanePopup,
   buildRadarBeamPopup,
+  buildReentryElsPopup,
+  buildReentryThermalPopup,
   buildSensorPopup,
 } from "./popupContentInspectors";
 import { getStageUiMeta } from "./stageRegistry";
@@ -46,6 +49,7 @@ export interface GuidanceInspectorProps {
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
   ascent?: AscentRendezvousTelemetry | null;
+  reentry?: ReentryTelemetry | null;
   lvdc?: LvdcSnapshot | null;
   mission?: MissionContinuityTelemetry | null;
 }
@@ -308,6 +312,35 @@ function formatAscentProgramTitle(program: number, activeManeuver?: AscentManeuv
   }
 }
 
+function formatReentryProgramTitle(program: number): string {
+  switch (program) {
+    case 40:
+      return "P40 TEI";
+    case 30:
+      return "P30 EXTERNAL ΔV (TEI / MCC)";
+    case 23:
+      return "P23 OPTICAL SEXTANT NAV";
+    case 61:
+      return "P61 ENTRY PREP";
+    case 62:
+      return "P62 CM/SM SEP";
+    case 63:
+      return "P63 ENTRY INIT";
+    case 64:
+      return "P64 ENTRY GUID";
+    case 65:
+      return "P65 ENTRY UPCTRL";
+    case 66:
+      return "P66 ENTRY BALLISTIC";
+    case 67:
+      return "P67 FINAL PHASE";
+    case 0:
+      return "P00 TRANSEARTH COAST";
+    default:
+      return `P${program} RETURN / ENTRY`;
+  }
+}
+
 export function GuidanceInspector({
   dap,
   klumpp,
@@ -317,6 +350,7 @@ export function GuidanceInspector({
   launch = null,
   cislunar = null,
   ascent = null,
+  reentry = null,
   lvdc = null,
   mission = null,
 }: GuidanceInspectorProps) {
@@ -331,11 +365,13 @@ export function GuidanceInspector({
         <span>
           {capabilities.hasLpd
             ? "AWAITING DAP & KLUMPP GUIDANCE TELEMETRY..."
-            : capabilities.hasAscent
-              ? "AWAITING P12 / P32–P35 ASCENT & RENDEZVOUS TELEMETRY..."
-              : capabilities.hasCislunar
-                ? "AWAITING P15 / P40 CISLUNAR GUIDANCE TELEMETRY..."
-                : "AWAITING P11 / IGM ASCENT GUIDANCE TELEMETRY..."}
+            : capabilities.hasReentry
+              ? "AWAITING P40 / P61–P67 RETURN & ENTRY TELEMETRY..."
+              : capabilities.hasAscent
+                ? "AWAITING P12 / P32–P35 ASCENT & RENDEZVOUS TELEMETRY..."
+                : capabilities.hasCislunar
+                  ? "AWAITING P15 / P40 CISLUNAR GUIDANCE TELEMETRY..."
+                  : "AWAITING P11 / IGM ASCENT GUIDANCE TELEMETRY..."}
         </span>
       </div>
     );
@@ -358,15 +394,17 @@ export function GuidanceInspector({
 
   const agcSectionHeading = capabilities.hasLpd
     ? "KLUMPP GUIDANCE"
-    : capabilities.hasAscent
-      ? "LGC P12 / P32–P35 GUIDANCE"
-      : capabilities.hasCislunar
-        ? showLvdcPanel
-          ? "CMC P15 TLI MONITOR (BACKUP)"
-          : lvdcDetached
-            ? "CMC P20 / P40 PRIMARY GUIDANCE"
-            : "P15 / P40 CISLUNAR GUIDANCE"
-        : "CMC P11 ASCENT MONITOR (BACKUP)";
+    : capabilities.hasReentry
+      ? "CMC P40 / P61–P67 ENTRY GUIDANCE"
+      : capabilities.hasAscent
+        ? "LGC P12 / P32–P35 GUIDANCE"
+        : capabilities.hasCislunar
+          ? showLvdcPanel
+            ? "CMC P15 TLI MONITOR (BACKUP)"
+            : lvdcDetached
+              ? "CMC P20 / P40 PRIMARY GUIDANCE"
+              : "P15 / P40 CISLUNAR GUIDANCE"
+          : "CMC P11 ASCENT MONITOR (BACKUP)";
 
   return (
     <div className="obs-inspector-stack" data-testid="guidance-inspector">
@@ -376,11 +414,15 @@ export function GuidanceInspector({
           <span className="obs-subhead">
             {capabilities.hasAero
               ? "TVC / ATTITUDE PHASE PLANES"
-              : capabilities.hasCislunar
-                ? "CMC / SM RCS PHASE PLANES"
-                : capabilities.hasAscent
-                  ? "LM ASCENT DAP PHASE PLANES"
-                  : "DAP PHASE-PLANE PORTRAITS"}
+              : capabilities.hasReentry
+                ? reentry?.smJettisoned
+                  ? "12-JET CM-RCS ENTRY DAP"
+                  : "CMC / SM-RCS PHASE PLANES"
+                : capabilities.hasCislunar
+                  ? "CMC / SM RCS PHASE PLANES"
+                  : capabilities.hasAscent
+                    ? "LM ASCENT DAP PHASE PLANES"
+                    : "DAP PHASE-PLANE PORTRAITS"}
           </span>
           <div className="obs-flag-strip">
             <span
@@ -513,26 +555,30 @@ export function GuidanceInspector({
         </section>
       )}
 
-      {/* Guidance Section: Klumpp Powered Descent, LGC Ascent/Rendezvous, CMC Cislunar, or CMC P11 Ascent Monitor */}
+      {/* Guidance Section: Klumpp Powered Descent, LGC Ascent/Rendezvous, CMC Return/Entry, CMC Cislunar, or CMC P11 Ascent Monitor */}
       <section
         className="obs-subpanel"
         aria-label={
           capabilities.hasLpd
             ? "Klumpp Powered Descent Guidance"
-            : capabilities.hasAscent
-              ? "LGC Lunar Ascent and Rendezvous Guidance"
-              : capabilities.hasCislunar
-                ? "CMC Cislunar Guidance"
-                : "CMC P11 Ascent Monitor"
+            : capabilities.hasReentry
+              ? "CMC Return and Atmospheric Entry Guidance"
+              : capabilities.hasAscent
+                ? "LGC Lunar Ascent and Rendezvous Guidance"
+                : capabilities.hasCislunar
+                  ? "CMC Cislunar Guidance"
+                  : "CMC P11 Ascent Monitor"
         }
         data-testid={
           capabilities.hasLpd
             ? "klumpp-guidance-panel"
-            : capabilities.hasAscent
-              ? "ascent-guidance-panel"
-              : capabilities.hasCislunar
-                ? "cislunar-guidance-panel"
-                : "launch-igm-guidance"
+            : capabilities.hasReentry
+              ? "reentry-guidance-panel"
+              : capabilities.hasAscent
+                ? "ascent-guidance-panel"
+                : capabilities.hasCislunar
+                  ? "cislunar-guidance-panel"
+                  : "launch-igm-guidance"
         }
       >
         <header
@@ -701,6 +747,92 @@ export function GuidanceInspector({
           </div>
         )}
 
+        {/* Stage 5: CMC P40 TEI & P61-P67 Atmospheric Entry Guidance Summary */}
+        {capabilities.hasReentry && (
+          <div className="obs-kv-group" data-testid="reentry-guidance-summary">
+            <div
+              className="obs-kv"
+              {...explain(
+                "reentry-guidance-prog",
+                () => buildKlumppPopup("PROGRAM", klumpp, vehicle, stageId, lvdc, effectiveFrame),
+                "left"
+              )}
+            >
+              <span>ACTIVE PROGRAM</span>
+              <span className="obs-val obs-txt-violet" data-testid="reentry-program-title">
+                {formatReentryProgramTitle(klumpp.program)}
+              </span>
+            </div>
+            {reentry && (
+              <>
+                <div
+                  className="obs-kv"
+                  data-testid="reentry-guidance-bank"
+                  {...explain(
+                    "reentry-guidance-bank",
+                    () => buildReentryThermalPopup(reentry),
+                    "left"
+                  )}
+                >
+                  <span>BANK CMD / ACT</span>
+                  <span className="obs-val obs-txt-cyan">
+                    {formatSigned(reentry.commandedBankAngleDeg, 1)}° /{" "}
+                    {formatSigned(reentry.bankAngleDeg, 1)}° · L/D{" "}
+                    {safeFinite(reentry.liftToDrag, 0).toFixed(2)}
+                  </span>
+                </div>
+                <div
+                  className="obs-kv"
+                  data-testid="reentry-guidance-corridor"
+                  {...explain(
+                    "reentry-guidance-corridor",
+                    () => buildReentryThermalPopup(reentry),
+                    "left"
+                  )}
+                >
+                  <span>PRED EI CORRIDOR</span>
+                  <span className="obs-val obs-txt-emerald">
+                    {reentry.predictedEntryPerigeeAltM !== null ||
+                    reentry.predictedEntryGammaDeg !== null
+                      ? `${
+                          reentry.predictedEntryPerigeeAltM !== null
+                            ? `Pe ${formatDistance(reentry.predictedEntryPerigeeAltM)}`
+                            : "Pe —"
+                        } · ${
+                          reentry.predictedEntryGammaDeg !== null
+                            ? `γ ${formatSigned(reentry.predictedEntryGammaDeg, 2)}°`
+                            : "γ —"
+                        }`
+                      : `LIVE γ ${formatSigned(reentry.flightPathAngleDeg, 2)}°`}
+                  </span>
+                </div>
+                <div
+                  className="obs-kv"
+                  data-testid="reentry-guidance-hornet"
+                  {...explain(
+                    "reentry-guidance-hornet",
+                    () => buildReentryElsPopup(reentry),
+                    "left"
+                  )}
+                >
+                  <span>RANGE TO HORNET</span>
+                  <span className="obs-val obs-txt-amber">
+                    {formatDistance(reentry.rangeToHornetM)}
+                    {reentry.commBlackout ? " · BLACKOUT" : ""}
+                  </span>
+                </div>
+              </>
+            )}
+            <div className="obs-kv">
+              <span>ATT ERR (R/P/Y)</span>
+              <span className="obs-val obs-txt-violet">
+                {formatSigned(attErr[0], 2)}° / {formatSigned(attErr[1], 2)}° /{" "}
+                {formatSigned(attErr[2], 2)}°
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Saturn V P11 / IGM Ascent Guidance Summary */}
         {capabilities.hasLaunchStaging && (
           <div className="obs-kv-group" data-testid="launch-igm-summary">
@@ -741,6 +873,8 @@ export function GuidanceInspector({
             mission.mcc2DeltaVMps !== null ||
             mission.doiWindowSec !== null ||
             (mission.ascentWindowSec !== null && mission.ascentWindowSec !== undefined) ||
+            (mission.teiWindowSec !== null && mission.teiWindowSec !== undefined) ||
+            (mission.mccReturnDeltaVMps !== null && mission.mccReturnDeltaVMps !== undefined) ||
             mission.handoffCount > 0) && (
             <div className="obs-kv-group" data-testid="guidance-mission-windows">
               {mission.tliWindowSec !== null && (
@@ -801,6 +935,38 @@ export function GuidanceInspector({
                   <span>ASCENT WINDOW</span>
                   <span className="obs-val obs-txt-emerald">
                     GET {formatGet(mission.ascentWindowSec)}
+                  </span>
+                </div>
+              )}
+              {mission.teiWindowSec !== null && mission.teiWindowSec !== undefined && (
+                <div
+                  className="obs-kv"
+                  data-testid="guidance-tei-window"
+                  {...explain(
+                    "guidance-mission-tei",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
+                  <span>TEI WINDOW</span>
+                  <span className="obs-val obs-txt-cyan">
+                    GET {formatGet(mission.teiWindowSec)}
+                  </span>
+                </div>
+              )}
+              {mission.mccReturnDeltaVMps !== null && mission.mccReturnDeltaVMps !== undefined && (
+                <div
+                  className="obs-kv"
+                  data-testid="guidance-mcc5-dv"
+                  {...explain(
+                    "guidance-mission-mcc5",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
+                  <span>MCC-5 ΔV</span>
+                  <span className="obs-val obs-txt-amber">
+                    {safeFinite(mission.mccReturnDeltaVMps, 0).toFixed(2)} m/s
                   </span>
                 </div>
               )}

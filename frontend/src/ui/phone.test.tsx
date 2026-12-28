@@ -5,11 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import {
   CISLUNAR_LOI_STAGE,
+  CM_REENTRY_SPEC,
   DEFAULT_PERTURBATIONS,
+  EARTH_RECOVERY_FRAME_DESCRIPTOR,
   LAUNCH_TLI_STAGE,
   LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
+  TEI_REENTRY_SPLASHDOWN_STAGE,
   type LvdcSnapshot,
+  type ReentryTelemetry,
   type SimCommand,
   type VectorRendererHandle,
   type WorkerToUiMessage,
@@ -386,14 +390,26 @@ describe("Phone layout", () => {
     expect(ascentSelect.value).toBe("8");
   });
 
-  it("renders all 4 stage tabs in the phone menu and switches cleanly to LUNAR_ASCENT_RENDEZVOUS with 256× warp", () => {
-    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+  it("renders all 5 stage tabs in the phone menu, switches cleanly to ASCENT and RETURN, and shifts warp 4096× -> 16× at Entry Interface with compact header", () => {
+    let emit: (msg: WorkerToUiMessage) => void = () => {};
+    const liveClient: SimClient = {
+      send: (command) => sent.push(command),
+      subscribe: (listener) => {
+        emit = listener;
+        return () => {};
+      },
+      dispose: () => {},
+    };
+    const baseLaunch = createStageController("LAUNCH_TLI", "LAUNCH_FULL").getSnapshot();
+
+    act(() => root.render(<App simClient={liveClient} rendererFactory={createRenderer} />));
     act(() => get("phone-menu").click());
 
     expect(find("stage-toggle-LAUNCH_TLI")).not.toBeNull();
     expect(find("stage-toggle-CISLUNAR_LOI")).not.toBeNull();
     expect(find("stage-toggle-POWERED_DESCENT")).not.toBeNull();
     expect(find("stage-toggle-LUNAR_ASCENT_RENDEZVOUS")).not.toBeNull();
+    expect(find("stage-toggle-TEI_REENTRY_SPLASHDOWN")).not.toBeNull();
 
     act(() => get("stage-toggle-LUNAR_ASCENT_RENDEZVOUS").click());
     expect(sent).toContainEqual({
@@ -404,9 +420,98 @@ describe("Phone layout", () => {
     expect(find("phone-sheet")).toBeNull();
     expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
 
-    const select = get("phone-time-scale") as HTMLSelectElement;
-    const values = Array.from(select.options).map((o) => o.value);
-    expect(values).toEqual(["AUTO", "1", "4", "16", "64", "256"]);
+    const ascentSelect = get("phone-time-scale") as HTMLSelectElement;
+    expect(Array.from(ascentSelect.options).map((o) => o.value)).toEqual([
+      "AUTO",
+      "1",
+      "4",
+      "16",
+      "64",
+      "256",
+    ]);
+
+    // Switch to RETURN (TEI_REENTRY_SPLASHDOWN) from phone menu -> 4096× warp in Transearth Coast
+    act(() => get("phone-menu").click());
+    act(() => get("stage-toggle-TEI_REENTRY_SPLASHDOWN").click());
+    expect(sent).toContainEqual({
+      type: "LOAD_STAGE",
+      stageId: "TEI_REENTRY_SPLASHDOWN",
+      preset: "TEI_FULL",
+    });
+    expect(find("phone-sheet")).toBeNull();
+    expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
+
+    const returnSelect = get("phone-time-scale") as HTMLSelectElement;
+    expect(Array.from(returnSelect.options).map((o) => o.value)).toEqual([
+      "AUTO",
+      "1",
+      "8",
+      "64",
+      "512",
+      "4096",
+    ]);
+
+    // Entry Interface snapshot clamps maxTimeScale to 16 and flashes COMM BLACKOUT in compact header
+    const entryReentry: ReentryTelemetry = {
+      lmJettisoned: true,
+      smJettisoned: true,
+      spsIgnited: false,
+      spsThrustN: 0,
+      spsPropellantKg: 0,
+      teiVgoMps: 0,
+      teiBurnTimeRemSec: 0,
+      earthDistanceM: 6_430_000,
+      earthAltitudeM: 59_000,
+      earthSpeedMps: 8_200,
+      flightPathAngleDeg: -4.2,
+      predictedEntryPerigeeAltM: null,
+      predictedEntryGammaDeg: null,
+      machNumber: 25.0,
+      dynamicPressurePa: 21_000,
+      gLoad: 6.4,
+      peakGLoad: 6.4,
+      bankAngleDeg: -50,
+      commandedBankAngleDeg: -55,
+      liftToDrag: 0.3,
+      heatFluxWcm2: 340,
+      heatLoadJcm2: 14_000,
+      heatShieldTempK: 2_690,
+      avcoatAblatedKg: 21,
+      plasmaIntensity: 0.92,
+      commBlackout: true,
+      drogueDeployed: false,
+      drogueDeployFrac: 0,
+      mainChutesDeployed: false,
+      mainChutesDeployFrac: 0,
+      splashedDown: false,
+      splashdownSpeedMps: null,
+      rangeToHornetM: 450_000,
+      cmRcsPropellantKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
+      cmRcsPropellantInitialKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
+    };
+
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseLaunch,
+          stage: {
+            ...TEI_REENTRY_SPLASHDOWN_STAGE,
+            frame: EARTH_RECOVERY_FRAME_DESCRIPTOR,
+            maxTimeScale: 16,
+          },
+          phase: "ENTRY_PLASMA",
+          reentry: entryReentry,
+        },
+      })
+    );
+    expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
+    expect(get("reentry-status-badge").textContent).toBe("COMM BLACKOUT");
+    const entryWarpValues = Array.from((get("phone-time-scale") as HTMLSelectElement).options).map(
+      (o) => o.value
+    );
+    expect(entryWarpValues).not.toContain("4096");
+    expect(entryWarpValues).toContain("16");
   });
 });
 

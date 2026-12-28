@@ -130,24 +130,34 @@ export function guidancePhaseTone(phase: GuidancePhase): StatusTone {
     case "LUNAR_ORBIT":
     case "SURFACE_STAY":
     case "DOCKED_LUNAR_ORBIT":
+    case "MAIN_CHUTES":
+    case "SPLASHDOWN":
       return "emerald";
     case "ABORT":
+    case "ENTRY_PLASMA":
       return "crimson";
     case "P66_TERMINAL":
     case "TDE_DOCKING":
     case "LM_UNDOCKING":
     case "TPF_BRAKING":
     case "LUNAR_DOCKING":
+    case "SM_JETTISON":
+    case "ENTRY_INTERFACE":
       return "amber";
     case "DOI_BURN":
     case "ASCENT_BURN":
     case "CSI_BURN":
     case "CDH_BURN":
     case "TPI_BURN":
+    case "TEI_BURN":
+    case "MCC_RETURN_BURN":
+    case "DROGUE_DEPLOY":
       return "cyan";
     case "PRE_LAUNCH":
     case "TRANSLUNAR_COAST":
     case "ASCENT_ORBIT":
+    case "LM_JETTISON":
+    case "TRANSEARTH_COAST":
       return "muted";
     default:
       return "cyan";

@@ -9,6 +9,7 @@ import type {
   MissionStageId,
   ObservatorySnapshot,
   OperationMode,
+  ReentryTelemetry,
   RenderOverlayFlags,
   SimCommand,
   SimScenarioPreset,
@@ -19,7 +20,9 @@ import {
   formatPhaseLabel,
   formatPresetLabel,
   formatTouchdownStatus,
+  safeFinite,
 } from "./format";
+import { formatHudDistance } from "./orbitalStats";
 import {
   MISSION_STAGES,
   camerasForStage,
@@ -53,6 +56,8 @@ import {
   buildPerfPopup,
   buildPhasePopup,
   buildPresetPopup,
+  buildReentryCommBadgePopup,
+  buildReentryStatusBadgePopup,
   buildRomBadgePopup,
   buildStageSwitchPopup,
   buildTimeScalePopup,
@@ -129,6 +134,37 @@ function formatAscentStatusBadge(
     return "PAD STAY";
   }
   return "COELLIPTIC";
+}
+
+function formatReentryStatusBadge(phase: GuidancePhase, reentry: ReentryTelemetry | null): string {
+  if (reentry?.splashedDown || phase === "SPLASHDOWN") {
+    return "SPLASHDOWN";
+  }
+  if (reentry?.mainChutesDeployed || phase === "MAIN_CHUTES") {
+    return "3× MAINS";
+  }
+  if (reentry?.drogueDeployed || phase === "DROGUE_DEPLOY") {
+    return "DROGUES";
+  }
+  if (phase === "ENTRY_PLASMA") {
+    return `PLASMA · ${safeFinite(reentry?.gLoad ?? 0, 0).toFixed(1)}G`;
+  }
+  if (phase === "ENTRY_INTERFACE") {
+    return "ENTRY EI";
+  }
+  if (reentry?.smJettisoned || phase === "SM_JETTISON") {
+    return "SM JETTISON";
+  }
+  if (reentry?.spsIgnited || phase === "TEI_BURN") {
+    return "TEI SPS";
+  }
+  if (phase === "MCC_RETURN_BURN") {
+    return "MCC-5";
+  }
+  if (phase === "TRANSEARTH_COAST") {
+    return "TEC COAST";
+  }
+  return "LM JETTISON";
 }
 
 function formatCislunarStatusBadge(
@@ -218,9 +254,11 @@ export function TopBar({
   const showLaunchTelemetry = stageMeta.capabilities.hasAero;
   const showCislunarTelemetry = stageMeta.capabilities.hasCislunar;
   const showAscentTelemetry = stageMeta.capabilities.hasAscent;
+  const showReentryTelemetry = stageMeta.capabilities.hasReentry;
   const launch = showLaunchTelemetry ? (snapshot?.launch ?? null) : null;
   const cislunar = showCislunarTelemetry ? (snapshot?.cislunar ?? null) : null;
   const ascent = showAscentTelemetry ? (snapshot?.ascent ?? null) : null;
+  const reentry = showReentryTelemetry ? (snapshot?.reentry ?? null) : null;
   const lvdc =
     (showLaunchTelemetry || showCislunarTelemetry) && snapshot?.stage.id === activeStage
       ? (snapshot.lvdc ?? null)
@@ -268,6 +306,44 @@ export function TopBar({
           ? "emerald"
           : "cyan";
   const ascentRadarTone = ascent?.docked || ascent?.radarLocked ? "emerald" : "muted";
+  const reentryStatusTone =
+    reentry?.splashedDown ||
+    phase === "SPLASHDOWN" ||
+    reentry?.mainChutesDeployed ||
+    phase === "MAIN_CHUTES"
+      ? "emerald"
+      : phase === "ENTRY_PLASMA"
+        ? "crimson"
+        : reentry?.drogueDeployed || phase === "DROGUE_DEPLOY"
+          ? "cyan"
+          : reentry?.smJettisoned ||
+              reentry?.spsIgnited ||
+              phase === "SM_JETTISON" ||
+              phase === "ENTRY_INTERFACE" ||
+              phase === "TEI_BURN"
+            ? "amber"
+            : phase === "MCC_RETURN_BURN" || phase === "TRANSEARTH_COAST"
+              ? "cyan"
+              : "muted";
+  const reentryCommBlackout = Boolean(reentry?.commBlackout);
+  const reentryCommTone = reentryCommBlackout
+    ? "crimson"
+    : reentry?.splashedDown || phase === "SPLASHDOWN"
+      ? "emerald"
+      : reentry?.drogueDeployed || reentry?.mainChutesDeployed
+        ? "cyan"
+        : reentry?.smJettisoned
+          ? "amber"
+          : "emerald";
+  const reentryCommLabel = reentryCommBlackout
+    ? "COMM BLACKOUT"
+    : reentry?.splashedDown || phase === "SPLASHDOWN"
+      ? "USS HORNET"
+      : reentry && (reentry.drogueDeployed || reentry.mainChutesDeployed)
+        ? `HRNT ${formatHudDistance(reentry.rangeToHornetM)}`
+        : reentry?.smJettisoned
+          ? "CM-107 SOLO"
+          : "S-BAND AOS";
   const launchQKpa = launch ? launch.aero.dynamicPressurePa / 1000 : 0;
   const launchHighQ = launch !== null && launchQKpa >= 25;
   const launchStageTone = !launch ? "muted" : launch.activeStage === 4 ? "emerald" : "amber";
@@ -501,6 +577,34 @@ export function TopBar({
                 )}
               >
                 {ascent?.docked ? "CSM MATED" : ascent?.radarLocked ? "RR LOCK" : "RR SEARCH"}
+              </span>
+            </>
+          ) : showReentryTelemetry ? (
+            <>
+              <span
+                className={`obs-pill obs-pill--${reentryStatusTone}`}
+                data-testid="reentry-status-badge"
+                aria-live="polite"
+                {...explain(
+                  "reentry-status-badge",
+                  () => buildReentryStatusBadgePopup(phase, reentry),
+                  "bottom"
+                )}
+              >
+                {formatReentryStatusBadge(phase, reentry)}
+              </span>
+
+              <span
+                className={`obs-pill obs-pill--${reentryCommTone} ${reentryCommBlackout ? "obs-pill--blackout-flash" : ""}`}
+                data-testid="reentry-comm-badge"
+                aria-live="polite"
+                {...explain(
+                  "reentry-comm-badge",
+                  () => buildReentryCommBadgePopup(phase, reentry),
+                  "bottom"
+                )}
+              >
+                {reentryCommLabel}
               </span>
             </>
           ) : (

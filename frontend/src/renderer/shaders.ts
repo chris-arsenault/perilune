@@ -10,7 +10,9 @@
  *      back-edge tint mode, and emissive bloom extraction mode (Pass 2, Pass 3, Bloom)
  *   3. Instanced view-dependent GPU silhouette contour shader (Pass 3)
  *   4. Celestial starfield point-SDF shader
- *   5. Half-res separable 9-tap Gaussian blur & additive HDR bloom composite shaders
+ *   5. Half-res separable 9-tap Gaussian blur & classic additive bloom composite shaders
+ *   6. 4-level Dual-Kawase optical bloom pyramid, subtle horizontal anamorphic
+ *      optical streak, and AgX-inspired filmic HDR tone-mapping composite shaders
  */
 
 export const OCCLUDER_VS = `#version 300 es
@@ -704,5 +706,208 @@ void main() {
   // Soft HDR knee so hot DPS plumes stay luminous without flat clipping
   vec3 mapped = hdr / (vec3(1.0) + hdr * 0.38);
   fragColor = vec4(mapped, 1.0);
+}
+`;
+
+export const KAWASE_DOWN_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uTexture;
+uniform vec2 uHalfPixel;
+uniform float uOffset;
+
+out vec4 fragColor;
+
+vec3 safeTap(vec3 raw) {
+  bvec3 bad = bvec3(
+    isnan(raw.r) || isinf(raw.r),
+    isnan(raw.g) || isinf(raw.g),
+    isnan(raw.b) || isinf(raw.b)
+  );
+  vec3 c = vec3(bad.x ? 0.0 : raw.r, bad.y ? 0.0 : raw.g, bad.z ? 0.0 : raw.b);
+  return clamp(c, vec3(0.0), vec3(64.0));
+}
+
+void main() {
+  // 5-tap Dual-Kawase downsample (center * 4 + 4 diagonal half-texel taps) / 8
+  vec2 d = uHalfPixel * uOffset;
+  vec3 c = safeTap(texture(uTexture, vUv).rgb) * 4.0;
+  c += safeTap(texture(uTexture, vUv - d).rgb);
+  c += safeTap(texture(uTexture, vUv + d).rgb);
+  c += safeTap(texture(uTexture, vUv + vec2(d.x, -d.y)).rgb);
+  c += safeTap(texture(uTexture, vUv - vec2(d.x, -d.y)).rgb);
+  fragColor = vec4(clamp(c * 0.125, vec3(0.0), vec3(64.0)), 1.0);
+}
+`;
+
+export const KAWASE_UP_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uTexture;
+uniform vec2 uHalfPixel;
+uniform float uOffset;
+uniform float uWeight;
+
+out vec4 fragColor;
+
+vec3 safeTap(vec3 raw) {
+  bvec3 bad = bvec3(
+    isnan(raw.r) || isinf(raw.r),
+    isnan(raw.g) || isinf(raw.g),
+    isnan(raw.b) || isinf(raw.b)
+  );
+  vec3 c = vec3(bad.x ? 0.0 : raw.r, bad.y ? 0.0 : raw.g, bad.z ? 0.0 : raw.b);
+  return clamp(c, vec3(0.0), vec3(64.0));
+}
+
+void main() {
+  // 8-tap Dual-Kawase upsample (4 cardinal * 1 + 4 diagonal * 2) / 12
+  vec2 hp = uHalfPixel * uOffset;
+  vec3 sum = vec3(0.0);
+  sum += safeTap(texture(uTexture, vUv + vec2(-hp.x * 2.0, 0.0)).rgb);
+  sum += safeTap(texture(uTexture, vUv + vec2(hp.x * 2.0, 0.0)).rgb);
+  sum += safeTap(texture(uTexture, vUv + vec2(0.0, hp.y * 2.0)).rgb);
+  sum += safeTap(texture(uTexture, vUv + vec2(0.0, -hp.y * 2.0)).rgb);
+  sum += safeTap(texture(uTexture, vUv + vec2(-hp.x, hp.y)).rgb) * 2.0;
+  sum += safeTap(texture(uTexture, vUv + vec2(hp.x, hp.y)).rgb) * 2.0;
+  sum += safeTap(texture(uTexture, vUv + vec2(hp.x, -hp.y)).rgb) * 2.0;
+  sum += safeTap(texture(uTexture, vUv + vec2(-hp.x, -hp.y)).rgb) * 2.0;
+  vec3 res = (sum / 12.0) * max(uWeight, 0.0);
+  fragColor = vec4(clamp(res, vec3(0.0), vec3(64.0)), 1.0);
+}
+`;
+
+export const ANAMORPHIC_STREAK_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uTexture;
+uniform vec2 uTexelStep;
+
+out vec4 fragColor;
+
+vec3 extractAnamorphicCore(vec3 raw) {
+  bvec3 bad = bvec3(
+    isnan(raw.r) || isinf(raw.r),
+    isnan(raw.g) || isinf(raw.g),
+    isnan(raw.b) || isinf(raw.b)
+  );
+  vec3 c = clamp(
+    vec3(bad.x ? 0.0 : raw.r, bad.y ? 0.0 : raw.g, bad.z ? 0.0 : raw.b),
+    vec3(0.0),
+    vec3(64.0)
+  );
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float excess = max(lum - 0.55, 0.0);
+  float scale = excess / (max(lum, 1e-4) * (1.0 + excess * 0.45));
+  return c * scale;
+}
+
+void main() {
+  // 9-tap wide horizontal Gaussian-like streak filter gated strictly to intense HDR cores
+  vec3 sum = extractAnamorphicCore(texture(uTexture, vUv).rgb) * 0.22;
+  sum += extractAnamorphicCore(texture(uTexture, vUv + uTexelStep * 1.2).rgb) * 0.165;
+  sum += extractAnamorphicCore(texture(uTexture, vUv - uTexelStep * 1.2).rgb) * 0.165;
+  sum += extractAnamorphicCore(texture(uTexture, vUv + uTexelStep * 2.6).rgb) * 0.115;
+  sum += extractAnamorphicCore(texture(uTexture, vUv - uTexelStep * 2.6).rgb) * 0.115;
+  sum += extractAnamorphicCore(texture(uTexture, vUv + uTexelStep * 4.2).rgb) * 0.07;
+  sum += extractAnamorphicCore(texture(uTexture, vUv - uTexelStep * 4.2).rgb) * 0.07;
+  sum += extractAnamorphicCore(texture(uTexture, vUv + uTexelStep * 6.0).rgb) * 0.04;
+  sum += extractAnamorphicCore(texture(uTexture, vUv - uTexelStep * 6.0).rgb) * 0.04;
+  fragColor = vec4(clamp(sum, vec3(0.0), vec3(64.0)), 1.0);
+}
+`;
+
+export const HDR_FILMIC_COMPOSITE_FS = `#version 300 es
+precision highp float;
+
+in vec2 vUv;
+
+uniform sampler2D uSceneTex;
+uniform sampler2D uBloomTex;
+uniform sampler2D uAnamorphicTex;
+uniform float uBloomEnabled;
+uniform float uBloomIntensity;
+uniform float uAnamorphicIntensity;
+uniform float uAerialHaze;
+uniform vec3 uAerialColor;
+
+out vec4 fragColor;
+
+vec3 sanitizeHdr(vec3 raw) {
+  bvec3 bad = bvec3(
+    isnan(raw.r) || isinf(raw.r),
+    isnan(raw.g) || isinf(raw.g),
+    isnan(raw.b) || isinf(raw.b)
+  );
+  vec3 c = vec3(bad.x ? 0.0 : raw.r, bad.y ? 0.0 : raw.g, bad.z ? 0.0 : raw.b);
+  return clamp(c, vec3(0.0), vec3(64.0));
+}
+
+// AgX-inspired C1-continuous filmic tone mapping:
+//   - Preserves exact #05070b void black (zero black lift) and crisp Chimera midtones
+//   - Smoothly rolls intense >1.0 HDR plumes & plasma cores toward luminous white-gold
+vec3 agxFilmicToneMap(vec3 x) {
+  vec3 c = max(x, vec3(0.0));
+  float peak = max(c.r, max(c.g, c.b));
+  if (peak <= 1e-5) {
+    return vec3(0.0);
+  }
+
+  float hdrExcess = max(peak - 0.85, 0.0);
+  float insetMix = clamp(hdrExcess / (hdrExcess + 1.35), 0.0, 0.72);
+  const mat3 AGX_INSET = mat3(
+    0.84247906, 0.04232824, 0.04237565,
+    0.07843360, 0.87846864, 0.07843360,
+    0.07922375, 0.07916613, 0.87914297
+  );
+  vec3 insetCol = AGX_INSET * c;
+  float lum = dot(insetCol, vec3(0.2126, 0.7152, 0.0722));
+  vec3 incandCore = vec3(lum * 1.03, lum * 0.99, lum * 0.91);
+  float coreExcess = max(peak - 1.6, 0.0);
+  float coreMix = clamp(coreExcess / (coreExcess + 3.2), 0.0, 0.52);
+  vec3 work = mix(c, mix(insetCol, incandCore, coreMix), insetMix);
+
+  // C1 identity below knee (0.82) + smooth asymptotic rational shoulder above knee
+  const float KNEE = 0.82;
+  const float SPAN = 1.0 - KNEE;
+  vec3 over = max(work - vec3(KNEE), vec3(0.0));
+  vec3 compressed = vec3(KNEE) + (over * SPAN) / (over + vec3(SPAN));
+  vec3 mapped = mix(work, compressed, step(vec3(KNEE), work));
+
+  return clamp(mapped, vec3(0.0), vec3(1.0));
+}
+
+void main() {
+  vec3 hdr = sanitizeHdr(texture(uSceneTex, vUv).rgb);
+
+  if (uBloomEnabled > 0.5) {
+    vec3 bloom = sanitizeHdr(texture(uBloomTex, vUv).rgb);
+    hdr += bloom * max(uBloomIntensity, 0.0);
+
+    if (uAnamorphicIntensity > 0.001) {
+      vec3 streak = sanitizeHdr(texture(uAnamorphicTex, vUv).rgb);
+      vec3 tintedStreak = mix(streak, streak * vec3(1.04, 0.96, 1.02), 0.35);
+      hdr += tintedStreak * (clamp(uAnamorphicIntensity, 0.0, 1.0) * 0.28);
+    }
+  }
+
+  // Subtle low-altitude Earth atmospheric aerial perspective wash (zero in vacuum)
+  if (uAerialHaze > 0.001) {
+    float horizonGrad = 1.0 - smoothstep(0.0, 0.58, vUv.y);
+    float horizonCurve = horizonGrad * horizonGrad;
+    vec2 edgeOffset = vUv - vec2(0.5, 0.35);
+    float radialSoft = smoothstep(0.35, 0.95, length(edgeOffset));
+    float hazeMask = (horizonCurve * 0.82 + radialSoft * 0.18 * horizonGrad) * clamp(uAerialHaze, 0.0, 1.0);
+    hdr += max(uAerialColor, vec3(0.0)) * (hazeMask * 0.22);
+  }
+
+  vec3 ldr = agxFilmicToneMap(hdr);
+  fragColor = vec4(ldr, 1.0);
 }
 `;

@@ -239,6 +239,12 @@ export class SceneDrawLists {
   /** Half-res HDR bloom composite intensity for the active frame. */
   bloomIntensity = 0.9;
 
+  /** Subtle horizontal anamorphic optical streak energy in `[0, 1]` (extreme-energy burns/plasma only). */
+  anamorphicIntensity = 0;
+
+  /** Subtle low-altitude Earth atmospheric aerial perspective haze in `[0, 1]` (`0` in vacuum). */
+  aerialHazeIntensity = 0;
+
   /** Reset all active counts and lighting defaults while retaining pooled slot objects & matrices. */
   reset(): void {
     this.occluderCount = 0;
@@ -250,6 +256,8 @@ export class SceneDrawLists {
     this.bloomLineCount = 0;
     this.companionCount = 0;
     this.bloomIntensity = 0.9;
+    this.anamorphicIntensity = 0;
+    this.aerialHazeIntensity = 0;
 
     const l = this.lighting;
     l.sunDirWorld[0] = 0.6;

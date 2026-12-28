@@ -61,6 +61,7 @@ import {
   ATMOSPHERE_SPHERE_VS,
   AtmospherePipeline,
 } from "./atmospherePipeline";
+import { BloomPipeline, type HdrFilmicCompositeOptions } from "./bloomPipeline";
 import {
   CAMERA_STAGE_PROFILES,
   CameraController,
@@ -217,7 +218,13 @@ import {
   type SceneContext,
   type SceneDriver,
 } from "./scenes";
-import { OCCLUDER_FS } from "./shaders";
+import {
+  ANAMORPHIC_STREAK_FS,
+  HDR_FILMIC_COMPOSITE_FS,
+  KAWASE_DOWN_FS,
+  KAWASE_UP_FS,
+  OCCLUDER_FS,
+} from "./shaders";
 import { generateStarfieldData } from "./starfield";
 import { createVectorRenderer } from "./vectorRenderer";
 import {
@@ -6805,7 +6812,11 @@ describe("Analytical Sun-Earth/Moon eclipse umbra & penumbra shadow math", () =>
 });
 
 describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pipeline", () => {
-  function makeMockWebGL2Context(): {
+  function makeMockWebGL2Context(opts?: {
+    colorBufferFloat?: boolean;
+    failHalfFloatFbo?: boolean;
+    failAllFbos?: boolean;
+  }): {
     gl: WebGL2RenderingContext;
     drawInstancedCalls: number;
     drawElementsCalls: number;
@@ -6813,20 +6824,43 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
     cullFaceHistory: number[];
     uniform1fHistory: Map<string, number[]>;
     uniform4fvHistory: Map<string, number[][]>;
+    boundFramebuffers: Array<object | null>;
+    texInternalFormats: number[];
+    createdPrograms: number;
     deletedPrograms: number;
+    createdVaos: number;
     deletedVaos: number;
+    createdBuffers: number;
     deletedBuffers: number;
+    createdFbos: number;
+    deletedFbos: number;
+    createdTextures: number;
+    deletedTextures: number;
+    createdRenderbuffers: number;
+    deletedRenderbuffers: number;
   } {
     const uniform1fHistory = new Map<string, number[]>();
     const uniform4fvHistory = new Map<string, number[][]>();
     const cullFaceHistory: number[] = [];
+    const boundFramebuffers: Array<object | null> = [];
+    const texInternalFormats: number[] = [];
     const locToName = new WeakMap<object, string>();
     let drawInstancedCalls = 0;
     let drawElementsCalls = 0;
     let drawArraysCalls = 0;
+    let createdPrograms = 0;
     let deletedPrograms = 0;
+    let createdVaos = 0;
     let deletedVaos = 0;
+    let createdBuffers = 0;
     let deletedBuffers = 0;
+    let createdFbos = 0;
+    let deletedFbos = 0;
+    let createdTextures = 0;
+    let deletedTextures = 0;
+    let createdRenderbuffers = 0;
+    let deletedRenderbuffers = 0;
+    let lastTexInternalFormat = 0;
     const noop = () => {};
 
     const glStub: Record<string, unknown> = {
@@ -6846,7 +6880,10 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       RENDERBUFFER: 0x8d41,
       TEXTURE_2D: 0x0de1,
       TEXTURE0: 0x84c0,
+      TEXTURE1: 0x84c1,
+      TEXTURE2: 0x84c2,
       RGBA: 0x1908,
+      RGBA8: 0x8058,
       RGBA16F: 0x881a,
       HALF_FLOAT: 0x140b,
       UNSIGNED_BYTE: 0x1401,
@@ -6854,6 +6891,7 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       COLOR_ATTACHMENT0: 0x8ce0,
       DEPTH_ATTACHMENT: 0x8d00,
       FRAMEBUFFER_COMPLETE: 0x8cd5,
+      FRAMEBUFFER_INCOMPLETE_ATTACHMENT: 0x8cd6,
       TEXTURE_MIN_FILTER: 0x2801,
       TEXTURE_MAG_FILTER: 0x2800,
       TEXTURE_WRAP_S: 0x2802,
@@ -6875,14 +6913,22 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       ONE: 1,
 
       isContextLost: () => false,
-      getExtension: () => null,
+      getExtension: (name: string) => {
+        if (name === "EXT_color_buffer_float" && opts?.colorBufferFloat) {
+          return {};
+        }
+        return null;
+      },
       createShader: () => ({}),
       shaderSource: noop,
       compileShader: noop,
       getShaderParameter: () => true,
       getShaderInfoLog: () => "",
       deleteShader: noop,
-      createProgram: () => ({}),
+      createProgram: () => {
+        createdPrograms += 1;
+        return {};
+      },
       attachShader: noop,
       linkProgram: noop,
       getProgramParameter: () => true,
@@ -6895,12 +6941,18 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
         locToName.set(loc, name);
         return loc;
       },
-      createVertexArray: () => ({}),
+      createVertexArray: () => {
+        createdVaos += 1;
+        return {};
+      },
       bindVertexArray: noop,
       deleteVertexArray: () => {
         deletedVaos += 1;
       },
-      createBuffer: () => ({}),
+      createBuffer: () => {
+        createdBuffers += 1;
+        return {};
+      },
       bindBuffer: noop,
       bufferData: noop,
       bufferSubData: noop,
@@ -6910,22 +6962,50 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       enableVertexAttribArray: noop,
       vertexAttribPointer: noop,
       vertexAttribDivisor: noop,
-      createFramebuffer: () => ({}),
-      bindFramebuffer: noop,
-      deleteFramebuffer: noop,
-      createRenderbuffer: () => ({}),
+      createFramebuffer: () => {
+        createdFbos += 1;
+        return { id: createdFbos };
+      },
+      bindFramebuffer: (_target: number, fb: object | null) => {
+        boundFramebuffers.push(fb);
+      },
+      deleteFramebuffer: () => {
+        deletedFbos += 1;
+      },
+      createRenderbuffer: () => {
+        createdRenderbuffers += 1;
+        return {};
+      },
       bindRenderbuffer: noop,
       renderbufferStorage: noop,
       framebufferRenderbuffer: noop,
-      deleteRenderbuffer: noop,
-      createTexture: () => ({}),
+      deleteRenderbuffer: () => {
+        deletedRenderbuffers += 1;
+      },
+      createTexture: () => {
+        createdTextures += 1;
+        return {};
+      },
       bindTexture: noop,
       activeTexture: noop,
       texParameteri: noop,
-      texImage2D: noop,
+      texImage2D: (_target: number, _level: number, internalFormat: number) => {
+        lastTexInternalFormat = internalFormat;
+        texInternalFormats.push(internalFormat);
+      },
       framebufferTexture2D: noop,
-      deleteTexture: noop,
-      checkFramebufferStatus: () => 0x8cd5,
+      deleteTexture: () => {
+        deletedTextures += 1;
+      },
+      checkFramebufferStatus: () => {
+        if (opts?.failAllFbos) {
+          return 0x8cd6;
+        }
+        if (opts?.failHalfFloatFbo && lastTexInternalFormat === 0x881a) {
+          return 0x8cd6;
+        }
+        return 0x8cd5;
+      },
       viewport: noop,
       colorMask: noop,
       depthMask: noop,
@@ -6991,14 +7071,43 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       cullFaceHistory,
       uniform1fHistory,
       uniform4fvHistory,
+      boundFramebuffers,
+      texInternalFormats,
+      get createdPrograms() {
+        return createdPrograms;
+      },
       get deletedPrograms() {
         return deletedPrograms;
+      },
+      get createdVaos() {
+        return createdVaos;
       },
       get deletedVaos() {
         return deletedVaos;
       },
+      get createdBuffers() {
+        return createdBuffers;
+      },
       get deletedBuffers() {
         return deletedBuffers;
+      },
+      get createdFbos() {
+        return createdFbos;
+      },
+      get deletedFbos() {
+        return deletedFbos;
+      },
+      get createdTextures() {
+        return createdTextures;
+      },
+      get deletedTextures() {
+        return deletedTextures;
+      },
+      get createdRenderbuffers() {
+        return createdRenderbuffers;
+      },
+      get deletedRenderbuffers() {
+        return deletedRenderbuffers;
       },
     };
   }
@@ -7924,5 +8033,499 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
     expect(ATMOSPHERE_FS).not.toContain("normalize(");
     expect(VOLUMETRIC_FS).not.toContain("pow(");
     expect(VOLUMETRIC_FS).not.toContain("normalize(");
+  });
+
+  // =========================================================================
+  // PHASE 3: FULL-SCENE RGBA16F HDR, 4-LEVEL DUAL-KAWASE BLOOM, ANAMORPHIC
+  // STREAK, AGX FILMIC TONE MAPPING & AERIAL PERSPECTIVE
+  // =========================================================================
+
+  it("BloomPipeline allocates 4-level Kawase pyramid (1/2..1/16), supports HDR/RGBA8 fallback, is resize-idempotent, and disposes with zero leaks", () => {
+    // 1. Full RGBA16F HDR path (EXT_color_buffer_float supported)
+    const mockHdr = makeMockWebGL2Context({ colorBufferFloat: true });
+    const hdrBloom = new BloomPipeline(mockHdr.gl);
+    expect(hdrBloom.isReady).toBe(false);
+    expect(hdrBloom.beginSceneHdr()).toBe(false);
+    expect(hdrBloom.beginExtraction()).toBe(false);
+
+    hdrBloom.resize(1280, 720);
+    expect(hdrBloom.isReady).toBe(true);
+    expect(hdrBloom.isHdrFloat).toBe(true);
+    expect(hdrBloom.sceneWidth).toBe(1280);
+    expect(hdrBloom.sceneHeight).toBe(720);
+    expect(hdrBloom.bloomWidth).toBe(640);
+    expect(hdrBloom.bloomHeight).toBe(360);
+    expect(hdrBloom.getPyramidDimensions()).toEqual([
+      { width: 640, height: 360 },
+      { width: 320, height: 180 },
+      { width: 160, height: 90 },
+      { width: 80, height: 45 },
+    ]);
+    expect(mockHdr.texInternalFormats.every((fmt) => fmt === mockHdr.gl.RGBA16F)).toBe(true);
+
+    // Resize idempotency: identical dimensions allocate zero additional FBOs/textures/renderbuffers
+    const fbosAfterFirstResize = mockHdr.createdFbos;
+    const texAfterFirstResize = mockHdr.createdTextures;
+    const rbAfterFirstResize = mockHdr.createdRenderbuffers;
+    hdrBloom.resize(1280, 720);
+    expect(mockHdr.createdFbos).toBe(fbosAfterFirstResize);
+    expect(mockHdr.createdTextures).toBe(texAfterFirstResize);
+    expect(mockHdr.createdRenderbuffers).toBe(rbAfterFirstResize);
+
+    // Very tiny resize clamps all 4 pyramid levels cleanly to >= 2x2
+    hdrBloom.resize(12, 8);
+    for (const dim of hdrBloom.getPyramidDimensions()) {
+      expect(dim.width).toBeGreaterThanOrEqual(2);
+      expect(dim.height).toBeGreaterThanOrEqual(2);
+    }
+
+    // Resize back to 1280x720 and exercise HDR Filmic compose (bloom ON + anamorphic ON)
+    hdrBloom.resize(1280, 720);
+    expect(hdrBloom.beginSceneHdr()).toBe(true);
+    expect(hdrBloom.beginExtraction()).toBe(true);
+
+    const optsFull: HdrFilmicCompositeOptions = {
+      bloomEnabled: true,
+      bloomIntensity: 0.95,
+      anamorphicIntensity: 0.85,
+      aerialHazeIntensity: 0.45,
+      aerialColorR: 0.045,
+      aerialColorG: 0.145,
+      aerialColorB: 0.31,
+    };
+    const drawsBeforeFull = mockHdr.drawArraysCalls;
+    mockHdr.uniform1fHistory.clear();
+    hdrBloom.composeHdrFilmic(1280, 720, optsFull);
+    // 3 downsample + 1 anamorphic + 4 upsample + 1 final HDR filmic composite = 9 draws
+    expect(mockHdr.drawArraysCalls - drawsBeforeFull).toBe(9);
+    expect(mockHdr.uniform1fHistory.get("uBloomEnabled")).toEqual([1.0]);
+    expect(mockHdr.uniform1fHistory.get("uAnamorphicIntensity")).toEqual([0.85]);
+    expect(mockHdr.uniform1fHistory.get("uAerialHaze")).toEqual([0.45]);
+    expect(mockHdr.boundFramebuffers[mockHdr.boundFramebuffers.length - 1]).toBeNull();
+
+    // HDR Filmic compose with bloom OFF still composites sceneTex onto default framebuffer (1 draw)
+    const optsNoBloom: HdrFilmicCompositeOptions = {
+      ...optsFull,
+      bloomEnabled: false,
+      bloomIntensity: 0,
+      anamorphicIntensity: 0,
+    };
+    const drawsBeforeNoBloom = mockHdr.drawArraysCalls;
+    mockHdr.uniform1fHistory.clear();
+    hdrBloom.composeHdrFilmic(1280, 720, optsNoBloom);
+    expect(mockHdr.drawArraysCalls - drawsBeforeNoBloom).toBe(1);
+    expect(mockHdr.uniform1fHistory.get("uBloomEnabled")).toEqual([0.0]);
+    expect(mockHdr.uniform1fHistory.get("uAnamorphicIntensity")).toEqual([0.0]);
+    expect(mockHdr.boundFramebuffers[mockHdr.boundFramebuffers.length - 1]).toBeNull();
+
+    // Classic 2-iteration separable Gaussian blur & additive composite fallback (5 draws: 2*2 + 1)
+    const drawsBeforeClassic = mockHdr.drawArraysCalls;
+    hdrBloom.blurAndComposite(1280, 720, 0.9);
+    expect(mockHdr.drawArraysCalls - drawsBeforeClassic).toBe(5);
+    expect(mockHdr.boundFramebuffers[mockHdr.boundFramebuffers.length - 1]).toBeNull();
+
+    // Complete GPU cleanup: zero leaked programs, VAOs, FBOs, textures, or renderbuffers!
+    hdrBloom.dispose();
+    expect(hdrBloom.isReady).toBe(false);
+    expect(mockHdr.deletedPrograms).toBe(mockHdr.createdPrograms);
+    expect(mockHdr.deletedVaos).toBe(mockHdr.createdVaos);
+    expect(mockHdr.deletedFbos).toBe(mockHdr.createdFbos);
+    expect(mockHdr.deletedTextures).toBe(mockHdr.createdTextures);
+    expect(mockHdr.deletedRenderbuffers).toBe(mockHdr.createdRenderbuffers);
+
+    // 2. Fallback to RGBA8 when EXT_color_buffer_float is absent
+    const mockLdr = makeMockWebGL2Context({ colorBufferFloat: false });
+    const ldrBloom = new BloomPipeline(mockLdr.gl);
+    ldrBloom.resize(800, 600);
+    expect(ldrBloom.isReady).toBe(true);
+    expect(ldrBloom.isHdrFloat).toBe(false);
+    expect(mockLdr.texInternalFormats.every((fmt) => fmt === mockLdr.gl.RGBA8)).toBe(true);
+    ldrBloom.dispose();
+    expect(mockLdr.deletedFbos).toBe(mockLdr.createdFbos);
+    expect(mockLdr.deletedTextures).toBe(mockLdr.createdTextures);
+    expect(mockLdr.deletedRenderbuffers).toBe(mockLdr.createdRenderbuffers);
+
+    // 3. Automatic RGBA8 fallback when EXT_color_buffer_float reports true but RGBA16F FBO is incomplete
+    const mockFallback = makeMockWebGL2Context({
+      colorBufferFloat: true,
+      failHalfFloatFbo: true,
+    });
+    const fallbackBloom = new BloomPipeline(mockFallback.gl);
+    fallbackBloom.resize(800, 600);
+    expect(fallbackBloom.isReady).toBe(true);
+    expect(fallbackBloom.isHdrFloat).toBe(false);
+    expect(mockFallback.texInternalFormats).toContain(mockFallback.gl.RGBA16F);
+    expect(mockFallback.texInternalFormats).toContain(mockFallback.gl.RGBA8);
+    fallbackBloom.dispose();
+    expect(mockFallback.deletedFbos).toBe(mockFallback.createdFbos);
+    expect(mockFallback.deletedTextures).toBe(mockFallback.createdTextures);
+    expect(mockFallback.deletedRenderbuffers).toBe(mockFallback.createdRenderbuffers);
+
+    // 4. Graceful degradation when all FBOs fail completeness
+    const mockBroken = makeMockWebGL2Context({ failAllFbos: true });
+    const brokenBloom = new BloomPipeline(mockBroken.gl);
+    brokenBloom.resize(640, 360);
+    expect(brokenBloom.isReady).toBe(false);
+    expect(brokenBloom.beginSceneHdr()).toBe(false);
+    expect(brokenBloom.beginExtraction()).toBe(false);
+    brokenBloom.dispose();
+    expect(mockBroken.deletedFbos).toBe(mockBroken.createdFbos);
+    expect(mockBroken.deletedTextures).toBe(mockBroken.createdTextures);
+    expect(mockBroken.deletedRenderbuffers).toBe(mockBroken.createdRenderbuffers);
+  });
+
+  it("VectorRenderer handles all 4 (hdrFilmicBloom x bloomGlow) modes cleanly across stages without blanking default framebuffer", () => {
+    const mockGl = makeMockWebGL2Context({ colorBufferFloat: true });
+    const stubCanvas = {
+      width: 640,
+      height: 360,
+      clientWidth: 640,
+      clientHeight: 360,
+      getContext: (contextId: string) => (contextId === "webgl2" ? mockGl.gl : null),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = createVectorRenderer(stubCanvas);
+    renderer.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+
+    const launchSnap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 1_500],
+      activeStage: 1,
+      engineThrustN: 34_000_000,
+    });
+    const reentrySnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      positionM: [0, 0, 18_000],
+      plasmaIntensity: 0.9,
+      heatShieldTempK: 2_500,
+    });
+    const descentSnap = makeMockSnapshot([120, -10, 80]);
+
+    let tMs = 1_000;
+    for (const snap of [launchSnap, reentrySnap, descentSnap]) {
+      renderer.updateSnapshot(snap);
+
+      // Mode A: hdrFilmicBloom = true, bloomGlow = true -> HDR Kawase + AgX composite onto null
+      mockGl.uniform1fHistory.clear();
+      mockGl.boundFramebuffers.length = 0;
+      renderer.setGraphicsSettings({ ...DEFAULT_GRAPHICS_SETTINGS, hdrFilmicBloom: true });
+      renderer.setOverlays({ bloomGlow: true });
+      renderer.render(tMs);
+      tMs += 16.67;
+      expect(mockGl.uniform1fHistory.get("uBloomEnabled")).toEqual([1.0]);
+      expect(mockGl.boundFramebuffers[mockGl.boundFramebuffers.length - 1]).toBeNull();
+
+      // Mode B: hdrFilmicBloom = true, bloomGlow = false -> STILL composites sceneTex onto null (never black!)
+      mockGl.uniform1fHistory.clear();
+      mockGl.boundFramebuffers.length = 0;
+      renderer.setGraphicsSettings({ ...DEFAULT_GRAPHICS_SETTINGS, hdrFilmicBloom: true });
+      renderer.setOverlays({ bloomGlow: false });
+      renderer.render(tMs);
+      tMs += 16.67;
+      expect(mockGl.uniform1fHistory.get("uBloomEnabled")).toEqual([0.0]);
+      expect(mockGl.uniform1fHistory.get("uAnamorphicIntensity")).toEqual([0.0]);
+      expect(mockGl.boundFramebuffers[mockGl.boundFramebuffers.length - 1]).toBeNull();
+
+      // Mode C: hdrFilmicBloom = false, bloomGlow = true -> exact Classic separable Gaussian path
+      mockGl.uniform1fHistory.clear();
+      mockGl.boundFramebuffers.length = 0;
+      renderer.setGraphicsSettings({ ...CLASSIC_GRAPHICS_SETTINGS, hdrFilmicBloom: false });
+      renderer.setOverlays({ bloomGlow: true });
+      renderer.render(tMs);
+      tMs += 16.67;
+      expect(mockGl.uniform1fHistory.has("uBloomEnabled")).toBe(false);
+      expect(mockGl.uniform1fHistory.get("uIntensity")?.length).toBe(1);
+      expect(mockGl.boundFramebuffers[0]).toBeNull();
+      expect(mockGl.boundFramebuffers[mockGl.boundFramebuffers.length - 1]).toBeNull();
+
+      // Mode D: hdrFilmicBloom = false, bloomGlow = false -> direct to default framebuffer only
+      mockGl.uniform1fHistory.clear();
+      mockGl.boundFramebuffers.length = 0;
+      renderer.setGraphicsSettings({ ...CLASSIC_GRAPHICS_SETTINGS, hdrFilmicBloom: false });
+      renderer.setOverlays({ bloomGlow: false });
+      renderer.render(tMs);
+      tMs += 16.67;
+      expect(mockGl.uniform1fHistory.has("uBloomEnabled")).toBe(false);
+      expect(mockGl.uniform1fHistory.has("uIntensity")).toBe(false);
+      expect(mockGl.boundFramebuffers.every((fb) => fb === null)).toBe(true);
+    }
+
+    renderer.dispose();
+    expect(mockGl.deletedFbos).toBe(mockGl.createdFbos);
+    expect(mockGl.deletedTextures).toBe(mockGl.createdTextures);
+    expect(mockGl.deletedRenderbuffers).toBe(mockGl.createdRenderbuffers);
+  });
+
+  it("populates anamorphicIntensity & aerialHazeIntensity in Launch/Reentry and zeroes them in vacuum stages", () => {
+    const stubGl = { STATIC_DRAW: 0, DYNAMIC_DRAW: 1 } as unknown as WebGL2RenderingContext;
+    const stubCtx: SceneContext = {
+      gl: stubGl,
+      linePipeline: {
+        createLineBuffer: () =>
+          ({
+            segmentCount: 0,
+            upload(b: LineSegmentBatch) {
+              (this as { segmentCount: number }).segmentCount = b.segmentCount;
+            },
+            dispose: () => {},
+          }) as unknown as GpuLineBuffer,
+        createSolidMesh: (data: { indices: Uint32Array }) =>
+          ({
+            indexCount: data.indices.length,
+            silhouetteEdgeCount: data.indices.length > 0 ? 12 : 0,
+            upload(next: { indices: Uint32Array }) {
+              (this as { indexCount: number }).indexCount = next.indices.length;
+            },
+            dispose: () => {},
+          }) as unknown as GpuSolidMesh,
+      } as unknown as LinePipeline,
+    };
+    const camCtrl = new CameraController();
+    const overlays = createDefaultOverlayFlags();
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    // 1. LAUNCH_TLI: low-altitude F-1 liftoff -> high anamorphic + strong aerial haze
+    const launchScene = new SaturnLaunchScene();
+    launchScene.initGpu(stubCtx);
+    const liftoffSnap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 500],
+      activeStage: 1,
+      engineThrustN: 34_000_000,
+      dynamicPressurePa: 0,
+    });
+    camCtrl.update(liftoffSnap, 1 / 60);
+    drawLists.reset();
+    launchScene.prepareFrame(
+      stubCtx,
+      liftoffSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      1000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBeGreaterThan(0.7);
+    expect(drawLists.aerialHazeIntensity).toBeGreaterThan(0.7);
+
+    // S-II J-2 burn above 60 km -> moderate anamorphic, 0 aerial haze
+    const j2Snap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 80_000],
+      activeStage: 2,
+      enginesActive: 5,
+      engineThrustN: 5_100_000,
+      dynamicPressurePa: 0,
+    });
+    camCtrl.update(j2Snap, 1 / 60);
+    drawLists.reset();
+    launchScene.prepareFrame(
+      stubCtx,
+      j2Snap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      1500,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBeGreaterThan(0.4);
+    expect(drawLists.aerialHazeIntensity).toBe(0);
+
+    // Max-Q aerodynamic peak (even with engines off) drives smooth anamorphic streak
+    const maxQSnap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 12_000],
+      activeStage: 1,
+      enginesActive: 0,
+      engineThrustN: 0,
+      dynamicPressurePa: 34_000,
+    });
+    camCtrl.update(maxQSnap, 1 / 60);
+    drawLists.reset();
+    launchScene.prepareFrame(
+      stubCtx,
+      maxQSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      1750,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBeGreaterThan(0.35);
+    expect(drawLists.aerialHazeIntensity).toBeGreaterThan(0.4);
+
+    // High-altitude parking orbit coast (> 60 km, engines off, q = 0) -> both drop cleanly to 0
+    const epoCoastSnap = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 185_000],
+      activeStage: 3,
+      enginesActive: 0,
+      engineThrustN: 0,
+      dynamicPressurePa: 0,
+    });
+    camCtrl.update(epoCoastSnap, 1 / 60);
+    drawLists.reset();
+    launchScene.prepareFrame(
+      stubCtx,
+      epoCoastSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      2000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBe(0);
+    expect(drawLists.aerialHazeIntensity).toBe(0);
+    launchScene.dispose();
+
+    // 2. TEI_REENTRY_SPLASHDOWN: peak plasma at 55 km -> strong anamorphic, 0 aerial haze (> 40 km)
+    const reentryScene = new CmReentryScene();
+    reentryScene.initGpu(stubCtx);
+    const peakPlasmaSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      positionM: [0, 0, 55_000],
+      plasmaIntensity: 0.92,
+      heatShieldTempK: 2_550,
+    });
+    camCtrl.update(peakPlasmaSnap, 1 / 60);
+    drawLists.reset();
+    reentryScene.prepareFrame(
+      stubCtx,
+      peakPlasmaSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      3000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBeGreaterThan(0.7);
+    expect(drawLists.aerialHazeIntensity).toBe(0);
+
+    // Low-altitude chutes/splashdown (< 40 km, no plasma) -> 0 anamorphic, warm Pacific aerial haze
+    const lowChuteSnap = makeMockReentrySnapshot({
+      phase: "MAIN_CHUTES",
+      recoveryEnu: true,
+      positionM: [0, 0, 2_500],
+      plasmaIntensity: 0,
+      heatShieldTempK: 340,
+      mainChutesDeployFrac: 1,
+    });
+    camCtrl.update(lowChuteSnap, 1 / 60);
+    drawLists.reset();
+    reentryScene.prepareFrame(
+      stubCtx,
+      lowChuteSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      4000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBe(0);
+    expect(drawLists.aerialHazeIntensity).toBeGreaterThan(0.6);
+
+    // Transearth ECI vacuum coast -> both strictly 0
+    const teiCoastSnap = makeMockReentrySnapshot({
+      phase: "TRANSEARTH_COAST",
+      recoveryEnu: false,
+      positionM: [180_000_000, 0, 0],
+    });
+    camCtrl.update(teiCoastSnap, 1 / 60);
+    drawLists.reset();
+    reentryScene.prepareFrame(
+      stubCtx,
+      teiCoastSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      5000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBe(0);
+    expect(drawLists.aerialHazeIntensity).toBe(0);
+    reentryScene.dispose();
+
+    // 3. Vacuum space stages (CISLUNAR, DESCENT, ASCENT) -> strictly 0 anamorphic & 0 aerial haze
+    const cislunarScene = new CislunarScene();
+    cislunarScene.initGpu(stubCtx);
+    const cisSnap = makePhase1CislunarSnapshot({ engineIgnited: true });
+    camCtrl.update(cisSnap, 1 / 60);
+    drawLists.reset();
+    cislunarScene.prepareFrame(
+      stubCtx,
+      cisSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      6000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBe(0);
+    expect(drawLists.aerialHazeIntensity).toBe(0);
+    cislunarScene.dispose();
+
+    const descentScene = new LunarDescentScene();
+    descentScene.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    descentScene.initGpu(stubCtx);
+    const descSnap = makeMockSnapshot([100, 0, 50]);
+    camCtrl.update(descSnap, 1 / 60);
+    drawLists.reset();
+    descentScene.prepareFrame(
+      stubCtx,
+      descSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      7000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBe(0);
+    expect(drawLists.aerialHazeIntensity).toBe(0);
+    descentScene.dispose();
+
+    const ascentScene = new LunarAscentScene();
+    ascentScene.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    ascentScene.initGpu(stubCtx);
+    const ascSnap = makePhase1AscentSnapshot({ staged: true, apsIgnited: true });
+    camCtrl.update(ascSnap, 1 / 60);
+    drawLists.reset();
+    ascentScene.prepareFrame(
+      stubCtx,
+      ascSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      8000,
+      drawLists
+    );
+    expect(drawLists.anamorphicIntensity).toBe(0);
+    expect(drawLists.aerialHazeIntensity).toBe(0);
+    ascentScene.dispose();
+  });
+
+  it("audits all Phase 3 HDR/Kawase/Anamorphic/Filmic GLSL ES 3.00 shaders for strict WebGL2 numerical safety", () => {
+    const phase3Shaders = [
+      KAWASE_DOWN_FS,
+      KAWASE_UP_FS,
+      ANAMORPHIC_STREAK_FS,
+      HDR_FILMIC_COMPOSITE_FS,
+    ];
+    for (const src of phase3Shaders) {
+      expect(src.startsWith("#version 300 es")).toBe(true);
+      expect(src).not.toContain("pow(");
+      expect(src).not.toContain("normalize(");
+      expect(src).toContain("isnan(");
+      expect(src).toContain("isinf(");
+      const smoothMatches = src.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g
+      );
+      for (const m of smoothMatches) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+    expect(ANAMORPHIC_STREAK_FS).toContain("0.55");
+    expect(HDR_FILMIC_COMPOSITE_FS).toContain("AGX_INSET");
+    expect(HDR_FILMIC_COMPOSITE_FS).toContain("0.28");
   });
 });

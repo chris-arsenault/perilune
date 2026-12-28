@@ -9,6 +9,11 @@ export {
   AtmospherePipeline,
 } from "./atmospherePipeline";
 export {
+  BloomPipeline,
+  type BloomPyramidLevelDim,
+  type HdrFilmicCompositeOptions,
+} from "./bloomPipeline";
+export {
   CLASSIC_GRAPHICS_SETTINGS,
   DEFAULT_GRAPHICS_SETTINGS,
   createDefaultGraphicsSettings,

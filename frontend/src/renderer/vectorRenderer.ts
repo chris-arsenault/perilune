@@ -26,7 +26,7 @@ import {
   type ViewportSafeArea,
 } from "../contracts";
 import { AtmospherePipeline } from "./atmospherePipeline";
-import { BloomPipeline } from "./bloomPipeline";
+import { BloomPipeline, type HdrFilmicCompositeOptions } from "./bloomPipeline";
 import { CameraController } from "./camera";
 import { createDefaultOverlayFlags } from "./dynamicOverlay";
 import {
@@ -103,6 +103,15 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     color: SILHOUETTE_RGBA.vehicle,
     widthPx: 1.25,
     distanceTaper: 0.00004,
+  };
+  const hdrCompositeOpts: HdrFilmicCompositeOptions = {
+    bloomEnabled: true,
+    bloomIntensity: 0.9,
+    anamorphicIntensity: 0,
+    aerialHazeIntensity: 0,
+    aerialColorR: 0.045,
+    aerialColorG: 0.145,
+    aerialColorB: 0.31,
   };
 
   let cssWidth = Math.max(1, Math.floor(canvas.clientWidth || canvas.width || 1));
@@ -222,10 +231,13 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     const { linePipeline, atmospherePipeline, volumetricPipeline, bloomPipeline } = res;
 
     // =========================================================================
-    // MAIN FRAMEBUFFER CLEAR & DEEP-SPACE INERTIAL STARFIELD BACKDROP
+    // MAIN / HDR SCENE FRAMEBUFFER CLEAR & DEEP-SPACE STARFIELD BACKDROP
     // =========================================================================
-    ctx.bindFramebuffer(ctx.FRAMEBUFFER, null);
-    ctx.viewport(0, 0, fbWidth, fbHeight);
+    const useHdr = graphics.hdrFilmicBloom && bloomPipeline.beginSceneHdr();
+    if (!useHdr) {
+      ctx.bindFramebuffer(ctx.FRAMEBUFFER, null);
+      ctx.viewport(0, 0, fbWidth, fbHeight);
+    }
     ctx.colorMask(true, true, true, true);
     ctx.depthMask(true);
     ctx.clearColor(PALETTE.voidBg[0], PALETTE.voidBg[1], PALETTE.voidBg[2], 1.0);
@@ -392,9 +404,11 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     }
 
     // =========================================================================
-    // PASS 4: Multi-Pass Half-Resolution Additive HDR Bloom
+    // PASS 4: Multi-Pass HDR Optical Bloom & AgX Filmic Tone-Map Composite
     // =========================================================================
+    let bloomExtracted = false;
     if (overlays.bloomGlow && bloomPipeline.beginExtraction()) {
+      bloomExtracted = true;
       const bw = bloomPipeline.bloomWidth;
       const bh = bloomPipeline.bloomHeight;
       const bloomDpr = Math.max(1, dpr * 0.5);
@@ -450,7 +464,15 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
         }
         ctx.disable(ctx.CULL_FACE);
       }
+    }
 
+    if (useHdr) {
+      hdrCompositeOpts.bloomEnabled = bloomExtracted;
+      hdrCompositeOpts.bloomIntensity = bloomExtracted ? drawLists.bloomIntensity : 0;
+      hdrCompositeOpts.anamorphicIntensity = bloomExtracted ? drawLists.anamorphicIntensity : 0;
+      hdrCompositeOpts.aerialHazeIntensity = drawLists.aerialHazeIntensity;
+      bloomPipeline.composeHdrFilmic(fbWidth, fbHeight, hdrCompositeOpts);
+    } else if (bloomExtracted) {
       bloomPipeline.blurAndComposite(fbWidth, fbHeight, drawLists.bloomIntensity);
     }
 

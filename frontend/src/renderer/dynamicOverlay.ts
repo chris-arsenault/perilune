@@ -38,6 +38,7 @@ import {
 import {
   appendEarthAtmosphericHorizonAndBands,
   evaluateEarthLocalUpEnu,
+  KSC_GROUND_LEVEL_Z_M,
 } from "./geometry/kscPadGeometry";
 import {
   LM_GEOMETRY_CONSTANTS,
@@ -52,7 +53,8 @@ import {
   applySaturnVGimbalRotation,
   pushSaturnVPlumes,
 } from "./geometry/saturnVGeometry";
-import { appendLunarHorizonLimb } from "./geometry/terrainGeometry";
+import { appendLunarHorizonLimb, evaluateTerrainElevationM } from "./geometry/terrainGeometry";
+import { TRANQUILITY_SUN_DIR_ENU } from "./lightingMath";
 import { LineSegmentBatch } from "./lineBuffer";
 import {
   bodyPointToCamRel,
@@ -126,7 +128,8 @@ export type StageOverlayBuilder = (
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
   terrainMeta: TerrainPatchMeta,
-  nowMs: number
+  nowMs: number,
+  proceduralSurfaceFx?: boolean
 ) => void;
 
 const LUNAR_VECTOR_CONFIG: FlightVectorScaleConfig = {
@@ -279,6 +282,360 @@ const CISLUNAR_OVERLAY_LM_SCRATCH: MutableCislunarLmSeparationInfo = {
   lmGearDeployFrac: 0,
   syntheticSepM: 0,
 };
+
+// Pre-allocated scratch buffers for zero-allocation Dynamic Surface Interaction FX
+const _fxP0: Vec3Mut = [0, 0, 0];
+const _fxP1: Vec3Mut = [0, 0, 0];
+const _fxP2: Vec3Mut = [0, 0, 0];
+const _fxCenter: Vec3Mut = [0, 0, 0];
+const _fxCol0: [number, number, number, number] = [1, 1, 1, 1];
+const _fxCol1: [number, number, number, number] = [1, 1, 1, 1];
+const _fxAxisX: Vec3 = [1, 0, 0];
+const _fxAxisY: Vec3 = [0, 1, 0];
+
+/**
+ * Emit Lunar Regolith Dust Spray & Analytical 13.8° East Sun Ground-Shadow
+ * Reticle below 35 m AGL during Powered Descent and Lunar Ascent Liftoff
+ * (zero per-frame heap allocations).
+ */
+export function pushLunarSurfaceInteractionFx(
+  batch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
+  vehiclePosEnuM: Vec3,
+  cameraPosEnuM: Vec3,
+  terrainMeta: TerrainPatchMeta,
+  engineThrottle: number,
+  nowMs: number,
+  exhaustDirEnu?: Vec3
+): void {
+  if (
+    !Number.isFinite(vehiclePosEnuM[0]) ||
+    !Number.isFinite(vehiclePosEnuM[1]) ||
+    !Number.isFinite(vehiclePosEnuM[2])
+  ) {
+    return;
+  }
+
+  const groundZ = evaluateTerrainElevationM(vehiclePosEnuM[0], vehiclePosEnuM[1], terrainMeta);
+  const aglM = vehiclePosEnuM[2] - groundZ;
+  if (!Number.isFinite(aglM) || aglM < -1.5 || aglM >= 35) {
+    return;
+  }
+
+  const timeSec = nowMs * 0.001;
+  const heightFade = clamp(1 - Math.max(0, aglM) / 35, 0, 1);
+
+  // 1. Analytical ground-shadow reticle directly under LM along the 13.8 deg East Sun ray
+  const sunZ = Math.max(TRANQUILITY_SUN_DIR_ENU[2], 0.12);
+  const tSun = clamp(Math.max(0, aglM) / sunZ, 0, 120);
+  const shadWorldX = vehiclePosEnuM[0] - TRANQUILITY_SUN_DIR_ENU[0] * tSun;
+  const shadWorldY = vehiclePosEnuM[1] - TRANQUILITY_SUN_DIR_ENU[1] * tSun;
+  const shadWorldZ = evaluateTerrainElevationM(shadWorldX, shadWorldY, terrainMeta) + 0.09;
+
+  _fxCenter[0] = shadWorldX - cameraPosEnuM[0];
+  _fxCenter[1] = shadWorldY - cameraPosEnuM[1];
+  _fxCenter[2] = shadWorldZ - cameraPosEnuM[2];
+
+  const shadowAlpha = (0.24 + 0.42 * heightFade) * clamp(1 - tSun / 135, 0.25, 1);
+  _fxCol0[0] = 0.24;
+  _fxCol0[1] = 0.44;
+  _fxCol0[2] = 0.68;
+  _fxCol0[3] = shadowAlpha;
+
+  const rxShadow = (3.4 + 0.06 * Math.max(0, aglM)) * 1.48;
+  const ryShadow = 3.1 + 0.05 * Math.max(0, aglM);
+  const segs = 20;
+  for (let i = 0; i < segs; i++) {
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    _fxP0[0] = _fxCenter[0] + Math.cos(a0) * rxShadow;
+    _fxP0[1] = _fxCenter[1] + Math.sin(a0) * ryShadow;
+    _fxP0[2] = _fxCenter[2];
+    _fxP1[0] = _fxCenter[0] + Math.cos(a1) * rxShadow;
+    _fxP1[1] = _fxCenter[1] + Math.sin(a1) * ryShadow;
+    _fxP1[2] = _fxCenter[2];
+    batch.pushSegment(_fxP0, _fxP1, _fxCol0, 1.35, 0.16);
+  }
+  // Crosshair ticks marking the solar shadow center
+  _fxP0[0] = _fxCenter[0] - 1.4;
+  _fxP0[1] = _fxCenter[1];
+  _fxP0[2] = _fxCenter[2];
+  _fxP1[0] = _fxCenter[0] + 1.4;
+  _fxP1[1] = _fxCenter[1];
+  _fxP1[2] = _fxCenter[2];
+  batch.pushSegment(_fxP0, _fxP1, _fxCol0, 1.15, 0.12);
+  _fxP0[0] = _fxCenter[0];
+  _fxP0[1] = _fxCenter[1] - 1.2;
+  _fxP1[0] = _fxCenter[0];
+  _fxP1[1] = _fxCenter[1] + 1.2;
+  batch.pushSegment(_fxP0, _fxP1, _fxCol0, 1.15, 0.12);
+
+  // 2. Radial blowing regolith dust-streak vector ribbons ("picking up some dust")
+  const throttle = clamp(Number.isFinite(engineThrottle) ? engineThrottle : 0, 0, 1);
+  if (throttle <= 0.05) {
+    return;
+  }
+
+  const dustIntensity = clamp(heightFade * (0.35 + 0.65 * throttle), 0, 1);
+  // Estimate engine impingement point on the lunar surface
+  let impWorldX = vehiclePosEnuM[0];
+  let impWorldY = vehiclePosEnuM[1];
+  if (exhaustDirEnu && exhaustDirEnu[2] < -0.25 && aglM > 0.2) {
+    const tImp = clamp(aglM / -exhaustDirEnu[2], 0, 45);
+    impWorldX += exhaustDirEnu[0] * tImp;
+    impWorldY += exhaustDirEnu[1] * tImp;
+  }
+  const impWorldZ = evaluateTerrainElevationM(impWorldX, impWorldY, terrainMeta) + 0.14;
+
+  const impRelX = impWorldX - cameraPosEnuM[0];
+  const impRelY = impWorldY - cameraPosEnuM[1];
+  const impRelZ = impWorldZ - cameraPosEnuM[2];
+
+  // Two animated expanding ground-wash impingement rings
+  for (let rIdx = 0; rIdx < 2; rIdx++) {
+    const phase = (timeSec * 0.85 + rIdx * 0.5) % 1;
+    const ringR = 2.0 + phase * (10.5 + 14.0 * dustIntensity);
+    const ringAlpha = (1 - phase) * dustIntensity * 0.58;
+    _fxCenter[0] = impRelX;
+    _fxCenter[1] = impRelY;
+    _fxCenter[2] = impRelZ + phase * 0.45;
+    _fxCol1[0] = 0.86;
+    _fxCol1[1] = 0.72;
+    _fxCol1[2] = 0.48;
+    _fxCol1[3] = ringAlpha;
+    plumeBatch.pushCircle(
+      _fxCenter,
+      _fxAxisX,
+      _fxAxisY,
+      ringR,
+      24,
+      _fxCol1,
+      1.35,
+      0.35 * dustIntensity
+    );
+  }
+
+  // 16 radial blowing regolith dust-streak vector ribbons skimming outward across the surface
+  const streakCount = 16;
+  const maxSprayR = 11.0 + 22.0 * dustIntensity;
+  for (let i = 0; i < streakCount; i++) {
+    const baseAngle = (i / streakCount) * Math.PI * 2;
+    const jitter = 0.14 * Math.sin(i * 4.71 + timeSec * 1.9);
+    const ang = baseAngle + jitter;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+
+    const cycle = (timeSec * (1.25 + (i % 3) * 0.28) + i * 0.618034) % 1;
+    const rStart = 1.8 + cycle * (maxSprayR * 0.68);
+    const streakLen = (3.4 + 6.8 * dustIntensity) * (0.65 + 0.55 * (1 - cycle));
+    const rMid = rStart + streakLen * 0.5;
+    const rEnd = rStart + streakLen;
+
+    const liftMid = 0.14 + (rMid / maxSprayR) * (1.1 + 1.4 * dustIntensity);
+    const liftEnd = 0.22 + (rEnd / maxSprayR) * (2.2 + 2.4 * dustIntensity);
+
+    _fxP0[0] = impRelX + ca * rStart;
+    _fxP0[1] = impRelY + sa * rStart;
+    _fxP0[2] = impRelZ + 0.08;
+
+    _fxP1[0] = impRelX + ca * rMid;
+    _fxP1[1] = impRelY + sa * rMid;
+    _fxP1[2] = impRelZ + liftMid;
+
+    _fxP2[0] = impRelX + ca * rEnd;
+    _fxP2[1] = impRelY + sa * rEnd;
+    _fxP2[2] = impRelZ + liftEnd;
+
+    const fade = Math.sin(cycle * Math.PI) * dustIntensity;
+    _fxCol0[0] = 0.92;
+    _fxCol0[1] = 0.74;
+    _fxCol0[2] = 0.46;
+    _fxCol0[3] = clamp(fade * 0.76, 0.06, 0.82);
+
+    _fxCol1[0] = 0.52;
+    _fxCol1[1] = 0.64;
+    _fxCol1[2] = 0.78;
+    _fxCol1[3] = clamp(fade * 0.48, 0.04, 0.58);
+
+    plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol0, 1.55, 0.34 * fade);
+    batch.pushSegment(_fxP1, _fxP2, _fxCol1, 1.15, 0.12 * fade);
+  }
+}
+
+/**
+ * Emit KSC LC-39A North-South flame-trench exhaust tongues & rising steam billows
+ * while Saturn V is below 120 m AGL with Stage 1 F-1 engines firing (zero allocations).
+ */
+export function pushKscFlameTrenchBillows(
+  batch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
+  vehicleAltAglM: number,
+  f1ThrustN: number,
+  cameraPosEnuM: Vec3,
+  nowMs: number
+): void {
+  if (
+    !Number.isFinite(vehicleAltAglM) ||
+    !Number.isFinite(f1ThrustN) ||
+    vehicleAltAglM < -5 ||
+    vehicleAltAglM >= 120 ||
+    f1ThrustN <= 1_000
+  ) {
+    return;
+  }
+
+  const timeSec = nowMs * 0.001;
+  const altFade = clamp(1 - Math.max(0, vehicleAltAglM) / 120, 0, 1);
+  const thrustFrac = clamp(f1ThrustN / 33_850_000, 0.2, 1.0);
+  const intensity = altFade * thrustFrac;
+  if (intensity <= 0.02) {
+    return;
+  }
+
+  const trenchFloorZ = KSC_GROUND_LEVEL_Z_M + 1.4; // -16.6 m
+  const trenchRelX = -cameraPosEnuM[0];
+  const trenchRelY = -cameraPosEnuM[1];
+  const trenchRelZ = trenchFloorZ - cameraPosEnuM[2];
+
+  // Burst out BOTH North (+Y) and South (-Y) portals of the LC-39A Flame Trench
+  for (let dirSign = -1; dirSign <= 1; dirSign += 2) {
+    // 1. Incandescent F-1 flame-trench exhaust tongues rushing along the trench walls
+    for (let lane = -2; lane <= 2; lane++) {
+      const cycle = (timeSec * 2.1 + (lane + 2) * 0.21 + (dirSign > 0 ? 0.37 : 0)) % 1;
+      const lateralX = lane * 2.8 + Math.sin(timeSec * 7.5 + lane * 2.3) * 0.9;
+      const y0 = dirSign * (10 + cycle * 26);
+      const y1 = dirSign * (34 + cycle * 58);
+      const y2 = dirSign * (64 + cycle * 92);
+      const z0 = trenchRelZ + 1.8;
+      const z1 = trenchRelZ + 3.2 + cycle * 5.0;
+      const z2 = trenchRelZ + 7.0 + cycle * 19.0 * intensity;
+
+      const fade = Math.sin(cycle * Math.PI) * intensity;
+      _fxP0[0] = trenchRelX + lateralX;
+      _fxP0[1] = trenchRelY + y0;
+      _fxP0[2] = z0;
+
+      _fxP1[0] = trenchRelX + lateralX * 1.35;
+      _fxP1[1] = trenchRelY + y1;
+      _fxP1[2] = z1;
+
+      _fxP2[0] = trenchRelX + lateralX * 2.35;
+      _fxP2[1] = trenchRelY + y2;
+      _fxP2[2] = z2;
+
+      _fxCol0[0] = 1.0;
+      _fxCol0[1] = 0.64;
+      _fxCol0[2] = 0.22;
+      _fxCol0[3] = clamp(fade * 0.88, 0.08, 0.92);
+
+      _fxCol1[0] = 0.78;
+      _fxCol1[1] = 0.86;
+      _fxCol1[2] = 0.96;
+      _fxCol1[3] = clamp(fade * 0.56, 0.05, 0.68);
+
+      plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol0, 2.3, 0.78 * fade);
+      batch.pushSegment(_fxP1, _fxP2, _fxCol1, 1.75, 0.28 * fade);
+    }
+
+    // 2. Rolling steam/exhaust vector billow rings expanding out past the trench exits
+    for (let ringIdx = 0; ringIdx < 4; ringIdx++) {
+      const phase = (timeSec * 0.72 + ringIdx * 0.25 + (dirSign > 0 ? 0.12 : 0)) % 1;
+      const yDist = dirSign * (44 + phase * 126);
+      const zRise = trenchRelZ + 3.5 + phase * phase * (24.0 + 12.0 * intensity);
+      const radius = (6.5 + phase * 22.0) * (0.75 + 0.25 * intensity);
+      const alpha = (1 - phase) * Math.min(1, phase * 4.5) * intensity * 0.52;
+
+      _fxCenter[0] = trenchRelX + Math.sin(timeSec * 2.4 + ringIdx * 1.7) * 3.5;
+      _fxCenter[1] = trenchRelY + yDist;
+      _fxCenter[2] = zRise;
+
+      _fxCol1[0] = 0.82 + 0.16 * (1 - phase);
+      _fxCol1[1] = 0.84 + 0.05 * (1 - phase);
+      _fxCol1[2] = 0.92 - 0.35 * (1 - phase);
+      _fxCol1[3] = alpha;
+
+      batch.pushCircle(_fxCenter, _fxAxisX, _fxAxisY, radius, 16, _fxCol1, 1.45, 0.22 * alpha);
+    }
+  }
+}
+
+/**
+ * Emit concentric expanding Pacific Ocean splashdown vector wake rings &
+ * waterline spray ticks around CM-107 Columbia when splashed down or below 12 m
+ * altitude in `EARTH_RECOVERY_ENU` (zero allocations).
+ */
+export function pushPacificSplashdownRipples(
+  batch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
+  vehiclePosEnuM: Vec3,
+  cameraPosEnuM: Vec3,
+  splashedDown: boolean,
+  altitudeM: number,
+  nowMs: number
+): void {
+  if (
+    !Number.isFinite(vehiclePosEnuM[0]) ||
+    !Number.isFinite(vehiclePosEnuM[1]) ||
+    !Number.isFinite(altitudeM)
+  ) {
+    return;
+  }
+  const active = splashedDown ? 1.0 : altitudeM < 12 ? clamp(1 - altitudeM / 12, 0, 1) : 0;
+  if (active <= 0.01) {
+    return;
+  }
+
+  const timeSec = nowMs * 0.001;
+  _fxCenter[0] = vehiclePosEnuM[0] - cameraPosEnuM[0];
+  _fxCenter[1] = vehiclePosEnuM[1] - cameraPosEnuM[1];
+  _fxCenter[2] = 0.14 - cameraPosEnuM[2];
+
+  // 5 concentric expanding ocean splashdown wake rings
+  const ringCount = 5;
+  for (let i = 0; i < ringCount; i++) {
+    const phase = (timeSec * 0.42 + i / ringCount) % 1;
+    const radius = 2.4 + phase * 44.0;
+    const fade = (1 - phase) * Math.min(1, phase * 5.0) * active;
+    _fxCol0[0] = 0.34;
+    _fxCol0[1] = 0.86;
+    _fxCol0[2] = 1.0;
+    _fxCol0[3] = clamp(fade * 0.82, 0.05, 0.88);
+    batch.pushCircle(
+      _fxCenter,
+      _fxAxisX,
+      _fxAxisY,
+      radius,
+      32,
+      _fxCol0,
+      1.65 - phase * 0.65,
+      0.42 * fade
+    );
+  }
+
+  // Waterline splash foam radial ticks directly around CM-107 hull
+  const tickCount = 12;
+  for (let i = 0; i < tickCount; i++) {
+    const ang = (i / tickCount) * Math.PI * 2 + timeSec * 0.25;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const wave = 0.5 + 0.5 * Math.sin(timeSec * 4.2 + i * 1.9);
+    const r0 = 2.15;
+    const r1 = 3.1 + wave * 1.45;
+
+    _fxP0[0] = _fxCenter[0] + ca * r0;
+    _fxP0[1] = _fxCenter[1] + sa * r0;
+    _fxP0[2] = _fxCenter[2];
+    _fxP1[0] = _fxCenter[0] + ca * r1;
+    _fxP1[1] = _fxCenter[1] + sa * r1;
+    _fxP1[2] = _fxCenter[2] + 0.28 * wave * active;
+
+    _fxCol1[0] = 0.72;
+    _fxCol1[1] = 0.95;
+    _fxCol1[2] = 1.0;
+    _fxCol1[3] = clamp(active * (0.45 + 0.4 * wave), 0.08, 0.85);
+    plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol1, 1.35, 0.45 * active);
+  }
+}
 
 /** True when `snapshot` represents the Apollo 11 Saturn V Launch stage (`LAUNCH_TLI`). */
 export function isLaunchStageSnapshot(snapshot: ObservatorySnapshot | null | undefined): boolean {
@@ -544,7 +901,8 @@ function buildLaunchDynamicOverlays(
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
   _terrainMeta: TerrainPatchMeta,
-  nowMs: number
+  nowMs: number,
+  proceduralSurfaceFx = true
 ): void {
   const { vehicle, klumpp, launch } = snapshot;
   const vPos = vehicle.positionEnuM;
@@ -559,6 +917,18 @@ function buildLaunchDynamicOverlays(
   // 2. Saturn V engine plumes (ambient-pressure expanding) + Max-Q Mach shock cone
   if (overlays.thrustAndRcsPlumes) {
     pushSaturnVPlumes(plumeBatch, snapshot, cameraPosEnuM, nowMs);
+  }
+
+  // 2b. KSC Pad 39A North-South flame-trench exhaust tongues & rising steam billows (< 120 m AGL)
+  if (proceduralSurfaceFx && launch && launch.activeStage === 1 && launch.engineThrustN > 1_000) {
+    pushKscFlameTrenchBillows(
+      batch,
+      plumeBatch,
+      structPos[2],
+      launch.engineThrustN,
+      cameraPosEnuM,
+      nowMs
+    );
   }
 
   // 3. Physics & guidance vectors anchored at live Saturn V CG (scaled for 110.6 m stack)
@@ -667,8 +1037,9 @@ function buildLunarDescentDynamicOverlays(
   cameraPosEnuM: Vec3,
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
-  _terrainMeta: TerrainPatchMeta,
-  nowMs: number
+  terrainMeta: TerrainPatchMeta,
+  nowMs: number,
+  proceduralSurfaceFx = true
 ): void {
   const { vehicle, klumpp } = snapshot;
   const vPos = vehicle.positionEnuM;
@@ -1065,6 +1436,26 @@ function buildLunarDescentDynamicOverlays(
         }
       }
     }
+  }
+
+  // 9. Lunar regolith dust spray ("picking up some dust") + 13.8 deg solar ground-shadow reticle
+  if (proceduralSurfaceFx) {
+    const dpsThrottle = vehicle.dps.ignited ? vehicle.dps.throttleActual : 0;
+    const exhaustDirBody = computeGimbaledExhaustDirBody(
+      vehicle.dps.gimbalPitchRad,
+      vehicle.dps.gimbalRollRad
+    );
+    const exhaustDirEnu = vec3Normalize(quatRotateVec3(att, exhaustDirBody));
+    pushLunarSurfaceInteractionFx(
+      batch,
+      plumeBatch,
+      vPos,
+      cameraPosEnuM,
+      terrainMeta,
+      dpsThrottle,
+      nowMs,
+      exhaustDirEnu
+    );
   }
 }
 
@@ -1495,8 +1886,9 @@ function buildLunarAscentDynamicOverlays(
   cameraPosM: Vec3,
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
-  _terrainMeta: TerrainPatchMeta,
-  nowMs: number
+  terrainMeta: TerrainPatchMeta,
+  nowMs: number,
+  proceduralSurfaceFx = true
 ): void {
   const { vehicle, klumpp, ascent } = snapshot;
   const vPos = vehicle.positionEnuM;
@@ -1531,6 +1923,27 @@ function buildLunarAscentDynamicOverlays(
   //    (In MOON_INERTIAL, LunarAscentScene emits the exact angular-proxy Moon limb ring.)
   if (!isInertial && overlays.terrainContours) {
     appendLunarHorizonLimb(batch, cameraPosM);
+  }
+
+  // 1b. Tranquility Base contact shadow & APS liftoff regolith dust spray (< 35 m AGL in ENU)
+  if (!isInertial && proceduralSurfaceFx) {
+    const apsFiringFx = Boolean(ascent?.apsIgnited) || (isStaged && vehicle.dps.ignited);
+    const apsThrottle = apsFiringFx
+      ? ascent
+        ? clamp(ascent.apsThrustN > 0 ? ascent.apsThrustN / 15_570 : 1, 0.35, 1)
+        : clamp(vehicle.dps.throttleActual, 0.35, 1)
+      : 0;
+    const exhaustDirEnu = vec3Normalize(quatRotateVec3(att, [0, 0, -1]));
+    pushLunarSurfaceInteractionFx(
+      batch,
+      plumeBatch,
+      vPos,
+      cameraPosM,
+      terrainMeta,
+      apsThrottle,
+      nowMs,
+      exhaustDirEnu
+    );
   }
 
   // 2. RS-18 APS hypergolic vacuum exhaust plume + live 16-jet LM RCS thruster plumes
@@ -1910,7 +2323,8 @@ function buildReentryDynamicOverlays(
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
   _terrainMeta: TerrainPatchMeta,
-  nowMs: number
+  nowMs: number,
+  proceduralSurfaceFx = true
 ): void {
   const { vehicle, klumpp, reentry, cislunar } = snapshot;
   const vPos = vehicle.positionEnuM;
@@ -2085,6 +2499,19 @@ function buildReentryDynamicOverlays(
     pushReentryRcsPlumes(plumeBatch, vehicle.rcsJets, structPos, att, cameraPosM, true, nowMs);
   }
 
+  // 1b. Pacific Ocean splashdown expanding vector ripples & waterline spray (< 12 m or splashedDown)
+  if (proceduralSurfaceFx && reentry) {
+    pushPacificSplashdownRipples(
+      batch,
+      plumeBatch,
+      vPos,
+      cameraPosM,
+      reentry.splashedDown,
+      Math.min(reentry.earthAltitudeM, Math.max(0, vPos[2])),
+      nowMs
+    );
+  }
+
   // 2. Velocity Vector, Gravity Vector, Live CMC Lift/Bank Indicator & USS Hornet Bearing
   if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
     pushFlightVectors(
@@ -2254,7 +2681,8 @@ export function buildDynamicOverlays(
   cameraMode: CameraMode,
   overlays: RenderOverlayFlags,
   terrainMeta: TerrainPatchMeta,
-  nowMs: number
+  nowMs: number,
+  proceduralSurfaceFx = true
 ): void {
   const stageId: MissionStageId = snapshot.stage?.id
     ? snapshot.stage.id
@@ -2268,5 +2696,15 @@ export function buildDynamicOverlays(
             ? "LAUNCH_TLI"
             : "POWERED_DESCENT";
   const builder = STAGE_OVERLAY_BUILDERS[stageId] ?? buildLunarDescentDynamicOverlays;
-  builder(batch, plumeBatch, snapshot, cameraPosEnuM, cameraMode, overlays, terrainMeta, nowMs);
+  builder(
+    batch,
+    plumeBatch,
+    snapshot,
+    cameraPosEnuM,
+    cameraMode,
+    overlays,
+    terrainMeta,
+    nowMs,
+    proceduralSurfaceFx
+  );
 }

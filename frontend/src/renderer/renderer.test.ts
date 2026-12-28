@@ -56,6 +56,12 @@ import {
   type Vec3,
 } from "../contracts";
 import {
+  ATMOSPHERE_FS,
+  ATMOSPHERE_SKY_VS,
+  ATMOSPHERE_SPHERE_VS,
+  AtmospherePipeline,
+} from "./atmospherePipeline";
+import {
   CAMERA_STAGE_PROFILES,
   CameraController,
   computeFramedDistanceM,
@@ -71,6 +77,9 @@ import {
   isReentryStageSnapshot,
   pushCgTriad,
   pushFlightVectors,
+  pushKscFlameTrenchBillows,
+  pushLunarSurfaceInteractionFx,
+  pushPacificSplashdownRipples,
   pushPredictedTrajectory,
   pushTrajectoryRibbon,
 } from "./dynamicOverlay";
@@ -158,9 +167,11 @@ import {
 } from "./geometry/terrainGeometry";
 import {
   APOLLO11_SUN_DIR_ECI,
+  MAX_SHADER_CRATERS,
   SOLAR_ANGULAR_RADIUS_RAD,
   computeCislunarSunVisibility,
   computePlanetaryEclipseFactor,
+  packCraterUniformData,
 } from "./lightingMath";
 import {
   LINE_INSTANCE_STRIDE_FLOATS,
@@ -190,6 +201,7 @@ import {
 } from "./math";
 import { PALETTE, XRAY_RGB } from "./palette";
 import {
+  ATMOSPHERE_KIND,
   CislunarScene,
   CmReentryScene,
   LunarAscentScene,
@@ -197,6 +209,7 @@ import {
   SURFACE_MATERIAL_KIND,
   SaturnLaunchScene,
   SceneDrawLists,
+  VOLUMETRIC_KIND,
   createSceneDriver,
   hasSceneDriver,
   resolveSceneDriverStageId,
@@ -204,8 +217,15 @@ import {
   type SceneContext,
   type SceneDriver,
 } from "./scenes";
+import { OCCLUDER_FS } from "./shaders";
 import { generateStarfieldData } from "./starfield";
 import { createVectorRenderer } from "./vectorRenderer";
+import {
+  VOLUMETRIC_FS,
+  VOLUMETRIC_VS,
+  VolumetricPipeline,
+  buildOrientedPlumeBoxTransform,
+} from "./volumetricPipeline";
 
 function assertAllFinite(arr: ArrayLike<number>): void {
   let badIndex = -1;
@@ -6789,12 +6809,24 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
     gl: WebGL2RenderingContext;
     drawInstancedCalls: number;
     drawElementsCalls: number;
+    drawArraysCalls: number;
+    cullFaceHistory: number[];
     uniform1fHistory: Map<string, number[]>;
+    uniform4fvHistory: Map<string, number[][]>;
+    deletedPrograms: number;
+    deletedVaos: number;
+    deletedBuffers: number;
   } {
     const uniform1fHistory = new Map<string, number[]>();
+    const uniform4fvHistory = new Map<string, number[][]>();
+    const cullFaceHistory: number[] = [];
     const locToName = new WeakMap<object, string>();
     let drawInstancedCalls = 0;
     let drawElementsCalls = 0;
+    let drawArraysCalls = 0;
+    let deletedPrograms = 0;
+    let deletedVaos = 0;
+    let deletedBuffers = 0;
     const noop = () => {};
 
     const glStub: Record<string, unknown> = {
@@ -6835,6 +6867,8 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       GREATER: 0x0204,
       BLEND: 0x0be2,
       CULL_FACE: 0x0b44,
+      FRONT: 0x0404,
+      BACK: 0x0405,
       POLYGON_OFFSET_FILL: 0x8037,
       SRC_ALPHA: 0x0302,
       ONE_MINUS_SRC_ALPHA: 0x0303,
@@ -6853,7 +6887,9 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       linkProgram: noop,
       getProgramParameter: () => true,
       getProgramInfoLog: () => "",
-      deleteProgram: noop,
+      deleteProgram: () => {
+        deletedPrograms += 1;
+      },
       getUniformLocation: (_prog: unknown, name: string) => {
         const loc = { name };
         locToName.set(loc, name);
@@ -6861,12 +6897,16 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       },
       createVertexArray: () => ({}),
       bindVertexArray: noop,
-      deleteVertexArray: noop,
+      deleteVertexArray: () => {
+        deletedVaos += 1;
+      },
       createBuffer: () => ({}),
       bindBuffer: noop,
       bufferData: noop,
       bufferSubData: noop,
-      deleteBuffer: noop,
+      deleteBuffer: () => {
+        deletedBuffers += 1;
+      },
       enableVertexAttribArray: noop,
       vertexAttribPointer: noop,
       vertexAttribDivisor: noop,
@@ -6894,6 +6934,9 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       clear: noop,
       enable: noop,
       disable: noop,
+      cullFace: (mode: number) => {
+        cullFaceHistory.push(mode);
+      },
       depthFunc: noop,
       blendFunc: noop,
       polygonOffset: noop,
@@ -6913,7 +6956,19 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       uniform2f: noop,
       uniform3f: noop,
       uniform4f: noop,
-      drawArrays: noop,
+      uniform4fv: (loc: object | null, data: ArrayLike<number>) => {
+        if (loc) {
+          const name = locToName.get(loc);
+          if (name) {
+            const arr = uniform4fvHistory.get(name) ?? [];
+            arr.push(Array.from(data));
+            uniform4fvHistory.set(name, arr);
+          }
+        }
+      },
+      drawArrays: () => {
+        drawArraysCalls += 1;
+      },
       drawElements: () => {
         drawElementsCalls += 1;
       },
@@ -6930,7 +6985,21 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       get drawElementsCalls() {
         return drawElementsCalls;
       },
+      get drawArraysCalls() {
+        return drawArraysCalls;
+      },
+      cullFaceHistory,
       uniform1fHistory,
+      uniform4fvHistory,
+      get deletedPrograms() {
+        return deletedPrograms;
+      },
+      get deletedVaos() {
+        return deletedVaos;
+      },
+      get deletedBuffers() {
+        return deletedBuffers;
+      },
     };
   }
 
@@ -7276,5 +7345,561 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
         .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.OCEAN)
     ).toBe(true);
     reentryScene.dispose();
+  });
+
+  // =========================================================================
+  // PHASE 2: ANALYTICAL RAY-MARCHED ATMOSPHERES, VOLUMETRIC PLUMES & SURFACE FX
+  // =========================================================================
+
+  it("AtmospherePipeline & VolumetricPipeline compile, draw, resize, and dispose cleanly on mock WebGL2", () => {
+    const mockGl = makeMockWebGL2Context();
+    const atmo = new AtmospherePipeline(mockGl.gl);
+    const vol = new VolumetricPipeline(mockGl.gl);
+
+    atmo.resize(1280, 720);
+    vol.resize(1280, 720);
+
+    const viewMat = mat4LookAtCameraRelative([0, 0, -100], [0, 1, 0]);
+    const projMat = mat4Perspective((45 * Math.PI) / 180, 16 / 9, 1, 100_000);
+    const vpMat = mat4Multiply(projMat, viewMat);
+
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    // 1. Bounded 3D proxy sphere atmosphere (camera outside, fits within farPlane) -> drawElements
+    drawLists.pushAtmosphere(
+      [0, 0, -5_000],
+      800,
+      872,
+      APOLLO11_SUN_DIR_ECI,
+      ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+      1.05,
+      0
+    );
+    const elemBefore = mockGl.drawElementsCalls;
+    atmo.draw(drawLists.atmospheres[0], vpMat, viewMat, projMat, 100_000);
+    expect(mockGl.drawElementsCalls).toBe(elemBefore + 1);
+    expect(mockGl.cullFaceHistory[mockGl.cullFaceHistory.length - 1]).toBe(mockGl.gl.BACK);
+
+    // 2. Real-scale planetary horizon atmosphere (camera inside/skimming) -> fullscreen sky triangle (drawArrays)
+    drawLists.pushAtmosphere(
+      [0, 0, -EARTH_RADIUS - 20_000],
+      EARTH_RADIUS,
+      EARTH_RADIUS + 145_000,
+      APOLLO11_SUN_DIR_ECI,
+      ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+      0.85,
+      0
+    );
+    const arraysBefore = mockGl.drawArraysCalls;
+    atmo.draw(drawLists.atmospheres[1], vpMat, viewMat, projMat, 4_500_000);
+    expect(mockGl.drawArraysCalls).toBe(arraysBefore + 1);
+
+    // 3. Volumetric plume outside bounding box -> CULL_FACE = BACK; inside bounding box -> CULL_FACE = FRONT
+    const volSlotOutside = drawLists.acquireVolumetricSlot();
+    const okOut = buildOrientedPlumeBoxTransform(
+      0,
+      0,
+      -40,
+      0,
+      0,
+      -1,
+      20,
+      4,
+      vpMat,
+      volSlotOutside.modelMat,
+      volSlotOutside.invModelMat,
+      volSlotOutside.mvp
+    );
+    expect(okOut).toBe(true);
+    volSlotOutside.kind = VOLUMETRIC_KIND.ROCKET_PLUME_ATMO;
+    volSlotOutside.intensity = 1.0;
+    volSlotOutside.atmoDensity = 0.85;
+
+    // Verify exact analytical inverse: invModelMat * modelMat == Identity
+    const prod = mat4Multiply(volSlotOutside.invModelMat, volSlotOutside.modelMat);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        expect(prod[c * 4 + r]).toBeCloseTo(r === c ? 1 : 0, 4);
+      }
+    }
+
+    const elemVolBefore = mockGl.drawElementsCalls;
+    vol.draw(volSlotOutside, false);
+    vol.draw(volSlotOutside, true); // Pass 4 bloom extract
+    expect(mockGl.drawElementsCalls).toBe(elemVolBefore + 2);
+    expect(mockGl.cullFaceHistory[mockGl.cullFaceHistory.length - 1]).toBe(mockGl.gl.BACK);
+
+    // Camera inside volumetric bounding box -> switches cleanly to FRONT face culling
+    const volSlotInside = drawLists.acquireVolumetricSlot();
+    buildOrientedPlumeBoxTransform(
+      0,
+      0,
+      5,
+      0,
+      0,
+      -1,
+      20,
+      8,
+      vpMat,
+      volSlotInside.modelMat,
+      volSlotInside.invModelMat,
+      volSlotInside.mvp
+    );
+    volSlotInside.kind = VOLUMETRIC_KIND.REENTRY_BOW_SHOCK;
+    volSlotInside.intensity = 0.9;
+    vol.draw(volSlotInside, false);
+    expect(mockGl.cullFaceHistory[mockGl.cullFaceHistory.length - 1]).toBe(mockGl.gl.FRONT);
+
+    // Degenerate zero-length axis safely rejected without NaN
+    expect(
+      buildOrientedPlumeBoxTransform(
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        10,
+        2,
+        vpMat,
+        volSlotInside.modelMat,
+        volSlotInside.invModelMat,
+        volSlotInside.mvp
+      )
+    ).toBe(false);
+
+    atmo.dispose();
+    vol.dispose();
+    expect(mockGl.deletedPrograms).toBe(3);
+    expect(mockGl.deletedVaos).toBe(3);
+    expect(mockGl.deletedBuffers).toBe(4);
+  });
+
+  it("populates SceneDrawLists atmospheres & volumetrics across all 5 stages and respects GraphicsSettings toggles", () => {
+    const stubGl = { STATIC_DRAW: 0, DYNAMIC_DRAW: 1 } as unknown as WebGL2RenderingContext;
+    const stubCtx: SceneContext = {
+      gl: stubGl,
+      linePipeline: {
+        createLineBuffer: () =>
+          ({
+            segmentCount: 0,
+            upload(b: LineSegmentBatch) {
+              (this as { segmentCount: number }).segmentCount = b.segmentCount;
+            },
+            dispose: () => {},
+          }) as unknown as GpuLineBuffer,
+        createSolidMesh: (data: { indices: Uint32Array }) =>
+          ({
+            indexCount: data.indices.length,
+            silhouetteEdgeCount: data.indices.length > 0 ? 12 : 0,
+            upload(next: { indices: Uint32Array }) {
+              (this as { indexCount: number }).indexCount = next.indices.length;
+            },
+            dispose: () => {},
+          }) as unknown as GpuSolidMesh,
+      } as unknown as LinePipeline,
+    };
+    const camCtrl = new CameraController();
+    const overlays = createDefaultOverlayFlags();
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    const allOn = { ...DEFAULT_GRAPHICS_SETTINGS };
+    const phase2Off = {
+      ...DEFAULT_GRAPHICS_SETTINGS,
+      rayMarchedAtmosphere: false,
+      volumetricPlumes: false,
+      rayTracedShadows: false,
+      proceduralSurfaceFx: false,
+    };
+
+    // 1. LAUNCH_TLI: 5x F-1 Mach-diamond volumetric plumes + curved horizon atmosphere above 5 km
+    const launchScene = new SaturnLaunchScene();
+    launchScene.initGpu(stubCtx);
+    const launchClimbSnap = makeMockLaunchSnapshot({
+      positionEnuM: [12_000, 3_000, 32_000],
+      activeStage: 1,
+      enginesActive: 5,
+      centerEngineCutoff: false,
+      engineThrustN: 34_500_000,
+    });
+    camCtrl.update(launchClimbSnap, 1 / 60);
+    drawLists.reset();
+    launchScene.prepareFrame(
+      stubCtx,
+      launchClimbSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      1000,
+      drawLists,
+      allOn
+    );
+    expect(drawLists.atmosphereCount).toBe(1);
+    expect(drawLists.atmospheres[0].kind).toBe(ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE);
+    expect(drawLists.volumetricCount).toBe(5);
+    expect(drawLists.volumetrics[0].kind).toBe(VOLUMETRIC_KIND.ROCKET_PLUME_ATMO);
+    assertAllFinite(drawLists.volumetrics[0].modelMat);
+    assertAllFinite(drawLists.volumetrics[0].invModelMat);
+
+    // Toggling Phase 2 flags OFF suppresses atmospheres & volumetrics cleanly
+    drawLists.reset();
+    launchScene.prepareFrame(
+      stubCtx,
+      launchClimbSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      1016,
+      drawLists,
+      phase2Off
+    );
+    expect(drawLists.atmosphereCount).toBe(0);
+    expect(drawLists.volumetricCount).toBe(0);
+    launchScene.dispose();
+
+    // 2. CISLUNAR_LOI: Earth + Moon atmospheres + SPS volumetric vacuum plume
+    const cislunarScene = new CislunarScene();
+    cislunarScene.initGpu(stubCtx);
+    const cislunarSnap = makePhase1CislunarSnapshot({
+      stackConfig: "CSM_LM_DOCKED",
+      engineIgnited: true,
+    });
+    camCtrl.update(cislunarSnap, 1 / 60);
+    drawLists.reset();
+    cislunarScene.prepareFrame(
+      stubCtx,
+      cislunarSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      2000,
+      drawLists,
+      allOn
+    );
+    expect(drawLists.atmosphereCount).toBe(2);
+    expect(
+      drawLists.atmospheres
+        .slice(0, drawLists.atmosphereCount)
+        .some((a) => a.kind === ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE)
+    ).toBe(true);
+    expect(
+      drawLists.atmospheres
+        .slice(0, drawLists.atmosphereCount)
+        .some((a) => a.kind === ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB)
+    ).toBe(true);
+    expect(drawLists.volumetricCount).toBe(1);
+    expect(drawLists.volumetrics[0].kind).toBe(VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM);
+
+    drawLists.reset();
+    cislunarScene.prepareFrame(
+      stubCtx,
+      cislunarSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      2016,
+      drawLists,
+      phase2Off
+    );
+    expect(drawLists.atmosphereCount).toBe(0);
+    expect(drawLists.volumetricCount).toBe(0);
+    cislunarScene.dispose();
+
+    // 3. POWERED_DESCENT: DPS volumetric vacuum plume + packed Tranquility craters
+    const descentScene = new LunarDescentScene();
+    descentScene.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    descentScene.initGpu(stubCtx);
+    const descentSnap = makeMockSnapshot([120, 0, 22]);
+    camCtrl.update(descentSnap, 1 / 60);
+    drawLists.reset();
+    descentScene.prepareFrame(
+      stubCtx,
+      descentSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      3000,
+      drawLists,
+      allOn
+    );
+    expect(drawLists.volumetricCount).toBe(1);
+    expect(drawLists.volumetrics[0].kind).toBe(VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM);
+    expect(drawLists.lighting.craterCount).toBe(TRANQUILITY_TERRAIN_META.craters.length);
+    // West Crater is slot 0: [390, -15, 95, 27]
+    expect(drawLists.lighting.craterData[0]).toBe(390);
+    expect(drawLists.lighting.craterData[1]).toBe(-15);
+    expect(drawLists.lighting.craterData[2]).toBe(95);
+    expect(drawLists.lighting.craterData[3]).toBe(27);
+
+    drawLists.reset();
+    descentScene.prepareFrame(
+      stubCtx,
+      descentSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      3016,
+      drawLists,
+      phase2Off
+    );
+    expect(drawLists.volumetricCount).toBe(0);
+    descentScene.dispose();
+
+    // 4. LUNAR_ASCENT_RENDEZVOUS: APS volumetric vacuum plume + packed craters in ENU
+    const ascentScene = new LunarAscentScene();
+    ascentScene.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    ascentScene.initGpu(stubCtx);
+    const ascentSnap = makePhase1AscentSnapshot({ staged: true, apsIgnited: true });
+    camCtrl.update(ascentSnap, 1 / 60);
+    drawLists.reset();
+    ascentScene.prepareFrame(
+      stubCtx,
+      ascentSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      4000,
+      drawLists,
+      allOn
+    );
+    expect(drawLists.volumetricCount).toBe(1);
+    expect(drawLists.volumetrics[0].kind).toBe(VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM);
+    expect(drawLists.lighting.craterCount).toBe(TRANQUILITY_TERRAIN_META.craters.length);
+    ascentScene.dispose();
+
+    // 5. TEI_REENTRY_SPLASHDOWN (Recovery ENU): horizon atmosphere + hypersonic bow shock + splashdown ripples
+    const reentryScene = new CmReentryScene();
+    reentryScene.initGpu(stubCtx);
+    const plasmaSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      plasmaIntensity: 0.88,
+      heatShieldTempK: 2_450,
+    });
+    camCtrl.update(plasmaSnap, 1 / 60);
+    drawLists.reset();
+    reentryScene.prepareFrame(
+      stubCtx,
+      plasmaSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      5000,
+      drawLists,
+      allOn
+    );
+    expect(drawLists.atmosphereCount).toBe(1);
+    expect(drawLists.volumetricCount).toBe(1);
+    expect(drawLists.volumetrics[0].kind).toBe(VOLUMETRIC_KIND.REENTRY_BOW_SHOCK);
+    expect(drawLists.lighting.splashdownCenter[2]).toBe(0);
+
+    // Splashdown state: bow shock extinguished, ocean splashdown ripple center activated
+    const splashSnap = makeMockReentrySnapshot({
+      phase: "SPLASHDOWN",
+      recoveryEnu: true,
+      positionM: [15, -8, 0],
+      plasmaIntensity: 0,
+      heatShieldTempK: 320,
+      splashedDown: true,
+    });
+    camCtrl.update(splashSnap, 1 / 60);
+    drawLists.reset();
+    reentryScene.prepareFrame(
+      stubCtx,
+      splashSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      5500,
+      drawLists,
+      allOn
+    );
+    expect(drawLists.volumetricCount).toBe(0);
+    expect(drawLists.lighting.splashdownCenter[0]).toBe(15);
+    expect(drawLists.lighting.splashdownCenter[1]).toBe(-8);
+    expect(drawLists.lighting.splashdownCenter[2]).toBe(1);
+
+    // Toggling flags OFF clears atmospheres & volumetrics
+    drawLists.reset();
+    reentryScene.prepareFrame(
+      stubCtx,
+      plasmaSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      5600,
+      drawLists,
+      phase2Off
+    );
+    expect(drawLists.atmosphereCount).toBe(0);
+    expect(drawLists.volumetricCount).toBe(0);
+    reentryScene.dispose();
+  });
+
+  it("uploads uProceduralSurfaceFx & uCraterData uniforms cleanly through full VectorRenderer render loop", () => {
+    const mockGl = makeMockWebGL2Context();
+    const stubCanvas = {
+      width: 640,
+      height: 360,
+      clientWidth: 640,
+      clientHeight: 360,
+      getContext: (contextId: string) => (contextId === "webgl2" ? mockGl.gl : null),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = createVectorRenderer(stubCanvas);
+    renderer.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    renderer.updateSnapshot(makeMockSnapshot([80, 0, 18]));
+
+    renderer.setGraphicsSettings({ ...DEFAULT_GRAPHICS_SETTINGS });
+    renderer.render(1000);
+    expect(mockGl.uniform1fHistory.get("uProceduralSurfaceFx")?.includes(1)).toBe(true);
+    expect(mockGl.uniform1fHistory.get("uRayTracedShadows")?.includes(1)).toBe(true);
+    expect(mockGl.uniform4fvHistory.get("uCraterData")?.length ?? 0).toBeGreaterThan(0);
+
+    mockGl.uniform1fHistory.clear();
+    renderer.setGraphicsSettings({
+      ...DEFAULT_GRAPHICS_SETTINGS,
+      proceduralSurfaceFx: false,
+      rayTracedShadows: false,
+      rayMarchedAtmosphere: false,
+      volumetricPlumes: false,
+    });
+    renderer.render(1016);
+    expect(mockGl.uniform1fHistory.get("uProceduralSurfaceFx")?.every((v) => v === 0)).toBe(true);
+    expect(mockGl.uniform1fHistory.get("uRayTracedShadows")?.every((v) => v === 0)).toBe(true);
+    renderer.dispose();
+  });
+
+  it("packs crater uniforms accurately from TerrainPatchMeta and generates zero-NaN surface interaction FX", () => {
+    const buf = new Float32Array(MAX_SHADER_CRATERS * 4);
+
+    // 1. Canonical Tranquility Base craters (8 craters fit directly)
+    const count = packCraterUniformData(TRANQUILITY_TERRAIN_META, buf);
+    expect(count).toBe(8);
+    expect(buf[0]).toBe(390); // West Crater X
+    expect(buf[2]).toBe(95); // West Crater radius
+    expect(buf[3]).toBe(27); // West Crater depth
+    assertAllFinite(buf);
+
+    // 2. More than 8 craters selects top 8 by prominence (radius * depth)
+    const manyMeta = {
+      ...TRANQUILITY_TERRAIN_META,
+      craters: [
+        ...TRANQUILITY_TERRAIN_META.craters,
+        {
+          id: "giant-test-crater",
+          name: "Giant Test",
+          centerEnuM: [500, 500] as readonly [number, number],
+          radiusM: 400,
+          depthM: 80,
+          rimHeightM: 12,
+          boulderDensity: 0.5,
+        },
+      ],
+    };
+    const manyCount = packCraterUniformData(manyMeta, buf);
+    expect(manyCount).toBe(8);
+    expect(buf[0]).toBe(500);
+    expect(buf[2]).toBe(400);
+    expect(packCraterUniformData(null, buf)).toBe(0);
+
+    // 3. Lunar regolith dust spray + ground-shadow reticle (< 35 m AGL)
+    const dustWorld = new LineSegmentBatch(256);
+    const dustPlume = new LineSegmentBatch(256);
+    pushLunarSurfaceInteractionFx(
+      dustWorld,
+      dustPlume,
+      [10, -5, 14],
+      [35, -20, 22],
+      TRANQUILITY_TERRAIN_META,
+      0.85,
+      12_340,
+      [0, 0, -1]
+    );
+    expect(dustWorld.segmentCount).toBeGreaterThan(20);
+    expect(dustPlume.segmentCount).toBeGreaterThan(30);
+    assertAllFinite(dustWorld.getDataView());
+    assertAllFinite(dustPlume.getDataView());
+
+    // 4. KSC Pad 39A North-South flame-trench exhaust billows (< 120 m AGL)
+    const kscWorld = new LineSegmentBatch(256);
+    const kscPlume = new LineSegmentBatch(256);
+    pushKscFlameTrenchBillows(kscWorld, kscPlume, 18, 33_850_000, [85, -75, 42], 6_500);
+    expect(kscWorld.segmentCount).toBeGreaterThan(40);
+    expect(kscPlume.segmentCount).toBeGreaterThan(8);
+    assertAllFinite(kscWorld.getDataView());
+    assertAllFinite(kscPlume.getDataView());
+
+    // 5. Pacific Ocean splashdown concentric vector ripples
+    const oceanWorld = new LineSegmentBatch(256);
+    const oceanPlume = new LineSegmentBatch(256);
+    pushPacificSplashdownRipples(oceanWorld, oceanPlume, [12, -4, 0], [35, 18, 12], true, 0, 9_200);
+    expect(oceanWorld.segmentCount).toBeGreaterThan(100);
+    expect(oceanPlume.segmentCount).toBeGreaterThanOrEqual(12);
+    assertAllFinite(oceanWorld.getDataView());
+    assertAllFinite(oceanPlume.getDataView());
+
+    // 6. buildDynamicOverlays respects proceduralSurfaceFx=false vs true
+    const snapLow = makeMockSnapshot([0, 0, 12]);
+    const overlays = createDefaultOverlayFlags();
+    const bOn = new LineSegmentBatch(512);
+    const pOn = new LineSegmentBatch(512);
+    const bOff = new LineSegmentBatch(512);
+    const pOff = new LineSegmentBatch(512);
+    buildDynamicOverlays(
+      bOn,
+      pOn,
+      snapLow,
+      [24, -18, 18],
+      "CHASE_ORBIT",
+      overlays,
+      TRANQUILITY_TERRAIN_META,
+      4000,
+      true
+    );
+    buildDynamicOverlays(
+      bOff,
+      pOff,
+      snapLow,
+      [24, -18, 18],
+      "CHASE_ORBIT",
+      overlays,
+      TRANQUILITY_TERRAIN_META,
+      4000,
+      false
+    );
+    expect(bOn.segmentCount).toBeGreaterThan(bOff.segmentCount);
+    expect(pOn.segmentCount).toBeGreaterThan(pOff.segmentCount);
+  });
+
+  it("audits all Phase 2 GLSL ES 3.00 shaders for strict WebGL2 numerical safety", () => {
+    const phase2Shaders = [
+      ATMOSPHERE_SPHERE_VS,
+      ATMOSPHERE_SKY_VS,
+      ATMOSPHERE_FS,
+      VOLUMETRIC_VS,
+      VOLUMETRIC_FS,
+      OCCLUDER_FS,
+    ];
+    for (const src of phase2Shaders) {
+      expect(src.startsWith("#version 300 es")).toBe(true);
+      // Verify no constant reversed smoothstep(a, b, x) where a >= b
+      const smoothMatches = src.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g
+      );
+      for (const m of smoothMatches) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+    // New ray-marching fragment shaders avoid pow() and unguarded normalize() completely
+    expect(ATMOSPHERE_FS).not.toContain("pow(");
+    expect(ATMOSPHERE_FS).not.toContain("normalize(");
+    expect(VOLUMETRIC_FS).not.toContain("pow(");
+    expect(VOLUMETRIC_FS).not.toContain("normalize(");
   });
 });

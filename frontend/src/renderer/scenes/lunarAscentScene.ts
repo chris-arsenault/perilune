@@ -74,8 +74,11 @@ import {
 } from "../geometry/terrainGeometry";
 import {
   APOLLO11_SUN_DIR_ECI,
+  MAX_SHADER_CRATERS,
   TRANQUILITY_SUN_DIR_ENU,
   computePlanetaryEclipseFactor,
+  packCraterUniformData,
+  transformDirMat4Into,
   transformPointMat4Into,
 } from "../lightingMath";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
@@ -90,8 +93,11 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import { buildOrientedPlumeBoxTransform } from "../volumetricPipeline";
 import {
+  ATMOSPHERE_KIND,
   SURFACE_MATERIAL_KIND,
+  VOLUMETRIC_KIND,
   type CompanionGpuEntry,
   type SceneContext,
   type SceneDrawLists,
@@ -316,8 +322,13 @@ export class LunarAscentScene implements SceneDriver {
   private readonly moonCamRel: Vec3Mut = [0, 0, 0];
   private readonly moonProxyCenter: Vec3Mut = [0, 0, 0];
   private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeStartScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeDirScratch: Vec3Mut = [0, 0, -1];
+  private readonly packedCraterData = new Float32Array(MAX_SHADER_CRATERS * 4);
+  private packedCraterCount = 0;
 
   constructor() {
+    this.packedCraterCount = packCraterUniformData(this.terrainMeta, this.packedCraterData);
     // Constant local transform placing CG-centered CSM-107 Columbia nose-to-drogue
     // atop Eagle's +Z overhead docking hatch (180 deg flip about +Y: x'=-x, y'=y, z'=-z)
     mat4Identity(this.csmDockedLocalMat);
@@ -443,6 +454,7 @@ export class LunarAscentScene implements SceneDriver {
     }
     this.terrainMeta = meta;
     this.hasExplicitTerrain = true;
+    this.packedCraterCount = packCraterUniformData(meta, this.packedCraterData);
     this.terrainGeo = buildTerrainPatchGeometry(meta);
     this.terrainDirty = true;
     this.regionalPatch = null;
@@ -485,13 +497,14 @@ export class LunarAscentScene implements SceneDriver {
     viewProjMat: Mat4,
     nowMs: number,
     drawLists: SceneDrawLists,
-    _graphics?: Readonly<GraphicsSettings>
+    graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
       return;
     }
     const { gl } = ctx;
+    const activeGraphics = graphics ?? drawLists.graphics;
 
     const ascent = snapshot?.ascent;
     const isInertial = snapshot?.stage.frame.id === "MOON_INERTIAL";
@@ -853,7 +866,8 @@ export class LunarAscentScene implements SceneDriver {
         camera.mode,
         overlays,
         this.terrainMeta,
-        nowMs
+        nowMs,
+        activeGraphics.proceduralSurfaceFx
       );
     }
     res.worldOverlayGpu.upload(this.worldOverlayBatch, gl.DYNAMIC_DRAW);
@@ -863,9 +877,11 @@ export class LunarAscentScene implements SceneDriver {
     drawLists.bloomIntensity = 0.92;
 
     // Lighting context: Tranquility grazing Sun (ENU) or lunar-orbital inertial Sun + Moon eclipse (MCI)
+    const timeSec = nowMs * 0.001;
     if (!isInertial) {
       drawLists.setSunLighting(TRANQUILITY_SUN_DIR_ENU, 1.0);
       drawLists.setAmbientBounce(0.32, 0.42, 0.56, 0.16);
+      drawLists.setCraterData(this.packedCraterData, this.packedCraterCount);
     } else {
       const moonSunVis = computePlanetaryEclipseFactor(
         originMci,
@@ -875,10 +891,22 @@ export class LunarAscentScene implements SceneDriver {
       );
       drawLists.setSunLighting(APOLLO11_SUN_DIR_ECI, moonSunVis);
       drawLists.setAmbientBounce(0.24, 0.36, 0.54, 0.15);
-    }
-    drawLists.lighting.timeSec = nowMs * 0.001;
 
-    // Dynamic RS-18 APS plume spill light illuminating Ascent Stage, Descent Stage & Tranquility Base
+      if (activeGraphics.rayMarchedAtmosphere && moonProxyR > 0) {
+        drawLists.pushAtmosphere(
+          this.moonProxyCenter,
+          moonProxyR,
+          moonProxyR * 1.045,
+          APOLLO11_SUN_DIR_ECI,
+          ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB,
+          0.8,
+          0
+        );
+      }
+    }
+    drawLists.lighting.timeSec = timeSec;
+
+    // Dynamic RS-18 APS plume spill light & volumetric vacuum bell plume
     const apsPlumeActive =
       overlays.thrustAndRcsPlumes &&
       isStaged &&
@@ -895,6 +923,45 @@ export class LunarAscentScene implements SceneDriver {
         1.15,
         35
       );
+      if (activeGraphics.volumetricPlumes) {
+        transformPointMat4Into(
+          this.vehicleModelMat,
+          LM_GEOMETRY_CONSTANTS.apsNozzleExitBodyM[0],
+          LM_GEOMETRY_CONSTANTS.apsNozzleExitBodyM[1],
+          LM_GEOMETRY_CONSTANTS.apsNozzleExitBodyM[2],
+          this.plumeStartScratch
+        );
+        transformDirMat4Into(this.vehicleModelMat, 0, 0, -1, this.plumeDirScratch);
+        const slot = drawLists.acquireVolumetricSlot();
+        if (
+          buildOrientedPlumeBoxTransform(
+            this.plumeStartScratch[0],
+            this.plumeStartScratch[1],
+            this.plumeStartScratch[2],
+            this.plumeDirScratch[0],
+            this.plumeDirScratch[1],
+            this.plumeDirScratch[2],
+            9.5,
+            2.3,
+            viewProjMat,
+            slot.modelMat,
+            slot.invModelMat,
+            slot.mvp
+          )
+        ) {
+          slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM;
+          slot.intensity = 0.96;
+          slot.atmoDensity = 0;
+          slot.coreColor[0] = 1.0;
+          slot.coreColor[1] = 0.94;
+          slot.coreColor[2] = 0.84;
+          slot.outerColor[0] = 1.0;
+          slot.outerColor[1] = 0.46;
+          slot.outerColor[2] = 0.34;
+          slot.nozzleRadiusFrac = 0.18;
+          slot.timeSec = timeSec;
+        }
+      }
     }
 
     // =========================================================================
@@ -909,7 +976,10 @@ export class LunarAscentScene implements SceneDriver {
           SURFACE_MATERIAL_KIND.LUNAR_TERRAIN,
           RIM_RGB.lunarTerrain,
           0.28,
-          false
+          false,
+          SILHOUETTE_RGBA.vehicle,
+          1.25,
+          this.regionalPatch.originEnuM
         );
       }
       drawLists.pushOccluder(
@@ -919,7 +989,10 @@ export class LunarAscentScene implements SceneDriver {
         SURFACE_MATERIAL_KIND.LUNAR_TERRAIN,
         RIM_RGB.lunarTerrain,
         0.25,
-        false
+        false,
+        SILHOUETTE_RGBA.vehicle,
+        1.25,
+        this.terrainGeo.originEnuM
       );
     } else {
       drawLists.pushOccluder(

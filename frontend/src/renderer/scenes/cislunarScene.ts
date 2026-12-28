@@ -58,6 +58,7 @@ import {
 import {
   APOLLO11_SUN_DIR_ECI,
   computeCislunarSunVisibility,
+  transformDirMat4Into,
   transformPointMat4Into,
 } from "../lightingMath";
 import { LineSegmentBatch } from "../lineBuffer";
@@ -71,8 +72,11 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import { buildOrientedPlumeBoxTransform } from "../volumetricPipeline";
 import {
+  ATMOSPHERE_KIND,
   SURFACE_MATERIAL_KIND,
+  VOLUMETRIC_KIND,
   type CompanionGpuEntry,
   type SceneContext,
   type SceneDrawLists,
@@ -245,6 +249,8 @@ export class CislunarScene implements SceneDriver {
   private readonly earthProxyCenter: Vec3Mut = [0, 0, 0];
   private readonly moonProxyCenter: Vec3Mut = [0, 0, 0];
   private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeStartScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeDirScratch: Vec3Mut = [0, 0, -1];
 
   constructor() {
     // Constant local shift placing CSM-107 atop S-IVB + SLA in `SIVB_STACK` (+27.0 m along +Z)
@@ -409,13 +415,14 @@ export class CislunarScene implements SceneDriver {
     viewProjMat: Mat4,
     nowMs: number,
     drawLists: SceneDrawLists,
-    _graphics?: Readonly<GraphicsSettings>
+    graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
       return;
     }
     const { gl } = ctx;
+    const activeGraphics = graphics ?? drawLists.graphics;
 
     const cislunar = snapshot?.cislunar;
     const stackConfig: CislunarStackConfig = cislunar?.stackConfig ?? "SIVB_STACK";
@@ -736,7 +743,8 @@ export class CislunarScene implements SceneDriver {
         camera.mode,
         overlays,
         TRANQUILITY_TERRAIN_META,
-        nowMs
+        nowMs,
+        activeGraphics.proceduralSurfaceFx
       );
     }
     res.worldOverlayGpu.upload(this.worldOverlayBatch, gl.DYNAMIC_DRAW);
@@ -749,9 +757,36 @@ export class CislunarScene implements SceneDriver {
     const sunVis = computeCislunarSunVisibility(originEci, moonPosEci, APOLLO11_SUN_DIR_ECI);
     drawLists.setSunLighting(APOLLO11_SUN_DIR_ECI, sunVis);
     drawLists.setAmbientBounce(0.2, 0.34, 0.56, 0.16);
-    drawLists.lighting.timeSec = nowMs * 0.001;
+    const timeSec = nowMs * 0.001;
+    drawLists.lighting.timeSec = timeSec;
 
-    // Dynamic engine plume spill light (J-2 TLI / SPS LOI / LM DPS DOI)
+    // Analytical ray-marched Earth Rayleigh/Mie atmosphere & Moon Earthshine limb
+    if (activeGraphics.rayMarchedAtmosphere) {
+      if (earthProxyR > 0) {
+        drawLists.pushAtmosphere(
+          this.earthProxyCenter,
+          earthProxyR,
+          earthProxyR * 1.09,
+          APOLLO11_SUN_DIR_ECI,
+          ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+          1.05,
+          0
+        );
+      }
+      if (moonProxyR > 0) {
+        drawLists.pushAtmosphere(
+          this.moonProxyCenter,
+          moonProxyR,
+          moonProxyR * 1.045,
+          APOLLO11_SUN_DIR_ECI,
+          ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB,
+          0.8,
+          0
+        );
+      }
+    }
+
+    // Dynamic engine plume spill light + ray-marched vacuum plumes (J-2 TLI / SPS LOI / LM DPS DOI)
     if (overlays.thrustAndRcsPlumes) {
       const j2Active =
         stackConfig === "SIVB_STACK" &&
@@ -775,6 +810,45 @@ export class CislunarScene implements SceneDriver {
           1.05,
           48
         );
+        if (activeGraphics.volumetricPlumes) {
+          const gp = cislunar?.gimbalPitchRad ?? 0;
+          const gy = cislunar?.gimbalYawRad ?? 0;
+          const cx = Math.cos(gy);
+          const sx = Math.sin(gy);
+          const cy = Math.cos(gp);
+          const sy = Math.sin(gp);
+          transformPointMat4Into(this.vehicleModelMat, 0, 0, -3.0, this.plumeStartScratch);
+          transformDirMat4Into(this.vehicleModelMat, -cx * sy, sx, -cx * cy, this.plumeDirScratch);
+          const slot = drawLists.acquireVolumetricSlot();
+          if (
+            buildOrientedPlumeBoxTransform(
+              this.plumeStartScratch[0],
+              this.plumeStartScratch[1],
+              this.plumeStartScratch[2],
+              this.plumeDirScratch[0],
+              this.plumeDirScratch[1],
+              this.plumeDirScratch[2],
+              26,
+              5.6,
+              viewProjMat,
+              slot.modelMat,
+              slot.invModelMat,
+              slot.mvp
+            )
+          ) {
+            slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM;
+            slot.intensity = 1.05;
+            slot.atmoDensity = 0;
+            slot.coreColor[0] = 0.88;
+            slot.coreColor[1] = 0.98;
+            slot.coreColor[2] = 1.0;
+            slot.outerColor[0] = 0.44;
+            slot.outerColor[1] = 0.44;
+            slot.outerColor[2] = 1.0;
+            slot.nozzleRadiusFrac = 0.2;
+            slot.timeSec = timeSec;
+          }
+        }
       } else if (spsActive) {
         transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.2, this.plumeLightPosScratch);
         drawLists.setPlumeLight(
@@ -787,6 +861,45 @@ export class CislunarScene implements SceneDriver {
           0.95,
           30
         );
+        if (activeGraphics.volumetricPlumes) {
+          const gp = cislunar?.gimbalPitchRad ?? 0;
+          const gy = cislunar?.gimbalYawRad ?? 0;
+          const cx = Math.cos(gy);
+          const sx = Math.sin(gy);
+          const cy = Math.cos(gp);
+          const sy = Math.sin(gp);
+          transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.38, this.plumeStartScratch);
+          transformDirMat4Into(this.vehicleModelMat, -cx * sy, sx, -cx * cy, this.plumeDirScratch);
+          const slot = drawLists.acquireVolumetricSlot();
+          if (
+            buildOrientedPlumeBoxTransform(
+              this.plumeStartScratch[0],
+              this.plumeStartScratch[1],
+              this.plumeStartScratch[2],
+              this.plumeDirScratch[0],
+              this.plumeDirScratch[1],
+              this.plumeDirScratch[2],
+              22,
+              4.8,
+              viewProjMat,
+              slot.modelMat,
+              slot.invModelMat,
+              slot.mvp
+            )
+          ) {
+            slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM;
+            slot.intensity = 0.95;
+            slot.atmoDensity = 0;
+            slot.coreColor[0] = 1.0;
+            slot.coreColor[1] = 0.94;
+            slot.coreColor[2] = 0.84;
+            slot.outerColor[0] = 0.92;
+            slot.outerColor[1] = 0.36;
+            slot.outerColor[2] = 0.44;
+            slot.nozzleRadiusFrac = 0.26;
+            slot.timeSec = timeSec;
+          }
+        }
       } else if (lmDpsHot) {
         const lmMat = lmSep.primaryIsLm ? this.vehicleModelMat : this.lmDockedModelMat;
         transformPointMat4Into(lmMat, 0, 0, -2.4, this.plumeLightPosScratch);
@@ -800,6 +913,43 @@ export class CislunarScene implements SceneDriver {
           0.95,
           26
         );
+        if (activeGraphics.volumetricPlumes) {
+          const cx = Math.cos(liveGimbalRoll);
+          const sx = Math.sin(liveGimbalRoll);
+          const cy = Math.cos(liveGimbalPitch);
+          const sy = Math.sin(liveGimbalPitch);
+          transformPointMat4Into(lmMat, 0, 0, -2.0, this.plumeStartScratch);
+          transformDirMat4Into(lmMat, -cx * sy, sx, -cx * cy, this.plumeDirScratch);
+          const slot = drawLists.acquireVolumetricSlot();
+          if (
+            buildOrientedPlumeBoxTransform(
+              this.plumeStartScratch[0],
+              this.plumeStartScratch[1],
+              this.plumeStartScratch[2],
+              this.plumeDirScratch[0],
+              this.plumeDirScratch[1],
+              this.plumeDirScratch[2],
+              14,
+              3.4,
+              viewProjMat,
+              slot.modelMat,
+              slot.invModelMat,
+              slot.mvp
+            )
+          ) {
+            slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM;
+            slot.intensity = 0.9;
+            slot.atmoDensity = 0;
+            slot.coreColor[0] = 1.0;
+            slot.coreColor[1] = 0.94;
+            slot.coreColor[2] = 0.82;
+            slot.outerColor[0] = 1.0;
+            slot.outerColor[1] = 0.58;
+            slot.outerColor[2] = 0.22;
+            slot.nozzleRadiusFrac = 0.22;
+            slot.timeSec = timeSec;
+          }
+        }
       }
     }
 

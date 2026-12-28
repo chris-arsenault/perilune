@@ -70,6 +70,7 @@ import {
   APOLLO11_SUN_DIR_ECI,
   PACIFIC_DAWN_SUN_DIR_ENU,
   computeCislunarSunVisibility,
+  transformDirMat4Into,
   transformPointMat4Into,
 } from "../lightingMath";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
@@ -84,8 +85,11 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import { buildOrientedPlumeBoxTransform } from "../volumetricPipeline";
 import {
+  ATMOSPHERE_KIND,
   SURFACE_MATERIAL_KIND,
+  VOLUMETRIC_KIND,
   type CompanionGpuEntry,
   type SceneContext,
   type SceneDrawLists,
@@ -305,6 +309,9 @@ export class CmReentryScene implements SceneDriver {
   private readonly velDirScratch: Vec3Mut = [0, 0, -1];
   private readonly chuteUpScratch: Vec3Mut = [0, 0, 1];
   private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeStartScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeDirScratch: Vec3Mut = [0, 0, -1];
+  private readonly earthRecoveryCenterScratch: Vec3Mut = [0, 0, 0];
 
   constructor() {
     // Constant local transform placing docked LM-5 Ascent Stage nose-to-nose flush
@@ -447,12 +454,13 @@ export class CmReentryScene implements SceneDriver {
     viewProjMat: Mat4,
     nowMs: number,
     drawLists: SceneDrawLists,
-    _graphics?: Readonly<GraphicsSettings>
+    graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
       return;
     }
+    const activeGraphics = graphics ?? drawLists.graphics;
     if (isRecoveryEnuSnapshot(snapshot)) {
       this.prepareRecoveryEnuFrame(
         ctx,
@@ -462,7 +470,8 @@ export class CmReentryScene implements SceneDriver {
         overlays,
         viewProjMat,
         nowMs,
-        drawLists
+        drawLists,
+        activeGraphics
       );
     } else {
       this.prepareEarthInertialFrame(
@@ -473,7 +482,8 @@ export class CmReentryScene implements SceneDriver {
         overlays,
         viewProjMat,
         nowMs,
-        drawLists
+        drawLists,
+        activeGraphics
       );
     }
   }
@@ -489,7 +499,8 @@ export class CmReentryScene implements SceneDriver {
     overlays: RenderOverlayFlags,
     viewProjMat: Mat4,
     nowMs: number,
-    drawLists: SceneDrawLists
+    drawLists: SceneDrawLists,
+    activeGraphics: Readonly<GraphicsSettings>
   ): void {
     const { gl } = ctx;
     const reentry = snapshot?.reentry;
@@ -736,7 +747,8 @@ export class CmReentryScene implements SceneDriver {
         camera.mode,
         overlays,
         TRANQUILITY_TERRAIN_META,
-        nowMs
+        nowMs,
+        activeGraphics.proceduralSurfaceFx
       );
     }
     res.worldOverlayGpu.upload(this.worldOverlayBatch, gl.DYNAMIC_DRAW);
@@ -749,7 +761,34 @@ export class CmReentryScene implements SceneDriver {
     const sunVis = computeCislunarSunVisibility(originEci, moonPosEci, APOLLO11_SUN_DIR_ECI);
     drawLists.setSunLighting(APOLLO11_SUN_DIR_ECI, sunVis);
     drawLists.setAmbientBounce(0.2, 0.34, 0.56, 0.16);
-    drawLists.lighting.timeSec = nowMs * 0.001;
+    const timeSec = nowMs * 0.001;
+    drawLists.lighting.timeSec = timeSec;
+
+    // Analytical ray-marched Earth Rayleigh/Mie atmosphere & Moon Earthshine limb
+    if (activeGraphics.rayMarchedAtmosphere) {
+      if (earthProxyR > 0) {
+        drawLists.pushAtmosphere(
+          this.earthProxyCenter,
+          earthProxyR,
+          earthProxyR * 1.09,
+          APOLLO11_SUN_DIR_ECI,
+          ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+          1.05,
+          0
+        );
+      }
+      if (moonProxyR > 0) {
+        drawLists.pushAtmosphere(
+          this.moonProxyCenter,
+          moonProxyR,
+          moonProxyR * 1.045,
+          APOLLO11_SUN_DIR_ECI,
+          ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB,
+          0.8,
+          0
+        );
+      }
+    }
 
     if (overlays.thrustAndRcsPlumes && !isCmSolo && Boolean(reentry?.spsIgnited)) {
       transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.2, this.plumeLightPosScratch);
@@ -763,6 +802,39 @@ export class CmReentryScene implements SceneDriver {
         0.95,
         30
       );
+      if (activeGraphics.volumetricPlumes) {
+        transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.38, this.plumeStartScratch);
+        transformDirMat4Into(this.vehicleModelMat, 0, 0, -1, this.plumeDirScratch);
+        const slot = drawLists.acquireVolumetricSlot();
+        if (
+          buildOrientedPlumeBoxTransform(
+            this.plumeStartScratch[0],
+            this.plumeStartScratch[1],
+            this.plumeStartScratch[2],
+            this.plumeDirScratch[0],
+            this.plumeDirScratch[1],
+            this.plumeDirScratch[2],
+            22,
+            4.8,
+            viewProjMat,
+            slot.modelMat,
+            slot.invModelMat,
+            slot.mvp
+          )
+        ) {
+          slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM;
+          slot.intensity = 0.96;
+          slot.atmoDensity = 0;
+          slot.coreColor[0] = 1.0;
+          slot.coreColor[1] = 0.94;
+          slot.coreColor[2] = 0.84;
+          slot.outerColor[0] = 0.92;
+          slot.outerColor[1] = 0.36;
+          slot.outerColor[2] = 0.44;
+          slot.nozzleRadiusFrac = 0.26;
+          slot.timeSec = timeSec;
+        }
+      }
     }
 
     // PASS 1: Lit Dark Technical Surfaces & Depth Occluders
@@ -926,7 +998,8 @@ export class CmReentryScene implements SceneDriver {
     overlays: RenderOverlayFlags,
     viewProjMat: Mat4,
     nowMs: number,
-    drawLists: SceneDrawLists
+    drawLists: SceneDrawLists,
+    activeGraphics: Readonly<GraphicsSettings>
   ): void {
     const { gl } = ctx;
     const reentry = snapshot?.reentry;
@@ -1046,7 +1119,8 @@ export class CmReentryScene implements SceneDriver {
         camera.mode,
         overlays,
         TRANQUILITY_TERRAIN_META,
-        nowMs
+        nowMs,
+        activeGraphics.proceduralSurfaceFx
       );
     }
 
@@ -1058,10 +1132,99 @@ export class CmReentryScene implements SceneDriver {
 
     // Lighting context: Pacific dawn Sun + incandescent hypersonic plasma bow-shock spill light
     const heatFactor = Math.max(plasmaIntensity, tempHeat);
+    const timeSec = nowMs * 0.001;
     drawLists.setSunLighting(PACIFIC_DAWN_SUN_DIR_ENU, 1.0);
     drawLists.setAmbientBounce(0.18, 0.42, 0.62, 0.24);
     drawLists.lighting.reentryHeatFactor = heatFactor;
-    drawLists.lighting.timeSec = nowMs * 0.001;
+    drawLists.lighting.timeSec = timeSec;
+
+    // Pacific splashdown shader ripple center
+    const altM = reentry ? Math.min(reentry.earthAltitudeM, Math.max(0, vPos[2])) : vPos[2];
+    const splashFactor = reentry
+      ? reentry.splashedDown
+        ? 1.0
+        : altM < 12
+          ? clamp(1 - altM / 12, 0, 1)
+          : 0
+      : 0;
+    drawLists.setSplashdownCenter(vPos[0], vPos[1], splashFactor);
+
+    // Subtle upper-atmosphere horizon band in Recovery ENU
+    if (activeGraphics.rayMarchedAtmosphere) {
+      const upperAtmoFactor = 0.22 + 0.72 * clamp((altM - 2_000) / 45_000, 0, 1);
+      this.earthRecoveryCenterScratch[0] = -camPosEnu[0];
+      this.earthRecoveryCenterScratch[1] = -camPosEnu[1];
+      this.earthRecoveryCenterScratch[2] = -EARTH_RADIUS - camPosEnu[2];
+      drawLists.pushAtmosphere(
+        this.earthRecoveryCenterScratch,
+        EARTH_RADIUS,
+        EARTH_RADIUS + 145_000,
+        PACIFIC_DAWN_SUN_DIR_ENU,
+        ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+        upperAtmoFactor,
+        0
+      );
+    }
+
+    // Ray-marched detached paraboloid hypersonic bow-shock plasma sheath & wake
+    const heatFluxFactor = reentry ? clamp((reentry.heatFluxWcm2 - 1.5) / 260, 0, 1) : 0;
+    const bowIntensity =
+      reentry && !reentry.splashedDown ? Math.max(plasmaIntensity, heatFluxFactor) : 0;
+    if (activeGraphics.volumetricPlumes && bowIntensity > 0.01 && snapshot) {
+      const vel = snapshot.vehicle.velocityEnuMps;
+      const speed = Math.hypot(vel[0], vel[1], vel[2]);
+      let wakeDirX: number;
+      let wakeDirY: number;
+      let wakeDirZ: number;
+      if (speed > 1.0) {
+        wakeDirX = -vel[0] / speed;
+        wakeDirY = -vel[1] / speed;
+        wakeDirZ = -vel[2] / speed;
+      } else {
+        // Fallback: align downstream wake with CM +Z apex
+        transformDirMat4Into(this.vehicleModelMat, 0, 0, 1, this.plumeDirScratch);
+        wakeDirX = this.plumeDirScratch[0];
+        wakeDirY = this.plumeDirScratch[1];
+        wakeDirZ = this.plumeDirScratch[2];
+      }
+
+      // Start bounding box 2.5 m ahead of CM structural center along -wakeDir (upstream of heat shield)
+      const startX = this.cmPosCamRel[0] - wakeDirX * 2.5;
+      const startY = this.cmPosCamRel[1] - wakeDirY * 2.5;
+      const startZ = this.cmPosCamRel[2] - wakeDirZ * 2.5;
+      const boxLen = 9.8 + 4.2 * bowIntensity;
+      const boxHalfR = 4.2 + 1.4 * bowIntensity;
+
+      const slot = drawLists.acquireVolumetricSlot();
+      if (
+        buildOrientedPlumeBoxTransform(
+          startX,
+          startY,
+          startZ,
+          wakeDirX,
+          wakeDirY,
+          wakeDirZ,
+          boxLen,
+          boxHalfR,
+          viewProjMat,
+          slot.modelMat,
+          slot.invModelMat,
+          slot.mvp
+        )
+      ) {
+        slot.kind = VOLUMETRIC_KIND.REENTRY_BOW_SHOCK;
+        slot.intensity = clamp(0.3 + 1.05 * bowIntensity, 0, 1.35);
+        slot.atmoDensity = clamp(1 - altM / 120_000, 0, 1);
+        slot.coreColor[0] = 1.0;
+        slot.coreColor[1] = 0.965;
+        slot.coreColor[2] = 0.878;
+        slot.outerColor[0] = 0.722;
+        slot.outerColor[1] = 0.361;
+        slot.outerColor[2] = 1.0;
+        slot.nozzleRadiusFrac = 0.42;
+        slot.timeSec = timeSec;
+      }
+    }
 
     if (plasmaIntensity > 0.01 || tempHeat > 0.12) {
       transformPointMat4Into(this.vehicleModelMat, 0, 0, -2.4, this.plumeLightPosScratch);

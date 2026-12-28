@@ -15,7 +15,8 @@ import {
   type Vec3,
 } from "../../contracts";
 import type { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "../linePipeline";
-import type { Mat4 } from "../math";
+import { MAX_SHADER_CRATERS } from "../lightingMath";
+import type { Mat4, Vec3Mut } from "../math";
 import { RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB, type Rgb, type Rgba } from "../palette";
 
 /** Semantic surface material classification driving Pass 1 lit dark technical shading. */
@@ -32,6 +33,23 @@ export const SURFACE_MATERIAL_KIND = {
 
 export type SurfaceMaterialKind =
   (typeof SURFACE_MATERIAL_KIND)[keyof typeof SURFACE_MATERIAL_KIND];
+
+/** Analytical celestial atmosphere scattering mode. */
+export const ATMOSPHERE_KIND = {
+  EARTH_RAYLEIGH_MIE: 0,
+  MOON_EARTHSHINE_LIMB: 1,
+} as const;
+
+export type AtmosphereKind = (typeof ATMOSPHERE_KIND)[keyof typeof ATMOSPHERE_KIND];
+
+/** Analytical ray-marched volumetric plume / reentry plasma mode. */
+export const VOLUMETRIC_KIND = {
+  ROCKET_PLUME_ATMO: 0,
+  ROCKET_PLUME_VACUUM: 1,
+  REENTRY_BOW_SHOCK: 2,
+} as const;
+
+export type VolumetricKind = (typeof VOLUMETRIC_KIND)[keyof typeof VOLUMETRIC_KIND];
 
 /** Pre-allocated per-frame scene lighting & dynamic spill-light parameters (zero allocations). */
 export interface SceneLightingState {
@@ -57,6 +75,12 @@ export interface SceneLightingState {
   reentryHeatFactor: number;
   /** Monotonic frame time in seconds for animated shader FX. */
   timeSec: number;
+  /** Packed Tranquility Base crater descriptors `[x, y, radiusM, depthM]` x 8 for heightfield shadows. */
+  readonly craterData: Float32Array;
+  /** Number of active packed lunar craters in `craterData` (`0..8`). */
+  craterCount: number;
+  /** Pacific splashdown center `[xEnuM, yEnuM, rippleFactor]` for procedural ocean splashdown rings. */
+  readonly splashdownCenter: [number, number, number];
 }
 
 /** Shared GPU context passed to `SceneDriver` lifecycle & frame-preparation hooks. */
@@ -89,6 +113,49 @@ export interface OccluderDrawSlot {
   drawSilhouette: boolean;
   silhouetteColor: Rgba;
   silhouetteWidthPx: number;
+  readonly terrainOriginEnu: Vec3Mut;
+}
+
+/** Pooled Pass 1b analytical ray-marched celestial atmosphere draw slot. */
+export interface AtmosphereDrawSlot {
+  /** Camera-relative planet sphere center (m). */
+  readonly centerCamRel: Vec3Mut;
+  /** Solid inner planet surface radius (m). */
+  innerRadiusM: number;
+  /** Outer atmosphere shell radius (m). */
+  outerRadiusM: number;
+  /** Normalized world-space direction pointing TO the Sun. */
+  readonly sunDirWorld: Vec3Mut;
+  /** `0 = EARTH_RAYLEIGH_MIE`, `1 = MOON_EARTHSHINE_LIMB`. */
+  kind: AtmosphereKind;
+  /** Overall atmospheric limb radiance multiplier. */
+  intensity: number;
+  /** Optional optical density / depth bias offset (m). */
+  depthBiasM: number;
+}
+
+/** Pooled Pass 3c / Pass 4b analytical ray-marched volumetric plume / plasma draw slot. */
+export interface VolumetricDrawSlot {
+  /** Transform from local unit cube `[-1, 1]^3` -> camera-relative world space. */
+  readonly modelMat: Float32Array;
+  /** Exact analytical inverse transforming camera-relative world space -> local cube space. */
+  readonly invModelMat: Float32Array;
+  /** Pre-multiplied `viewProjMat * modelMat`. */
+  readonly mvp: Float32Array;
+  /** `0 = ROCKET_PLUME_ATMO`, `1 = ROCKET_PLUME_VACUUM`, `2 = REENTRY_BOW_SHOCK`. */
+  kind: VolumetricKind;
+  /** Normalized plume throttle / reentry heat-flux plasma intensity. */
+  intensity: number;
+  /** Ambient atmospheric density fraction in `[0, 1]` (`1` sea level -> `0` vacuum). */
+  atmoDensity: number;
+  /** Incandescent inner core RGB color. */
+  readonly coreColor: [number, number, number];
+  /** Outer shear / ionization halo RGB color. */
+  readonly outerColor: [number, number, number];
+  /** Normalized nozzle exit radius relative to bounding box half-width in `[0.08, 0.92]`. */
+  nozzleRadiusFrac: number;
+  /** Monotonic animation time (s). */
+  timeSec: number;
 }
 
 /** Pooled Pass 2 X-Ray back-edge line draw slot. */
@@ -116,6 +183,7 @@ export interface BloomLineDrawSlot {
 }
 
 const IDENTITY_MAT4: Mat4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+const ZERO_VEC3: Vec3 = [0, 0, 0];
 
 /**
  * Pre-allocated, pool-backed draw lists populated by `SceneDriver.prepareFrame`
@@ -125,6 +193,12 @@ const IDENTITY_MAT4: Mat4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0
 export class SceneDrawLists {
   readonly occluders: OccluderDrawSlot[] = [];
   occluderCount = 0;
+
+  readonly atmospheres: AtmosphereDrawSlot[] = [];
+  atmosphereCount = 0;
+
+  readonly volumetrics: VolumetricDrawSlot[] = [];
+  volumetricCount = 0;
 
   readonly xrayLines: XrayLineDrawSlot[] = [];
   xrayLineCount = 0;
@@ -154,6 +228,9 @@ export class SceneDrawLists {
     surfaceAccentColor: [0.35, 0.65, 0.95],
     reentryHeatFactor: 0,
     timeSec: 0,
+    craterData: new Float32Array(MAX_SHADER_CRATERS * 4),
+    craterCount: 0,
+    splashdownCenter: [0, 0, 0],
   };
 
   /** Active graphics settings snapshot for the current frame. */
@@ -165,6 +242,8 @@ export class SceneDrawLists {
   /** Reset all active counts and lighting defaults while retaining pooled slot objects & matrices. */
   reset(): void {
     this.occluderCount = 0;
+    this.atmosphereCount = 0;
+    this.volumetricCount = 0;
     this.xrayLineCount = 0;
     this.frontLineCount = 0;
     this.additiveLineCount = 0;
@@ -194,6 +273,10 @@ export class SceneDrawLists {
     l.surfaceAccentColor[2] = 0.95;
     l.reentryHeatFactor = 0;
     l.timeSec = 0;
+    l.craterCount = 0;
+    l.splashdownCenter[0] = 0;
+    l.splashdownCenter[1] = 0;
+    l.splashdownCenter[2] = 0;
   }
 
   /** Zero-allocation helper to configure Sun direction & analytical eclipse visibility. */
@@ -203,6 +286,25 @@ export class SceneDrawLists {
     l.sunDirWorld[1] = sunDir[1];
     l.sunDirWorld[2] = sunDir[2];
     l.sunVisibility = sunVisibility;
+  }
+
+  /** Zero-allocation helper to copy pre-packed lunar crater uniforms for heightfield shadows. */
+  setCraterData(packedData: Float32Array, count: number): void {
+    const l = this.lighting;
+    const clampedCount = Math.max(0, Math.min(MAX_SHADER_CRATERS, count));
+    l.craterCount = clampedCount;
+    const len = clampedCount * 4;
+    for (let i = 0; i < len; i++) {
+      l.craterData[i] = packedData[i];
+    }
+  }
+
+  /** Zero-allocation helper to configure Pacific Ocean splashdown ripple center & active intensity. */
+  setSplashdownCenter(xEnuM: number, yEnuM: number, activeFactor: number): void {
+    const l = this.lighting;
+    l.splashdownCenter[0] = xEnuM;
+    l.splashdownCenter[1] = yEnuM;
+    l.splashdownCenter[2] = activeFactor;
   }
 
   /** Zero-allocation helper to configure dynamic plume / reentry plasma spill lighting. */
@@ -248,6 +350,9 @@ export class SceneDrawLists {
       this.occluders[i].modelMat = IDENTITY_MAT4;
       this.occluders[i].surfaceKind = SURFACE_MATERIAL_KIND.VOID_FLAT;
       this.occluders[i].drawSilhouette = false;
+      this.occluders[i].terrainOriginEnu[0] = 0;
+      this.occluders[i].terrainOriginEnu[1] = 0;
+      this.occluders[i].terrainOriginEnu[2] = 0;
     }
     for (let i = 0; i < this.xrayLines.length; i++) {
       this.xrayLines[i].buffer = null;
@@ -279,7 +384,8 @@ export class SceneDrawLists {
     rimIntensity = 0,
     drawSilhouette = false,
     silhouetteColor: Rgba = SILHOUETTE_RGBA.vehicle,
-    silhouetteWidthPx = 1.25
+    silhouetteWidthPx = 1.25,
+    terrainOriginEnu: Vec3 = ZERO_VEC3
   ): void {
     const idx = this.occluderCount++;
     if (idx < this.occluders.length) {
@@ -293,6 +399,9 @@ export class SceneDrawLists {
       slot.drawSilhouette = drawSilhouette;
       slot.silhouetteColor = silhouetteColor;
       slot.silhouetteWidthPx = silhouetteWidthPx;
+      slot.terrainOriginEnu[0] = terrainOriginEnu[0];
+      slot.terrainOriginEnu[1] = terrainOriginEnu[1];
+      slot.terrainOriginEnu[2] = terrainOriginEnu[2];
     } else {
       this.occluders.push({
         mesh,
@@ -304,8 +413,72 @@ export class SceneDrawLists {
         drawSilhouette,
         silhouetteColor,
         silhouetteWidthPx,
+        terrainOriginEnu: [terrainOriginEnu[0], terrainOriginEnu[1], terrainOriginEnu[2]],
       });
     }
+  }
+
+  /** Push a zero-allocation analytical ray-marched celestial atmosphere slot. */
+  pushAtmosphere(
+    centerCamRel: Vec3,
+    innerRadiusM: number,
+    outerRadiusM: number,
+    sunDirWorld: Vec3,
+    kind: AtmosphereKind,
+    intensity = 1.0,
+    depthBiasM = 0
+  ): void {
+    const idx = this.atmosphereCount++;
+    if (idx < this.atmospheres.length) {
+      const slot = this.atmospheres[idx];
+      slot.centerCamRel[0] = centerCamRel[0];
+      slot.centerCamRel[1] = centerCamRel[1];
+      slot.centerCamRel[2] = centerCamRel[2];
+      slot.innerRadiusM = innerRadiusM;
+      slot.outerRadiusM = outerRadiusM;
+      slot.sunDirWorld[0] = sunDirWorld[0];
+      slot.sunDirWorld[1] = sunDirWorld[1];
+      slot.sunDirWorld[2] = sunDirWorld[2];
+      slot.kind = kind;
+      slot.intensity = intensity;
+      slot.depthBiasM = depthBiasM;
+    } else {
+      this.atmospheres.push({
+        centerCamRel: [centerCamRel[0], centerCamRel[1], centerCamRel[2]],
+        innerRadiusM,
+        outerRadiusM,
+        sunDirWorld: [sunDirWorld[0], sunDirWorld[1], sunDirWorld[2]],
+        kind,
+        intensity,
+        depthBiasM,
+      });
+    }
+  }
+
+  /**
+   * Acquire a pre-allocated pooled `VolumetricDrawSlot` (with pre-allocated
+   * `modelMat`, `invModelMat`, `mvp`, and RGB scratch arrays) for zero-allocation
+   * volumetric plume or reentry bow-shock rendering.
+   */
+  acquireVolumetricSlot(): VolumetricDrawSlot {
+    const idx = this.volumetricCount++;
+    if (idx < this.volumetrics.length) {
+      return this.volumetrics[idx];
+    }
+    const created: VolumetricDrawSlot = {
+      modelMat: new Float32Array(16),
+      invModelMat: new Float32Array(16),
+      mvp: new Float32Array(16),
+      kind: VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM,
+      intensity: 0,
+      atmoDensity: 0,
+      coreColor: [1, 0.95, 0.84],
+      outerColor: [1, 0.55, 0.2],
+      nozzleRadiusFrac: 0.35,
+      timeSec: 0,
+    };
+    this.volumetrics.push(created);
+    return created;
   }
 
   pushXrayLine(
@@ -398,6 +571,8 @@ export class SceneDrawLists {
   /** Pre-warm slots to guarantee zero allocations even on the very first frame. */
   prewarm(capacities?: {
     occluders?: number;
+    atmospheres?: number;
+    volumetrics?: number;
     xrayLines?: number;
     frontLines?: number;
     additiveLines?: number;
@@ -405,6 +580,8 @@ export class SceneDrawLists {
     companions?: number;
   }): void {
     const occN = capacities?.occluders ?? 8;
+    const atmoN = capacities?.atmospheres ?? 4;
+    const volN = capacities?.volumetrics ?? 8;
     const xrayN = capacities?.xrayLines ?? 8;
     const frontN = capacities?.frontLines ?? 12;
     const addN = capacities?.additiveLines ?? 4;
@@ -422,6 +599,32 @@ export class SceneDrawLists {
         drawSilhouette: false,
         silhouetteColor: SILHOUETTE_RGBA.vehicle,
         silhouetteWidthPx: 1.25,
+        terrainOriginEnu: [0, 0, 0],
+      });
+    }
+    while (this.atmospheres.length < atmoN) {
+      this.atmospheres.push({
+        centerCamRel: [0, 0, 0],
+        innerRadiusM: 1,
+        outerRadiusM: 1.08,
+        sunDirWorld: [0.6, 0.3, 0.74],
+        kind: ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+        intensity: 0,
+        depthBiasM: 0,
+      });
+    }
+    while (this.volumetrics.length < volN) {
+      this.volumetrics.push({
+        modelMat: new Float32Array(16),
+        invModelMat: new Float32Array(16),
+        mvp: new Float32Array(16),
+        kind: VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM,
+        intensity: 0,
+        atmoDensity: 0,
+        coreColor: [1, 0.95, 0.84],
+        outerColor: [1, 0.55, 0.2],
+        nozzleRadiusFrac: 0.35,
+        timeSec: 0,
       });
     }
     while (this.xrayLines.length < xrayN) {

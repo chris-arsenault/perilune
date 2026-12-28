@@ -59,6 +59,7 @@ uniform vec4 uColor;
 uniform float uLitSurfaces;
 uniform float uDynamicLighting;
 uniform float uRayTracedShadows;
+uniform float uProceduralSurfaceFx;
 uniform int uSurfaceKind;
 
 uniform vec3 uSunDir;
@@ -72,8 +73,41 @@ uniform float uAmbientBounceIntensity;
 uniform vec3 uRimColor;
 uniform float uRimIntensity;
 uniform float uReentryHeat;
+uniform float uTimeSec;
+uniform vec3 uTerrainOrigin;
+uniform vec4 uCraterData[8];
+uniform int uCraterCount;
+uniform vec3 uSplashdownCenter;
 
 out vec4 fragColor;
+
+// Analytical multi-crater rim & bowl heightfield matching contracts/terrainMath.ts
+float evalCraterHeight(vec2 xy) {
+  float h = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= uCraterCount) {
+      break;
+    }
+    vec4 c = uCraterData[i];
+    vec2 d = xy - c.xy;
+    float r = max(c.z, 1.0);
+    float maxInf = r * 2.5;
+    float distSq = dot(d, d);
+    if (distSq < maxInf * maxInf) {
+      float u = sqrt(max(distSq, 0.0)) / r;
+      if (u < 1.0) {
+        float t = 1.0 - u * u;
+        h -= c.w * (t * t);
+      }
+      float rimDelta = (u - 1.02) / 0.34;
+      float fade = u > 1.8 ? clamp((2.5 - u) / 0.7, 0.0, 1.0) : 1.0;
+      float smoothFade = fade * fade * (3.0 - 2.0 * fade);
+      float rimH = c.w * 0.175;
+      h += rimH * exp(-(rimDelta * rimDelta)) * smoothFade;
+    }
+  }
+  return h;
+}
 
 void main() {
   // Bit-for-bit classic matte-void fallback when lit surfaces are disabled
@@ -143,8 +177,28 @@ void main() {
       col += glowCol * (aftMask * uReentryHeat * 0.62);
     }
   } else if (uSurfaceKind == 2) {
-    // LUNAR_TERRAIN: Apollo 11 grazing sun (13.8 deg E) relief + subtle CAD cross-hatching
-    float relief = smoothstep(0.0, 0.58, ndl) * sunVis;
+    // LUNAR_TERRAIN: Apollo 11 grazing sun (13.8 deg E) relief + heightfield crater shadows + infinite-res contours
+    vec3 enuPos = vLocalPos + uTerrainOrigin;
+    float craterShadow = 1.0;
+    if (uRayTracedShadows > 0.5 && uCraterCount > 0 && dot(enuPos.xy, enuPos.xy) < 12250000.0) {
+      float baseH = evalCraterHeight(enuPos.xy);
+      vec2 sunXY = L.xy;
+      float sunZ = max(L.z, 0.05);
+      for (int s = 1; s <= 8; s++) {
+        float fs = float(s) / 8.0;
+        float stepDist = 4.0 + 150.0 * (fs * fs);
+        vec2 sampleXY = enuPos.xy + sunXY * stepDist;
+        float rayH = baseH + sunZ * stepDist;
+        float surfH = evalCraterHeight(sampleXY);
+        float occ = surfH - rayH;
+        if (occ > 0.0) {
+          float penumbra = clamp(1.0 - occ / (0.045 * stepDist + 0.85), 0.08, 1.0);
+          craterShadow = min(craterShadow, penumbra);
+        }
+      }
+    }
+
+    float relief = smoothstep(0.0, 0.58, ndl) * sunVis * craterShadow;
     col += vec3(0.044, 0.072, 0.118) * relief;
 
     // Subtle technical blueprint cross-hatch modulation strictly in sunlit midtones
@@ -153,8 +207,30 @@ void main() {
     float midMask = smoothstep(0.05, 0.24, relief) * (1.0 - smoothstep(0.52, 0.90, relief));
     col += vec3(0.016, 0.030, 0.052) * (hA + hB * 0.45) * midMask;
 
+    // Infinite-resolution fwidth()-antialiased elevation iso-contours (5 m minor / 25 m major)
+    if (uProceduralSurfaceFx > 0.5) {
+      float elevRel = enuPos.z + dot(enuPos.xy, enuPos.xy) / 3474800.0;
+      float minorCoord = elevRel * 0.2;
+      float minorFw = max(fwidth(minorCoord), 1e-4);
+      float minorDist = abs(fract(minorCoord + 0.5) - 0.5) / minorFw;
+      float minorLine =
+        (1.0 - smoothstep(0.45, 1.35, minorDist)) * (1.0 - smoothstep(0.18, 0.65, minorFw));
+
+      float majorCoord = elevRel * 0.04;
+      float majorFw = max(fwidth(majorCoord), 1e-4);
+      float majorDist = abs(fract(majorCoord + 0.5) - 0.5) / majorFw;
+      float majorLine =
+        (1.0 - smoothstep(0.55, 1.55, majorDist)) * (1.0 - smoothstep(0.22, 0.72, majorFw));
+
+      float distFade = 1.0 - smoothstep(4500.0, 28000.0, vLen);
+      float contourLit = 0.26 + 0.74 * relief;
+      col += vec3(0.055, 0.145, 0.245) * (minorLine * 0.52 * distFade * contourLit);
+      col += vec3(0.105, 0.265, 0.425) * (majorLine * 0.85 * distFade * contourLit);
+    }
+
     // Soft grazing horizon rim
-    col += uRimColor * (pow(oneMinusNdv, 4.0) * uRimIntensity * (0.22 + 0.78 * sunVis) * 0.42);
+    float rimPow = oneMinusNdv * oneMinusNdv;
+    col += uRimColor * ((rimPow * rimPow) * uRimIntensity * (0.22 + 0.78 * sunVis * craterShadow) * 0.42);
   } else if (uSurfaceKind == 3) {
     // EARTH_GLOBE: deep-ocean navy day side, twilight terminator band, azure Fresnel limb
     float dayMask = smoothstep(-0.10, 0.18, ndl);
@@ -175,11 +251,42 @@ void main() {
     col += vec3(0.012, 0.024, 0.046) * (1.0 - dayMask) * (0.35 + 0.65 * fresnel);
     col += uRimColor * (pow(oneMinusNdv, 3.4) * uRimIntensity * (0.16 + 0.84 * dayMask) * 0.56);
   } else if (uSurfaceKind == 5) {
-    // OCEAN: deep Pacific midnight blue + subtle dawn sun glint
+    // OCEAN: deep Pacific midnight blue + dawn sun glint + animated procedural swells & splashdown ripples
     float diff = max(ndl, 0.0) * sunVis;
     float glint = pow(ndh, 48.0) * smoothstep(0.0, 0.12, ndl) * sunVis;
     col += vec3(0.020, 0.058, 0.112) * (0.32 + 0.68 * diff);
     col += vec3(0.16, 0.26, 0.34) * glint;
+
+    if (uProceduralSurfaceFx > 0.5) {
+      vec2 pOcean = vLocalPos.xy + uTerrainOrigin.xy;
+      float oceanFade = 1.0 - smoothstep(2500.0, 18000.0, vLen);
+      if (oceanFade > 0.005) {
+        float w1 = sin(dot(pOcean, vec2(0.095, 0.042)) - uTimeSec * 1.45);
+        float w2 = sin(dot(pOcean, vec2(-0.055, 0.115)) - uTimeSec * 1.12);
+        float waveH = 0.58 * w1 + 0.42 * w2;
+        float waveFw = max(fwidth(waveH), 1e-4);
+        float crestLine =
+          (1.0 - smoothstep(0.45, 1.45, abs(waveH - 0.62) / waveFw)) *
+          (1.0 - smoothstep(0.15, 0.58, waveFw));
+        float troughLine =
+          (1.0 - smoothstep(0.45, 1.45, abs(waveH + 0.15) / waveFw)) *
+          (1.0 - smoothstep(0.15, 0.58, waveFw));
+        col += vec3(0.055, 0.21, 0.35) * (troughLine * 0.42 * oceanFade);
+        col += vec3(0.14, 0.42, 0.58) * (crestLine * 0.72 * oceanFade);
+
+        if (uSplashdownCenter.z > 0.01) {
+          float rSplash = length(pOcean - uSplashdownCenter.xy);
+          float ringFade = exp(-rSplash * 0.022) * smoothstep(0.5, 2.2, rSplash);
+          float phase = rSplash * 0.34 - uTimeSec * 2.2;
+          float pFw = max(fwidth(phase), 1e-4);
+          float ringLine =
+            (1.0 - smoothstep(0.45, 1.45, abs(fract(phase + 0.5) - 0.5) / pFw)) *
+            (1.0 - smoothstep(0.18, 0.62, pFw));
+          col += vec3(0.24, 0.74, 0.90) * (ringLine * ringFade * clamp(uSplashdownCenter.z, 0.0, 1.0) * 0.95);
+        }
+      }
+    }
+
     col += uRimColor * (pow(oneMinusNdv, 3.8) * uRimIntensity * 0.45);
   }
 

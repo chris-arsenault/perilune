@@ -1,9 +1,10 @@
 import react from "@vitejs/plugin-react";
+import { voltaflora } from "voltaflora/vite";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   base: "./",
-  plugins: [react()],
+  plugins: [voltaflora(), react()],
   build: {
     outDir: "dist-web",
     assetsInlineLimit: 0,
@@ -19,6 +20,9 @@ export default defineConfig({
           }
           if (id.includes("/src/renderer/")) {
             return "renderer-webgl";
+          }
+          if (id.includes("node_modules/voltaflora") || id.includes("/src/audio/")) {
+            return "audio-voltaflora";
           }
           if (
             id.includes("/src/ui/popupContent") ||

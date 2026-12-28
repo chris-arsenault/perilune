@@ -1,11 +1,13 @@
 import { useEffect, useRef } from "react";
-import type {
-  CameraMode,
-  CameraState,
-  ObservatorySnapshot,
-  RenderOverlayFlags,
-  TerrainPatchMeta,
-  VectorRendererHandle,
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  type CameraMode,
+  type CameraState,
+  type GraphicsSettings,
+  type ObservatorySnapshot,
+  type RenderOverlayFlags,
+  type TerrainPatchMeta,
+  type VectorRendererHandle,
 } from "../contracts";
 import { createVectorRenderer } from "../renderer";
 
@@ -19,6 +21,8 @@ export interface ViewportCanvasProps {
   terrainMeta: TerrainPatchMeta | null;
   cameraMode: CameraMode;
   overlays: RenderOverlayFlags;
+  /** Toggleable Chimera HD rendering engine upgrades (defaults to all 8 enabled). */
+  graphics?: GraphicsSettings;
   /** Desktop left dock open state (used to compute unobstructed framing safe area). */
   leftDockOpen?: boolean;
   /** Desktop right dock open state (used to compute unobstructed framing safe area). */
@@ -61,6 +65,7 @@ export function ViewportCanvas({
   terrainMeta,
   cameraMode,
   overlays,
+  graphics = DEFAULT_GRAPHICS_SETTINGS,
   leftDockOpen = true,
   rightDockOpen = true,
   phone = false,
@@ -88,6 +93,8 @@ export function ViewportCanvas({
   latestCameraModeRef.current = cameraMode;
   const latestOverlaysRef = useRef(overlays);
   latestOverlaysRef.current = overlays;
+  const latestGraphicsRef = useRef(graphics);
+  latestGraphicsRef.current = graphics;
   const latestLayoutRef = useRef({ leftDockOpen, rightDockOpen, phone });
   latestLayoutRef.current = { leftDockOpen, rightDockOpen, phone };
   const syncSafeAreaRef = useRef<(() => void) | null>(null);
@@ -110,6 +117,7 @@ export function ViewportCanvas({
     }
     renderer.setCameraMode(latestCameraModeRef.current);
     renderer.setOverlays(latestOverlaysRef.current);
+    renderer.setGraphicsSettings?.(latestGraphicsRef.current);
     if (latestSnapshotRef.current) {
       renderer.updateSnapshot(latestSnapshotRef.current);
     }
@@ -334,6 +342,10 @@ export function ViewportCanvas({
       rendererRef.current.setOverlays(overlays);
     }
   }, [overlays]);
+
+  useEffect(() => {
+    rendererRef.current?.setGraphicsSettings?.(graphics);
+  }, [graphics]);
 
   useEffect(() => {
     syncSafeAreaRef.current?.();

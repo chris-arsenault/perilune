@@ -33,6 +33,8 @@ const renderer = {
   resize: vi.fn(),
   setCameraMode: vi.fn(),
   setOverlays: vi.fn(),
+  setGraphicsSettings: vi.fn(),
+  getGraphicsSettings: vi.fn(),
   orbitCamera: vi.fn(),
   zoomCamera: vi.fn(),
   getCameraState: () => ({

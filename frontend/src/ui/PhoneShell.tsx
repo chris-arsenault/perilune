@@ -1,13 +1,15 @@
 import { useState, type ReactNode } from "react";
 import type { SoundEngineState } from "../audio";
-import type {
-  CameraMode,
-  MissionStageId,
-  ObservatorySnapshot,
-  OperationMode,
-  RenderOverlayFlags,
-  SimCommand,
-  SimScenarioPreset,
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  type CameraMode,
+  type GraphicsSettings,
+  type MissionStageId,
+  type ObservatorySnapshot,
+  type OperationMode,
+  type RenderOverlayFlags,
+  type SimCommand,
+  type SimScenarioPreset,
 } from "../contracts";
 import { CrewBanner } from "./CrewBanner";
 import {
@@ -18,6 +20,12 @@ import {
   formatTouchdownStatus,
   safeFinite,
 } from "./format";
+import {
+  GRAPHICS_SETTING_ITEMS,
+  countEnabledGraphicsSettings,
+  getGraphicsPresetMode,
+  type GraphicsPresetChoice,
+} from "./graphicsSettings";
 import {
   MISSION_STAGES,
   camerasForStage,
@@ -35,6 +43,8 @@ import {
   buildCislunarSoiBadgePopup,
   buildClockPopup,
   buildContinuousMissionBadgePopup,
+  buildGraphicsItemPopup,
+  buildGraphicsPresetPopup,
   buildLaunchStageBadgePopup,
   buildLvdcAuthorityPopup,
   buildOperationModePopup,
@@ -58,6 +68,7 @@ export interface PhoneShellProps {
   soundState: SoundEngineState;
   cameraMode: CameraMode;
   overlays: RenderOverlayFlags;
+  graphics?: GraphicsSettings;
   workerError: string | null;
   /** The one open sheet, or null for an unobstructed view. */
   openPanel: PhonePanel | null;
@@ -73,6 +84,8 @@ export interface PhoneShellProps {
   onToggleSfx: () => void;
   onCameraModeChange: (mode: CameraMode) => void;
   onToggleOverlay: (key: keyof RenderOverlayFlags) => void;
+  onToggleGraphics?: (key: keyof GraphicsSettings) => void;
+  onSelectGraphicsPreset?: (preset: GraphicsPresetChoice) => void;
   flightStats: ReactNode;
   scaleBar: ReactNode;
   dsky: ReactNode;
@@ -446,7 +459,76 @@ function OperationModeSwitch({
   );
 }
 
-function MorePanel({ guidance, vehicle }: PhoneShellProps) {
+function PhoneGraphicsSection({
+  graphics = DEFAULT_GRAPHICS_SETTINGS,
+  onToggleGraphics,
+  onSelectGraphicsPreset,
+}: Pick<PhoneShellProps, "graphics" | "onToggleGraphics" | "onSelectGraphicsPreset">) {
+  const explain = useExplain();
+  const enabledCount = countEnabledGraphicsSettings(graphics);
+  const mode = getGraphicsPresetMode(graphics);
+  const badgeTone = mode === "ULTRA" ? "emerald" : mode === "CLASSIC" ? "amber" : "cyan";
+
+  return (
+    <div className="obs-phone-gfx" data-testid="phone-graphics-section">
+      <h2 className="obs-subhead obs-phone-gfx-head">
+        <span>GRAPHICS ENGINE</span>
+        <span className={`obs-gfx-badge obs-gfx-badge--${badgeTone}`} data-testid="gfx-mode-badge">
+          {mode} {enabledCount}/{GRAPHICS_SETTING_ITEMS.length}
+        </span>
+      </h2>
+      <div className="obs-phone-choices" role="group" aria-label="Graphics Presets">
+        <button
+          type="button"
+          className={`obs-btn obs-phone-gfx-preset ${mode === "ULTRA" ? "obs-btn--emerald is-selected" : ""}`}
+          aria-pressed={mode === "ULTRA"}
+          onClick={() => onSelectGraphicsPreset?.("ULTRA")}
+          data-testid="btn-gfx-ultra"
+          {...explain("phone-gfx-ultra", () => buildGraphicsPresetPopup("ULTRA", mode), "top")}
+        >
+          ULTRA (ALL ON)
+        </button>
+        <button
+          type="button"
+          className={`obs-btn obs-phone-gfx-preset ${mode === "CLASSIC" ? "obs-btn--amber is-selected" : ""}`}
+          aria-pressed={mode === "CLASSIC"}
+          onClick={() => onSelectGraphicsPreset?.("CLASSIC")}
+          data-testid="btn-gfx-classic"
+          {...explain("phone-gfx-classic", () => buildGraphicsPresetPopup("CLASSIC", mode), "top")}
+        >
+          CLASSIC (WIREFRAME)
+        </button>
+      </div>
+      <div className="obs-phone-gfx-grid" role="group" aria-label="Graphics Feature Toggles">
+        {GRAPHICS_SETTING_ITEMS.map((item) => {
+          const enabled = graphics[item.key];
+          return (
+            <button
+              key={item.key}
+              type="button"
+              role="switch"
+              aria-checked={enabled}
+              className={`obs-btn obs-phone-gfx-pill ${enabled ? "is-active" : ""}`}
+              onClick={() => onToggleGraphics?.(item.key)}
+              data-testid={`gfx-toggle-${item.key}`}
+              {...explain(
+                `phone-gfx-${item.key}`,
+                () => buildGraphicsItemPopup(item.key, enabled),
+                "top"
+              )}
+            >
+              <span className="obs-gfx-led" aria-hidden="true" />
+              <span className="obs-phone-gfx-pill-label">{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function MorePanel(props: PhoneShellProps) {
+  const { guidance, vehicle } = props;
   const [view, setView] = useState<"GUIDANCE" | "VEHICLE">("GUIDANCE");
   return (
     <>
@@ -465,6 +547,11 @@ function MorePanel({ guidance, vehicle }: PhoneShellProps) {
         ))}
       </div>
       {view === "GUIDANCE" ? guidance : vehicle}
+      <PhoneGraphicsSection
+        graphics={props.graphics}
+        onToggleGraphics={props.onToggleGraphics}
+        onSelectGraphicsPreset={props.onSelectGraphicsPreset}
+      />
     </>
   );
 }
@@ -476,6 +563,7 @@ function MenuPanel({
   activePreset,
   soundState,
   overlays,
+  graphics,
   onOpenPanel,
   onCommand,
   onSelectStage,
@@ -484,6 +572,8 @@ function MenuPanel({
   onToggleMusic,
   onToggleSfx,
   onToggleOverlay,
+  onToggleGraphics,
+  onSelectGraphicsPreset,
 }: PhoneShellProps) {
   const explain = useExplain();
   const stageMeta = getStageUiMeta(activeStage);
@@ -640,6 +730,12 @@ function MenuPanel({
           EFFECTS
         </button>
       </div>
+
+      <PhoneGraphicsSection
+        graphics={graphics}
+        onToggleGraphics={onToggleGraphics}
+        onSelectGraphicsPreset={onSelectGraphicsPreset}
+      />
 
       <h2 className="obs-subhead">LAYERS</h2>
       <div className="obs-phone-layers" role="group" aria-label="Overlay Layer Toggles">

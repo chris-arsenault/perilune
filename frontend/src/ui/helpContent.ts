@@ -218,12 +218,60 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           "The camera buttons jump between useful places: following the vehicle, looking out of the crew's window, watching from the ground, and more. The choices change with the flight.",
           "The scale bar shows how long the drawn line would be in real life at the current zoom.",
           "LAYERS turns drawn extras on and off, such as the path flown, the path predicted, speed arrows and engine plumes.",
+          "GFX opens the Chimera HD Rendering Engine panel where you can switch in one click between ULTRA (ALL ON) and CLASSIC (WIREFRAME), or toggle each of the 8 shader upgrades individually.",
         ],
       },
       {
         heading: "Radio calls",
         paragraphs: [
           "The strip at the bottom shows what the crew and Mission Control were saying at that point in the real mission, as text.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "graphics",
+    title: "Chimera HD rendering & GFX",
+    blocks: [
+      {
+        heading: "1-click ULTRA / CLASSIC A/B switch",
+        paragraphs: [
+          "Open GFX in the top bar (or GRAPHICS ENGINE inside MORE / MENU on a phone) to compare Perilune's Chimera HD WebGL2 rendering upgrades against the original matte-void wireframe look in real time.",
+          "Click CLASSIC (WIREFRAME) to turn all 8 GPU upgrades off at once, and ULTRA (ALL ON) to turn all 8 back on. Your choices are saved automatically in your browser.",
+        ],
+        terms: [
+          {
+            term: "LIT SURFACES",
+            text: "Dark matte analytical normals, Fresnel silhouette rims, and 13.8° grazing solar relief on spacecraft and planetary globes.",
+          },
+          {
+            term: "DYNAMIC LIGHT",
+            text: "Real-time spill light cast onto hulls and structures from F-1/J-2/DPS engine plumes, incandescent reentry plasma, and surface bounce.",
+          },
+          {
+            term: "ATMOSPHERE",
+            text: "Ray-marched Earth Rayleigh/Mie limb scattering, warm sunset terminator glow, and subtle lunar Earthshine rim.",
+          },
+          {
+            term: "RAY SHADOWS",
+            text: "Analytical Sun–Earth/Moon eclipse umbra & penumbra plus grazing-sun lunar crater shadows across Tranquility Base.",
+          },
+          {
+            term: "VOLUMETRIC FX",
+            text: "Ray-marched atmospheric Mach-diamond rocket plumes, expanded vacuum nozzle glow, and detached hypersonic reentry bow shock.",
+          },
+          {
+            term: "SILHOUETTES",
+            text: "View-dependent GPU outer contour and crease ink edges around curved hulls, engine nozzles, chutes, and globes.",
+          },
+          {
+            term: "SURFACE FX",
+            text: "Infinite-resolution shader iso-contours plus Pad 39A flame-trench wash, LM lunar dust spray (<30 m), and Pacific splashdown ripples.",
+          },
+          {
+            term: "HDR BLOOM",
+            text: "Full-scene RGBA16F floating-point HDR framebuffer with AgX filmic tone mapping and 4-level Dual-Kawase optical bloom.",
+          },
         ],
       },
     ],

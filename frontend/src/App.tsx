@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
 import {
   CISLUNAR_LOI_STAGE,
+  CLASSIC_GRAPHICS_SETTINGS,
   DEFAULT_PERTURBATIONS,
   DEFAULT_STAGE_ID,
   LAUNCH_TLI_STAGE,
@@ -11,11 +12,13 @@ import {
   TEI_REENTRY_SPLASHDOWN_STAGE,
   TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
+  createDefaultGraphicsSettings,
   getDefaultPresetForStage,
   type CameraMode,
   type CameraState,
   type DskyKey,
   type FlightComputerId,
+  type GraphicsSettings,
   type MissionStageId,
   type ObservatorySnapshot,
   type OperationMode,
@@ -49,9 +52,12 @@ import {
   getStageUiMeta,
   hideIntroPermanently,
   isIntroHidden,
+  loadGraphicsSettings,
+  saveGraphicsSettings,
   startGuidedTour,
   useExplain,
   usePhoneLayout,
+  type GraphicsPresetChoice,
   type InspectorTab,
   type PhonePanel,
   type SimClient,
@@ -208,6 +214,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     viewportHeightPx: number;
   } | null>(null);
   const [overlays, setOverlays] = useState<RenderOverlayFlags>(() => createDefaultOverlayFlags());
+  const [graphics, setGraphics] = useState<GraphicsSettings>(() => loadGraphicsSettings());
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [rightDockOpen, setRightDockOpen] = useState(true);
   const phone = usePhoneLayout();
@@ -232,6 +239,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const pendingHudSnapRef = useRef<ObservatorySnapshot | null>(null);
   const hudFlushTimerRef = useRef<number | null>(null);
   const forceNextHudFlushRef = useRef(true);
+  const graphicsRef = useRef<GraphicsSettings>(graphics);
+  graphicsRef.current = graphics;
   pausedRef.current = snapshot?.paused ?? true;
   operationModeRef.current = operationMode;
   activeStageRef.current = activeStage;
@@ -239,8 +248,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const handleRendererReady = useCallback((handle: VectorRendererHandle | null) => {
     rendererHandleRef.current = handle;
-    if (handle && pendingHudSnapRef.current) {
-      handle.updateSnapshot(pendingHudSnapRef.current);
+    if (handle) {
+      handle.setGraphicsSettings?.(graphicsRef.current);
+      if (pendingHudSnapRef.current) {
+        handle.updateSnapshot(pendingHudSnapRef.current);
+      }
     }
   }, []);
 
@@ -577,6 +589,21 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     setOverlays((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
+  const handleToggleGraphics = useCallback((key: keyof GraphicsSettings) => {
+    setGraphics((prev) => {
+      const next: GraphicsSettings = { ...prev, [key]: !prev[key] };
+      saveGraphicsSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleSelectGraphicsPreset = useCallback((preset: GraphicsPresetChoice) => {
+    const next: GraphicsSettings =
+      preset === "ULTRA" ? createDefaultGraphicsSettings() : { ...CLASSIC_GRAPHICS_SETTINGS };
+    saveGraphicsSettings(next);
+    setGraphics(next);
+  }, []);
+
   // Global keyboard shortcuts & manual rotational flight controls (W/S/A/D/Q/E)
   useEffect(() => {
     const pressedKeys = new Set<string>();
@@ -711,6 +738,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       terrainMeta={effectiveTerrainMeta}
       cameraMode={cameraMode}
       overlays={overlays}
+      graphics={graphics}
       leftDockOpen={leftDockOpen}
       rightDockOpen={rightDockOpen}
       phone={phone}
@@ -846,6 +874,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             soundState={soundState}
             cameraMode={cameraMode}
             overlays={overlays}
+            graphics={graphics}
             workerError={workerError}
             openPanel={phonePanel}
             onOpenPanel={setPhonePanel}
@@ -860,6 +889,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             onToggleSfx={handleToggleSfx}
             onCameraModeChange={setCameraMode}
             onToggleOverlay={handleToggleOverlay}
+            onToggleGraphics={handleToggleGraphics}
+            onSelectGraphicsPreset={handleSelectGraphicsPreset}
             flightStats={flightStats}
             scaleBar={scaleBar}
             dsky={dskyPanel}
@@ -893,6 +924,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             soundState={soundState}
             cameraMode={cameraMode}
             overlays={overlays}
+            graphics={graphics}
             leftDockOpen={leftDockOpen}
             rightDockOpen={rightDockOpen}
             onCommand={sendCommand}
@@ -904,6 +936,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             onToggleSfx={handleToggleSfx}
             onCameraModeChange={setCameraMode}
             onToggleOverlay={handleToggleOverlay}
+            onToggleGraphics={handleToggleGraphics}
+            onSelectGraphicsPreset={handleSelectGraphicsPreset}
             onToggleLeftDock={() => setLeftDockOpen((prev) => !prev)}
             onToggleRightDock={() => setRightDockOpen((prev) => !prev)}
             onOpenHelp={openHelp}

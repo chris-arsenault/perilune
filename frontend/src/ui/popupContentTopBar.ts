@@ -5,6 +5,7 @@ import type {
   CameraState,
   CislunarTelemetry,
   CrewTapeEvent,
+  GraphicsSettings,
   GuidancePhase,
   LaunchVehicleTelemetry,
   LvdcAuthority,
@@ -29,6 +30,14 @@ import {
   formatTouchdownStatus,
   safeFinite,
 } from "./format";
+import {
+  GRAPHICS_SETTING_ITEMS,
+  GRAPHICS_SETTING_MAP,
+  countEnabledGraphicsSettings,
+  getGraphicsPresetMode,
+  type GraphicsPresetChoice,
+  type GraphicsPresetMode,
+} from "./graphicsSettings";
 import type { PopupContent, PopupTone } from "./observatoryPopupContext";
 import {
   formatApsisLabel,
@@ -1228,6 +1237,82 @@ export function buildOverlayItemPopup(
       ? `${displayLabel} is actively rendered in the 3D WebGL2 viewport.`
       : `${displayLabel} is hidden from the 3D viewport.`,
     tone: enabled ? "cyan" : "muted",
+  };
+}
+
+export function buildGraphicsButtonPopup(graphics: GraphicsSettings, open = false): PopupContent {
+  const enabled = countEnabledGraphicsSettings(graphics);
+  const total = GRAPHICS_SETTING_ITEMS.length;
+  const mode = getGraphicsPresetMode(graphics);
+  const tone: PopupTone = mode === "ULTRA" ? "emerald" : mode === "CLASSIC" ? "amber" : "cyan";
+  return {
+    category: "VIEWPORT",
+    title: "CHIMERA HD RENDER ENGINE (GFX)",
+    badge: { label: `${mode} · ${enabled}/${total}`, tone },
+    what: "Controls the 8-feature Chimera HD WebGL2 rendering engine: lit dark technical surfaces, dynamic spill lighting, ray-marched atmospheres & volumetric plumes, analytical eclipse shadows, GPU silhouettes, procedural surface FX, and RGBA16F HDR Dual-Kawase bloom.",
+    howToRead:
+      "Click GFX to toggle individual GPU shaders in real time or flip 1-click between ULTRA (ALL ON) and CLASSIC (WIREFRAME) for an instant A/B visual comparison.",
+    now: `${mode} MODE · ${enabled}/${total} GPU UPGRADES ACTIVE`,
+    means: open
+      ? "Graphics panel is open — switch ULTRA ↔ CLASSIC in one click or toggle any individual rendering shader."
+      : mode === "ULTRA"
+        ? "All 8 Chimera HD rendering upgrades are active."
+        : mode === "CLASSIC"
+          ? "Classic matte-void wireframe mode is active (all 8 rendering upgrades disabled for A/B comparison)."
+          : `Custom rendering profile active with ${enabled} of ${total} GPU upgrades enabled.`,
+    tone,
+    hint: "A/B COMPARE: ULTRA (ALL ON) ↔ CLASSIC (WIREFRAME)",
+  };
+}
+
+export function buildGraphicsPresetPopup(
+  preset: GraphicsPresetChoice,
+  currentMode: GraphicsPresetMode
+): PopupContent {
+  const isUltra = preset === "ULTRA";
+  const active = currentMode === preset;
+  const tone: PopupTone = isUltra ? "emerald" : "amber";
+  return {
+    category: "VIEWPORT",
+    title: isUltra ? "ULTRA PRESET (ALL 8 ON)" : "CLASSIC PRESET (WIREFRAME)",
+    badge: {
+      label: active ? "ACTIVE" : currentMode,
+      tone: active ? tone : "muted",
+    },
+    what: isUltra
+      ? "Enables all 8 Chimera HD WebGL2 rendering upgrades simultaneously — lit surfaces, dynamic lighting, ray-marched atmosphere, ray-traced shadows, volumetric FX, GPU silhouettes, procedural surface FX, and HDR filmic bloom."
+      : "Disables all 8 Chimera HD rendering upgrades in one click to restore the pure classic matte-void wireframe baseline.",
+    howToRead:
+      "Flip between ULTRA and CLASSIC mid-flight to judge the exact visual contribution of the upgraded shader pipeline in real time.",
+    now: active ? `${preset} ACTIVE` : `CURRENT MODE: ${currentMode}`,
+    means: active
+      ? isUltra
+        ? "All 8 Chimera HD GPU shaders are running."
+        : "Pure classic wireframe baseline is active."
+      : isUltra
+        ? "Click to enable all 8 Chimera HD rendering upgrades at once."
+        : "Click to disable all 8 upgrades and compare against classic wireframe.",
+    tone: active ? tone : "cyan",
+  };
+}
+
+export function buildGraphicsItemPopup(
+  key: keyof GraphicsSettings,
+  enabled: boolean
+): PopupContent {
+  const item = GRAPHICS_SETTING_MAP[key];
+  return {
+    category: "VIEWPORT",
+    title: item.label,
+    badge: { label: enabled ? "ON" : "OFF", tone: enabled ? "emerald" : "muted" },
+    what: item.what,
+    howToRead: `GPU Technique: ${item.technique} Best observed in: ${item.showcase}.`,
+    now: enabled ? "ENABLED (CHIMERA HD)" : "DISABLED (CLASSIC)",
+    means: enabled
+      ? `${item.label} is active on the GPU. Best showcase: ${item.showcase}.`
+      : item.offEffect,
+    tone: enabled ? "emerald" : "muted",
+    hint: `SHOWCASE: ${item.showcase.toUpperCase()}`,
   };
 }
 

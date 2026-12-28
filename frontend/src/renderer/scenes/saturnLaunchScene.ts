@@ -360,6 +360,25 @@ export class SaturnLaunchScene implements SceneDriver {
     const timeSec = nowMs * 0.001;
     drawLists.lighting.timeSec = timeSec;
 
+    // Subtle atmospheric aerial perspective below 60 km altitude (0 in upper atmosphere/vacuum)
+    const aerialNorm = clamp(1 - Math.max(0, vehicleAltM) / 60_000, 0, 1);
+    drawLists.aerialHazeIntensity = aerialNorm * aerialNorm * 0.85;
+
+    // Smooth 0..1 anamorphic streak energy driven by F-1 liftoff, J-2 staging, and Max-Q aero peak
+    let engineAnamorphic = 0;
+    if (overlays.thrustAndRcsPlumes && this.svState.engineThrustN > 1_000) {
+      if (this.svState.activeStage === 1) {
+        engineAnamorphic = clamp(this.svState.engineThrustN / 33_850_000, 0.25, 1.0) * 0.88;
+      } else if (this.svState.activeStage === 2) {
+        engineAnamorphic = clamp(this.svState.engineThrustN / 5_100_000, 0.25, 1.0) * 0.52;
+      } else {
+        engineAnamorphic = clamp(this.svState.engineThrustN / 1_030_000, 0.25, 1.0) * 0.36;
+      }
+    }
+    const qPa = launch?.aero.dynamicPressurePa ?? 0;
+    const maxQAnamorphic = clamp((qPa - 14_000) / 22_000, 0, 1) * 0.45;
+    drawLists.anamorphicIntensity = clamp(Math.max(engineAnamorphic, maxQAnamorphic), 0, 1);
+
     // Analytical curved Earth horizon atmosphere (ramps in smoothly as Saturn V climbs above 5 km)
     if (activeGraphics.rayMarchedAtmosphere) {
       const atmoRamp = clamp((vehicleAltM - 3_500) / 28_000, 0, 1);

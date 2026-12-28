@@ -1149,6 +1149,10 @@ export class CmReentryScene implements SceneDriver {
       : 0;
     drawLists.setSplashdownCenter(vPos[0], vPos[1], splashFactor);
 
+    // Subtle Pacific atmospheric aerial perspective below 40 km altitude (0 in upper entry/vacuum)
+    const recoveryAerialNorm = clamp(1 - Math.max(0, altM) / 40_000, 0, 1);
+    drawLists.aerialHazeIntensity = recoveryAerialNorm * recoveryAerialNorm * 0.82;
+
     // Subtle upper-atmosphere horizon band in Recovery ENU
     if (activeGraphics.rayMarchedAtmosphere) {
       const upperAtmoFactor = 0.22 + 0.72 * clamp((altM - 2_000) / 45_000, 0, 1);
@@ -1170,6 +1174,9 @@ export class CmReentryScene implements SceneDriver {
     const heatFluxFactor = reentry ? clamp((reentry.heatFluxWcm2 - 1.5) / 260, 0, 1) : 0;
     const bowIntensity =
       reentry && !reentry.splashedDown ? Math.max(plasmaIntensity, heatFluxFactor) : 0;
+    // Smooth 0..1 anamorphic horizontal optical streak strictly during peak CM-107 reentry plasma
+    drawLists.anamorphicIntensity =
+      bowIntensity > 0.15 ? clamp((bowIntensity - 0.15) / 0.85, 0, 1) * 0.92 : 0;
     if (activeGraphics.volumetricPlumes && bowIntensity > 0.01 && snapshot) {
       const vel = snapshot.vehicle.velocityEnuMps;
       const speed = Math.hypot(vel[0], vel[1], vel[2]);

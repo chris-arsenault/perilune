@@ -142,11 +142,29 @@ export const LUNAR_ASCENT_RENDEZVOUS_STAGE: MissionStageDescriptor = {
   },
 };
 
-const STAGE_DESCRIPTORS: Readonly<Partial<Record<MissionStageId, MissionStageDescriptor>>> = {
+/** Canonical stage descriptor for Apollo 11 Stage 5: TEI, Reentry & Splashdown. */
+export const TEI_REENTRY_SPLASHDOWN_STAGE: MissionStageDescriptor = {
+  id: "TEI_REENTRY_SPLASHDOWN",
+  label: "Apollo 11 TEI, Reentry & Splashdown",
+  shortLabel: "RETURN",
+  primaryBody: "EARTH",
+  frame: EARTH_INERTIAL_FRAME_DESCRIPTOR,
+  activeVehicle: "CSM_COLUMBIA",
+  flightComputer: "CMC_COLOSSUS",
+  presets: ["TEI_FULL", "TRANSEARTH_COAST", "SM_JETTISON", "ENTRY_INTERFACE", "CHUTES_SPLASHDOWN"],
+  maxTimeScale: 4096,
+  defaultControlMode: {
+    AUTO: "PGNS_AUTO",
+    MANUAL: "MANUAL_DIRECT",
+  },
+};
+
+const STAGE_DESCRIPTORS: Readonly<Record<MissionStageId, MissionStageDescriptor>> = {
   LAUNCH_TLI: LAUNCH_TLI_STAGE,
   CISLUNAR_LOI: CISLUNAR_LOI_STAGE,
   POWERED_DESCENT: POWERED_DESCENT_STAGE,
   LUNAR_ASCENT_RENDEZVOUS: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+  TEI_REENTRY_SPLASHDOWN: TEI_REENTRY_SPLASHDOWN_STAGE,
 };
 
 /** Look up the canonical `MissionStageDescriptor` for a defined mission stage ID. */

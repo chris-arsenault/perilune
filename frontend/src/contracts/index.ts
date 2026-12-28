@@ -8,6 +8,7 @@ export * from "./lvdc";
 export * from "./math";
 export * from "./mission";
 export * from "./physics";
+export * from "./reentry";
 export * from "./renderer";
 export * from "./stages";
 export * from "./telemetry";

@@ -742,6 +742,66 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
         "LM-5 Eagle and CSM-107 Columbia are hard-docked in lunar orbit ready for crew and lunar sample transfer.",
       tone: "emerald",
     },
+    LM_JETTISON: {
+      prog: "LM-5 Ascent Stage Jettison — Pre-TEI",
+      summary:
+        "Crew and lunar samples are sealed inside Columbia; Eagle's ascent stage is undocked prior to far-side Trans-Earth Injection.",
+      tone: "muted",
+    },
+    TEI_BURN: {
+      prog: "P30/P40 Trans-Earth Injection (TEI · AJ10-137 SPS)",
+      summary:
+        "Behind the Moon on the far side, Columbia ignites the 91.2 kN SPS for ~150 s to escape lunar orbit onto a ~60h Earth return corridor.",
+      tone: "cyan",
+    },
+    TRANSEARTH_COAST: {
+      prog: "P00/P23 Transearth Coast & Optical Sextant Nav",
+      summary:
+        "CSM-107 coasts ~384,400 km back toward Earth under Passive Thermal Control while monitoring the 121.92 km Entry Interface corridor.",
+      tone: "muted",
+    },
+    MCC_RETURN_BURN: {
+      prog: "P30/P40 Transearth Midcourse Correction (MCC-5)",
+      summary:
+        "A precision SPS/RCS trim locks Columbia's inertial flight-path angle squarely onto -6.48° at Entry Interface.",
+      tone: "cyan",
+    },
+    SM_JETTISON: {
+      prog: "Service Module Jettison & CM Entry Prep",
+      summary:
+        "Fifteen minutes before Entry Interface, Columbia jettisons the Service Module and rolls blunt AVCOAT heat-shield forward on 12-jet CM-RCS.",
+      tone: "amber",
+    },
+    ENTRY_INTERFACE: {
+      prog: "P63 Entry Interface (400,000 ft · 121.92 km)",
+      summary:
+        "CM-107 enters Earth's sensible atmosphere at ~11.0 km/s and -6.48° with offset-CG trim AoA (~22°, L/D 0.30).",
+      tone: "amber",
+    },
+    ENTRY_PLASMA: {
+      prog: "P64/P65/P67 Lifting Entry & S-Band Blackout",
+      summary:
+        "AVCOAT ablation shields the crew at ~2,700 K while CMC bank-angle reversals cap peak G near ~6.5 G and steer toward USS Hornet.",
+      tone: "crimson",
+    },
+    DROGUE_DEPLOY: {
+      prog: "ELS Drogue Parachutes Deployed (24,000 ft)",
+      summary:
+        "Apex cover jettisoned and two 5.0 m conical ribbon drogues stabilize CM-107 descent ahead of main chute opening.",
+      tone: "cyan",
+    },
+    MAIN_CHUTES: {
+      prog: "ELS Three Main Ringsail Chutes (10,000 ft)",
+      summary:
+        "Three 25.4 m Ringsail main parachutes disreef to slow CM-107 to a ~9.0 m/s terminal descent over the Pacific Recovery Zone.",
+      tone: "emerald",
+    },
+    SPLASHDOWN: {
+      prog: "Pacific Splashdown Confirmed — USS Hornet Recovery",
+      summary:
+        "CM-107 Columbia has splashed down safely in the Pacific Recovery Zone with main chutes cut away; Apollo 11 home safely.",
+      tone: "emerald",
+    },
   };
   const info = details[phase];
   const isLaunchPhase =
@@ -1142,6 +1202,36 @@ export function buildPresetPopup(
       what: "Starts 120 m aft and below CSM-107 Columbia in 110 km circular lunar orbit for final braking gates and probe-and-drogue docking.",
       read: "Observe smooth multi-gate RCS braking, lateral drift nulling, and < 0.15 m/s capture onto Columbia.",
       start: "GET 127:49 · 110 km Lunar Orbit · 120 m Range",
+    },
+    TEI_FULL: {
+      title: "FULL TEI, REENTRY & SPLASHDOWN",
+      what: "Starts in 110 km lunar orbit aboard CSM-107 Columbia prior to LM jettison and the far-side SPS Trans-Earth Injection burn, flying all the way through Transearth Coast, MCC-5, SM jettison, lifting entry, parachutes, and Pacific splashdown.",
+      read: "Track SPS propellant burn, 60h return corridor convergence, peak entry G-load, AVCOAT heating, and USS Hornet range.",
+      start: "GET 135:20 · 110 km Lunar Orbit · Pre-TEI",
+    },
+    TRANSEARTH_COAST: {
+      title: "TRANSEARTH COAST & MCC-5",
+      what: "Starts 20 hours into Transearth Coast after TEI with real remaining SPS propellant ready for return midcourse targeting and Earth approach.",
+      read: "Monitor predicted Entry Interface flight-path angle (-6.48°) and Earth vacuum perigee altitude across cislunar return.",
+      start: "GET 155:24 · Transearth Coast · Pre-MCC-5",
+    },
+    SM_JETTISON: {
+      title: "SERVICE MODULE JETTISON & ENTRY PREP",
+      what: "Starts 15 minutes before Entry Interface on the MCC-trimmed return trajectory ready for Service Module separation and blunt heat-shield alignment.",
+      read: "Watch SM separation, 12-jet CM-RCS attitude orientation, and zero-reset Entry Interface handoff into Pacific Recovery ENU.",
+      start: "GET 194:48 · EI -15 min · Pre-SM Jettison",
+    },
+    ENTRY_INTERFACE: {
+      title: "ENTRY INTERFACE (400,000 FT · -6.48°)",
+      what: "Starts at 121.92 km Entry Interface moving at ~11.0 km/s on Apollo 11's -6.48° corridor 2,400 km uprange of USS Hornet (CV-12).",
+      read: "Observe hypersonic lifting bank-angle guidance, ~6.5 G peak deceleration, ~2,700 K AVCOAT heating, S-band plasma blackout, and chutes.",
+      start: "GET 195:03:05 · 121.92 km EI · 11.0 km/s",
+    },
+    CHUTES_SPLASHDOWN: {
+      title: "DROGUES, MAIN CHUTES & PACIFIC SPLASHDOWN",
+      what: "Starts at 8,500 m subsonic descent directly above the Pacific Recovery Zone moments before 24,000 ft drogue deployment.",
+      read: "Watch 2 conical ribbon drogues, 3 Ringsail main chutes stabilizing terminal descent to ~9.0 m/s, and Pacific Ocean splashdown.",
+      start: "GET 195:10 · 8.5 km · Pacific Recovery Zone",
     },
   };
   const info = details[preset];

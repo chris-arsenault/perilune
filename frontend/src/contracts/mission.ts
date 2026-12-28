@@ -8,7 +8,7 @@
  */
 
 /** Major leg identifier along the continuous Apollo 11 mission timeline. */
-export type MissionLegId = "LAUNCH" | "CISLUNAR" | "DESCENT" | "ASCENT";
+export type MissionLegId = "LAUNCH" | "CISLUNAR" | "DESCENT" | "ASCENT" | "RETURN";
 
 /** Continuous-mission scenario presets spanning multiple mission legs seamlessly. */
 export type ContinuousMissionPreset = "FULL_MISSION" | "LUNAR_ORBIT_DOI";
@@ -47,6 +47,8 @@ export interface FullVehiclePropellantTree {
   readonly lmUndocked: boolean;
   /** True once LM-5 Eagle pyrotechnic staging bolts have separated the Ascent Stage from the Descent Stage. */
   readonly lmStaged?: boolean;
+  /** True once the Service Module has been jettisoned from CM-107 Columbia prior to Earth Entry Interface. */
+  readonly smJettisoned?: boolean;
 }
 
 /** Mutable working variant of `FullVehiclePropellantTree` for internal simulation state updates. */
@@ -73,4 +75,10 @@ export interface MissionContinuityTelemetry {
   readonly doiWindowSec: number | null;
   /** Computed optimal lunar liftoff window time on Tranquility Base (s), or `null`. */
   readonly ascentWindowSec?: number | null;
+  /** Computed far-side Trans-Earth Injection (TEI) SPS ignition window time in Lunar Orbit (s), or `null`. */
+  readonly teiWindowSec?: number | null;
+  /** Computed Transearth Coast return midcourse correction delta-V magnitude (m / s), or `null`. */
+  readonly mccReturnDeltaVMps?: number | null;
+  /** True once the Service Module has been jettisoned from CM-107 prior to Entry Interface. */
+  readonly smJettisoned?: boolean;
 }

@@ -215,6 +215,26 @@ export function formatPhaseLabel(phase: GuidancePhase): string {
       return "LM DOCKING";
     case "DOCKED_LUNAR_ORBIT":
       return "DOCKED ORBIT";
+    case "LM_JETTISON":
+      return "LM JETTISON";
+    case "TEI_BURN":
+      return "TEI BURN";
+    case "TRANSEARTH_COAST":
+      return "TRANSEARTH";
+    case "MCC_RETURN_BURN":
+      return "RETURN MCC";
+    case "SM_JETTISON":
+      return "SM JETTISON";
+    case "ENTRY_INTERFACE":
+      return "ENTRY EI";
+    case "ENTRY_PLASMA":
+      return "ENTRY PLASMA";
+    case "DROGUE_DEPLOY":
+      return "DROGUE CHUTES";
+    case "MAIN_CHUTES":
+      return "MAIN CHUTES";
+    case "SPLASHDOWN":
+      return "SPLASHDOWN";
   }
 }
 
@@ -283,6 +303,16 @@ export function formatPresetLabel(preset: SimScenarioPreset): string {
       return "TPI RNDZ";
     case "LUNAR_DOCKING":
       return "DOCKING";
+    case "TEI_FULL":
+      return "TEI FULL";
+    case "TRANSEARTH_COAST":
+      return "TEC COAST";
+    case "SM_JETTISON":
+      return "SM JETT";
+    case "ENTRY_INTERFACE":
+      return "ENTRY EI";
+    case "CHUTES_SPLASHDOWN":
+      return "CHUTES";
   }
 }
 

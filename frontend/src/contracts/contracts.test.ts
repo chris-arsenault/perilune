@@ -14,6 +14,7 @@ import {
   APOLLO_TLI_GET_OFFSET_SEC,
   AgcChannelIds,
   CISLUNAR_LOI_STAGE,
+  CM_REENTRY_SPEC,
   CSM_SPEC,
   DEFAULT_STAGE_ID,
   DEG_TO_RAD,
@@ -23,6 +24,7 @@ import {
   EARTH_MOON_DISTANCE_M,
   EARTH_OMEGA,
   EARTH_RADIUS,
+  EARTH_RECOVERY_FRAME_DESCRIPTOR,
   IDENTITY_MAT3,
   IDENTITY_QUAT,
   KSC_LC39A_FRAME,
@@ -39,6 +41,7 @@ import {
   MOON_ORBIT_OMEGA_RAD_S,
   MOON_RADIUS,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  PACIFIC_RECOVERY_FRAME,
   POWERED_DESCENT_STAGE,
   REFERENCE_FRAME_DESCRIPTORS,
   SATURN_V_GEOMETRY,
@@ -48,6 +51,7 @@ import {
   SATURN_V_STAGES,
   SIVB_TLI_SPEC,
   STANDARD_G0,
+  TEI_REENTRY_SPLASHDOWN_STAGE,
   TRANQUILITY_BASE_FRAME,
   TRANQUILITY_LAT_DEG,
   TRANQUILITY_LON_DEG,
@@ -71,6 +75,9 @@ import {
   type MissionContinuityTelemetry,
   type MissionEvent,
   type ObservatorySnapshot,
+  type ReentryPhase,
+  type ReentryScenarioPreset,
+  type ReentryTelemetry,
   type RenderOverlayFlags,
   type SimCommand,
   type SimScenarioPreset,
@@ -187,7 +194,7 @@ describe("Perilune shared domain contracts", () => {
     expect(POWERED_DESCENT_STAGE.id).toBe("POWERED_DESCENT");
     expect(POWERED_DESCENT_STAGE.frame).toEqual(MOON_TRANQUILITY_FRAME_DESCRIPTOR);
 
-    for (const origin of [TRANQUILITY_BASE_FRAME, KSC_LC39A_FRAME]) {
+    for (const origin of [TRANQUILITY_BASE_FRAME, KSC_LC39A_FRAME, PACIFIC_RECOVERY_FRAME]) {
       const sampleEnu: readonly [number, number, number] = [12_340, -4_560, 185_000];
       const bf = surfaceEnuToBodyFixed(sampleEnu, origin);
       const back = bodyFixedToSurfaceEnu(bf, origin);
@@ -351,11 +358,61 @@ describe("Perilune shared domain contracts", () => {
     expect(getStageDescriptor("CISLUNAR_LOI")).toBe(CISLUNAR_LOI_STAGE);
     expect(getStageDescriptor("POWERED_DESCENT")).toBe(POWERED_DESCENT_STAGE);
     expect(getStageDescriptor("LUNAR_ASCENT_RENDEZVOUS")).toBe(LUNAR_ASCENT_RENDEZVOUS_STAGE);
+    expect(getStageDescriptor("TEI_REENTRY_SPLASHDOWN")).toBe(TEI_REENTRY_SPLASHDOWN_STAGE);
     expect(getDefaultPresetForStage("LAUNCH_TLI")).toBe("FULL_MISSION");
     expect(getDefaultPresetForStage("CISLUNAR_LOI")).toBe("TLI_FULL");
     expect(getDefaultPresetForStage("POWERED_DESCENT")).toBe("PDI_FULL");
     expect(getDefaultPresetForStage("LUNAR_ASCENT_RENDEZVOUS")).toBe("ASCENT_FULL");
-    expect(() => getStageDescriptor("TEI_REENTRY_SPLASHDOWN")).toThrow(/not defined/i);
+    expect(getDefaultPresetForStage("TEI_REENTRY_SPLASHDOWN")).toBe("TEI_FULL");
+
+    // Verify TEI_REENTRY_SPLASHDOWN stage descriptor and authentic Apollo 11 CM-107 reentry specs
+    expect(TEI_REENTRY_SPLASHDOWN_STAGE).toEqual({
+      id: "TEI_REENTRY_SPLASHDOWN",
+      label: "Apollo 11 TEI, Reentry & Splashdown",
+      shortLabel: "RETURN",
+      primaryBody: "EARTH",
+      frame: EARTH_INERTIAL_FRAME_DESCRIPTOR,
+      activeVehicle: "CSM_COLUMBIA",
+      flightComputer: "CMC_COLOSSUS",
+      presets: [
+        "TEI_FULL",
+        "TRANSEARTH_COAST",
+        "SM_JETTISON",
+        "ENTRY_INTERFACE",
+        "CHUTES_SPLASHDOWN",
+      ],
+      maxTimeScale: 4096,
+      defaultControlMode: {
+        AUTO: "PGNS_AUTO",
+        MANUAL: "MANUAL_DIRECT",
+      },
+    });
+    expect(CM_REENTRY_SPEC.cmEntryDryMassKg).toBe(5_440);
+    expect(CM_REENTRY_SPEC.cmRcsPropellantKg).toBe(110);
+    expect(CM_REENTRY_SPEC.cmEntryTotalMassKg).toBe(5_550);
+    expect(CM_REENTRY_SPEC.cmRcsJetCount).toBe(12);
+    expect(CM_REENTRY_SPEC.cmRcsJetThrustN).toBe(414);
+    expect(CM_REENTRY_SPEC.cmRcsIspVacSec).toBe(290);
+    expect(CM_REENTRY_SPEC.cmDiameterM).toBe(3.91);
+    expect(CM_REENTRY_SPEC.cmReferenceAreaM2).toBe(12.02);
+    expect(CM_REENTRY_SPEC.cmNoseRadiusM).toBe(4.69);
+    expect(CM_REENTRY_SPEC.hypersonicCd).toBe(1.28);
+    expect(CM_REENTRY_SPEC.hypersonicCl).toBe(0.384);
+    expect(CM_REENTRY_SPEC.hypersonicCl / CM_REENTRY_SPEC.hypersonicCd).toBeCloseTo(0.3, 6);
+    expect(CM_REENTRY_SPEC.subsonicCd).toBe(1.05);
+    expect(CM_REENTRY_SPEC.entryInterfaceAltM).toBe(121_920);
+    expect(CM_REENTRY_SPEC.targetEntryGammaDeg).toBe(-6.48);
+    expect(CM_REENTRY_SPEC.drogueDeployAltM).toBe(7_315);
+    expect(CM_REENTRY_SPEC.drogueCount).toBe(2);
+    expect(CM_REENTRY_SPEC.drogueCdAreaM2).toBe(44.0);
+    expect(CM_REENTRY_SPEC.mainDeployAltM).toBe(3_048);
+    expect(CM_REENTRY_SPEC.mainCount).toBe(3);
+    expect(CM_REENTRY_SPEC.mainCdAreaM2).toBe(1_220.0);
+    expect(CM_REENTRY_SPEC.blackoutHeatFluxThresholdWcm2).toBe(15.0);
+    expect(CM_REENTRY_SPEC.pacificTargetLatDeg).toBe(13.3167);
+    expect(CM_REENTRY_SPEC.pacificTargetLonDeg).toBe(-169.15);
+    expect(CM_REENTRY_SPEC.apollo11TeiGetOffsetSec).toBe(487_422);
+    expect(CM_REENTRY_SPEC.apollo11EiGetOffsetSec).toBe(702_185);
 
     // Verify LUNAR_ASCENT_RENDEZVOUS stage descriptor and authentic Grumman LM-5 Ascent specs
     expect(LUNAR_ASCENT_RENDEZVOUS_STAGE).toEqual({
@@ -446,10 +503,19 @@ describe("Perilune shared domain contracts", () => {
       originLonDeg: 0,
       label: "Moon Inertial (MCI)",
     });
+    expect(EARTH_RECOVERY_FRAME_DESCRIPTOR).toEqual({
+      id: "EARTH_RECOVERY_ENU",
+      bodyId: "EARTH",
+      kind: "LOCAL_ENU",
+      originLatDeg: 13.3167,
+      originLonDeg: -169.15,
+      label: "Pacific Recovery ENU (USS Hornet)",
+    });
     expect(REFERENCE_FRAME_DESCRIPTORS).toEqual({
       MOON_TRANQUILITY_ENU: MOON_TRANQUILITY_FRAME_DESCRIPTOR,
       MOON_INERTIAL: MOON_INERTIAL_FRAME_DESCRIPTOR,
       EARTH_KSC_ENU: EARTH_KSC_FRAME_DESCRIPTOR,
+      EARTH_RECOVERY_ENU: EARTH_RECOVERY_FRAME_DESCRIPTOR,
       EARTH_INERTIAL: EARTH_INERTIAL_FRAME_DESCRIPTOR,
     });
 
@@ -608,6 +674,46 @@ describe("Perilune shared domain contracts", () => {
       lunarOrbitEccentricity: 0,
     };
     const ascentSnapField: ObservatorySnapshot["ascent"] = sampleAscentTelemetry;
+    const reentryPhase: ReentryPhase = "ENTRY_PLASMA";
+    const reentryPreset: ReentryScenarioPreset = "ENTRY_INTERFACE";
+    const sampleReentryTelemetry: ReentryTelemetry = {
+      lmJettisoned: true,
+      smJettisoned: true,
+      spsIgnited: false,
+      spsThrustN: 0,
+      spsPropellantKg: 720,
+      teiVgoMps: 0,
+      teiBurnTimeRemSec: 0,
+      earthDistanceM: EARTH_RADIUS + 56_000,
+      earthAltitudeM: 56_000,
+      earthSpeedMps: 9_600,
+      flightPathAngleDeg: -1.8,
+      predictedEntryPerigeeAltM: 38_500,
+      predictedEntryGammaDeg: -6.48,
+      machNumber: 29.4,
+      dynamicPressurePa: 23_400,
+      gLoad: 6.4,
+      peakGLoad: 6.5,
+      bankAngleDeg: 54.0,
+      commandedBankAngleDeg: 55.0,
+      liftToDrag: 0.3,
+      heatFluxWcm2: 342.0,
+      heatLoadJcm2: 18_200,
+      heatShieldTempK: 2_680,
+      avcoatAblatedKg: 14.5,
+      plasmaIntensity: 0.94,
+      commBlackout: true,
+      drogueDeployed: false,
+      drogueDeployFrac: 0,
+      mainChutesDeployed: false,
+      mainChutesDeployFrac: 0,
+      splashedDown: false,
+      splashdownSpeedMps: null,
+      rangeToHornetM: 940_000,
+      cmRcsPropellantKg: 98.4,
+      cmRcsPropellantInitialKg: 110,
+    };
+    const reentrySnapField: ObservatorySnapshot["reentry"] = sampleReentryTelemetry;
     expect(undockPhase).toBe("LM_UNDOCKING");
     expect(doiPhase).toBe("DOI_BURN");
     expect(fullMissionPreset).toBe("FULL_MISSION");
@@ -616,5 +722,8 @@ describe("Perilune shared domain contracts", () => {
     expect(ascentPhase).toBe("TPI_BURN");
     expect(ascentPreset).toBe("TPI_RENDEZVOUS");
     expect(ascentSnapField?.csmElevationDeg).toBe(26.6);
+    expect(reentryPhase).toBe("ENTRY_PLASMA");
+    expect(reentryPreset).toBe("ENTRY_INTERFACE");
+    expect(reentrySnapField?.commBlackout).toBe(true);
   });
 });

@@ -23,6 +23,7 @@ import type {
   TerrainPatchMeta,
   VehicleState6Dof,
 } from "./physics";
+import type { ReentryPhase, ReentryScenarioPreset, ReentryTelemetry } from "./reentry";
 import type { CompanionBodyState, MissionStageDescriptor, MissionStageId } from "./stages";
 
 /** Powered Descent guidance phase (Luminary 099 programs P63–P68, P70/71), Saturn V Launch, Cislunar, or Ascent/Rendezvous phase. */
@@ -38,7 +39,8 @@ export type GuidancePhase =
   | "DOI_BURN"
   | LaunchPhase
   | CislunarPhase
-  | AscentPhase;
+  | AscentPhase
+  | ReentryPhase;
 
 /** Active flight control authority mode. */
 export type ControlMode = "PGNS_AUTO" | "PGNS_ATT_HOLD" | "P66_ROD" | "MANUAL_DIRECT";
@@ -49,6 +51,7 @@ export type SimScenarioPreset =
   | LaunchScenarioPreset
   | CislunarScenarioPreset
   | AscentScenarioPreset
+  | ReentryScenarioPreset
   | ContinuousMissionPreset;
 
 /** Allan Klumpp quartic/quadratic Powered Descent / Launch guidance telemetry. */
@@ -151,6 +154,8 @@ export interface ObservatorySnapshot {
   readonly cislunar?: CislunarTelemetry;
   /** Lunar Ascent & Rendezvous propulsion, CSM radar, and docking telemetry (present during Stage 4). */
   readonly ascent?: AscentRendezvousTelemetry;
+  /** TEI, Transearth Coast, atmospheric reentry, parachute & splashdown telemetry (present during Stage 5). */
+  readonly reentry?: ReentryTelemetry;
   /** IBM Saturn V LVDC + ST-124M flight computer telemetry (present during Saturn V Launch & S-IVB TLI). */
   readonly lvdc?: LvdcSnapshot;
   /** Unified continuous-mission continuity, propellant tree, and dynamic maneuver telemetry. */

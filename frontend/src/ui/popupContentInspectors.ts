@@ -17,6 +17,7 @@ import {
   type MissionContinuityTelemetry,
   type MissionStageId,
   type RcsJetState,
+  type ReentryTelemetry,
   type ReferenceFrameDescriptor,
   type VehicleState6Dof,
 } from "../contracts";
@@ -758,8 +759,28 @@ export function buildKlumppPopup(
   const isCislunar = capabilities.hasCislunar;
   const isAscent = capabilities.hasLaunchStaging;
   const isLunarAscent = capabilities.hasAscent;
+  const isReentry = capabilities.hasReentry;
   if (kind === "PROGRAM") {
     const tgoSec = safeFinite(klumpp.tgoSec, 0);
+    if (isReentry) {
+      return {
+        category: "GUIDANCE",
+        title: "CMC P40 TEI & P61–P67 ENTRY GUIDANCE",
+        badge: {
+          label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
+          tone: "violet",
+        },
+        what: "Block II CMC Colossus (COLOSSUS-249) executing 100% primary closed-loop guidance across P30/P40 far-side TEI & MCC-5, P00/P23 Transearth Coast, P61/P62 SM separation, and P63–P67 lifting atmospheric entry via 12-jet CM-RCS bank reversals.",
+        howToRead:
+          "P40 fires AJ10-137 SPS for lunar escape; P61/P62 separate the Service Module; P63 senses 0.05 G at 400,000 ft EI; P64/P67 roll CM-107's bank angle to hold peak G near ~6.5 G and guide onto USS Hornet (CV-12).",
+        now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s`,
+        means:
+          tgoSec > 10
+            ? `Block II CMC Colossus guiding active Program P${klumpp.program} with ${tgoSec.toFixed(0)} s remaining.`
+            : `Completing active Program P${klumpp.program} milestone or phase transition.`,
+        tone: "violet",
+      };
+    }
     if (isLunarAscent) {
       return {
         category: "GUIDANCE",
@@ -867,6 +888,38 @@ export function buildKlumppPopup(
     const eErr = vehicle.positionEnuM[0] - klumpp.targetPosEnuM[0];
     const nErr = vehicle.positionEnuM[1] - klumpp.targetPosEnuM[1];
     const horizErr = Math.hypot(eErr, nErr);
+    if (isReentry) {
+      const isInertial =
+        (frame ?? getStageUiMeta(stageId).descriptor.frame).kind === "BODY_INERTIAL";
+      const zErr = vehicle.positionEnuM[2] - klumpp.targetPosEnuM[2];
+      const posErr3d = Math.hypot(eErr, nErr, zErr);
+      const dvx = vehicle.velocityEnuMps[0] - klumpp.targetVelEnuMps[0];
+      const dvy = vehicle.velocityEnuMps[1] - klumpp.targetVelEnuMps[1];
+      const dvz = vehicle.velocityEnuMps[2] - klumpp.targetVelEnuMps[2];
+      const velErr3d = Math.hypot(dvx, dvy, dvz);
+      return {
+        category: "GUIDANCE",
+        title: isInertial
+          ? "CMC ECI RETURN STATE VECTOR & TEI TARGET"
+          : "CMC PACIFIC RECOVERY ENU ENTRY STATE",
+        badge: {
+          label: isInertial ? `ECI · P${klumpp.program}` : `ENU · P${klumpp.program}`,
+          tone: "violet",
+        },
+        what: isInertial
+          ? "Live Earth-Centered Inertial (ECI) X/Y/Z position, velocity, and guidance steering acceleration tracked by Block II CMC Colossus across TEI, Transearth Coast, MCC-5, and SM jettison."
+          : "Live Pacific Recovery Zone East/North/Up (ENU) position, velocity, and aerodynamic/guidance acceleration anchored to USS Hornet (CV-12) from Entry Interface through Pacific splashdown.",
+        howToRead: isInertial
+          ? "CMD ACC (violet) reflects active AJ10-137 SPS TEI/MCC-5 acceleration; zero during ballistic 3-body Transearth Coast."
+          : "E/N/U coordinates close directly onto the Pacific Recovery Zone beacon as lifting bank reversals and ELS chutes bring CM-107 to splashdown.",
+        now: isInertial
+          ? `Pos [${formatDistance(vehicle.positionEnuM[0])}, ${formatDistance(vehicle.positionEnuM[1])}, ${formatDistance(vehicle.positionEnuM[2])}] · Δr ${formatDistance(posErr3d)} · Δv ${formatSpeed(velErr3d)}`
+          : `Horiz offset ${formatDistance(horizErr)} · Vz ${formatSigned(vehicle.velocityEnuMps[2], 1)} m/s`,
+        means:
+          "Block II CMC Colossus navigates seamlessly from Earth-Centered Inertial (ECI) transearth flight into Pacific Recovery ENU atmospheric entry.",
+        tone: "violet",
+      };
+    }
     if (isCislunar) {
       return {
         category: "GUIDANCE",
@@ -1688,12 +1741,12 @@ export function buildMissionContinuityOverviewPopup(
         : `CKPT · ${mission.activeLeg}`,
       tone,
     },
-    what: "Tracks the single unbroken Apollo 11 flight state across all four mission legs (LAUNCH → CISLUNAR → DESCENT → ASCENT) with zero background resets.",
+    what: "Tracks the single unbroken Apollo 11 flight state across all five mission legs (LAUNCH → CISLUNAR → DESCENT → ASCENT → RETURN) with zero background resets.",
     howToRead:
-      "Every leg boundary uses an exact mathematical frame handoff (kscEnuToEci, moonInertialToTranquilityEnu, tranquilityEnuToMoonInertial) preserving actual 6-DOF kinematics, GET, and propellant tanks.",
+      "Every leg boundary uses an exact mathematical frame handoff (kscEnuToEci, moonInertialToTranquilityEnu, tranquilityEnuToMoonInertial, eciToPacificRecoveryEnu) preserving actual 6-DOF kinematics, GET, and propellant tanks.",
     now: `LEG ${mission.activeLeg} · GET ${formatGet(mission.missionElapsedSec)} · ${mission.handoffCount} exact handoff${mission.handoffCount === 1 ? "" : "s"}`,
     means: mission.continuousMission
-      ? "Flying continuously from Pad 39A through Earth orbit, cislunar transfer, Tranquility Base touchdown, lunar liftoff, and Columbia hard dock without resetting vehicle state."
+      ? "Flying continuously across the full 195-hour Apollo 11 mission from Pad 39A to Tranquility Base, lunar orbit docking, TEI, reentry, and Pacific splashdown without resetting vehicle state."
       : "Started from an exploration/debug checkpoint and continuing seamlessly forward across subsequent mission legs.",
     tone,
   };
@@ -1727,8 +1780,28 @@ export function buildMissionGearPopup(mission: MissionContinuityTelemetry): Popu
 export function buildMissionDockPopup(
   mission: MissionContinuityTelemetry,
   cislunar: CislunarTelemetry | null = null,
-  ascent: AscentRendezvousTelemetry | null = null
+  ascent: AscentRendezvousTelemetry | null = null,
+  reentry: ReentryTelemetry | null = null
 ): PopupContent {
+  if (mission.activeLeg === "RETURN" || reentry) {
+    const lmJett = Boolean(reentry?.lmJettisoned ?? true);
+    return {
+      category: "VEHICLE",
+      title: "LM-5 / CSM-107 DOCKING STATE",
+      badge: {
+        label: lmJett ? "LM JETTISONED" : "DOCKED PRE-TEI",
+        tone: lmJett ? "cyan" : "emerald",
+      },
+      what: "Tracks the structural mating state of LM-5 Eagle across the continuous 5-leg mission: SLA stowage → TD&E extraction → docked transfer → lunar orbit undocking → lunar orbit hard dock → pre-TEI jettison.",
+      howToRead:
+        "Once Armstrong, Aldrin, and lunar samples transfer back into Columbia, Eagle's Ascent Stage is undocked and left in lunar orbit prior to far-side TEI.",
+      now: `${lmJett ? "LM JETTISONED" : "DOCKED PRE-TEI"} · LEG ${mission.activeLeg}`,
+      means: lmJett
+        ? "LM-5 Eagle Ascent Stage has been jettisoned in lunar orbit — Columbia flies solo for TEI, Transearth Coast, and Earth reentry."
+        : "Crew and lunar samples transferring into Columbia ahead of pre-TEI LM jettison.",
+      tone: lmJett ? "cyan" : "emerald",
+    };
+  }
   if (ascent?.docked) {
     return {
       category: "VEHICLE",
@@ -1820,6 +1893,31 @@ export function buildMissionStagingPopup(
   };
 }
 
+export function buildMissionSmJettisonPopup(
+  mission: MissionContinuityTelemetry,
+  reentry: ReentryTelemetry | null = null
+): PopupContent {
+  const jettisoned = Boolean(
+    mission.propellants.smJettisoned || mission.smJettisoned || reentry?.smJettisoned
+  );
+  return {
+    category: "VEHICLE",
+    title: "SERVICE MODULE JETTISON STATE",
+    badge: {
+      label: jettisoned ? "SM JETTISONED" : "SM ATTACHED",
+      tone: jettisoned ? "amber" : "cyan",
+    },
+    what: "Tracks the pyrotechnic separation of the cylindrical Service Module (SPS engine, fuel cells, O₂/H₂ tanks, SM-RCS) from CM-107 Columbia 15 minutes before Earth Entry Interface.",
+    howToRead:
+      "ATTACHED through launch, cislunar transfer, lunar orbit, far-side TEI, and Transearth Coast; flips to SM JETTISONED at P62 CM/SM separation exposing the blunt AVCOAT heat shield.",
+    now: jettisoned ? "SM JETTISONED · CM-107 SOLO" : "SM ATTACHED (CSM-107 STACK)",
+    means: jettisoned
+      ? "Service Module separated cleanly — CM-107 Columbia enters Earth's atmosphere blunt AVCOAT heat-shield forward on 12-jet CM-RCS."
+      : "Service Module remains mated supplying AJ10-137 SPS thrust, power, and 16-jet SM-RCS.",
+    tone: jettisoned ? "amber" : "cyan",
+  };
+}
+
 export function buildMissionHandoffPopup(mission: MissionContinuityTelemetry): PopupContent {
   const count = mission.handoffCount;
   const tone: PopupTone = count > 0 ? "cyan" : "muted";
@@ -1827,16 +1925,16 @@ export function buildMissionHandoffPopup(mission: MissionContinuityTelemetry): P
     category: "MISSION",
     title: "EXACT COORDINATE FRAME HANDOFFS",
     badge: { label: `${count} EXACT`, tone },
-    what: "Counts exact mathematical reference-frame transforms completed during this run (KSC ENU → Earth Inertial ECI after SECO-1, and Moon Inertial → Tranquility Base ENU after DOI).",
+    what: "Counts exact mathematical reference-frame transforms completed during this run (KSC ENU → Earth Inertial ECI, Moon Inertial → Tranquility ENU, Tranquility ENU → Moon Inertial, and Earth Inertial → Pacific Recovery ENU).",
     howToRead:
-      "These are pure mathematical coordinate conversions (kscEnuToEci, moonInertialToTranquilityEnu) — NOT checkpoint resets. Position, velocity, attitude, GET, and remaining fuel transfer bit-for-bit.",
+      "These are pure mathematical coordinate conversions — NOT checkpoint resets. Position, velocity, attitude, GET, and remaining fuel transfer bit-for-bit.",
     now: `${count} frame transform${count === 1 ? "" : "s"} completed · Active leg: ${mission.activeLeg}`,
     means:
       count === 0
         ? "Still in the initial coordinate frame — no frame handoffs executed yet."
         : count === 1
           ? "Completed 1 exact mathematical frame handoff with zero state or propellant reset."
-          : `Completed ${count} exact mathematical frame handoffs (Earth Launch → Cislunar 3-Body → Lunar Tranquility ENU) with zero state resets.`,
+          : `Completed ${count} exact mathematical frame handoffs across the 5-leg Apollo 11 mission with zero state resets.`,
     tone,
   };
 }
@@ -1857,18 +1955,24 @@ export function buildMissionManeuverWindowsPopup(
   if (mission.ascentWindowSec !== null && mission.ascentWindowSec !== undefined) {
     parts.push(`ASCENT GET ${formatGet(mission.ascentWindowSec)}`);
   }
+  if (mission.teiWindowSec !== null && mission.teiWindowSec !== undefined) {
+    parts.push(`TEI GET ${formatGet(mission.teiWindowSec)}`);
+  }
+  if (mission.mccReturnDeltaVMps !== null && mission.mccReturnDeltaVMps !== undefined) {
+    parts.push(`MCC-5 ${safeFinite(mission.mccReturnDeltaVMps, 0).toFixed(2)} m/s`);
+  }
   return {
     category: "GUIDANCE",
     title: "DYNAMICALLY SOLVED MANEUVER WINDOWS",
     badge: { label: `${parts.length} SOLVED`, tone: parts.length > 0 ? "cyan" : "muted" },
     what: "Displays live burn windows and midcourse trim magnitudes solved directly from the spacecraft's actual continuous 6-DOF orbital state — never hardcoded checkpoint values.",
     howToRead:
-      "TLI Window is computed from live Earth Parking Orbit phase against the Moon's 3D ephemeris; MCC-2 ΔV trims arrival to the 110 km far-side lunar perilune; DOI Window times descent orbit insertion; Ascent Window times Tranquility Base liftoff to CSM-107 Columbia's orbital overflight.",
+      "TLI Window targets Moon ephemeris; MCC-2 trims lunar perilune; DOI times descent orbit; Ascent Window times liftoff to Columbia; TEI Window times far-side lunar escape; MCC-5 locks the -6.48° Earth Entry Interface corridor.",
     now: parts.length > 0 ? parts.join(" · ") : "NO ACTIVE MANEUVER WINDOW",
     means:
       parts.length > 0
         ? "Autonomous mission guidance solved these maneuver parameters from your exact live trajectory."
-        : "Maneuver windows appear once the spacecraft enters Earth Parking Orbit, Translunar Coast, Lunar Orbit, or Surface Stay.",
+        : "Maneuver windows appear once the spacecraft enters Earth Parking Orbit, Translunar Coast, Lunar Orbit, Surface Stay, or Transearth Coast.",
     tone: parts.length > 0 ? "cyan" : "muted",
   };
 }
@@ -2006,6 +2110,160 @@ export function buildAscentRadarTrackPopup(
         : ascent.radarLocked
           ? `Rendezvous Radar locked onto Columbia at ${formatDistance(ascent.csmRangeM)} (${safePhaseDeg.toFixed(1)}° phase).`
           : "Searching for CSM-107 Columbia transponder lock.",
+    tone,
+  };
+}
+
+/* ============================================================================
+ * Stage 5: CM-107 Return, AVCOAT Reentry & Earth Landing System Popups
+ * ============================================================================ */
+
+export function buildReentryStackPopup(
+  kind: "STACK" | "SPS_PROP" | "CMRCS_PROP" | "METRICS",
+  vehicle: VehicleState6Dof,
+  reentry: ReentryTelemetry
+): PopupContent {
+  if (kind === "STACK") {
+    const tone: PopupTone = reentry.smJettisoned ? "amber" : reentry.spsIgnited ? "amber" : "cyan";
+    return {
+      category: "VEHICLE",
+      title: "RETURN STACK & TEI PROPULSION",
+      badge: { label: reentry.smJettisoned ? "CM-107 SOLO" : "CSM-107", tone },
+      what: "Tracks Apollo 11's return stack configuration from lunar orbit LM-5 Ascent Stage jettison and far-side AJ10-137 SPS Trans-Earth Injection through Service Module separation 15 minutes before Entry Interface.",
+      howToRead:
+        "LM JETTISONED confirms Eagle was released in lunar orbit; SM JETTISONED confirms the Service Module separated so CM-107 enters blunt AVCOAT heat-shield forward.",
+      now: `${reentry.lmJettisoned ? "LM JETT" : "LM MATED"} · ${reentry.smJettisoned ? "SM JETT (CM-107 SOLO)" : "SM ATTACHED"} · ${reentry.spsIgnited ? `SPS ${formatThrust(reentry.spsThrustN)}` : "SPS OFF"}`,
+      means: reentry.smJettisoned
+        ? "CM-107 Columbia flying solo at ~5,550 kg entry mass with 12-jet CM-RCS active."
+        : reentry.spsIgnited
+          ? `AJ10-137 SPS firing at ${formatThrust(reentry.spsThrustN)} (${safeFinite(reentry.teiVgoMps, 0).toFixed(1)} m/s Vgo remaining).`
+          : "CSM-107 Columbia intact and coasting along the Earth-return trajectory.",
+      tone,
+    };
+  }
+  if (kind === "SPS_PROP") {
+    const pct =
+      CSM_SPEC.spsPropellantLoadedKg > 0
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              (safeFinite(reentry.spsPropellantKg, 0) / CSM_SPEC.spsPropellantLoadedKg) * 100
+            )
+          )
+        : 0;
+    return {
+      category: "VEHICLE",
+      title: "AJ10-137 SPS PROPELLANT",
+      badge: {
+        label: reentry.smJettisoned ? "JETTISONED" : `${pct.toFixed(1)}%`,
+        tone: reentry.smJettisoned ? "muted" : "cyan",
+      },
+      what: "Remaining Aerozine-50/N₂O₄ propellant in the Service Module powering far-side Trans-Earth Injection (TEI, ~990 m/s) and MCC-5 return midcourse trims.",
+      howToRead: "Drops to 0 kg once the Service Module is jettisoned prior to Entry Interface.",
+      now: `${formatMass(reentry.spsPropellantKg)} (${pct.toFixed(1)}%)`,
+      means: reentry.smJettisoned
+        ? "Service Module and remaining SPS tankage have been jettisoned prior to atmospheric entry."
+        : `${formatMass(reentry.spsPropellantKg)} of SPS propellant remaining for TEI and MCC-5.`,
+      tone: reentry.smJettisoned ? "muted" : "cyan",
+    };
+  }
+  if (kind === "CMRCS_PROP") {
+    const initKg = Math.max(1, safeFinite(reentry.cmRcsPropellantInitialKg, 110));
+    const kg = Math.max(0, safeFinite(reentry.cmRcsPropellantKg, 0));
+    const pct = Math.max(0, Math.min(100, (kg / initKg) * 100));
+    return {
+      category: "VEHICLE",
+      title: "12-JET CM-RCS ENTRY PROPELLANT",
+      badge: { label: `${pct.toFixed(1)}%`, tone: "emerald" },
+      what: "Dedicated hypergolic propellant inside CM-107's aft compartment feeding two redundant 6-jet Aerojet SE-8 thruster rings (414 N each, 290 s Isp).",
+      howToRead:
+        "Reserved exclusively for post-SM-jettison blunt-body alignment, hypersonic lifting bank reversals, and attitude rate damping before drogue deploy.",
+      now: `${formatMass(kg)} / ${formatMass(initKg)} (${pct.toFixed(1)}%)`,
+      means: `12-jet CM-RCS holds ${formatMass(kg)} across Rings A and B.`,
+      tone: "emerald",
+    };
+  }
+  return {
+    category: "VEHICLE",
+    title: "RETURN PROPULSION & MASS METRICS",
+    badge: { label: formatMass(vehicle.mass.totalMassKg), tone: "cyan" },
+    what: "Live AJ10-137 SPS thrust, TEI VGO / burn TGO, Earth distance, inertial flight-path angle γ, and live spacecraft total vs dry mass.",
+    howToRead:
+      "Notice spacecraft mass drop sharply at Service Module jettison down to CM-107's ~5,550 kg entry mass.",
+    now: `Earth ${formatDistance(reentry.earthDistanceM)} · γ ${safeFinite(reentry.flightPathAngleDeg, 0).toFixed(2)}° · Mass ${formatMass(vehicle.mass.totalMassKg)}`,
+    means: `Total vehicle mass ${formatMass(vehicle.mass.totalMassKg)} (dry ${formatMass(vehicle.mass.dryMassKg)}).`,
+    tone: "cyan",
+  };
+}
+
+export function buildReentryThermalPopup(reentry: ReentryTelemetry): PopupContent {
+  const tempK = Math.round(safeFinite(reentry.heatShieldTempK, 300));
+  const flux = safeFinite(reentry.heatFluxWcm2, 0);
+  const load = Math.round(safeFinite(reentry.heatLoadJcm2, 0));
+  const ablated = safeFinite(reentry.avcoatAblatedKg, 0);
+  const gLoad = safeFinite(reentry.gLoad, 0);
+  const peakG = safeFinite(reentry.peakGLoad, 0);
+  const tone: PopupTone = reentry.commBlackout
+    ? "crimson"
+    : tempK > 900 || gLoad > 2
+      ? "amber"
+      : "emerald";
+  return {
+    category: "VEHICLE",
+    title: "AVCOAT HEAT SHIELD & HYPERSONIC ENTRY",
+    badge: {
+      label: reentry.commBlackout ? "COMM BLACKOUT" : `${tempK} K`,
+      tone,
+    },
+    what: "Tracks Sutton-Graves convective + radiative stagnation heating across CM-107's 3.91 m AVCOAT 5026-39 ablative heat shield, S-band plasma ionization blackout (>15 W/cm²), sensed G-load, Mach number, dynamic pressure, and offset-CG lifting bank control (L/D ≈ 0.30).",
+    howToRead:
+      "AVCOAT chars and ablates to reject >2,700 K bow-shock plasma while CMC bank reversals keep peak deceleration near ~6.5 G and steer downrange onto USS Hornet.",
+    now: `${tempK} K · ${flux.toFixed(1)} W/cm² · Load ${load.toLocaleString()} J/cm² · Ablated ${ablated.toFixed(2)} kg · ${gLoad.toFixed(2)} G (Peak ${peakG.toFixed(2)} G)`,
+    means: reentry.commBlackout
+      ? `S-band plasma blackout active (${flux.toFixed(1)} W/cm²) — AVCOAT shield absorbing hypersonic entry heat at ${tempK} K.`
+      : tempK > 700
+        ? `Heat shield radiating residual thermal load (${tempK} K; ${ablated.toFixed(2)} kg AVCOAT ablated).`
+        : "Heat shield nominal — S-band telemetry link clear.",
+    tone,
+  };
+}
+
+export function buildReentryElsPopup(reentry: ReentryTelemetry): PopupContent {
+  const droguePct = Math.round(
+    Math.max(0, Math.min(1, safeFinite(reentry.drogueDeployFrac, 0))) * 100
+  );
+  const mainPct = Math.round(
+    Math.max(0, Math.min(1, safeFinite(reentry.mainChutesDeployFrac, 0))) * 100
+  );
+  const tone: PopupTone =
+    reentry.splashedDown || reentry.mainChutesDeployed
+      ? "emerald"
+      : reentry.drogueDeployed
+        ? "cyan"
+        : "muted";
+  const badgeLabel = reentry.splashedDown
+    ? "SPLASHDOWN"
+    : reentry.mainChutesDeployed
+      ? `3× MAINS ${mainPct}%`
+      : reentry.drogueDeployed
+        ? `2× DROGUES ${droguePct}%`
+        : "ELS ARMED";
+  return {
+    category: "VEHICLE",
+    title: "EARTH LANDING SYSTEM (ELS) & RECOVERY",
+    badge: { label: badgeLabel, tone },
+    what: "Automated barometric parachute sequencing & Pacific Ocean recovery telemetry: 2× 5.0 m conical ribbon drogues at 24,000 ft (7,315 m), 3× 25.4 m Ringsail main chutes at 10,000 ft (3,048 m), ocean splashdown detection, and surface distance to USS Hornet (CV-12).",
+    howToRead:
+      "Drogues stabilize subsonic descent to ~55 m/s; reefed-to-full Ringsail mains slow CM-107 to ~9.0 m/s terminal descent and automatically cut away on Pacific water contact.",
+    now: `${badgeLabel} · Hornet ${formatDistance(reentry.rangeToHornetM)}${reentry.splashedDown && reentry.splashdownSpeedMps !== null ? ` · Touchdown ${formatSpeed(reentry.splashdownSpeedMps)}` : ""}`,
+    means: reentry.splashedDown
+      ? `Main chutes cut away on Pacific Ocean contact (${formatSpeed(reentry.splashdownSpeedMps ?? 0)}) — USS Hornet recovery zone reached!`
+      : reentry.mainChutesDeployed
+        ? "Three 25.4 m Ringsail main chutes carrying CM-107 gently down to the Pacific Ocean."
+        : reentry.drogueDeployed
+          ? "Two conical ribbon drogue chutes deployed — descending toward 10,000 ft main chute baroswitch."
+          : "Earth Landing System baroswitches armed for 24,000 ft drogue mortar firing.",
     tone,
   };
 }

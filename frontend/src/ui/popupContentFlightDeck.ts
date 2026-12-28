@@ -199,15 +199,31 @@ const PROG_MEANINGS: Record<string, string> = {
   "33": "P33 Constant Delta Height (CDH) — circularizes Eagle at a constant ~27.8 km altitude separation below CSM-107 Columbia.",
   "34": "P34 Terminal Phase Initiation (TPI) — computes the 26.6° elevation Lambert intercept burn closing onto CSM-107 Columbia.",
   "35": "P35 Terminal Phase Finalization (TPF) — executes multi-gate RCS braking burns to null relative velocity for nose-to-nose lunar orbit docking.",
-  "40": "P40 SPS / DPS Thrusting — Block II AGC primary main-engine burn guidance for MCC-2, far-side LOI-1 lunar capture, and Descent Orbit Insertion (DOI).",
+  "40": "P40 SPS / DPS Thrusting — Block II AGC primary main-engine burn guidance for MCC-2, far-side LOI-1 lunar capture, Descent Orbit Insertion (DOI), and far-side Trans-Earth Injection (TEI).",
   "41": "P41 RCS Thrusting — executes precision 16-jet LM RCS translational burns for CSI, CDH, TPI, and TPF.",
+  "61": "P61 Entry Preparation — Block II CMC Colossus entry readiness check, CM-RCS pressurization, and Service Module separation preparation.",
+  "62": "P62 CM/SM Separation & Pre-Entry Maneuver — commands Service Module jettison and rolls CM-107 blunt AVCOAT heat-shield forward on 12-jet CM-RCS.",
   "63": "P63 Powered Descent Braking — Block II LGC Luminary full-throttle orbital deceleration down to High Gate.",
   "64": "P64 Approach Phase — pitched upright for LPD visual target inspection toward Tranquility Base.",
   "65": "P65 Automatic Landing — fully automated LGC vertical descent and drift nulling.",
   "66": "P66 Terminal Manual ROD — crew controls lateral tilt and ±1 ft/s descent-rate clicks.",
+  "67": "P67 Entry Final Phase — Block II CMC Colossus terminal lifting bank-angle range control guiding CM-107 toward the Pacific Recovery Zone (USS Hornet CV-12).",
   "68": "P68 Landing Confirmation — engine shut down on the lunar surface.",
   "70": "P70 DPS Abort — aborting descent back to lunar orbit.",
   "71": "P71 APS Abort — ascent stage emergency orbit insertion.",
+};
+
+const REENTRY_PROG_MEANINGS: Record<string, string> = {
+  "00": "P00 CMC Idling / Transearth Coast — Block II CMC Colossus primary coast mode with Passive Thermal Control (PTC) roll across Earth–Moon return space.",
+  "23": "P23 Cislunar Optical Sextant Navigation — monitors transearth corridor and Entry Interface flight-path angle (-6.48°).",
+  "30": "P30 External Delta-V — targets far-side Trans-Earth Injection (TEI) or MCC-5 return midcourse correction.",
+  "40": "P40 SPS Thrusting — Block II CMC Colossus primary AJ10-137 SPS burn guidance for far-side Trans-Earth Injection (TEI) and MCC-5 return trim.",
+  "61": "P61 Entry Preparation — CMC Colossus pre-entry checklist, 12-jet CM-RCS activation, and entry corridor verification.",
+  "62": "P62 CM/SM Separation — jettisons the Service Module 15 minutes before Entry Interface and pitches CM-107 blunt AVCOAT heat shield forward.",
+  "63": "P63 Entry Initialization — acquires 400,000 ft Entry Interface (121.92 km), senses 0.05 G atmospheric drag onset, and commands initial lifting bank attitude.",
+  "64": "P64 Post-0.05 G Entry Guidance — active hypersonic lifting bank-angle guidance capping peak deceleration near ~6.5 G through ~2,700 K AVCOAT plasma heating.",
+  "65": "P65 Entry Upcontrol Phase — damps skip-out lofting to keep CM-107 cleanly inside Earth's capture corridor.",
+  "67": "P67 Entry Final Phase — terminal bank-angle range steering toward USS Hornet (CV-12) ahead of 24,000 ft drogue and 10,000 ft main Ringsail deployment.",
 };
 
 const VERB_MEANINGS: Record<string, string> = {
@@ -256,10 +272,16 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r3: "Altitude AGL",
   },
   "64": {
-    desc: "N64 — Approach Phase LPD angle, altitude rate, and altitude.",
+    desc: "N64 — Approach Phase LPD angle, altitude rate, and altitude (or CMC Entry Monitor: G-load, Inertial Velocity, Range-to-Go).",
     r1: "LPD Angle / Time-To-Go",
     r2: "Altitude Rate (V↓)",
     r3: "Altitude AGL",
+  },
+  "67": {
+    desc: "N67 — CMC Entry Splashdown Target: Range-to-Go to USS Hornet, Target Latitude, and Target Longitude.",
+    r1: "Range-to-Go to Splashdown (km)",
+    r2: "Recovery Latitude (deg)",
+    r3: "Recovery Longitude (deg)",
   },
   "68": {
     desc: "N68 — Landing telemetry (slant range, TGO, velocity/altitude).",
@@ -275,6 +297,22 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
   },
 };
 
+const REENTRY_NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: string }> =
+  {
+    "64": {
+      desc: "N64 — CMC Entry Monitor: Sensed Drag Deceleration (G), Inertial Velocity (Vi), and Range-to-Go to Splashdown.",
+      r1: "Sensed Drag Deceleration (G)",
+      r2: "Inertial Velocity Vi (m/s)",
+      r3: "Range-to-Go to Hornet (km)",
+    },
+    "67": {
+      desc: "N67 — CMC Entry Range & Recovery Target: Range-to-Go to USS Hornet (CV-12), Target Latitude, and Target Longitude.",
+      r1: "Range-to-Go to Splashdown (km)",
+      r2: "Recovery Target Latitude (deg)",
+      r3: "Recovery Target Longitude (deg)",
+    },
+  };
+
 export function buildDskyDisplayPopup(
   field: "PROG" | "VERB" | "NOUN" | "R1" | "R2" | "R3",
   dsky: DskyState,
@@ -283,27 +321,33 @@ export function buildDskyDisplayPopup(
   const prog = dsky.prog.trim();
   const verb = dsky.verb.trim();
   const noun = dsky.noun.trim();
-  const nounInfo = NOUN_MEANINGS[noun];
   const isCislunar = stageId ? getStageUiMeta(stageId).capabilities.hasCislunar : false;
   const isLunarAscent = stageId ? getStageUiMeta(stageId).capabilities.hasAscent : false;
+  const isReentry = stageId ? getStageUiMeta(stageId).capabilities.hasReentry : false;
+  const nounInfo = (isReentry ? REENTRY_NOUN_MEANINGS[noun] : undefined) ?? NOUN_MEANINGS[noun];
 
   if (field === "PROG") {
     return {
       category: "DSKY",
       title: "PROG (MAJOR PROGRAM NUMBER)",
       badge: { label: prog ? `P${prog}` : "IDLE", tone: "emerald" },
-      what: isCislunar
-        ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
-        : isLunarAscent
-          ? "Two-digit electroluminescent code showing which Lunar Ascent & Rendezvous program is currently executing inside Block II LGC Luminary (P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI, P35 TPF / Docking)."
-          : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P30/P40 during Cislunar & DOI; Luminary P63–P68 during Lunar Descent; P12/P32–P35 during Lunar Ascent).",
-      howToRead: isCislunar
-        ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
-        : isLunarAscent
-          ? "Lunar Ascent progresses P12 (RS-18 APS Powered Ascent) → P32 (CSI) → P33 (CDH) → P34 (26.6° TPI) → P35 (TPF Braking & Hard Dock with Columbia)."
-          : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P30/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
+      what: isReentry
+        ? "Two-digit electroluminescent code showing which Return & Atmospheric Entry program is currently executing inside Block II CMC Colossus (P40 TEI/MCC-5, P00/P23 Transearth Coast, P61 Entry Prep, P62 CM/SM Sep, P63 Entry Init, P64 Entry Guid, P67 Final Phase)."
+        : isCislunar
+          ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
+          : isLunarAscent
+            ? "Two-digit electroluminescent code showing which Lunar Ascent & Rendezvous program is currently executing inside Block II LGC Luminary (P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI, P35 TPF / Docking)."
+            : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P30/P40 during Cislunar & DOI; Luminary P63–P68 during Lunar Descent; P12/P32–P35 during Lunar Ascent; Colossus P40/P61–P67 during TEI & Reentry).",
+      howToRead: isReentry
+        ? "Earth Return progresses P40 (Far-Side TEI SPS) → P00/P23 (Transearth Coast & MCC-5) → P61/P62 (Entry Prep & SM Jettison) → P63 (400,000 ft EI) → P64 (Hypersonic Entry Guidance) → P67 (Final Phase & Chutes)."
+        : isCislunar
+          ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
+          : isLunarAscent
+            ? "Lunar Ascent progresses P12 (RS-18 APS Powered Ascent) → P32 (CSI) → P33 (CDH) → P34 (26.6° TPI) → P35 (TPF Braking & Hard Dock with Columbia)."
+            : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P30/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:
+        (isReentry ? REENTRY_PROG_MEANINGS[prog] : undefined) ??
         PROG_MEANINGS[prog] ??
         (prog ? `Executing AGC Program P${prog}.` : "No active major program displayed."),
       tone: "emerald",

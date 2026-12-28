@@ -119,13 +119,18 @@ describe("Splash screen", () => {
 });
 
 describe("Help", () => {
-  it("opens from the ? button, changes topic, documents Stage 4 ASCENT, and leads to the tour", () => {
+  it("opens from the ? button, changes topic, documents Stage 4 ASCENT and Stage 5 RETURN, and leads to the tour", () => {
     openApp();
+    expect(find("splash-screen")?.textContent).toContain("195 hours");
+    expect(find("splash-screen")?.textContent).toContain("Pacific");
     press("splash-ok");
     press("btn-help");
     press("help-topic-missions");
     expect(find("help-content")?.textContent).toContain("ASCENT");
     expect(find("help-content")?.textContent).toContain("TPI RNDZ");
+    expect(find("help-content")?.textContent).toContain("RETURN");
+    expect(find("help-content")?.textContent).toContain("ENTRY EI");
+    expect(find("help-content")?.textContent).toContain("USS Hornet");
     press("help-topic-alarm");
     expect(find("help-content")?.textContent).toContain("alarm 1202");
     press("help-tour");

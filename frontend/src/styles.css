@@ -284,6 +284,32 @@ body,
   background: rgba(255, 70, 85, 0.14);
 }
 
+.obs-pill--blackout-flash {
+  border-color: rgba(255, 70, 85, 0.92);
+  color: #fff2f3;
+  background: rgba(255, 70, 85, 0.32);
+  box-shadow: 0 0 10px rgba(255, 70, 85, 0.45);
+  animation: obs-blackout-pulse 1.15s ease-in-out infinite;
+}
+
+@keyframes obs-blackout-pulse {
+  0%,
+  100% {
+    background: rgba(255, 70, 85, 0.34);
+    box-shadow: 0 0 10px rgba(255, 70, 85, 0.48);
+  }
+  50% {
+    background: rgba(255, 70, 85, 0.14);
+    box-shadow: 0 0 4px rgba(255, 70, 85, 0.2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .obs-pill--blackout-flash {
+    animation: none;
+  }
+}
+
 .obs-pill--muted {
   color: var(--line-muted);
 }
@@ -645,6 +671,12 @@ body,
 .obs-micro-tag--emerald {
   border-color: rgba(50, 245, 154, 0.5);
   color: var(--accent-emerald);
+}
+
+.obs-micro-tag--crimson {
+  border-color: rgba(255, 70, 85, 0.72);
+  color: var(--accent-crimson);
+  background: rgba(255, 70, 85, 0.14);
 }
 
 .obs-alarm-badge {
@@ -1099,6 +1131,13 @@ body,
   color: #05070b;
   background: var(--accent-emerald);
   border-color: var(--accent-emerald);
+  font-weight: 700;
+}
+
+.obs-btn.is-active-return {
+  color: #05070b;
+  background: var(--accent-violet);
+  border-color: var(--accent-violet);
   font-weight: 700;
 }
 

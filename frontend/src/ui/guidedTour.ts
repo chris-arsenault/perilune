@@ -38,7 +38,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-stage-switch",
     title: "Mission legs & checkpoints",
-    text: "Apollo 11 flies continuously across LAUNCH, CISLUNAR, DESCENT, and ASCENT with zero resets. These buttons highlight the live leg automatically and let you jump to any stage or PRESET checkpoint anytime.",
+    text: "Apollo 11 flies continuously across all 5 legs — LAUNCH, CISLUNAR, DESCENT, ASCENT, and RETURN — with zero resets from Pad 39A to Pacific splashdown. These buttons highlight the live leg automatically and let you jump to any stage or PRESET checkpoint anytime.",
   },
   {
     element: '[aria-label="Simulation Transport Controls"]',
@@ -133,7 +133,7 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: '[data-testid="phone-menu"]',
     title: "Menu",
-    text: "Switch between the launch, the trip to the Moon, the landing, and lunar ascent & docking, jump to key moments, and set sound and layers.",
+    text: "Switch between launch, cislunar flight, landing, lunar ascent & docking, and Earth return & splashdown, jump to key moments, and set sound and layers.",
   },
   {
     element: '[data-testid="btn-help"]',

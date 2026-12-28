@@ -6,11 +6,12 @@ import {
   type GuidancePhase,
   type LaunchVehicleTelemetry,
   type MissionStageId,
+  type ReentryTelemetry,
   type ReferenceFrameDescriptor,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
-import { formatThrustParts } from "./format";
+import { formatThrustParts, safeFinite } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import {
   computeOrbitalFlightStats,
@@ -28,6 +29,7 @@ export interface FlightStatsBarProps {
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
   ascent?: AscentRendezvousTelemetry | null;
+  reentry?: ReentryTelemetry | null;
   stageId?: MissionStageId;
   phase?: GuidancePhase;
 }
@@ -39,21 +41,25 @@ export function FlightStatsBar({
   launch = null,
   cislunar = null,
   ascent = null,
+  reentry = null,
   stageId,
   phase,
 }: FlightStatsBarProps) {
   const explain = useExplain();
   const resolvedStageId: MissionStageId =
     stageId ??
-    (ascent
-      ? "LUNAR_ASCENT_RENDEZVOUS"
-      : cislunar
-        ? "CISLUNAR_LOI"
-        : launch
-          ? "LAUNCH_TLI"
-          : "POWERED_DESCENT");
+    (reentry
+      ? "TEI_REENTRY_SPLASHDOWN"
+      : ascent
+        ? "LUNAR_ASCENT_RENDEZVOUS"
+        : cislunar
+          ? "CISLUNAR_LOI"
+          : launch
+            ? "LAUNCH_TLI"
+            : "POWERED_DESCENT");
   const stageMeta = getStageUiMeta(resolvedStageId);
   const effectiveFrame = frame ?? stageMeta.descriptor.frame;
+  const isRecoveryEnu = effectiveFrame.id === "EARTH_RECOVERY_ENU";
   const stats = useMemo(
     () =>
       vehicle
@@ -64,10 +70,11 @@ export function FlightStatsBar({
             launch,
             cislunar,
             phase,
-            ascent
+            ascent,
+            reentry
           )
         : null,
-    [vehicle, targetSiteEnuM, effectiveFrame, launch, cislunar, phase, ascent]
+    [vehicle, targetSiteEnuM, effectiveFrame, launch, cislunar, phase, ascent, reentry]
   );
 
   if (!stats) {
@@ -99,13 +106,15 @@ export function FlightStatsBar({
         <div className="obs-fs-cell obs-fs-cell--tgt">
           <div className="obs-fs-row">
             <span className="obs-fs-label">
-              {stageMeta.capabilities.hasCislunar
-                ? "MOON"
-                : stageMeta.capabilities.hasAscent
-                  ? "RNG"
-                  : stageMeta.capabilities.hasAero
-                    ? "DNR"
-                    : "TGT"}
+              {stageMeta.capabilities.hasReentry
+                ? "HRNT"
+                : stageMeta.capabilities.hasCislunar
+                  ? "MOON"
+                  : stageMeta.capabilities.hasAscent
+                    ? "RNG"
+                    : stageMeta.capabilities.hasAero
+                      ? "DNR"
+                      : "TGT"}
             </span>
             <span className="obs-fs-val obs-fs-val--cyan">--- m</span>
           </div>
@@ -121,20 +130,24 @@ export function FlightStatsBar({
   const thrustActive = propulsion.thrustN > 50;
   const thrustDisplay = formatThrustParts(propulsion.thrustN);
   const propPct = propulsion.propellantPct;
-  const lowFuel = cislunar
+  const lowFuel = reentry
     ? propPct < 15
-    : ascent
+    : cislunar
       ? propPct < 15
-      : launch
-        ? launch.activeStage < 4 && propPct < 15
-        : Boolean(vehicle?.propellant.lowLevelLight) || propPct < 10;
-  const criticalFuel = cislunar
+      : ascent
+        ? propPct < 15
+        : launch
+          ? launch.activeStage < 4 && propPct < 15
+          : Boolean(vehicle?.propellant.lowLevelLight) || propPct < 10;
+  const criticalFuel = reentry
     ? propPct < 5
-    : ascent
+    : cislunar
       ? propPct < 5
-      : launch
-        ? launch.activeStage < 4 && propPct < 5
-        : propPct < 3;
+      : ascent
+        ? propPct < 5
+        : launch
+          ? launch.activeStage < 4 && propPct < 5
+          : propPct < 3;
   const fuelColorClass = criticalFuel
     ? "obs-fs-val--crimson"
     : lowFuel
@@ -167,6 +180,12 @@ export function FlightStatsBar({
   const cislunarInTde =
     cislunar !== null && cislunar.stackConfig === "CSM_FREE_TDE" && !cislunar.lmDocked;
 
+  const reentryGLoad = reentry ? safeFinite(reentry.gLoad, 0) : 0;
+  const reentryMach = reentry ? safeFinite(reentry.machNumber, 0) : 0;
+  const reentryTempK = reentry ? Math.round(safeFinite(reentry.heatShieldTempK, 300)) : 300;
+  const reentryGammaDeg = reentry ? safeFinite(reentry.flightPathAngleDeg, 0) : 0;
+  const reentryUnderChutes = Boolean(reentry?.drogueDeployed || reentry?.mainChutesDeployed);
+
   return (
     <section
       className="obs-flight-stats"
@@ -179,7 +198,17 @@ export function FlightStatsBar({
         data-testid="fs-velocity"
         {...explain(
           "fs-vel",
-          () => buildFlightStatPopup("VEL", stats, vehicle, launch, cislunar, ascent),
+          () =>
+            buildFlightStatPopup(
+              "VEL",
+              stats,
+              vehicle,
+              launch,
+              cislunar,
+              ascent,
+              reentry,
+              isRecoveryEnu
+            ),
           "bottom"
         )}
       >
@@ -190,13 +219,28 @@ export function FlightStatsBar({
           </span>
         </div>
         <div className="obs-fs-sub">
-          <span className="obs-fs-sub-item">
-            <span className="obs-fs-sub-key">V↓</span>{" "}
-            {formatHudSpeed(stats.verticalSpeedMps, true)}
-          </span>
-          <span className="obs-fs-sub-item">
-            <span className="obs-fs-sub-key">V→</span> {formatHudSpeed(stats.horizontalSpeedMps)}
-          </span>
+          {reentry && isRecoveryEnu && reentryUnderChutes && !reentry.splashedDown ? (
+            <>
+              <span className="obs-fs-sub-item obs-fs-val--emerald" data-testid="fs-chute-sink">
+                <span className="obs-fs-sub-key">SINK</span>{" "}
+                {formatHudSpeed(stats.verticalSpeedMps, true)}
+              </span>
+              <span className="obs-fs-sub-item">
+                {reentry.mainChutesDeployed ? "3× MAINS" : "DROGUES"}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="obs-fs-sub-item">
+                <span className="obs-fs-sub-key">V↓</span>{" "}
+                {formatHudSpeed(stats.verticalSpeedMps, true)}
+              </span>
+              <span className="obs-fs-sub-item">
+                <span className="obs-fs-sub-key">V→</span>{" "}
+                {formatHudSpeed(stats.horizontalSpeedMps)}
+              </span>
+            </>
+          )}
         </div>
       </div>
 
@@ -206,7 +250,17 @@ export function FlightStatsBar({
         data-testid="fs-altitude"
         {...explain(
           "fs-alt",
-          () => buildFlightStatPopup("ALT", stats, vehicle, launch, cislunar, ascent),
+          () =>
+            buildFlightStatPopup(
+              "ALT",
+              stats,
+              vehicle,
+              launch,
+              cislunar,
+              ascent,
+              reentry,
+              isRecoveryEnu
+            ),
           "bottom"
         )}
       >
@@ -215,7 +269,32 @@ export function FlightStatsBar({
           <span className="obs-fs-val">{formatHudDistance(stats.altitudeM)}</span>
         </div>
         <div className="obs-fs-sub">
-          {ascent ? (
+          {reentry ? (
+            isRecoveryEnu ? (
+              <span
+                className={`obs-fs-sub-item ${
+                  reentry.commBlackout
+                    ? "obs-fs-val--crimson"
+                    : reentryTempK >= 700
+                      ? "obs-fs-accent--amber"
+                      : reentry.splashedDown
+                        ? "obs-fs-val--emerald"
+                        : "obs-fs-val--cyan"
+                }`}
+                data-testid="fs-reentry-alt-sub"
+              >
+                {reentry.splashedDown
+                  ? "PACIFIC"
+                  : reentry.commBlackout
+                    ? `${reentryTempK}K · BLKOUT`
+                    : `AVCOAT ${reentryTempK} K`}
+              </span>
+            ) : (
+              <span className="obs-fs-sub-item obs-fs-val--cyan" data-testid="fs-reentry-alt-sub">
+                EARTH · γ {reentryGammaDeg.toFixed(1)}°
+              </span>
+            )
+          ) : ascent ? (
             <span
               className={`obs-fs-sub-item ${ascent.radarLocked || ascent.docked ? "obs-fs-val--emerald" : "obs-fs-val--cyan"}`}
               data-testid="fs-ascent-alt-sub"
@@ -259,17 +338,63 @@ export function FlightStatsBar({
         </div>
       </div>
 
-      {/* TARGET / DOWNRANGE / MOON RANGE */}
+      {/* TARGET / DOWNRANGE / MOON RANGE / USS HORNET */}
       <div
         className="obs-fs-cell obs-fs-cell--tgt"
         data-testid="fs-target"
         {...explain(
           "fs-tgt",
-          () => buildFlightStatPopup("TGT", stats, vehicle, launch, cislunar, ascent),
+          () =>
+            buildFlightStatPopup(
+              "TGT",
+              stats,
+              vehicle,
+              launch,
+              cislunar,
+              ascent,
+              reentry,
+              isRecoveryEnu
+            ),
           "bottom"
         )}
       >
-        {ascent ? (
+        {reentry ? (
+          isRecoveryEnu || reentry.smJettisoned ? (
+            <>
+              <div className="obs-fs-row">
+                <span className="obs-fs-label">HRNT</span>
+                <span
+                  className={`obs-fs-val ${reentry.splashedDown ? "obs-fs-val--emerald" : "obs-fs-val--cyan"}`}
+                  data-testid="fs-hornet-range"
+                >
+                  {formatHudDistance(reentry.rangeToHornetM)}
+                </span>
+              </div>
+              <div className="obs-fs-sub">
+                <span
+                  className={`obs-fs-sub-item ${reentryGLoad >= 4.0 ? "obs-fs-accent--amber" : ""}`}
+                  data-testid="fs-reentry-aero"
+                >
+                  M {reentryMach.toFixed(1)} · {reentryGLoad.toFixed(1)}G
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="obs-fs-row">
+                <span className="obs-fs-label">ERTH</span>
+                <span className="obs-fs-val obs-fs-val--cyan" data-testid="fs-earth-range">
+                  {formatHudDistance(reentry.earthDistanceM)}
+                </span>
+              </div>
+              <div className="obs-fs-sub">
+                <span className="obs-fs-sub-item" data-testid="fs-reentry-gamma">
+                  <span className="obs-fs-sub-key">γ</span> {reentryGammaDeg.toFixed(2)}°
+                </span>
+              </div>
+            </>
+          )
+        ) : ascent ? (
           <>
             <div className="obs-fs-row">
               <span className="obs-fs-label">RNG</span>
@@ -370,48 +495,98 @@ export function FlightStatsBar({
         )}
       </div>
 
-      {/* THRUST / TWR / VGO */}
+      {/* THRUST / TWR / VGO / G-LOAD */}
       <div
         className="obs-fs-cell obs-fs-cell--thrust"
         data-testid="fs-thrust"
         {...explain(
           "fs-thr",
-          () => buildFlightStatPopup("THR", stats, vehicle, launch, cislunar, ascent),
+          () =>
+            buildFlightStatPopup(
+              "THR",
+              stats,
+              vehicle,
+              launch,
+              cislunar,
+              ascent,
+              reentry,
+              isRecoveryEnu
+            ),
           "bottom"
         )}
       >
-        <div className="obs-fs-row">
-          <span className="obs-fs-label">THR</span>
-          <span
-            className={`obs-fs-val ${thrustActive ? "obs-fs-val--amber" : "obs-fs-val--muted"}`}
-          >
-            {thrustDisplay.value} <span className="obs-fs-unit">{thrustDisplay.unit}</span>
-          </span>
-        </div>
-        <div className="obs-fs-sub">
-          {ascent && Number.isFinite(ascent.velocityToGoMps) && ascent.velocityToGoMps > 0.5 ? (
-            <span className="obs-fs-sub-item" data-testid="fs-vgo">
-              <span className="obs-fs-sub-key">VGO</span>{" "}
-              <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
-                {Math.round(ascent.velocityToGoMps)} m/s
+        {reentry && isRecoveryEnu ? (
+          <>
+            <div className="obs-fs-row">
+              <span className="obs-fs-label">G-LD</span>
+              <span
+                className={`obs-fs-val ${
+                  reentryGLoad >= 5.0
+                    ? "obs-fs-val--crimson"
+                    : reentryGLoad >= 1.5
+                      ? "obs-fs-val--amber"
+                      : "obs-fs-val--emerald"
+                }`}
+                data-testid="fs-reentry-gload"
+              >
+                {reentryGLoad.toFixed(2)} <span className="obs-fs-unit">G</span>
               </span>
-            </span>
-          ) : cislunar && cislunar.vgoMps > 0.5 ? (
-            <span className="obs-fs-sub-item" data-testid="fs-vgo">
-              <span className="obs-fs-sub-key">VGO</span>{" "}
-              <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
-                {Math.round(cislunar.vgoMps)} m/s
+            </div>
+            <div className="obs-fs-sub">
+              <span className="obs-fs-sub-item">
+                <span className="obs-fs-sub-key">PK</span>{" "}
+                {safeFinite(reentry.peakGLoad, 0).toFixed(1)}G
               </span>
-            </span>
-          ) : (
-            <span className="obs-fs-sub-item">
-              <span className="obs-fs-sub-key">TWR</span>{" "}
-              <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
-                {propulsion.localTwr.toFixed(2)}
+              <span className="obs-fs-sub-item">
+                <span className="obs-fs-sub-key">RCS</span> {propulsion.statusTag}
               </span>
-            </span>
-          )}
-        </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="obs-fs-row">
+              <span className="obs-fs-label">THR</span>
+              <span
+                className={`obs-fs-val ${thrustActive ? "obs-fs-val--amber" : "obs-fs-val--muted"}`}
+              >
+                {thrustDisplay.value} <span className="obs-fs-unit">{thrustDisplay.unit}</span>
+              </span>
+            </div>
+            <div className="obs-fs-sub">
+              {reentry && Number.isFinite(reentry.teiVgoMps) && reentry.teiVgoMps > 0.5 ? (
+                <span className="obs-fs-sub-item" data-testid="fs-vgo">
+                  <span className="obs-fs-sub-key">VGO</span>{" "}
+                  <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
+                    {Math.round(reentry.teiVgoMps)} m/s
+                  </span>
+                </span>
+              ) : ascent &&
+                Number.isFinite(ascent.velocityToGoMps) &&
+                ascent.velocityToGoMps > 0.5 ? (
+                <span className="obs-fs-sub-item" data-testid="fs-vgo">
+                  <span className="obs-fs-sub-key">VGO</span>{" "}
+                  <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
+                    {Math.round(ascent.velocityToGoMps)} m/s
+                  </span>
+                </span>
+              ) : cislunar && cislunar.vgoMps > 0.5 ? (
+                <span className="obs-fs-sub-item" data-testid="fs-vgo">
+                  <span className="obs-fs-sub-key">VGO</span>{" "}
+                  <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
+                    {Math.round(cislunar.vgoMps)} m/s
+                  </span>
+                </span>
+              ) : (
+                <span className="obs-fs-sub-item">
+                  <span className="obs-fs-sub-key">TWR</span>{" "}
+                  <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
+                    {propulsion.localTwr.toFixed(2)}
+                  </span>
+                </span>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {/* FUEL / DELTA-V */}
@@ -420,12 +595,22 @@ export function FlightStatsBar({
         data-testid="fs-fuel"
         {...explain(
           "fs-fuel",
-          () => buildFlightStatPopup("FUEL", stats, vehicle, launch, cislunar, ascent),
+          () =>
+            buildFlightStatPopup(
+              "FUEL",
+              stats,
+              vehicle,
+              launch,
+              cislunar,
+              ascent,
+              reentry,
+              isRecoveryEnu
+            ),
           "bottom"
         )}
       >
         <div className="obs-fs-row">
-          <span className="obs-fs-label">FUEL</span>
+          <span className="obs-fs-label">{reentry?.smJettisoned ? "RCS" : "FUEL"}</span>
           <span className={`obs-fs-val ${fuelColorClass}`}>
             {propPct.toFixed(1)}
             <span className="obs-fs-unit">%</span>
@@ -445,7 +630,17 @@ export function FlightStatsBar({
         data-testid="fs-orbit"
         {...explain(
           "fs-orb",
-          () => buildFlightStatPopup("ORB", stats, vehicle, launch, cislunar, ascent),
+          () =>
+            buildFlightStatPopup(
+              "ORB",
+              stats,
+              vehicle,
+              launch,
+              cislunar,
+              ascent,
+              reentry,
+              isRecoveryEnu
+            ),
           "bottom"
         )}
       >
@@ -454,11 +649,41 @@ export function FlightStatsBar({
             <div className="obs-fs-row">
               <span className="obs-fs-label">ORB</span>
               <span className="obs-fs-val obs-fs-val--emerald" data-testid="fs-orbit-regime">
-                {launch ? "PAD 39A" : "SURFACE"}
+                {reentry ? "PACIFIC" : launch ? "PAD 39A" : "SURFACE"}
               </span>
             </div>
             <div className="obs-fs-sub">
-              <span className="obs-fs-sub-item">{launch ? "KSC LC-39A" : "TRANQUILITY BASE"}</span>
+              <span className="obs-fs-sub-item">
+                {reentry ? "USS HORNET CV-12" : launch ? "KSC LC-39A" : "TRANQUILITY BASE"}
+              </span>
+            </div>
+          </>
+        ) : reentry && isRecoveryEnu ? (
+          <>
+            <div className="obs-fs-row">
+              <span className="obs-fs-label">ENT</span>
+              <span
+                className={`obs-fs-val ${
+                  reentry.commBlackout
+                    ? "obs-fs-val--crimson"
+                    : reentry.mainChutesDeployed
+                      ? "obs-fs-val--emerald"
+                      : "obs-fs-val--amber"
+                }`}
+                data-testid="fs-entry-regime"
+              >
+                {reentry.mainChutesDeployed
+                  ? "3× MAINS"
+                  : reentry.drogueDeployed
+                    ? "DROGUES"
+                    : `M ${reentryMach.toFixed(1)}`}
+              </span>
+            </div>
+            <div className="obs-fs-sub">
+              <span className="obs-fs-sub-item" data-testid="fs-entry-ld">
+                <span className="obs-fs-sub-key">L/D</span>{" "}
+                {safeFinite(reentry.liftToDrag, 0).toFixed(2)} · {reentryTempK} K
+              </span>
             </div>
           </>
         ) : (

@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CISLUNAR_LOI_STAGE,
+  CM_REENTRY_SPEC,
+  CSM_SPEC,
+  EARTH_RECOVERY_FRAME_DESCRIPTOR,
   LAUNCH_TLI_STAGE,
   LM_ASCENT_SPEC,
   LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
+  TEI_REENTRY_SPLASHDOWN_STAGE,
   type AscentRendezvousTelemetry,
   type CislunarTelemetry,
   type GuidancePhase,
@@ -12,6 +16,7 @@ import {
   type MissionContinuityTelemetry,
   type MissionStageDescriptor,
   type ObservatorySnapshot,
+  type ReentryTelemetry,
 } from "../contracts";
 import {
   PeriluneSoundEngine,
@@ -28,7 +33,8 @@ function makeAudioTestSnapshot(
   cislunar?: CislunarTelemetry,
   timeScale = 1,
   mission?: MissionContinuityTelemetry,
-  ascent?: AscentRendezvousTelemetry
+  ascent?: AscentRendezvousTelemetry,
+  reentry?: ReentryTelemetry
 ): ObservatorySnapshot {
   return {
     stage,
@@ -39,6 +45,7 @@ function makeAudioTestSnapshot(
     launch,
     cislunar,
     ascent,
+    reentry,
     mission,
     controlMode: "PGNS_AUTO",
     vehicle: {
@@ -53,6 +60,47 @@ function makeAudioTestSnapshot(
     },
     agc: { dsky: { alarmCount: 0, alarmCode: null } },
   } as unknown as ObservatorySnapshot;
+}
+
+function makeReentryAudioState(overrides: Partial<ReentryTelemetry> = {}): ReentryTelemetry {
+  return {
+    lmJettisoned: true,
+    smJettisoned: false,
+    spsIgnited: false,
+    spsThrustN: 0,
+    spsPropellantKg: 6_200,
+    teiVgoMps: 990,
+    teiBurnTimeRemSec: 150,
+    earthDistanceM: 384_400_000,
+    earthAltitudeM: 378_029_000,
+    earthSpeedMps: 1_800,
+    flightPathAngleDeg: -6.48,
+    predictedEntryPerigeeAltM: 38_000,
+    predictedEntryGammaDeg: -6.48,
+    machNumber: 0,
+    dynamicPressurePa: 0,
+    gLoad: 0,
+    peakGLoad: 0,
+    bankAngleDeg: 0,
+    commandedBankAngleDeg: 0,
+    liftToDrag: 0.3,
+    heatFluxWcm2: 0,
+    heatLoadJcm2: 0,
+    heatShieldTempK: 300,
+    avcoatAblatedKg: 0,
+    plasmaIntensity: 0,
+    commBlackout: false,
+    drogueDeployed: false,
+    drogueDeployFrac: 0,
+    mainChutesDeployed: false,
+    mainChutesDeployFrac: 0,
+    splashedDown: false,
+    splashdownSpeedMps: null,
+    rangeToHornetM: 2_400_000,
+    cmRcsPropellantKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
+    cmRcsPropellantInitialKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
+    ...overrides,
+  };
 }
 
 function makeAscentAudioState(
@@ -1110,6 +1158,418 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(engine.getState().activeStage).toBe("launch-climb");
     expect(stagingSpy).toHaveBeenCalledTimes(1);
 
+    engine.dispose();
+  });
+
+  it("maps all 10 Stage 5 Return/Reentry phases and fires SM jettison, comm blackout, drogue, main chutes, and splashdown SFX across continuous handoffs while suppressing reset glitches", () => {
+    expect(phaseToSoundtrackStage("LM_JETTISON")).toBe("cislunar-coast");
+    expect(phaseToSoundtrackStage("TEI_BURN")).toBe("cislunar-loi");
+    expect(phaseToSoundtrackStage("TRANSEARTH_COAST")).toBe("cislunar-coast");
+    expect(phaseToSoundtrackStage("MCC_RETURN_BURN")).toBe("cislunar-coast");
+    expect(phaseToSoundtrackStage("SM_JETTISON")).toBe("cislunar-coast");
+    expect(phaseToSoundtrackStage("ENTRY_INTERFACE")).toBe("descent-braking");
+    expect(phaseToSoundtrackStage("ENTRY_PLASMA")).toBe("descent-terminal");
+    expect(phaseToSoundtrackStage("DROGUE_DEPLOY")).toBe("descent-approach");
+    expect(phaseToSoundtrackStage("MAIN_CHUTES")).toBe("descent-approach");
+    expect(phaseToSoundtrackStage("SPLASHDOWN")).toBe("descent-tranquility");
+
+    const engine = new PeriluneSoundEngine();
+    const smJettSpy = vi.spyOn(engine, "playSmJettison");
+    const blackoutStartSpy = vi.spyOn(engine, "playCommBlackoutStart");
+    const blackoutEndSpy = vi.spyOn(engine, "playCommBlackoutEnd");
+    const drogueSpy = vi.spyOn(engine, "playDrogueDeploy");
+    const mainSpy = vi.spyOn(engine, "playMainChutesDeploy");
+    const splashSpy = vi.spyOn(engine, "playSplashdown");
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+
+    const recoveryStage: MissionStageDescriptor = {
+      ...TEI_REENTRY_SPLASHDOWN_STAGE,
+      frame: EARTH_RECOVERY_FRAME_DESCRIPTOR,
+      maxTimeScale: 16,
+    };
+
+    const mkMission = (
+      overrides: Partial<MissionContinuityTelemetry>,
+      propOverrides: Partial<MissionContinuityTelemetry["propellants"]> = {}
+    ): MissionContinuityTelemetry => ({
+      continuousMission: true,
+      activeLeg: "ASCENT",
+      missionElapsedSec: 487_200,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: 6_200,
+        smRcsPropKg: 420,
+        lmDpsFuelKg: 0,
+        lmDpsOxKg: 0,
+        lmApsPropKg: 140,
+        lmRcsPropKg: 160,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+        lmStaged: true,
+        smJettisoned: false,
+        ...propOverrides,
+      },
+      handoffCount: 3,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+      teiWindowSec: 487_422,
+      mccReturnDeltaVMps: 1.4,
+      smJettisoned: false,
+      ...overrides,
+    });
+
+    // 1. Baseline: hard-docked in lunar orbit at end of Stage 4
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        13_500,
+        "DOCKED_LUNAR_ORBIT",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "ASCENT", missionElapsedSec: 487_200, handoffCount: 3 }),
+        makeAscentAudioState({ staged: true, docked: true, radarLocked: true })
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // 2. Continuous handoff DOCKED_LUNAR_ORBIT -> LM_JETTISON (incrementing handoffCount 3 -> 4)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "LM_JETTISON",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "RETURN", missionElapsedSec: 487_201, handoffCount: 4 }),
+        undefined,
+        makeReentryAudioState({ lmJettisoned: true, spsIgnited: false })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("cislunar-coast");
+    expect(phaseSpy).toHaveBeenCalledWith("LM_JETTISON");
+    expect(smJettSpy).not.toHaveBeenCalled();
+
+    // 3. Far-side TEI_BURN (SPS ignited)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        2,
+        "TEI_BURN",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "RETURN", missionElapsedSec: 487_203, handoffCount: 4 }),
+        undefined,
+        makeReentryAudioState({
+          lmJettisoned: true,
+          spsIgnited: true,
+          spsThrustN: CSM_SPEC.spsThrustVacN,
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("cislunar-loi");
+
+    // 4. SM_JETTISON triggers playSmJettison once
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        200,
+        "SM_JETTISON",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        4096,
+        mkMission(
+          { activeLeg: "RETURN", missionElapsedSec: 487_401, handoffCount: 4, smJettisoned: true },
+          { smJettisoned: true }
+        ),
+        undefined,
+        makeReentryAudioState({ smJettisoned: true, spsIgnited: false, spsPropellantKg: 0 })
+      )
+    );
+    expect(smJettSpy).toHaveBeenCalledTimes(1);
+
+    // 5. Continuous handoff SM_JETTISON -> ENTRY_INTERFACE (same handoffCount fallback + recovery frame)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "ENTRY_INTERFACE",
+        undefined,
+        recoveryStage,
+        undefined,
+        16,
+        mkMission(
+          { activeLeg: "RETURN", missionElapsedSec: 487_402, handoffCount: 4, smJettisoned: true },
+          { smJettisoned: true }
+        ),
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          earthAltitudeM: 121_920,
+          machNumber: 36,
+          plasmaIntensity: 0.1,
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-braking");
+    expect(phaseSpy).toHaveBeenCalledWith("ENTRY_INTERFACE");
+
+    // 6. ENTRY_PLASMA enters S-band comm blackout (false -> true)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        2,
+        "ENTRY_PLASMA",
+        undefined,
+        recoveryStage,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "RETURN", missionElapsedSec: 487_404, handoffCount: 4, smJettisoned: true },
+          { smJettisoned: true }
+        ),
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          machNumber: 28,
+          gLoad: 6.4,
+          peakGLoad: 6.4,
+          dynamicPressurePa: 24_000,
+          heatFluxWcm2: 340,
+          heatShieldTempK: 2_680,
+          plasmaIntensity: 0.95,
+          commBlackout: true,
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-terminal");
+    expect(blackoutStartSpy).toHaveBeenCalledTimes(1);
+    expect(blackoutEndSpy).not.toHaveBeenCalled();
+
+    // 7. Exit plasma blackout -> DROGUE_DEPLOY (commBlackout true -> false, drogue false -> true)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        4,
+        "DROGUE_DEPLOY",
+        undefined,
+        recoveryStage,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "RETURN", missionElapsedSec: 487_406, handoffCount: 4, smJettisoned: true },
+          { smJettisoned: true }
+        ),
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          machNumber: 0.45,
+          gLoad: 1.8,
+          plasmaIntensity: 0,
+          commBlackout: false,
+          drogueDeployed: true,
+          drogueDeployFrac: 0.5,
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-approach");
+    expect(blackoutEndSpy).toHaveBeenCalledTimes(1);
+    expect(drogueSpy).toHaveBeenCalledTimes(1);
+
+    // 8. MAIN_CHUTES (mainChutesDeployed false -> true)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        6,
+        "MAIN_CHUTES",
+        undefined,
+        recoveryStage,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "RETURN", missionElapsedSec: 487_408, handoffCount: 4, smJettisoned: true },
+          { smJettisoned: true }
+        ),
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          drogueDeployed: true,
+          drogueDeployFrac: 1,
+          mainChutesDeployed: true,
+          mainChutesDeployFrac: 0.4,
+        })
+      )
+    );
+    expect(mainSpy).toHaveBeenCalledTimes(1);
+
+    // 9. SPLASHDOWN (splashedDown false -> true)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        8,
+        "SPLASHDOWN",
+        undefined,
+        recoveryStage,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "RETURN", missionElapsedSec: 487_410, handoffCount: 4, smJettisoned: true },
+          { smJettisoned: true }
+        ),
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          drogueDeployed: true,
+          drogueDeployFrac: 1,
+          mainChutesDeployed: true,
+          mainChutesDeployFrac: 1,
+          splashedDown: true,
+          splashdownSpeedMps: 8.9,
+          rangeToHornetM: 18_200,
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-tranquility");
+    expect(splashSpy).toHaveBeenCalledTimes(1);
+
+    // 10. Preset jump / reset to ENTRY_INTERFACE must NOT trigger spurious SFX
+    smJettSpy.mockClear();
+    blackoutStartSpy.mockClear();
+    blackoutEndSpy.mockClear();
+    drogueSpy.mockClear();
+    mainSpy.mockClear();
+    splashSpy.mockClear();
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "ENTRY_PLASMA",
+        undefined,
+        recoveryStage,
+        undefined,
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "RETURN",
+            missionElapsedSec: 702_185,
+            handoffCount: 0,
+          },
+          { smJettisoned: true }
+        ),
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          commBlackout: true,
+          drogueDeployed: true,
+          mainChutesDeployed: true,
+          splashedDown: true,
+        })
+      )
+    );
+    expect(smJettSpy).not.toHaveBeenCalled();
+    expect(blackoutStartSpy).not.toHaveBeenCalled();
+    expect(blackoutEndSpy).not.toHaveBeenCalled();
+    expect(drogueSpy).not.toHaveBeenCalled();
+    expect(mainSpy).not.toHaveBeenCalled();
+    expect(splashSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Non-finite telemetry guard never throws
+    expect(() =>
+      engine.updateFromSnapshot(
+        makeAudioTestSnapshot(
+          1,
+          "ENTRY_PLASMA",
+          undefined,
+          recoveryStage,
+          undefined,
+          1,
+          undefined,
+          undefined,
+          makeReentryAudioState({
+            spsIgnited: true,
+            spsThrustN: Number.NaN,
+            plasmaIntensity: Number.NaN,
+            dynamicPressurePa: Number.POSITIVE_INFINITY,
+          })
+        )
+      )
+    ).not.toThrow();
+
+    // Direct headless invocations are safe no-ops without AudioContext
+    engine.playSmJettison();
+    engine.playCommBlackoutStart();
+    engine.playCommBlackoutEnd();
+    engine.playDrogueDeploy();
+    engine.playMainChutesDeploy();
+    engine.playSplashdown();
+    engine.dispose();
+  });
+
+  it("maintains audio continuity across same-count DOCKED_LUNAR_ORBIT -> LM_JETTISON handoff fallback", () => {
+    const engine = new PeriluneSoundEngine();
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+    const smJettSpy = vi.spyOn(engine, "playSmJettison");
+
+    const mkMission = (
+      activeLeg: MissionContinuityTelemetry["activeLeg"],
+      missionElapsedSec: number
+    ): MissionContinuityTelemetry => ({
+      continuousMission: true,
+      activeLeg,
+      missionElapsedSec,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: 6_200,
+        smRcsPropKg: 420,
+        lmDpsFuelKg: 0,
+        lmDpsOxKg: 0,
+        lmApsPropKg: 140,
+        lmRcsPropKg: 160,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+        lmStaged: true,
+        smJettisoned: false,
+      },
+      handoffCount: 3,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+    });
+
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        100,
+        "DOCKED_LUNAR_ORBIT",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission("ASCENT", 487_200),
+        makeAscentAudioState({ staged: true, docked: true })
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Same handoffCount (3 -> 3), monotonic mission clock -> NOT treated as reset
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "LM_JETTISON",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        mkMission("RETURN", 487_201),
+        undefined,
+        makeReentryAudioState({ lmJettisoned: true, smJettisoned: false })
+      )
+    );
+    expect(phaseSpy).toHaveBeenCalledWith("LM_JETTISON");
+    expect(smJettSpy).not.toHaveBeenCalled();
     engine.dispose();
   });
 });

@@ -27,7 +27,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           "Perilune is a simulator of Apollo 11 with the lid off. You see the spacecraft fly, and next to it you see the computer that is flying it.",
           "Two simulations run side by side. One is the physical world: gravity, engines, fuel, and the way the vehicle turns and moves. The other is the Apollo Guidance Computer, or AGC, emulated one instruction at a time.",
           "The two are connected only the way the real hardware was. The computer reads sensors and switches, and sends signals to engines and thrusters. It is never told where the spacecraft really is, so it can be wrong, and it can run out of time.",
-          "Perilune flies the entire Apollo 11 mission continuously from Pad 39A to Tranquility Base and back up to lunar orbit hard dock with CSM-107 Columbia with zero resets. Eagle rides folded inside the Saturn V from liftoff, fuel is carried across every stage, and each transition between Earth launch, Earth–Moon space, the lunar surface, and lunar orbit rendezvous is an exact mathematical coordinate handoff.",
+          "Perilune flies the entire 195-hour Apollo 11 mission continuously from Pad 39A to Tranquility Base, back up to lunar orbit hard dock with CSM-107 Columbia, and all the way home through TEI, atmospheric plasma reentry, and Pacific Ocean splashdown with zero resets. Eagle rides folded inside the Saturn V from liftoff, fuel is carried across every stage, and every transition between Earth launch, Earth–Moon space, the lunar surface, lunar orbit rendezvous, and Pacific reentry is an exact mathematical coordinate handoff.",
           "The name comes from perilune, the lowest point of an orbit around the Moon. That is where Eagle began its landing.",
         ],
       },
@@ -35,7 +35,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "How real is it?",
         paragraphs: [
           "The computer's instructions, memory layout and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modelled on the originals, but they are not the 1969 code.",
-          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15 and takes over as CMC BACKUP if you switch to MANUAL. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, the lunar landing, and lunar ascent & rendezvous.",
+          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15 and takes over as CMC BACKUP if you switch to MANUAL. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, the lunar landing, lunar ascent & rendezvous, and TEI, atmospheric reentry & Pacific splashdown.",
         ],
       },
     ],
@@ -62,8 +62,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "A good first ten minutes",
         paragraphs: [
-          "By default, FULL MISSION starts on Pad 39A and flies straight through to Tranquility Base and lunar orbit hard dock with Columbia — let AUTO speed carry you from launch through Earth orbit, TLI, cislunar coast (up to 4,096×), lunar orbit, undocking, touchdown, lunar liftoff, and rendezvous. The LAUNCH, CISLUNAR, DESCENT, and ASCENT buttons track your live leg automatically and double as jump-in checkpoints whenever you want to skip ahead.",
-          "Next, jump straight to LUNAR DOI to watch Eagle undock and deploy its landing legs, pick 1202 ALARM to see the computer overload and recover, launch off the Moon from LIFTOFF or TPI RNDZ to dock with Columbia, or start from HOVER, switch to MANUAL, and try to land it yourself.",
+          "By default, FULL MISSION starts on Pad 39A and flies straight through all 195 hours to Tranquility Base, lunar orbit hard dock, and Pacific Ocean splashdown near USS Hornet — let AUTO speed carry you from launch through Earth orbit, TLI, cislunar coast (up to 4,096×), lunar orbit, undocking, touchdown, lunar liftoff, rendezvous, TEI, Transearth Coast, glowing plasma entry, and chutes. The LAUNCH, CISLUNAR, DESCENT, ASCENT, and RETURN buttons track your live leg automatically and double as jump-in checkpoints whenever you want to skip ahead.",
+          "Next, jump straight to LUNAR DOI to watch Eagle undock and deploy its landing legs, pick 1202 ALARM to see the computer overload and recover, launch off the Moon from LIFTOFF or TPI RNDZ to dock with Columbia, ride the glowing AVCOAT heat shield from ENTRY EI through S-band blackout and parachutes, or start from HOVER, switch to MANUAL, and try to land it yourself.",
         ],
       },
     ],
@@ -75,7 +75,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "FULL MISSION & CHECKPOINTS",
         paragraphs: [
-          "Apollo 11 runs as one continuous flight from Pad 39A to the Sea of Tranquility and back to lunar orbit docking with CSM-107 Columbia. Every stage tab (LAUNCH, CISLUNAR, DESCENT, ASCENT) and preset button lets you jump directly into a key moment for exploration or debugging, and the mission continues seamlessly forward from there.",
+          "Apollo 11 runs as one continuous 195-hour flight from Pad 39A to the Sea of Tranquility, back to lunar orbit docking with CSM-107 Columbia, and home to Pacific Ocean splashdown near USS Hornet (CV-12). Every stage tab (LAUNCH, CISLUNAR, DESCENT, ASCENT, RETURN) and preset button lets you jump directly into a key moment for exploration or debugging, and the mission continues seamlessly forward from there.",
         ],
       },
       {
@@ -86,7 +86,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         terms: [
           {
             term: "FULL MISSION",
-            text: "The primary continuous flight from KSC Pad 39A all the way to Tranquility Base touchdown with zero resets.",
+            text: "The primary continuous 195-hour flight from KSC Pad 39A to Tranquility Base, lunar orbit docking, TEI, reentry, and Pacific Ocean splashdown with zero resets.",
           },
           {
             term: "MAX-Q",
@@ -178,6 +178,34 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
         ],
       },
+      {
+        heading: "RETURN",
+        paragraphs: [
+          "22–24 July 1969. With crew and lunar samples aboard CSM-107 Columbia, Eagle's Ascent Stage is jettisoned and the AJ10-137 SPS fires behind the Moon for Trans-Earth Injection (TEI). After a 60-hour Transearth Coast and MCC-5 trim, Columbia jettisons the Service Module 15 minutes before 400,000 ft Entry Interface, rides its ~2,700 K AVCOAT heat shield through S-band plasma blackout under CMC P63–P67 bank-angle lifting control (12-jet CM-RCS), and descends under 2 drogues and 3 Ringsail main chutes to Pacific Ocean splashdown near USS Hornet (CV-12).",
+        ],
+        terms: [
+          {
+            term: "TEI FULL",
+            text: "Starts in 110 km lunar orbit prior to LM jettison and far-side TEI SPS ignition, flying continuously home to Pacific splashdown.",
+          },
+          {
+            term: "TEC COAST",
+            text: "Transearth Coast across Earth–Moon space with MCC-5 midcourse targeting onto the -6.48° Entry Interface corridor (warpable up to 4,096×).",
+          },
+          {
+            term: "SM JETT",
+            text: "Service Module separation 15 minutes before Entry Interface, exposing CM-107's blunt AVCOAT heat shield on 12-jet CM-RCS.",
+          },
+          {
+            term: "ENTRY EI",
+            text: "Entry Interface at 400,000 ft (121.92 km) and 11.0 km/s: hypersonic lifting bank reversals, ~6.5 G peak deceleration, ~2,700 K plasma heating, and S-band blackout.",
+          },
+          {
+            term: "CHUTES",
+            text: "24,000 ft conical ribbon drogues, 10,000 ft triple 25.4 m Ringsail main parachutes, and ~9 m/s Pacific Ocean splashdown near USS Hornet.",
+          },
+        ],
+      },
     ],
   },
   {
@@ -226,6 +254,10 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           {
             term: "RNG / CLS",
             text: "Lunar Ascent & Rendezvous only: slant range and closing rate to CSM-107 Columbia tracked by the Rendezvous Radar.",
+          },
+          {
+            term: "HRNT / G-LD / ENT",
+            text: "Return & Reentry only: surface range to USS Hornet (CV-12), sensed atmospheric deceleration G-load, AVCOAT heat-shield temperature, Mach number, and chute sink rate.",
           },
           {
             term: "THR",
@@ -335,7 +367,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "AUTO and MANUAL",
         paragraphs: [
-          "In AUTO, the flight computer flies while a scripted AutomatedCrew presses real DSKY keys across all four legs (V16/V06 N62 during launch, V16 N40/N62 during cislunar flight, V16 N68 plus KEY REL alarm recovery during landing, and V16 N76 / V16 N81 during lunar ascent & rendezvous). The stick on screen moves to show what the active autopilot is doing.",
+          "In AUTO, the flight computer flies while a scripted AutomatedCrew presses real DSKY keys across all five legs (V16/V06 N62 during launch, V16 N40/N62 during cislunar flight, V16 N68 plus KEY REL alarm recovery during landing, V16 N76 / V16 N81 during lunar ascent & rendezvous, and V16 N40 / V16 N64 during TEI & atmospheric entry). The stick on screen moves to show what the active autopilot is doing.",
           "In MANUAL, the stick is yours. Drag it, or use the keyboard. In the landing you also control how fast you come down. The computer still helps, as it did for Neil Armstrong: you ask for a turn, and it works out which thrusters to fire.",
         ],
       },

@@ -22,17 +22,19 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
           PERILUNE
         </h1>
         <p className="obs-splash-lead">
-          Apollo 11, flown continuously from Pad 39A to the Moon by its working guidance computers.
+          Apollo 11, flown continuously across all 195 hours from Pad 39A to the Moon and home to
+          Pacific splashdown by its working guidance computers.
         </p>
         <p>
-          Perilune flies the full unbroken mission with zero resets: Saturn V liftoff, Earth orbit,
-          TLI, docking, three days of cislunar coast, lunar orbit, Eagle undocking &amp; gear
-          deployment, Tranquility Base touchdown, lunar liftoff leaving the Descent Stage behind,
-          and coelliptic rendezvous docking with CSM-107 Columbia. IBM&apos;s Instrument Unit LVDC
-          steers Saturn V boost and S-IVB TLI while an emulated Block II Apollo Guidance Computer
-          monitors, backs up, and takes full primary command from TD&amp;E through landing and lunar
-          orbit docking. Jump straight to any milestone checkpoint anytime, or take the controls
-          yourself.
+          Perilune flies the complete 5-stage unbroken mission with zero resets: Saturn V liftoff,
+          Earth orbit, TLI, docking, three days of cislunar coast, lunar orbit, Eagle undocking
+          &amp; gear deployment, Tranquility Base touchdown, lunar liftoff leaving the Descent Stage
+          behind, coelliptic rendezvous docking with CSM-107 Columbia, far-side TEI, Transearth
+          Coast, Service Module jettison, hypersonic plasma reentry, parachutes, and Pacific Ocean
+          splashdown near USS Hornet. IBM&apos;s Instrument Unit LVDC steers Saturn V boost and
+          S-IVB TLI while an emulated Block II Apollo Guidance Computer monitors, backs up, and
+          takes full primary command from TD&amp;E through landing, lunar orbit docking, and Earth
+          reentry. Jump straight to any milestone checkpoint anytime, or take the controls yourself.
         </p>
         <ul className="obs-splash-learn">
           <li>

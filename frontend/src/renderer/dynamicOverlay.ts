@@ -2103,7 +2103,7 @@ function buildReentryDynamicOverlays(
   // 6. CM Window Entry Horizon / Bank Reticle in `COCKPIT_LPD` mode
   if (overlays.lpdReticle && cameraMode === "COCKPIT_LPD") {
     const eyeBody = CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowEyeBodyM;
-    const lookAxis = vec3Normalize([0.84, 0.12, 0.52]);
+    const lookAxis = vec3Normalize(CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowLookAxisBody);
     const rightBody = vec3Normalize(vec3Cross(lookAxis, [0, 0, 1]), [0, 1, 0]);
     const upBody = vec3Cross(rightBody, lookAxis);
     const centerBody = vec3Add(eyeBody, vec3Scale(lookAxis, 0.68));

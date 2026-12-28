@@ -67,6 +67,16 @@ export const CM_REENTRY_GEOMETRY_CONSTANTS = {
   cmChuteDeckZM: 2.34,
   /** Commander / crew window eye position in CG-centered CM-107 Solo body frame (m). */
   cmSoloWindowEyeBodyM: [0.68, 0.34, 1.18] as Vec3,
+  /** Default pitch elevation of CM-107 Solo window sightline in body frame (rad). */
+  cmSoloWindowPitchRad: 0.42,
+  /** Default yaw offset of CM-107 Solo window sightline in body frame (rad). */
+  cmSoloWindowYawRad: 0.14,
+  /** Default unit look axis of CM-107 Solo window in body frame (shared by camera & reticle). */
+  cmSoloWindowLookAxisBody: [
+    Math.cos(0.42) * Math.cos(0.14),
+    Math.cos(0.42) * Math.sin(0.14),
+    Math.sin(0.42),
+  ] as Vec3,
   /** Axial shift converting CSM-local Z stations to CG-centered jettisoned SM-Only Z stations (m). */
   smOnlyZOffsetM: -3.6,
   /** SM-Only aft bulkhead Z in CG-centered SM body frame (m). */
@@ -131,6 +141,14 @@ const _rcsTip: Vec3Mut = [0, 0, 0];
 const _rcsMid: Vec3Mut = [0, 0, 0];
 const _rcsU: Vec3Mut = [1, 0, 0];
 const _rcsV: Vec3Mut = [0, 1, 0];
+const _exitRel: Vec3Mut = [0, 0, 0];
+
+/** Static Ringsail canopy dome elevation fractions (hoisted for zero per-frame allocations). */
+const RINGSAIL_Z_FRACS: readonly number[] = [0.0, 0.36, 0.74, 1.0];
+/** Static Ringsail canopy dome radius fractions (hoisted for zero per-frame allocations). */
+const RINGSAIL_R_FRACS: readonly number[] = [1.0, 0.94, 0.66, 0.2];
+/** Static AJ10-137 SPS vacuum plume axial ring fractions (hoisted for zero per-frame allocations). */
+const SPS_RING_FRACS: readonly number[] = [0.06, 0.22, 0.44, 0.7, 1.0];
 
 /** Rotate `(vx, vy, vz)` by unit quaternion `q` into `out` (zero allocations). */
 function rotateQuatXYZInto(q: Quat, vx: number, vy: number, vz: number, out: Vec3Mut): void {
@@ -752,9 +770,10 @@ export function pushEntryPlasmaBowShock(
   );
   buildOrthonormalBasisInto(_flowDir, _basisU, _basisV);
 
-  // Stagnation bow-shock nose sits ~1.72 m ahead of CM center along +flowDir
+  // Stagnation bow-shock nose sits ~2.25 m ahead of CM center along +flowDir so the
+  // detached parabolic shock completely envelopes the blunt heat shield across 0..25 deg AoA!
   const pulse = 1 + 0.035 * Math.sin(timeSec * 34) + 0.02 * Math.cos(timeSec * 57);
-  const standOffM = 1.72 * pulse;
+  const standOffM = 2.25 * pulse;
   _stagPt[0] = cmPos[0] + _flowDir[0] * standOffM;
   _stagPt[1] = cmPos[1] + _flowDir[1] * standOffM;
   _stagPt[2] = cmPos[2] + _flowDir[2] * standOffM;
@@ -779,11 +798,11 @@ export function pushEntryPlasmaBowShock(
     );
   }
 
-  // 1. Heated AVCOAT Heat-Shield Face Glow Rings (hugging CM's actual -Z_body shield face)
+  // 1. Heated AVCOAT Heat-Shield Face Glow Rings (strictly outside CM's -Z_body spherical cap)
   buildOrthonormalBasisInto(_shieldDir, _shieldU, _shieldV);
   for (let rIdx = 0; rIdx < 2; rIdx++) {
-    const faceDist = rIdx === 0 ? 1.46 : 1.16;
-    const faceR = rIdx === 0 ? 1.15 : 2.04;
+    const faceDist = rIdx === 0 ? 1.56 : 1.16;
+    const faceR = rIdx === 0 ? 1.12 : 2.08;
     _ringCenter[0] = cmPos[0] + _shieldDir[0] * faceDist;
     _ringCenter[1] = cmPos[1] + _shieldDir[1] * faceDist;
     _ringCenter[2] = cmPos[2] + _shieldDir[2] * faceDist;
@@ -806,8 +825,8 @@ export function pushEntryPlasmaBowShock(
   const innerStations = 5;
   for (let s = 0; s < innerStations; s++) {
     const f = s / (innerStations - 1); // 0..1
-    const backM = 0.08 + f * f * 4.4;
-    const radM = (0.58 + 2.38 * Math.pow(f, 0.62)) * (0.96 + 0.05 * Math.sin(timeSec * 29 + s));
+    const backM = 0.12 + f * f * 5.2;
+    const radM = (0.95 + 2.75 * Math.pow(f, 0.52)) * (0.96 + 0.05 * Math.sin(timeSec * 29 + s));
 
     _ringCenter[0] = _stagPt[0] - _flowDir[0] * backM;
     _ringCenter[1] = _stagPt[1] - _flowDir[1] * backM;
@@ -908,9 +927,9 @@ export function pushEntryPlasmaBowShock(
     const phase = timeSec * 7.5 + k * 1.73;
     const streakLen = wakeBaseLenM * (0.72 + 0.34 * Math.sin(phase * 0.45 + k));
 
-    // Root near outer bow-shock rim behind heat shield
-    const startBack = 2.6 + (k % 3) * 0.55;
-    const startR = 2.05 + (k % 2) * 0.45;
+    // Root near outer bow-shock rim strictly outside the 22 deg tilted heat-shield rim
+    const startBack = 2.8 + (k % 3) * 0.55;
+    const startR = 2.65 + (k % 2) * 0.45;
     const ca0 = Math.cos(baseAng) * startR;
     const sa0 = Math.sin(baseAng) * startR;
     _v0[0] = _stagPt[0] - _flowDir[0] * startBack + _basisU[0] * ca0 + _basisV[0] * sa0;
@@ -1051,23 +1070,10 @@ function pushSingleRingsailChute(
 
   batch.pushSegment(attachPt, _confluence, PALETTE.chuteRiser, 1.5, 0.16);
 
-  // 4 dome elevation stations (skirt -> lower ring -> upper sail -> apex vent crown)
-  // Dome profile follows authentic Apollo Ringsail hemisphere-cap curve
-  const zFracs0 = 0.0;
-  const zFracs1 = 0.36;
-  const zFracs2 = 0.74;
-  const zFracs3 = 1.0;
-  const rFracs0 = 1.0;
-  const rFracs1 = 0.94;
-  const rFracs2 = 0.66;
-  const rFracs3 = 0.2;
-
-  // Concentric Ringsail rings (alternating white & orange-accented rings)
-  const ringZ = [zFracs0, zFracs1, zFracs2, zFracs3];
-  const ringR = [rFracs0, rFracs1, rFracs2, rFracs3];
+  // Concentric Ringsail rings (alternating white & orange-accented rings, zero allocations)
   for (let s = 0; s < 4; s++) {
-    const dist = riserLenM + domeHeightM * ringZ[s];
-    const rad = canopyRadiusM * ringR[s];
+    const dist = riserLenM + domeHeightM * RINGSAIL_Z_FRACS[s];
+    const rad = canopyRadiusM * RINGSAIL_R_FRACS[s];
     _ringCenter[0] = attachPt[0] + splayAxis[0] * dist;
     _ringCenter[1] = attachPt[1] + splayAxis[1] * dist;
     _ringCenter[2] = attachPt[2] + splayAxis[2] * dist;
@@ -1087,6 +1093,14 @@ function pushSingleRingsailChute(
 
   // 12 shroud suspension lines + alternating Apollo International Orange / White gore ribs
   const gores = 12;
+  const zFracs0 = RINGSAIL_Z_FRACS[0];
+  const zFracs1 = RINGSAIL_Z_FRACS[1];
+  const zFracs2 = RINGSAIL_Z_FRACS[2];
+  const zFracs3 = RINGSAIL_Z_FRACS[3];
+  const rFracs0 = RINGSAIL_R_FRACS[0];
+  const rFracs1 = RINGSAIL_R_FRACS[1];
+  const rFracs2 = RINGSAIL_R_FRACS[2];
+  const rFracs3 = RINGSAIL_R_FRACS[3];
   for (let g = 0; g < gores; g++) {
     const ang = (g / gores) * Math.PI * 2;
     const ca = Math.cos(ang);
@@ -1320,9 +1334,28 @@ function appendUssHornetCarrier(batch: LineSegmentBatch, occluder: SolidMeshBuil
   ];
   batch.pushPolyline(flightDeck, PALETTE.hornetDeck, 1.85, 0.3, true);
 
-  // Solid flight deck slab occluder
-  const deckUnder: Vec3[] = flightDeck.map(([x, y, z]) => [x, y, z - 2.2]);
-  occluder.addClosedPrism(deckUnder, flightDeck);
+  // Split flight deck occluder into two strictly convex prisms so fan triangulation is exact:
+  // (a) Main axial flight deck hull prism, (b) Cantilevered port angled-deck sponson prism
+  const mainDeckTop: Vec3[] = [
+    hornetWorldPt(-12.5, 136, deckZ),
+    hornetWorldPt(12.5, 136, deckZ),
+    hornetWorldPt(18.5, 72, deckZ),
+    hornetWorldPt(19.5, -96, deckZ),
+    hornetWorldPt(15.5, -136, deckZ),
+    hornetWorldPt(-15.5, -136, deckZ),
+    hornetWorldPt(-16.5, 86, deckZ),
+  ];
+  const mainDeckBot: Vec3[] = mainDeckTop.map(([x, y, z]) => [x, y, z - 2.2]);
+  occluder.addClosedPrism(mainDeckBot, mainDeckTop);
+
+  const angledDeckTop: Vec3[] = [
+    hornetWorldPt(-16.5, 86, deckZ),
+    hornetWorldPt(-15.5, -136, deckZ),
+    hornetWorldPt(-26.5, -44, deckZ),
+    hornetWorldPt(-24.0, 44, deckZ),
+  ];
+  const angledDeckBot: Vec3[] = angledDeckTop.map(([x, y, z]) => [x, y, z - 2.2]);
+  occluder.addClosedPrism(angledDeckBot, angledDeckTop);
 
   // Structural deck support stanchions down to hangar hull
   for (const [sx, sy] of [
@@ -1513,10 +1546,11 @@ export function buildPacificRecoveryGeometry(
 
   // =========================================================================
   // 2. WIDE CURVED EARTH OCEANIC HORIZON GRID (15 km .. 1,200 km RADIUS)
-  //    Subdivided to short chords so lines stay strictly above the -36 m occluder
+  //    Subdivided to fine chords (wideSegs=216, radialSamples=96) so midpoint
+  //    sagitta stays strictly < 24 m < 36 m above the solid Earth occluder!
   // =========================================================================
   const wideRadiiM = [15_000, 40_000, 90_000, 180_000, 340_000, 560_000, 860_000, 1_200_000];
-  const wideSegs = 72;
+  const wideSegs = 216;
   for (let wIdx = 0; wIdx < wideRadiiM.length; wIdx++) {
     const radM = wideRadiiM[wIdx];
     const t = wIdx / (wideRadiiM.length - 1);
@@ -1533,7 +1567,7 @@ export function buildPacificRecoveryGeometry(
   }
 
   // 16 curved oceanic azimuth radials spanning 4 km -> 1,200 km
-  const radialSamples = 36;
+  const radialSamples = 96;
   for (let k = 0; k < 16; k++) {
     const a = (k / 16) * Math.PI * 2;
     const ca = Math.cos(a);
@@ -1806,11 +1840,9 @@ export function pushReentrySpsPlume(
   const exitBodyZ = c.spsGimbalPivotZM - c.spsNozzleLengthM;
 
   rotateQuatXYZInto(att, 0, 0, exitBodyZ, _v0);
-  const exitRel: Vec3 = [
-    structOriginRef[0] - cameraPosRef[0] + _v0[0],
-    structOriginRef[1] - cameraPosRef[1] + _v0[1],
-    structOriginRef[2] - cameraPosRef[2] + _v0[2],
-  ];
+  _exitRel[0] = structOriginRef[0] - cameraPosRef[0] + _v0[0];
+  _exitRel[1] = structOriginRef[1] - cameraPosRef[1] + _v0[1];
+  _exitRel[2] = structOriginRef[2] - cameraPosRef[2] + _v0[2];
   rotateQuatXYZInto(att, 0, 0, -1, _flowDir);
   buildOrthonormalBasisInto(_flowDir, _basisU, _basisV);
 
@@ -1818,14 +1850,13 @@ export function pushReentrySpsPlume(
   const maxLenM = (16.5 + 8.5 * frac) * pulse;
   const exitR = c.spsExitRadiusM * 0.92;
   const ribs = 10;
-  const ringFracs = [0.06, 0.22, 0.44, 0.7, 1.0];
 
-  for (let rIdx = 0; rIdx < ringFracs.length; rIdx++) {
-    const f = ringFracs[rIdx];
+  for (let rIdx = 0; rIdx < SPS_RING_FRACS.length; rIdx++) {
+    const f = SPS_RING_FRACS[rIdx];
     const dist = f * maxLenM;
-    _ringCenter[0] = exitRel[0] + _flowDir[0] * dist;
-    _ringCenter[1] = exitRel[1] + _flowDir[1] * dist;
-    _ringCenter[2] = exitRel[2] + _flowDir[2] * dist;
+    _ringCenter[0] = _exitRel[0] + _flowDir[0] * dist;
+    _ringCenter[1] = _exitRel[1] + _flowDir[1] * dist;
+    _ringCenter[2] = _exitRel[2] + _flowDir[2] * dist;
     const outerR = exitR * (1.0 + 3.8 * Math.pow(f, 0.84));
     const alphaOuter = clamp(1 - f * 0.74, 0.14, 0.96);
     lerpRgbaInto(
@@ -1881,9 +1912,9 @@ export function pushReentrySpsPlume(
       cur[2] = _ringCenter[2] + (_basisU[2] * ca + _basisV[2] * sa) * outerR;
 
       if (rIdx === 0) {
-        _v0[0] = exitRel[0] + (_basisU[0] * ca + _basisV[0] * sa) * exitR;
-        _v0[1] = exitRel[1] + (_basisU[1] * ca + _basisV[1] * sa) * exitR;
-        _v0[2] = exitRel[2] + (_basisU[2] * ca + _basisV[2] * sa) * exitR;
+        _v0[0] = _exitRel[0] + (_basisU[0] * ca + _basisV[0] * sa) * exitR;
+        _v0[1] = _exitRel[1] + (_basisU[1] * ca + _basisV[1] * sa) * exitR;
+        _v0[2] = _exitRel[2] + (_basisU[2] * ca + _basisV[2] * sa) * exitR;
         plumeBatch.pushSegment(_v0, cur, _colScratch, 1.5, glow);
       } else {
         plumeBatch.pushSegment(_prevRingPts[k], cur, _colScratch, 1.25, glow * 0.88);
@@ -1896,10 +1927,10 @@ export function pushReentrySpsPlume(
     }
   }
 
-  _v1[0] = exitRel[0] + _flowDir[0] * (maxLenM * 0.65);
-  _v1[1] = exitRel[1] + _flowDir[1] * (maxLenM * 0.65);
-  _v1[2] = exitRel[2] + _flowDir[2] * (maxLenM * 0.65);
-  plumeBatch.pushSegment(exitRel, _v1, PALETTE.spsPlumeCore, 2.5, 1.0);
+  _v1[0] = _exitRel[0] + _flowDir[0] * (maxLenM * 0.65);
+  _v1[1] = _exitRel[1] + _flowDir[1] * (maxLenM * 0.65);
+  _v1[2] = _exitRel[2] + _flowDir[2] * (maxLenM * 0.65);
+  plumeBatch.pushSegment(_exitRel, _v1, PALETTE.spsPlumeCore, 2.5, 1.0);
 }
 
 /**

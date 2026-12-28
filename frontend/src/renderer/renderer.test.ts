@@ -157,6 +157,7 @@ import { LINE_INSTANCE_STRIDE_FLOATS, LineSegmentBatch, SolidMeshBuilder } from 
 import type { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "./linePipeline";
 import {
   bodyPointToWorldEnu,
+  clamp,
   lmStructuralOriginEnu,
   mat4Identity,
   mat4LookAtCameraRelative,
@@ -5641,5 +5642,240 @@ describe("Stage 5: TEI, Reentry & Splashdown (CM-107, Plasma, ELS Parachutes, Pa
         }
       }
     }
+  });
+
+  it("regressions: 22 deg AoA bow-shock clearance, pre-jettison docked LM & 10.5 m continuity, oceanic sagitta, forward RADAR_BEAM, Hornet SURFACE_TRACK & NaN companion guard", () => {
+    // 1. Sev-1 #1: Every plasma bow-shock vertex clears CM-107 heat shield & solid occluder at 22 deg trim AoA
+    const aoaRad = 22 * DEG_TO_RAD;
+    const velDir22: Vec3 = [Math.sin(aoaRad), 0, -Math.cos(aoaRad)];
+    const plasmaBatch = new LineSegmentBatch(1024);
+    pushEntryPlasmaBowShock(plasmaBatch, [0, 0, 0], IDENTITY_QUAT, velDir22, 0.95, 2_700, 1_234);
+    const data = plasmaBatch.getDataView();
+    const c = CM_REENTRY_GEOMETRY_CONSTANTS;
+    let clippedVertices = 0;
+    for (let i = 0; i < plasmaBatch.segmentCount; i++) {
+      const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+      for (const base of [o, o + 3]) {
+        const px = data[base];
+        const py = data[base + 1];
+        const pz = data[base + 2];
+        const r = Math.hypot(px, py);
+        // Check against CM-107 solid occluder envelope (heat shield apex -1.48 .. cone top +2.18)
+        if (pz >= c.cmHeatShieldRimZM && pz <= c.cmTopZM) {
+          const t = (pz - c.cmHeatShieldRimZM) / (c.cmTopZM - c.cmHeatShieldRimZM);
+          const coneR = c.cmBaseRadiusM + (c.cmTopRadiusM - c.cmBaseRadiusM) * t;
+          if (r < coneR - 0.02) {
+            clippedVertices += 1;
+          }
+        } else if (pz >= c.cmHeatShieldApexZM && pz < c.cmHeatShieldRimZM) {
+          const capDepth = c.cmHeatShieldRimZM - c.cmHeatShieldApexZM;
+          const u = clamp((c.cmHeatShieldRimZM - pz) / capDepth, 0, 1);
+          const capR = c.cmBaseRadiusM * Math.sqrt(Math.max(0, 1 - u * u));
+          if (r < capR - 0.02) {
+            clippedVertices += 1;
+          }
+        }
+      }
+    }
+    expect(plasmaBatch.segmentCount).toBeGreaterThan(200);
+    expect(clippedVertices).toBe(0);
+
+    // 2. Sev-1 #3: Pre-jettison LM_JETTISON keeps LM-5 Ascent mounted & matches Stage 4 10.5 m radius!
+    const profile = getCameraStageProfile("TEI_REENTRY_SPLASHDOWN");
+    const preJettisonSnap = makeMockReentrySnapshot({
+      phase: "LM_JETTISON",
+      recoveryEnu: false,
+      lmJettisoned: false,
+      smJettisoned: false,
+      spsIgnited: false,
+      companions: [
+        {
+          id: "lm-ascent-jettisoned",
+          label: "LM-5 Eagle Ascent",
+          vehicleModel: "LM_EAGLE_ASCENT",
+          positionM: [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0],
+          velocityMps: [0, -1_630, 0],
+          attitude: IDENTITY_QUAT,
+          docked: true,
+        },
+      ],
+    });
+    expect(profile.getVehicleBoundingRadiusM(preJettisonSnap)).toBe(10.5);
+    expect(
+      profile.getVehicleBoundingRadiusM(
+        makeMockReentrySnapshot({ phase: "LM_JETTISON", lmJettisoned: true })
+      )
+    ).toBe(7.0);
+
+    const stub = createReentryStubContext();
+    const scene = new CmReentryScene();
+    scene.initGpu(stub.ctx);
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+    const vp = mat4Identity();
+    const ctrl = new CameraController();
+    ctrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+
+    ctrl.update(preJettisonSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      preJettisonSnap,
+      ctrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      1_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1); // Docked LM-5 Ascent rendered via lmDockedLocalMat!
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + Docked LM-5 Ascent
+    assertAllFinite(drawLists.companions[0].mvp);
+
+    // Pre-jettison without explicit companion entry STILL renders mated LM-5 Ascent (zero flicker)
+    const implicitDockedSnap = makeMockReentrySnapshot({
+      phase: "LM_JETTISON",
+      recoveryEnu: false,
+      lmJettisoned: false,
+      smJettisoned: false,
+      spsIgnited: false,
+      companions: undefined,
+    });
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      implicitDockedSnap,
+      ctrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      1_050,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1);
+    assertAllFinite(drawLists.companions[0].mvp);
+
+    // 3. Sev-2 #1: Outer curved oceanic horizon grid chord midpoints sit strictly above -36 m Earth occluder
+    const pacBatch = new LineSegmentBatch(4096);
+    const pacOcc = new SolidMeshBuilder();
+    buildPacificRecoveryGeometry(pacBatch, pacOcc);
+    const pacData = pacBatch.getDataView();
+    let sunkSegments = 0;
+    for (let i = 0; i < pacBatch.segmentCount; i++) {
+      const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+      const mx = 0.5 * (pacData[o] + pacData[o + 3]);
+      const my = 0.5 * (pacData[o + 1] + pacData[o + 4]);
+      const mz = 0.5 * (pacData[o + 2] + pacData[o + 5]);
+      const rFromEarthCenter = Math.hypot(mx, my, mz + EARTH_RADIUS);
+      if (rFromEarthCenter <= CM_REENTRY_GEOMETRY_CONSTANTS.pacificOccluderRadiusM) {
+        sunkSegments += 1;
+      }
+    }
+    expect(sunkSegments).toBe(0);
+
+    // 4. Sev-2 #2: RADAR_BEAM in EARTH_RECOVERY_ENU sits forward/quartering +vel (frames heat shield & bow shock!)
+    const plasmaSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      plasmaIntensity: 0.9,
+      heatShieldTempK: 2_600,
+      positionM: [-90_000, 5_000, 52_000],
+      velocityMps: [6_400, 0, -520],
+    });
+    ctrl.setMode("RADAR_BEAM");
+    ctrl.update(plasmaSnap, 1 / 60);
+    const radarState = ctrl.getCameraState();
+    const camFromTarget = vec3Sub(radarState.positionEnuM, radarState.targetEnuM);
+    expect(vec3Dot(camFromTarget, [1, 0, 0])).toBeGreaterThan(0);
+
+    // 5. Sev-2 #3: SURFACE_TRACK caps near <= 2.0 at recovery range & avoids Earth occlusion over horizon!
+    const [recNear, recFar] = profile.computeNearFar("SURFACE_TRACK", 12_000);
+    expect(recNear).toBeLessThanOrEqual(2.0);
+    expect(recFar).toBeGreaterThan(12_000);
+
+    const overHorizonSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_INTERFACE",
+      recoveryEnu: true,
+      positionM: [-450_000, 10_000, 121_920],
+      velocityMps: [10_900, 0, -1_230],
+    });
+    ctrl.setMode("SURFACE_TRACK");
+    ctrl.update(overHorizonSnap, 1 / 60);
+    const overHorizonCam = ctrl.getCameraState();
+    // Over-the-horizon vantage sits in the upper corridor near CM (NOT occluded 470 km away on Hornet!)
+    expect(
+      vec3Length(vec3Sub(overHorizonCam.positionEnuM, overHorizonSnap.vehicle.positionEnuM))
+    ).toBeLessThan(5_000);
+
+    const nearRecoverySnap = makeMockReentrySnapshot({
+      phase: "MAIN_CHUTES",
+      recoveryEnu: true,
+      mainChutesDeployFrac: 1.0,
+      positionM: [-30, 10, 1_200],
+      velocityMps: [-2, 0, -9.2],
+    });
+    ctrl.update(nearRecoverySnap, 1 / 60);
+    for (let k = 0; k < 40; k++) {
+      ctrl.update(nearRecoverySnap, 0.05);
+    }
+    const hornetTrackCam = ctrl.getCameraState();
+    // Within recovery range, SURFACE_TRACK sits aboard USS Hornet!
+    expect(
+      Math.hypot(
+        hornetTrackCam.positionEnuM[0] - CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM[0],
+        hornetTrackCam.positionEnuM[1] - CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM[1]
+      )
+    ).toBeLessThan(60);
+
+    // 6. Sev-2 #4: Non-finite companion positionM is safely skipped & Moon proxy clears nearby companion!
+    const nanCompPos: Vec3 = [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0];
+    const nanCompSnap = makeMockReentrySnapshot({
+      phase: "TEI_BURN",
+      recoveryEnu: false,
+      lmJettisoned: true,
+      smJettisoned: false,
+      positionM: nanCompPos,
+      companions: [
+        {
+          id: "bad-nan-comp",
+          label: "Corrupted Companion",
+          vehicleModel: "LM_EAGLE_ASCENT",
+          positionM: [Number.NaN, 0, 0],
+          velocityMps: [0, 0, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+        {
+          id: "lm-ascent-jettisoned",
+          label: "LM-5 Eagle Ascent",
+          vehicleModel: "LM_EAGLE_ASCENT",
+          positionM: [nanCompPos[0], nanCompPos[1] - 1_200, nanCompPos[2]],
+          velocityMps: [0, -2, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+    ctrl.setMode("CHASE_ORBIT");
+    ctrl.update(nanCompSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      nanCompSnap,
+      ctrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      2_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1); // NaN companion skipped!
+    assertAllFinite(drawLists.companions[0].mvp);
+    // Moon proxy nearest surface stays strictly behind the 1,200 m LM companion!
+    const moonMvp = drawLists.occluders[1].mvp;
+    const moonCenterDist = Math.hypot(moonMvp[12], moonMvp[13], moonMvp[14]);
+    const moonProxyR = moonMvp[10];
+    expect(moonCenterDist - moonProxyR).toBeGreaterThan(1_200 * 1.2);
+
+    scene.dispose();
+    expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
+    expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
   });
 });

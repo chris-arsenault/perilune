@@ -893,6 +893,9 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
     if (mode === "COCKPIT_LPD") {
       return [0.2, far];
     }
+    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
+      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
+    }
     const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
     return [near, far];
   },
@@ -1346,7 +1349,11 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
       // CM-107 + separating Service Module framing
       return 9.5;
     }
-    // LM_JETTISON, TEI_BURN, TRANSEARTH_COAST, MCC_RETURN_BURN: full CSM-107 Columbia
+    if (phase === "LM_JETTISON" && snapshot.reentry?.lmJettisoned === false) {
+      // Docked CSM-107 + LM-5 Ascent Stage (exact match to Stage 4 DOCKED_LUNAR_ORBIT 10.5 m!)
+      return 10.5;
+    }
+    // LM_JETTISON (post-sep), TEI_BURN, TRANSEARTH_COAST, MCC_RETURN_BURN: full CSM-107 Columbia
     return 7.0;
   },
 
@@ -1596,8 +1603,8 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
           structOrigin,
           attitude
         );
-        const basePitchRad = 0.42 + p.elevationRad;
-        const lookYawRad = 0.14 + p.azimuthRad;
+        const basePitchRad = CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowPitchRad + p.elevationRad;
+        const lookYawRad = CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowYawRad + p.azimuthRad;
         const dirBody: Vec3 = [
           Math.cos(basePitchRad) * Math.cos(lookYawRad),
           Math.cos(basePitchRad) * Math.sin(lookYawRad),
@@ -1610,7 +1617,8 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
       }
 
       case "SURFACE_TRACK": {
-        // Recovery observer aboard USS Hornet (CV-12) flight deck tracking CM-107 descent & splashdown
+        // Recovery observer aboard USS Hornet (CV-12) flight deck tracking CM-107 within recovery
+        // horizon (~180 km), and an Earth-limb corridor tracker when CM-107 is still over the horizon!
         const hornet = CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM;
         const obsDist = clamp(p.distanceM, 12, 160);
         const obsX = hornet[0] + Math.cos(p.azimuthRad) * obsDist * 0.25;
@@ -1620,22 +1628,52 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
           CM_REENTRY_GEOMETRY_CONSTANTS.hornetDeckHeightM +
           6.0 +
           Math.sin(clamp(p.elevationRad, 0, 0.75)) * 24.0;
-        const pos: Vec3Mut = [obsX, obsY, seaZ + eyeHeight];
-        const slantDist = vec3Length(vec3Sub(focusPos, pos));
+        const hornetEye: Vec3Mut = [obsX, obsY, seaZ + eyeHeight];
+        const slantDist = vec3Length(vec3Sub(focusPos, hornetEye));
+
+        if (slantDist > 180_000) {
+          // Over-the-horizon high-altitude entry: sit behind/above CM-107 looking through the
+          // capsule toward the curved Earth limb & Pacific recovery zone with zero Earth occlusion!
+          const localEast = vec3Normalize(vec3Cross([0, 1, 0], localUp), [1, 0, 0]);
+          const localNorth = vec3Cross(localUp, localEast);
+          const toZone = vec3Sub(hornetEye, focusPos);
+          const zEast =
+            toZone[0] * localEast[0] + toZone[1] * localEast[1] + toZone[2] * localEast[2];
+          const zNorth =
+            toZone[0] * localNorth[0] + toZone[1] * localNorth[1] + toZone[2] * localNorth[2];
+          const backAz = Math.atan2(-zNorth, -zEast);
+          const corridorDist = clamp(
+            Math.max(p.distanceM, framedChaseDistanceM ?? 32),
+            p.minDistM,
+            500_000
+          );
+          const offset = computeLocalTangentOrbitOffset(
+            backAz + p.azimuthRad,
+            Math.max(0.18, p.elevationRad),
+            corridorDist,
+            localUp
+          );
+          const pos = clampAboveOceanSurface(vec3Add(focusPos, offset), 10.0);
+          return { pos, target: focusPos, up: localUp, fovDeg: p.fovDeg, floorClearanceM: 10.0 };
+        }
+
         const teleT = clamp((slantDist - 250) / 16_000, 0, 1);
         const fovDeg = clamp(44 - teleT * 26, 18, 46);
-        return { pos, target: focusPos, up: [0, 0, 1], fovDeg, floorClearanceM: 0 };
+        return { pos: hornetEye, target: focusPos, up: [0, 0, 1], fovDeg, floorClearanceM: 0 };
       }
 
       case "RADAR_BEAM": {
-        // Entry / Wake Axis view: aligns obliquely with velocity during entry (heat shield + plasma!)
-        // and with parachute vertical axis during drogue/main chutes & splashdown
+        // Entry / Wake Axis view: sits obliquely forward/quartering +vel during entry so the camera
+        // frames the glowing AVCOAT heat shield, detached plasma bow shock & trailing ionized wake!
         let axisAz = p.azimuthRad;
         if (snapshot && mainF < 0.2 && !reentry?.splashedDown) {
           const vel = snapshot.vehicle.velocityEnuMps;
-          const hSpeed = Math.hypot(vel[0], vel[1]);
-          if (hSpeed > 10) {
-            axisAz = Math.atan2(-vel[1], -vel[0]) + p.azimuthRad;
+          const localEast = vec3Normalize(vec3Cross([0, 1, 0], localUp), [1, 0, 0]);
+          const localNorth = vec3Cross(localUp, localEast);
+          const vEast = vel[0] * localEast[0] + vel[1] * localEast[1] + vel[2] * localEast[2];
+          const vNorth = vel[0] * localNorth[0] + vel[1] * localNorth[1] + vel[2] * localNorth[2];
+          if (Math.hypot(vEast, vNorth) > 10) {
+            axisAz = Math.atan2(vNorth, vEast) + p.azimuthRad;
           }
         }
         const dist = clamp(
@@ -1671,6 +1709,9 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
     const far = Math.max(120_000_000, activeDistanceM * 40);
     if (mode === "COCKPIT_LPD") {
       return [0.2, far];
+    }
+    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
+      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
     }
     const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
     return [near, far];

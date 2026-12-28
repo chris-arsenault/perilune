@@ -59,6 +59,7 @@ import {
   type PacificRecoveryGeometry,
 } from "../geometry/cmReentryGeometry";
 import {
+  CSM_GEOMETRY_CONSTANTS,
   buildCsmStaticGeometry,
   buildSpsBellDynamicGeometry,
   type CsmAssemblyGeometry,
@@ -69,6 +70,7 @@ import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
   clamp,
   mat4CameraRelativeTranslation,
+  mat4Identity,
   mat4ModelBodyToCamRel,
   mat4Multiply,
   type Mat4,
@@ -101,6 +103,7 @@ interface CmReentryGpu {
 
 const DEFAULT_ECI_POS: Vec3 = [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0];
 const DEFAULT_MOON_POS_ECI: Vec3 = [EARTH_MOON_DISTANCE_M, 0, 0];
+const DEFAULT_RECOVERY_POS_ENU: Vec3 = [0, 0, 500];
 const DEFAULT_CSM_CG_BODY: Vec3 = [0, 0, 5.0];
 const DEFAULT_CM_CG_BODY: Vec3 = [-0.18, 0, -0.35];
 const ZERO_CG_BODY: Vec3 = [0, 0, 0];
@@ -270,6 +273,7 @@ export class CmReentryScene implements SceneDriver {
   // Pre-allocated Float32 matrices (zero per-frame allocations)
   private readonly vehicleModelMat = new Float32Array(16);
   private readonly vehicleMvpMat = new Float32Array(16);
+  private readonly lmDockedLocalMat = new Float32Array(16);
   private readonly earthModelMat = new Float32Array(16);
   private readonly earthMvpMat = new Float32Array(16);
   private readonly moonModelMat = new Float32Array(16);
@@ -288,6 +292,18 @@ export class CmReentryScene implements SceneDriver {
   private readonly cmPosCamRel: Vec3Mut = [0, 0, 0];
   private readonly velDirScratch: Vec3Mut = [0, 0, -1];
   private readonly chuteUpScratch: Vec3Mut = [0, 0, 1];
+
+  constructor() {
+    // Constant local transform placing docked LM-5 Ascent Stage nose-to-nose flush
+    // at CSM-107's forward docking collar (`[-0.18, 0, 12.90]`, 180 deg flip about +Y)
+    mat4Identity(this.lmDockedLocalMat);
+    this.lmDockedLocalMat[0] = -1;
+    this.lmDockedLocalMat[5] = 1;
+    this.lmDockedLocalMat[10] = -1;
+    this.lmDockedLocalMat[12] = CSM_GEOMETRY_CONSTANTS.lmDockedOriginBodyM[0];
+    this.lmDockedLocalMat[13] = CSM_GEOMETRY_CONSTANTS.lmDockedOriginBodyM[1];
+    this.lmDockedLocalMat[14] = CSM_GEOMETRY_CONSTANTS.lmDockedOriginBodyM[2];
+  }
 
   initGpu(ctx: SceneContext): void {
     if (this.gpu) {
@@ -497,22 +513,48 @@ export class CmReentryScene implements SceneDriver {
       }
     }
 
-    // 2. Detached Companions (`lm-ascent-jettisoned`, `sm-jettisoned`) via Float64 subtraction
-    let maxNearCompanionDistM = 0;
+    // 2. Docked & Detached Companions (`lm-ascent-jettisoned`, `sm-jettisoned`) via Float64 subtraction
+    let maxNearCompanionCamDistM = 0;
+    let drewLmAscent = false;
     const companions = snapshot?.companionBodies;
     if (companions && companions.length > 0) {
       for (let i = 0; i < companions.length; i++) {
         const comp = companions[i];
+        const isLmComp =
+          comp.vehicleModel === "LM_EAGLE_ASCENT" || comp.id === "lm-ascent-jettisoned";
         if (comp.docked) {
+          if (!isCmSolo && isLmComp && !drewLmAscent) {
+            const slot = drawLists.acquireCompanionSlot(res.lmAscentCompanion);
+            mat4Multiply(this.vehicleModelMat, this.lmDockedLocalMat, this.compModelMat);
+            mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+            drewLmAscent = true;
+          }
           continue;
+        }
+        if (
+          !Number.isFinite(comp.positionM[0]) ||
+          !Number.isFinite(comp.positionM[1]) ||
+          !Number.isFinite(comp.positionM[2])
+        ) {
+          continue;
+        }
+        if (isLmComp) {
+          if (drewLmAscent) {
+            continue;
+          }
+          drewLmAscent = true;
         }
         this.compVehRel[0] = comp.positionM[0] - originEci[0];
         this.compVehRel[1] = comp.positionM[1] - originEci[1];
         this.compVehRel[2] = comp.positionM[2] - originEci[2];
 
-        const dComp = Math.hypot(this.compVehRel[0], this.compVehRel[1], this.compVehRel[2]);
-        if (dComp > maxNearCompanionDistM && dComp < 50_000) {
-          maxNearCompanionDistM = dComp;
+        const dCompCam = Math.hypot(
+          this.compVehRel[0] - camPosRel[0],
+          this.compVehRel[1] - camPosRel[1],
+          this.compVehRel[2] - camPosRel[2]
+        );
+        if (Number.isFinite(dCompCam) && dCompCam > maxNearCompanionCamDistM && dCompCam < 50_000) {
+          maxNearCompanionCamDistM = dCompCam;
         }
 
         const compGpu = this.resolveCompanionGpu(res, comp);
@@ -520,6 +562,13 @@ export class CmReentryScene implements SceneDriver {
         mat4ModelBodyToCamRel(this.compVehRel, comp.attitude, camPosRel, this.compModelMat);
         mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
       }
+    }
+    // Keep LM-5 Ascent Stage visually mated nose-to-nose during pre-jettison LM_JETTISON
+    // even when no explicit docked companion entry is attached to the snapshot!
+    if (!isCmSolo && !drewLmAscent && reentry?.lmJettisoned === false) {
+      const slot = drawLists.acquireCompanionSlot(res.lmAscentCompanion);
+      mat4Multiply(this.vehicleModelMat, this.lmDockedLocalMat, this.compModelMat);
+      mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
     }
 
     // 3. Dual-Body Earth & Moon Spheres (Angular-Size-Preserving & Occlusion-Safe!)
@@ -539,12 +588,17 @@ export class CmReentryScene implements SceneDriver {
 
     const earthDistTrue = Math.hypot(this.earthCamRel[0], this.earthCamRel[1], this.earthCamRel[2]);
     const moonDistTrue = Math.hypot(this.moonCamRel[0], this.moonCamRel[1], this.moonCamRel[2]);
+    const trueSurfaceAltM = Math.max(
+      0,
+      Math.min(earthDistTrue - EARTH_RADIUS, moonDistTrue - MOON_RADIUS)
+    );
+    const companionClearanceM = Math.min(maxNearCompanionCamDistM * 1.5, trueSurfaceAltM * 0.85);
     const baseClearanceM =
       camera.mode === "COCKPIT_LPD"
-        ? Math.max(100, maxNearCompanionDistM * 1.25)
+        ? Math.max(100, companionClearanceM)
         : camera.distanceM > 50_000
-          ? camera.distanceM * 2.0
-          : Math.max(120, camera.distanceM * 5, maxNearCompanionDistM * 1.35);
+          ? Math.max(camera.distanceM * 2.0, companionClearanceM)
+          : Math.max(120, camera.distanceM * 5, companionClearanceM);
 
     let earthProxyR: number;
     let moonProxyR: number;
@@ -790,7 +844,7 @@ export class CmReentryScene implements SceneDriver {
   ): void {
     const { gl } = ctx;
     const reentry = snapshot?.reentry;
-    const vPos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 500];
+    const vPos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : DEFAULT_RECOVERY_POS_ENU;
     const vehicleAtt: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
     const rawCgBody: Vec3 = snapshot ? snapshot.vehicle.mass.cgBodyM : DEFAULT_CM_CG_BODY;
     const cgBody: Vec3 =

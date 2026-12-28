@@ -18,6 +18,8 @@
 import {
   DEFAULT_PERTURBATIONS,
   DEG_TO_RAD,
+  FOOTPAD_Z_BODY_M,
+  IDENTITY_QUAT,
   LM_ASCENT_SPEC,
   MOON_MU,
   MOON_RADIUS,
@@ -287,6 +289,15 @@ function sanitizeVec3(v: Vec3, fallback: Vec3 = ZERO_VEC3): Vec3 {
   return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) ? v : fallback;
 }
 
+function sanitizeQuat(q: Quat): Quat {
+  return Number.isFinite(q[0]) &&
+    Number.isFinite(q[1]) &&
+    Number.isFinite(q[2]) &&
+    Number.isFinite(q[3])
+    ? q
+    : IDENTITY_QUAT;
+}
+
 /**
  * Compute composite mass, 3D CG position in LM structural body frame, and full symmetric 3x3
  * inertia tensor for the LM-5 Eagle Ascent Stage (or stacked LM prior to staging).
@@ -543,7 +554,10 @@ export function computeP12AscentSteering(
   const vInertial = vecAdd(safeVelEnu, vecCross(MOON_TRANQUILITY_GRAVITY_FRAME.omegaVec, rVec));
 
   // Target orbital angular momentum unit normal (default [0, -1, 0] = South for retrograde Westward orbit)
-  const uH = vecNormalize(options?.targetOrbitNormalEnu ?? [0, -1, 0], [0, -1, 0]);
+  const uH = vecNormalize(
+    sanitizeVec3(options?.targetOrbitNormalEnu ?? [0, -1, 0], [0, -1, 0]),
+    [0, -1, 0]
+  );
   // In-plane downrange horizontal unit vector (uH x uR -> West [-1, 0, 0] at origin)
   const uTheta = vecNormalize(vecCross(uH, uR), [-1, 0, 0]);
   // Orthonormal out-of-plane unit vector aligned with uH (uR x uTheta -> South [0, -1, 0])
@@ -706,12 +720,26 @@ export function computeAscentRcsChannelWords(
   }
 ): { readonly rcsChannel5: number; readonly rcsChannel6: number; readonly attitudeErrorRad: Vec3 } {
   // Authentic Apollo LM Ascent DAP phase-plane deadbands prevent pulse chatter on lightweight ascent stage
-  const deadband = options?.deadbandRad ?? 1.2 * DEG_TO_RAD;
-  const rateDeadband = options?.rateDeadbandRadPerSec ?? 1.4 * DEG_TO_RAD;
-  const brakeAccel = options?.brakeAccelRadPerSec2 ?? 0.25;
-  const fourJetThreshold = options?.fourJetThresholdRad ?? 10.0 * DEG_TO_RAD;
+  const deadband =
+    options?.deadbandRad !== undefined ? finiteNonNeg(options.deadbandRad) : 1.2 * DEG_TO_RAD;
+  const rateDeadband =
+    options?.rateDeadbandRadPerSec !== undefined
+      ? finiteNonNeg(options.rateDeadbandRadPerSec)
+      : 1.4 * DEG_TO_RAD;
+  const brakeAccel = Math.max(
+    1e-4,
+    options?.brakeAccelRadPerSec2 !== undefined ? finiteNonNeg(options.brakeAccelRadPerSec2) : 0.25
+  );
+  const fourJetThreshold =
+    options?.fourJetThresholdRad !== undefined
+      ? finiteNonNeg(options.fourJetThresholdRad)
+      : 10.0 * DEG_TO_RAD;
 
-  let qErr = quatMul(quatConj(quatNormalize(attitude)), quatNormalize(desiredAttitude));
+  const qAtt = quatNormalize(sanitizeQuat(attitude));
+  const qDes = quatNormalize(sanitizeQuat(desiredAttitude));
+  const omega = sanitizeVec3(omegaBodyRadPerSec);
+
+  let qErr = quatMul(quatConj(qAtt), qDes);
   if (qErr[0] < 0) {
     qErr = [-qErr[0], -qErr[1], -qErr[2], -qErr[3]];
   }
@@ -731,9 +759,9 @@ export function computeAscentRcsChannelWords(
     return 0;
   };
 
-  const rollSign = axisCmd(errBody[0], omegaBodyRadPerSec[0]);
-  const pitchSign = axisCmd(errBody[1], omegaBodyRadPerSec[1]);
-  const yawSign = axisCmd(errBody[2], omegaBodyRadPerSec[2]);
+  const rollSign = axisCmd(errBody[0], omega[0]);
+  const pitchSign = axisCmd(errBody[1], omega[1]);
+  const yawSign = axisCmd(errBody[2], omega[2]);
 
   const maxErr = Math.max(Math.abs(errBody[0]), Math.abs(errBody[1]), Math.abs(errBody[2]));
   const fourJet = maxErr > fourJetThreshold;
@@ -769,8 +797,8 @@ export function createAscentPresetInitialState(
 ): LmAscentInitialCondition {
   const siteBase = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
   const terrainZ = getSurfaceEnuZ(siteBase[0], siteBase[1], true);
-  // LM Ascent Stage sits ~3.8 m above footpad regolith contact on top of the Descent Stage
-  const posEnuM: Vec3 = [siteBase[0], siteBase[1], terrainZ + 3.8];
+  // Align surface rest height with landed LM footpad datum (terrainZ - FOOTPAD_Z_BODY_M = terrainZ + 2.35 m)
+  const posEnuM: Vec3 = [siteBase[0], siteBase[1], terrainZ - FOOTPAD_Z_BODY_M];
   const attitude = buildTranquilitySurfaceAttitude(posEnuM);
 
   const isImmediateLiftoff = preset === "ASCENT_LIFTOFF";

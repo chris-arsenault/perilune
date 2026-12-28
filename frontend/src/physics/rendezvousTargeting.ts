@@ -12,6 +12,7 @@
 
 import {
   DEG_TO_RAD,
+  FOOTPAD_Z_BODY_M,
   IDENTITY_QUAT,
   LM_ASCENT_SPEC,
   MOON_J2,
@@ -20,6 +21,7 @@ import {
   MOON_RADIUS,
   RAD_TO_DEG,
   STANDARD_G0,
+  TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
   type AscentScenarioPreset,
   type FullVehiclePropellantTree,
@@ -36,6 +38,7 @@ import {
   type MoonOrbitPlane,
 } from "./ephemeris";
 import { rk4CombineVec3 } from "./integrator";
+import { getSurfaceEnuZ } from "./terrain";
 import {
   clamp,
   invertMat3,
@@ -406,14 +409,20 @@ export function computeLunarOrbitalElementsMci(
 
 /** Check whether the straight line segment between two MCI points stays clear of the lunar sphere. */
 export function isLunarLosClear(posAMciM: Vec3, posBMciM: Vec3): boolean {
+  if (!isFiniteVec3(posAMciM) || !isFiniteVec3(posBMciM)) {
+    return false;
+  }
+  const rA = vecNorm(posAMciM);
+  const rB = vecNorm(posBMciM);
   const ab = vecSub(posBMciM, posAMciM);
   const abLenSq = vecDot(ab, ab);
   if (abLenSq < 1e-6) {
-    return vecNorm(posAMciM) >= MOON_RADIUS;
+    return Number.isFinite(rA) && rA > 0;
   }
+  const occultRadiusM = Math.min(MOON_RADIUS, rA, rB) - 1;
   const s = clamp(-vecDot(posAMciM, ab) / abLenSq, 0, 1);
   const closest = vecAddScaled(posAMciM, ab, s);
-  return vecNorm(closest) > MOON_RADIUS - 1;
+  return vecNorm(closest) > occultRadiusM;
 }
 
 // ---------------------------------------------------------------------------
@@ -678,11 +687,16 @@ export function computeRendezvousGeometryMci(
   const csmAltitudeM = csmOrbit.altitudeM;
   const deltaAltitudeM = csmAltitudeM - eagleAltitudeM;
 
-  // Local radial Up and in-plane forward horizontal unit vectors at Eagle
+  // Local radial Up and in-plane forward horizontal unit vectors at Eagle.
+  // When horizontal speed is small (e.g. SURFACE_STAY or early VERTICAL_RISE where lunar rotation
+  // is slightly Eastward), anchor forward to Columbia's orbital plane so elevation stays continuous.
   const uR = vecNormalize(pLm, moonPlane.basisX);
   const vHoriz = vecAddScaled(vLm, uR, -vecDot(vLm, uR));
+  const hLmHat = vecNormalize(eagleOrbit.angularMomentumMci, vecScale(moonPlane.basisZ, -1));
+  const hCsmHat = vecNormalize(csmOrbit.angularMomentumMci, vecScale(moonPlane.basisZ, -1));
   const fallbackFwd = vecNormalize(vecCross(vecScale(moonPlane.basisZ, -1), uR), moonPlane.basisY);
-  const uFwd = vecNormalize(vHoriz, fallbackFwd);
+  const csmPlaneFwd = vecNormalize(vecCross(hCsmHat, uR), fallbackFwd);
+  const uFwd = vecNorm(vHoriz) >= 50 ? vecNormalize(vHoriz, csmPlaneFwd) : csmPlaneFwd;
 
   const losUp = vecDot(relPos, uR);
   const losFwd = vecDot(relPos, uFwd);
@@ -699,8 +713,6 @@ export function computeRendezvousGeometryMci(
   const losClearOfMoon = isLunarLosClear(pLm, pCsm);
   const radarLocked = csmRangeM <= RENDEZVOUS_RADAR_MAX_RANGE_M && losClearOfMoon;
 
-  const hLmHat = vecNormalize(eagleOrbit.angularMomentumMci, vecScale(moonPlane.basisZ, -1));
-  const hCsmHat = vecNormalize(csmOrbit.angularMomentumMci, vecScale(moonPlane.basisZ, -1));
   const relativeInclinationDeg = Math.acos(clamp(vecDot(hLmHat, hCsmHat), -1, 1)) * RAD_TO_DEG;
 
   return {
@@ -755,7 +767,7 @@ export function computeCsiBurnPlanMci(
   );
   const r2 = MOON_RADIUS + targetCoellipticAltM;
 
-  const uR = vecScale(pLm, 1 / r1);
+  const uR = vecNormalize(pLm, moonPlane.basisX);
   const vHoriz = vecAddScaled(vLm, uR, -vecDot(vLm, uR));
   const fallbackT = vecNormalize(vecCross(vecScale(moonPlane.basisZ, -1), uR), moonPlane.basisY);
   const uT = vecNormalize(vHoriz, fallbackT);
@@ -801,7 +813,7 @@ export function computeCdhBurnPlanMci(
   const vCsm = sanitizeVec3(csmVelMci, ZERO_VEC3);
 
   const r1 = Math.max(vecNorm(pLm), MOON_RADIUS + 5_000);
-  const uR = vecScale(pLm, 1 / r1);
+  const uR = vecNormalize(pLm, moonPlane.basisX);
 
   // Align velocity tangent directly into CSM-107 Columbia's orbital plane normal (h_csm = r_csm x v_csm)
   const hCsmHat = vecNormalize(vecCross(pCsm, vCsm), vecScale(moonPlane.basisZ, -1));
@@ -893,12 +905,20 @@ export function solveLambertUniversalMci(
   orbitNormalHat: Vec3,
   mu: number = MOON_MU
 ): { readonly v1: Vec3; readonly v2: Vec3 } | null {
-  if (!isFiniteVec3(r1Vec) || !isFiniteVec3(r2Vec) || !Number.isFinite(tofSec) || tofSec <= 1e-3) {
+  if (
+    !isFiniteVec3(r1Vec) ||
+    !isFiniteVec3(r2Vec) ||
+    !isFiniteVec3(orbitNormalHat) ||
+    !Number.isFinite(tofSec) ||
+    tofSec <= 1e-3 ||
+    !Number.isFinite(mu) ||
+    mu <= 0
+  ) {
     return null;
   }
   const r1 = vecNorm(r1Vec);
   const r2 = vecNorm(r2Vec);
-  if (r1 < 1e3 || r2 < 1e3) return null;
+  if (r1 < 1e3 || r2 < 1e3 || vecNorm(orbitNormalHat) < 1e-12) return null;
 
   const cosDeltaNu = clamp(vecDot(r1Vec, r2Vec) / (r1 * r2), -1, 1);
   const cross = vecCross(r1Vec, r2Vec);
@@ -920,59 +940,124 @@ export function solveLambertUniversalMci(
   const evalT = (z: number): { readonly t: number; readonly y: number } | null => {
     const C = stumpffC(z);
     const S = stumpffS(z);
-    if (C <= 1e-12) return null;
+    if (!Number.isFinite(C) || !Number.isFinite(S) || C <= 1e-15) return null;
     const sqrtC = Math.sqrt(C);
     const y = r1 + r2 + (A * (z * S - 1)) / sqrtC;
-    if (y <= 1e-9) return null;
+    if (!Number.isFinite(y) || y <= 1e-9) return null;
     const x = Math.sqrt(y / C);
     const t = (x * x * x * S + A * Math.sqrt(y)) / sqrtMu;
+    if (!Number.isFinite(t) || t < 0) return null;
     return { t, y };
   };
 
-  // Bracket z in (-4*pi^2, 4*pi^2) where y(z) > 0 and t(z) crosses tofSec
-  let zLo = -4 * Math.PI * Math.PI;
-  let zHi = 4 * Math.PI * Math.PI - 1e-4;
-  // Advance zLo until y(zLo) > 0
-  for (let i = 0; i < 60; i++) {
-    const ev = evalT(zLo);
-    if (ev && ev.t <= tofSec) break;
-    if (!ev) {
-      zLo += 0.5;
-    } else {
-      zLo -= 2.0;
+  // Anchor bracketing at parabolic z = 0 where y(0) > 0 for every Δν in (0, 2π) \ {π}
+  const ev0 = evalT(0);
+  if (!ev0) return null;
+
+  const Z_MAX = 4 * Math.PI * Math.PI;
+  let zLo = 0;
+  let zHi = 0;
+  let bracketed = false;
+
+  if (Math.abs(ev0.t - tofSec) <= 1e-9 * Math.max(1, tofSec)) {
+    bracketed = true;
+  } else if (tofSec > ev0.t) {
+    // Elliptic branch: z in (0, 4*pi^2)
+    zLo = 0;
+    let zValid = 0;
+    let step = 1.0;
+    for (let i = 0; i < 64; i++) {
+      const zTry = zValid + step < Z_MAX - 1e-6 ? zValid + step : 0.5 * (zValid + Z_MAX);
+      const evTry = evalT(zTry);
+      if (!evTry) {
+        // Step back toward zValid if approaching a y = 0 or C = 0 asymptote
+        let lo = zValid;
+        let hi = zTry;
+        for (let b = 0; b < 40; b++) {
+          const mid = 0.5 * (lo + hi);
+          const evMid = evalT(mid);
+          if (!evMid) {
+            hi = mid;
+          } else {
+            lo = mid;
+            zValid = mid;
+            if (evMid.t >= tofSec) {
+              zHi = mid;
+              bracketed = true;
+              break;
+            }
+          }
+        }
+        break;
+      }
+      if (evTry.t >= tofSec) {
+        zHi = zTry;
+        bracketed = true;
+        break;
+      }
+      zLo = zTry;
+      zValid = zTry;
+      step *= 2;
     }
-    if (zLo >= zHi) return null;
-  }
-
-  // Ensure upper bound exceeds tofSec
-  let evHi = evalT(zHi);
-  if (!evHi || evHi.t < tofSec) {
-    zHi = 4 * Math.PI * Math.PI - 1e-6;
-    evHi = evalT(zHi);
-    if (!evHi || evHi.t < tofSec) {
-      return null;
+  } else {
+    // Hyperbolic branch: z < 0
+    zHi = 0;
+    let zValid = 0;
+    let step = 1.0;
+    for (let i = 0; i < 64; i++) {
+      const zTry = zValid - step;
+      if (zTry < -1_000) break;
+      const evTry = evalT(zTry);
+      if (!evTry) {
+        // For A > 0, bisect inside the y > 0 boundary where t(z) -> 0+
+        let bad = zTry;
+        let good = zValid;
+        for (let b = 0; b < 56; b++) {
+          const mid = 0.5 * (bad + good);
+          const evMid = evalT(mid);
+          if (!evMid) {
+            bad = mid;
+          } else if (evMid.t <= tofSec) {
+            zLo = mid;
+            bracketed = true;
+            break;
+          } else {
+            good = mid;
+            zHi = mid;
+          }
+        }
+        break;
+      }
+      if (evTry.t <= tofSec) {
+        zLo = zTry;
+        bracketed = true;
+        break;
+      }
+      zHi = zTry;
+      zValid = zTry;
+      step *= 2;
     }
   }
 
-  let z = 0;
-  let ev = evalT(z);
-  if (!ev) {
-    z = 0.5 * (zLo + zHi);
-    ev = evalT(z);
-  }
+  if (!bracketed) return null;
 
-  // Safeguarded bisection + secant convergence to < 1e-8 s
-  for (let iter = 0; iter < 64; iter++) {
+  let ev: { readonly t: number; readonly y: number } | null = evalT(0.5 * (zLo + zHi)) ?? ev0;
+
+  // Safeguarded bisection to sub-microsecond accuracy
+  for (let iter = 0; iter < 80; iter++) {
     const mid = 0.5 * (zLo + zHi);
     const evMid = evalT(mid);
     if (!evMid) {
-      zLo = mid;
+      if (A > 0) {
+        zLo = mid;
+      } else {
+        zHi = mid;
+      }
       continue;
     }
     const err = evMid.t - tofSec;
-    z = mid;
     ev = evMid;
-    if (Math.abs(err) < 1e-7 || zHi - zLo < 1e-12) {
+    if (Math.abs(err) <= 1e-9 * Math.max(1, tofSec) || zHi - zLo < 1e-13) {
       break;
     }
     if (err < 0) {
@@ -982,14 +1067,17 @@ export function solveLambertUniversalMci(
     }
   }
 
-  if (!ev) return null;
+  if (!ev || Math.abs(ev.t - tofSec) > 1e-3 * Math.max(1, tofSec)) {
+    return null;
+  }
   const f = 1 - ev.y / r1;
   const g = A * Math.sqrt(ev.y / mu);
   const gDot = 1 - ev.y / r2;
-  if (Math.abs(g) < 1e-9) return null;
+  if (!Number.isFinite(g) || Math.abs(g) < 1e-9) return null;
 
   const v1 = vecScale(vecSub(r2Vec, vecScale(r1Vec, f)), 1 / g);
   const v2 = vecScale(vecSub(vecScale(r2Vec, gDot), r1Vec), 1 / g);
+  if (!isFiniteVec3(v1) || !isFiniteVec3(v2)) return null;
   return { v1, v2 };
 }
 
@@ -1294,10 +1382,10 @@ export function computeTpfBrakingDeltaVMci(
   const vLat = vecAddScaled(vRel, uLos, -currentClosureSpeedMps);
   const lateralSpeedMps = vecNorm(vLat);
 
-  // Smooth piecewise-continuous Apollo braking gate velocity schedule
+  // Smooth piecewise-continuous Apollo braking gate velocity schedule (continuous at 5, 30, 150, 500, 1500 m)
   let targetClosureSpeedMps: number;
   if (rangeM > 1_500) {
-    targetClosureSpeedMps = clamp(Math.sqrt(2 * 0.06 * rangeM), 6.0, 12.0);
+    targetClosureSpeedMps = clamp(Math.sqrt(64 + 2 * 0.04 * (rangeM - 1_500)), 8.0, 12.0);
   } else if (rangeM > 500) {
     targetClosureSpeedMps = 3.0 + ((rangeM - 500) / 1_000) * 5.0;
   } else if (rangeM > 150) {
@@ -1305,7 +1393,7 @@ export function computeTpfBrakingDeltaVMci(
   } else if (rangeM > 30) {
     targetClosureSpeedMps = 0.35 + ((rangeM - 30) / 120) * 0.85;
   } else if (rangeM > 5) {
-    targetClosureSpeedMps = 0.14 + ((rangeM - 5) / 25) * 0.21;
+    targetClosureSpeedMps = 0.1 + ((rangeM - 5) / 25) * 0.25;
   } else {
     targetClosureSpeedMps = 0.1;
   }
@@ -1468,8 +1556,10 @@ export function createAscentRendezvousPresetState(
       // Surface-aligned CSM-107 Columbia positioned at optimal ~14.5 deg West lead angle at liftoff
       const leadDeg = preset === "ASCENT_LIFTOFF" ? 14.5 : 8.5;
       const csm = buildRetrogradeCircularOrbitMci(csmAltM, -leadDeg * DEG_TO_RAD, moonPlane);
+      const siteBase = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
+      const terrainZ = getSurfaceEnuZ(siteBase[0], siteBase[1], true);
       const siteMci = tranquilityEnuToMoonInertial(
-        [0, 0, 3.8],
+        [siteBase[0], siteBase[1], terrainZ - FOOTPAD_Z_BODY_M],
         ZERO_VEC3,
         IDENTITY_QUAT,
         0,

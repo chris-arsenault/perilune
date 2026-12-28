@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DEG_TO_RAD,
+  FOOTPAD_Z_BODY_M,
+  IDENTITY_QUAT,
   LM_ASCENT_SPEC,
   MOON_J2,
   MOON_MU,
@@ -9,6 +11,7 @@ import {
   TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
   type FullVehiclePropellantTree,
+  type Quat,
   type Vec3,
 } from "../contracts";
 import {
@@ -31,6 +34,7 @@ import {
   tranquilityEnuToMoonInertial,
   type MoonOrbitPlane,
 } from "./ephemeris";
+import { LmPhysicsEngine } from "./lmPhysics";
 import {
   LM_RCS_4JET_TRANSLATION_THRUST_N,
   LUNAR_DOCKING_MAX_RANGE_M,
@@ -45,6 +49,7 @@ import {
   computeTpiBurnPlanMci,
   convertAscentStateToLunarOrbitMci,
   createAscentRendezvousPresetState,
+  isLunarLosClear,
   solveLambertUniversalMci,
   stepMciOrbitalBody,
 } from "./rendezvousTargeting";
@@ -778,14 +783,249 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     const liftoffPreset = createAscentPresetInitialState("ASCENT_LIFTOFF");
     expect(liftoffPreset.staged).toBe(true);
     expect(liftoffPreset.apsIgnited).toBe(true);
+
+    // Surface rest height aligns with LM footpad datum (terrainZ - FOOTPAD_Z_BODY_M = terrainZ + 2.35 m)
+    const siteBase = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
+    const expectedZ = getSurfaceEnuZ(siteBase[0], siteBase[1], true) - FOOTPAD_Z_BODY_M;
+    expect(liftoffPreset.positionEnuM[2]).toBeCloseTo(expectedZ, 9);
+
+    // Surface-stay geometry keeps continuous elevation (no 180 deg flip from Eastward lunar rotation)
+    const surfacePreset = createAscentRendezvousPresetState("ASCENT_LIFTOFF", plane);
+    const surfaceGeom = computeRendezvousGeometryMci(
+      surfacePreset.lmPosMciM,
+      surfacePreset.lmVelMciMps,
+      surfacePreset.csmPosMciM,
+      surfacePreset.csmVelMciMps,
+      plane
+    );
+    expect(surfaceGeom.csmPhaseAngleDeg).toBeCloseTo(14.5, 1);
+    expect(surfaceGeom.csmElevationDeg).toBeGreaterThan(-10);
+    expect(surfaceGeom.csmElevationDeg).toBeLessThan(40);
+    expect(surfaceGeom.radarLocked).toBe(true);
   });
 
-  it("guards all public guidance & targeting functions cleanly against NaN, Infinity, and degenerate inputs", () => {
-    const nanVec: Vec3 = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  it("solves universal-variable Lambert transfers (< 1 m 2-body propagation) across short-way, long-way, and hyperbolic regimes", () => {
+    const orbitNormal: Vec3 = [0, 0, -1]; // Retrograde lunar equatorial plane
+    const r1 = MOON_RADIUS + 82_200;
+    const r2 = MOON_RADIUS + 110_000;
+    const r1Vec: Vec3 = [r1, 0, 0];
 
-    const steer = computeP12AscentSteering(nanVec, nanVec, Number.NaN, Number.NaN);
+    const pointAtRetroAngle = (rad: number, radius: number): Vec3 => [
+      radius * Math.cos(-rad),
+      radius * Math.sin(-rad),
+      0,
+    ];
+
+    // 1. Short-way elliptic 30 deg & 130 deg transfers
+    for (const { deg, tofSec } of [
+      { deg: 30, tofSec: 590 },
+      { deg: 130, tofSec: 2_560 },
+    ]) {
+      const r2Vec = pointAtRetroAngle(deg * DEG_TO_RAD, r2);
+      const sol = solveLambertUniversalMci(r1Vec, r2Vec, tofSec, orbitNormal, MOON_MU);
+      expect(sol).not.toBeNull();
+      const prop = stepMciOrbitalBody(
+        r1Vec,
+        sol!.v1,
+        tofSec,
+        EQUATORIAL_MOON_PLANE,
+        false,
+        ZERO_VEC3,
+        2.0
+      );
+      expect(vecDistance(prop.posMciM, r2Vec)).toBeLessThan(1.0);
+      expect(vecDistance(prop.velMciMps, sol!.v2)).toBeLessThan(0.01);
+    }
+
+    // 2. Long-way elliptic 230 deg transfer
+    const r2Long = pointAtRetroAngle(230 * DEG_TO_RAD, r2);
+    const tofLong = 4_600;
+    const solLong = solveLambertUniversalMci(r1Vec, r2Long, tofLong, orbitNormal, MOON_MU);
+    expect(solLong).not.toBeNull();
+    const propLong = stepMciOrbitalBody(
+      r1Vec,
+      solLong!.v1,
+      tofLong,
+      EQUATORIAL_MOON_PLANE,
+      false,
+      ZERO_VEC3,
+      2.0
+    );
+    expect(vecDistance(propLong.posMciM, r2Long)).toBeLessThan(1.0);
+    expect(vecDistance(propLong.velMciMps, solLong!.v2)).toBeLessThan(0.01);
+
+    // 3. Fast short-way hyperbolic transfer (60 deg in 420 s -> positive orbital energy!)
+    const r2Hyp = pointAtRetroAngle(60 * DEG_TO_RAD, r2);
+    const tofHyp = 420;
+    const solHyp = solveLambertUniversalMci(r1Vec, r2Hyp, tofHyp, orbitNormal, MOON_MU);
+    expect(solHyp).not.toBeNull();
+    const hypEnergy = 0.5 * vecNorm(solHyp!.v1) ** 2 - MOON_MU / r1;
+    expect(hypEnergy).toBeGreaterThan(0);
+    const propHyp = stepMciOrbitalBody(
+      r1Vec,
+      solHyp!.v1,
+      tofHyp,
+      EQUATORIAL_MOON_PLANE,
+      false,
+      ZERO_VEC3,
+      1.0
+    );
+    expect(vecDistance(propHyp.posMciM, r2Hyp)).toBeLessThan(1.0);
+
+    // 4. Degenerate / invalid geometries return null cleanly
+    expect(solveLambertUniversalMci(r1Vec, r1Vec, 1_000, orbitNormal, MOON_MU)).toBeNull(); // 0 deg
+    expect(solveLambertUniversalMci(r1Vec, [-r2, 0, 0], 3_000, orbitNormal, MOON_MU)).toBeNull(); // 180 deg
+    expect(solveLambertUniversalMci(r1Vec, r2Hyp, 0, orbitNormal, MOON_MU)).toBeNull();
+    expect(solveLambertUniversalMci(r1Vec, r2Hyp, 500, orbitNormal, -MOON_MU)).toBeNull();
+    expect(solveLambertUniversalMci(r1Vec, r2Hyp, 500, [Number.NaN, 0, -1], MOON_MU)).toBeNull();
+    expect(solveLambertUniversalMci(r1Vec, r2Hyp, 500, ZERO_VEC3, MOON_MU)).toBeNull();
+  });
+
+  it("preserves exact landed state, GET, propellants, and Descent Stage mass in resetFromExactLandedState", () => {
+    const descentEngine = new LmPhysicsEngine("FINAL_HOVER");
+    const landedSnap = descentEngine.getSnapshot();
+    const ascentEngine = new LmAscentPhysicsEngine("ASCENT_FULL");
+
+    const apsCarriedKg = 2_319;
+    const rcsCarriedKg = 214.625;
+    const expectedResidualDpsKg =
+      landedSnap.propellant.dpsFuelKg + landedSnap.propellant.dpsOxidizerKg;
+
+    const handedSnap = ascentEngine.resetFromExactLandedState({
+      landedState: landedSnap,
+      lmApsPropKg: apsCarriedKg,
+      lmRcsPropKg: rcsCarriedKg,
+      missionTimeSec: landedSnap.missionTimeSec,
+      getSec: landedSnap.getSec,
+    });
+
+    expect(ascentEngine.isStaged()).toBe(false);
+    expect(vecDistance(handedSnap.positionEnuM, landedSnap.positionEnuM)).toBeLessThan(1e-12);
+    expect(quatAbsDot(handedSnap.attitude, landedSnap.attitude)).toBeGreaterThan(1 - 1e-12);
+    expect(handedSnap.getSec).toBe(landedSnap.getSec);
+    expect(ascentEngine.getApsPropellantKg()).toBe(apsCarriedKg);
+    expect(ascentEngine.getRcsPropellantKg()).toBe(rcsCarriedKg);
+    expect(ascentEngine.getDescentStagePosEnuM()).toEqual(landedSnap.positionEnuM);
+    // Pre-staging total mass includes Descent Stage dry mass + residual DPS propellant left on surface
+    expect(handedSnap.mass.totalMassKg).toBeCloseTo(
+      LM_ASCENT_SPEC.dryMassKg +
+        LM_ASCENT_SPEC.descentStageLeftBehindDryMassKg +
+        expectedResidualDpsKg +
+        apsCarriedKg +
+        rcsCarriedKg,
+      4
+    );
+
+    // Firing pyrotechnic bolts drops Descent Stage dry + residual DPS mass immediately and freezes site pos
+    const afterStage = ascentEngine.step(0.05, {
+      fireStagingBolts: true,
+      apsArmed: true,
+      apsIgnited: false,
+      rcsChannel5: 0,
+      rcsChannel6: 0,
+    });
+    expect(afterStage.staged).toBe(true);
+    expect(afterStage.state.mass.totalMassKg).toBeCloseTo(
+      LM_ASCENT_SPEC.dryMassKg + apsCarriedKg + rcsCarriedKg,
+      4
+    );
+    expect(
+      vecDistance(afterStage.descentStagePosEnuM as Vec3, landedSnap.positionEnuM)
+    ).toBeLessThan(1e-12);
+  });
+
+  it("converges computeLunarLiftoffWindowSec across full 0..360 deg phase sweep for both immediate and 21.5h stays", () => {
+    const plane = createApollo11InclinedMoonPlane();
+    const siteEpochLonRad = 0.3;
+    const tCurSec = 370_000;
+    const rCsm = MOON_RADIUS + 110_000;
+    const vCsm = Math.sqrt(MOON_MU / rCsm);
+    const siteEnu: Vec3 = [0, 0, -FOOTPAD_Z_BODY_M];
+
+    for (const minStaySec of [0, 77_400]) {
+      for (const phaseDeg of [0, 45, 90, 135, 180, 225, 270, 315]) {
+        const lon = siteEpochLonRad + phaseDeg * DEG_TO_RAD;
+        const csmPos: Vec3 = [
+          rCsm * (Math.cos(lon) * plane.basisX[0] + Math.sin(lon) * plane.basisY[0]),
+          rCsm * (Math.cos(lon) * plane.basisX[1] + Math.sin(lon) * plane.basisY[1]),
+          rCsm * (Math.cos(lon) * plane.basisX[2] + Math.sin(lon) * plane.basisY[2]),
+        ];
+        const csmVel: Vec3 = [
+          vCsm * (Math.sin(lon) * plane.basisX[0] - Math.cos(lon) * plane.basisY[0]),
+          vCsm * (Math.sin(lon) * plane.basisX[1] - Math.cos(lon) * plane.basisY[1]),
+          vCsm * (Math.sin(lon) * plane.basisX[2] - Math.cos(lon) * plane.basisY[2]),
+        ];
+
+        const plan = computeLunarLiftoffWindowSec(
+          siteEnu,
+          csmPos,
+          csmVel,
+          tCurSec,
+          plane,
+          siteEpochLonRad,
+          { minStaySec, targetLeadPhaseDeg: 14.5 }
+        );
+        expect(plan.waitDurationSec).toBeGreaterThanOrEqual(minStaySec - 1e-6);
+        expect(plan.waitDurationSec).toBeLessThan(minStaySec + 8_000);
+        expect(Math.abs(plan.csmPhaseAtLiftoffDeg - 14.5)).toBeLessThan(0.15);
+      }
+    }
+  });
+
+  it("handles negative-relief terrain LOS, piecewise-continuous TPF gates, and guards all NaN/degenerate inputs", () => {
+    // 1. Negative-relief lunar terrain (r = MOON_RADIUS - 500 m): overhead CSM clear, behind-limb occulted
+    const rLow = MOON_RADIUS - 500;
+    const rCsm = MOON_RADIUS + 110_000;
+    expect(isLunarLosClear([rLow, 0, 0], [rCsm, 0, 0])).toBe(true); // Directly overhead
+    expect(isLunarLosClear([rLow, 0, 0], [rLow, 0, 0])).toBe(true); // Zero-length valid point
+    expect(isLunarLosClear([rLow, 0, 0], [-rCsm, 0, 0])).toBe(false); // Opposite side of Moon
+    expect(
+      isLunarLosClear(
+        [rLow, 0, 0],
+        [rCsm * Math.cos(40 * DEG_TO_RAD), rCsm * Math.sin(40 * DEG_TO_RAD), 0]
+      )
+    ).toBe(false); // Beyond geometric horizon (~20 deg)
+
+    // 2. Piecewise continuity of TPF braking schedule at every gate boundary (5, 30, 150, 500, 1500 m)
+    const csmPos: Vec3 = [rCsm, 0, 0];
+    const csmVel: Vec3 = [0, -Math.sqrt(MOON_MU / rCsm), 0];
+    for (const boundaryM of [5, 30, 150, 500, 1_500]) {
+      const below = computeTpfBrakingDeltaVMci(
+        [rCsm, boundaryM - 1e-3, 0],
+        csmVel,
+        csmPos,
+        csmVel
+      ).targetClosureSpeedMps;
+      const above = computeTpfBrakingDeltaVMci(
+        [rCsm, boundaryM + 1e-3, 0],
+        csmVel,
+        csmPos,
+        csmVel
+      ).targetClosureSpeedMps;
+      expect(Math.abs(above - below)).toBeLessThan(0.01);
+    }
+
+    // 3. NaN / Infinity / zero-brakeAccel domain guards across all guidance & targeting APIs
+    const nanVec: Vec3 = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    const nanQuat: Quat = [Number.NaN, Number.POSITIVE_INFINITY, 0, 0];
+
+    const steer = computeP12AscentSteering(nanVec, nanVec, Number.NaN, Number.NaN, {
+      targetOrbitNormalEnu: nanVec,
+    });
     expect(Number.isFinite(steer.velocityToGoMps)).toBe(true);
     expect(Number.isFinite(steer.timeToCutoffSec)).toBe(true);
+    expect(Number.isFinite(steer.commandedThrustDirEnu[0])).toBe(true);
+
+    const rcsBad = computeAscentRcsChannelWords(nanQuat, nanVec, IDENTITY_QUAT, {
+      brakeAccelRadPerSec2: 0,
+      deadbandRad: Number.NaN,
+      rateDeadbandRadPerSec: Number.NEGATIVE_INFINITY,
+    });
+    expect(Number.isFinite(rcsBad.attitudeErrorRad[0])).toBe(true);
+    expect(Number.isFinite(rcsBad.attitudeErrorRad[1])).toBe(true);
+    expect(Number.isFinite(rcsBad.attitudeErrorRad[2])).toBe(true);
+    expect(rcsBad.rcsChannel5).toBeGreaterThanOrEqual(0);
+    expect(rcsBad.rcsChannel6).toBeGreaterThanOrEqual(0);
 
     const liftoff = computeLunarLiftoffWindowSec(
       nanVec,

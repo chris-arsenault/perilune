@@ -742,7 +742,7 @@ export function TopBar({
               {...explain(
                 "graphics-btn",
                 () => buildGraphicsButtonPopup(graphics, graphicsOpen),
-                "bottom"
+                graphicsOpen ? "left" : "bottom"
               )}
             >
               GFX {enabledGraphicsCount}/{GRAPHICS_SETTING_ITEMS.length}

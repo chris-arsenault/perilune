@@ -1247,7 +1247,7 @@ export function buildGraphicsButtonPopup(graphics: GraphicsSettings, open = fals
   const tone: PopupTone = mode === "ULTRA" ? "emerald" : mode === "CLASSIC" ? "amber" : "cyan";
   return {
     category: "VIEWPORT",
-    title: "CHIMERA HD RENDER ENGINE (GFX)",
+    title: "CHIMERA HD ENGINE (GFX)",
     badge: { label: `${mode} · ${enabled}/${total}`, tone },
     what: "Controls the 8-feature Chimera HD WebGL2 rendering engine: lit dark technical surfaces, dynamic spill lighting, ray-marched atmospheres & volumetric plumes, analytical eclipse shadows, GPU silhouettes, procedural surface FX, and RGBA16F HDR Dual-Kawase bloom.",
     howToRead:

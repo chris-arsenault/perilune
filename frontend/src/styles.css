@@ -598,8 +598,8 @@ body,
 
 .obs-gfx-preset-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: 1fr;
+  gap: 5px;
   margin-bottom: 8px;
 }
 
@@ -4180,30 +4180,6 @@ body,
   margin-bottom: 4px;
 }
 
-.obs-root--phone .obs-phone-gfx-preset {
-  font-size: 12px;
-  padding: 6px 6px;
-  line-height: 1.2;
-  white-space: normal;
-  text-align: center;
-}
-
-.obs-root--phone .obs-phone-gfx-pill {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  font-size: 12px;
-  letter-spacing: 0.04em;
-  text-align: left;
-  white-space: normal;
-  line-height: 1.2;
-}
-
-.obs-root--phone .obs-phone-gfx-pill .obs-gfx-led {
-  margin-top: 0;
-}
-
 .obs-phone-gfx-pill-label {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -4228,6 +4204,30 @@ body,
 
 .obs-root--phone .obs-btn {
   font-size: 14px;
+}
+
+.obs-root--phone .obs-btn.obs-phone-gfx-preset {
+  font-size: 12px;
+  padding: 6px 6px;
+  line-height: 1.2;
+  white-space: normal;
+  text-align: center;
+}
+
+.obs-root--phone .obs-btn.obs-phone-gfx-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.obs-root--phone .obs-btn.obs-phone-gfx-pill .obs-gfx-led {
+  margin-top: 0;
 }
 
 .obs-root--phone .obs-phone-select {

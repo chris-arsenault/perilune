@@ -5930,7 +5930,7 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
       gfxBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     });
     const btnPopup = document.body.querySelector('[data-testid="observatory-popup"]');
-    expect(btnPopup?.textContent).toContain("CHIMERA HD RENDER ENGINE");
+    expect(btnPopup?.textContent).toContain("CHIMERA HD ENGINE (GFX)");
     expect(btnPopup?.textContent).toContain("ULTRA · 8/8");
 
     // Open GFX popover on click

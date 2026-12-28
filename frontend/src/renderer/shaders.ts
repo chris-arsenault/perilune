@@ -82,7 +82,8 @@ void main() {
     return;
   }
 
-  vec3 N = normalize(vWorldNormal);
+  float vnLen = length(vWorldNormal);
+  vec3 N = vnLen > 1e-5 ? (vWorldNormal / vnLen) : vec3(0.0, 0.0, 1.0);
   if (!gl_FrontFacing) {
     N = -N;
   }
@@ -93,8 +94,14 @@ void main() {
 
   float sunVis = uRayTracedShadows > 0.5 ? clamp(uSunVisibility, 0.0, 1.0) : 1.0;
   float ndl = dot(N, L);
-  float ndv = max(dot(N, V), 0.0);
-  float fresnel = pow(1.0 - ndv, 3.2);
+  float ndv = clamp(dot(N, V), 0.0, 1.0);
+  float oneMinusNdv = clamp(1.0 - ndv, 0.0, 1.0);
+  float fresnel = pow(oneMinusNdv, 3.2);
+
+  // Safe Blinn-Phong solar half-vector gated strictly by positive solar incidence
+  vec3 hSum = L + V;
+  float hLen = length(hSum);
+  float ndh = (ndl > 0.0 && hLen > 1e-5) ? clamp(dot(N, hSum / hLen), 0.0, 1.0) : 0.0;
 
   // Preserve deep Chimera matte-obsidian base (#05070b) so crisp wireframes dominate
   vec3 col = uColor.rgb;
@@ -103,9 +110,8 @@ void main() {
   if (uSurfaceKind == 1 || uSurfaceKind == 6 || uSurfaceKind == 7) {
     // VEHICLE_HULL (1), KSC_PAD (6), HEATSHIELD (7)
     float diff = max(ndl, 0.0) * sunVis;
-    vec3 H = normalize(L + V);
     float specPower = uSurfaceKind == 6 ? 18.0 : 36.0;
-    float spec = pow(max(dot(N, H), 0.0), specPower) * sunVis;
+    float spec = pow(ndh, specPower) * sunVis;
 
     vec3 sunlitTone = uSurfaceKind == 6
       ? vec3(0.048, 0.064, 0.094)
@@ -114,7 +120,7 @@ void main() {
       ? vec3(0.075, 0.095, 0.125)
       : vec3(0.155, 0.235, 0.355);
 
-    col += ambientFill * (0.45 + 0.55 * (1.0 - ndv));
+    col += ambientFill * (0.45 + 0.55 * oneMinusNdv);
     col += sunlitTone * diff + specTone * spec;
 
     // Subtle CAD micro-panel grazing sheen on spacecraft hulls
@@ -127,8 +133,8 @@ void main() {
 
     // Incandescent AVCOAT aft heat shield thermal glow during hypersonic reentry
     if (uSurfaceKind == 7 && uReentryHeat > 0.01) {
-      float aftMask = smoothstep(-0.35, -1.18, vLocalPos.z);
-      float stagMask = smoothstep(-0.95, -1.45, vLocalPos.z);
+      float aftMask = 1.0 - smoothstep(-1.18, -0.35, vLocalPos.z);
+      float stagMask = 1.0 - smoothstep(-1.45, -0.95, vLocalPos.z);
       vec3 glowCol = mix(
         vec3(0.45, 0.11, 0.03),
         vec3(0.95, 0.48, 0.14),
@@ -148,18 +154,18 @@ void main() {
     col += vec3(0.016, 0.030, 0.052) * (hA + hB * 0.45) * midMask;
 
     // Soft grazing horizon rim
-    col += uRimColor * (pow(1.0 - ndv, 4.0) * uRimIntensity * (0.22 + 0.78 * sunVis) * 0.42);
+    col += uRimColor * (pow(oneMinusNdv, 4.0) * uRimIntensity * (0.22 + 0.78 * sunVis) * 0.42);
   } else if (uSurfaceKind == 3) {
     // EARTH_GLOBE: deep-ocean navy day side, twilight terminator band, azure Fresnel limb
     float dayMask = smoothstep(-0.10, 0.18, ndl);
-    float termBand = exp(-pow((ndl + 0.02) / 0.095, 2.0));
-    vec3 H = normalize(L + V);
-    float oceanSpec = pow(max(dot(N, H), 0.0), 42.0) * dayMask;
+    float termX = (ndl + 0.02) / 0.095;
+    float termBand = exp(-(termX * termX));
+    float oceanSpec = pow(ndh, 42.0) * smoothstep(0.0, 0.12, ndl);
 
     col += vec3(0.030, 0.088, 0.175) * (0.24 + 0.76 * max(ndl, 0.0)) * dayMask;
     col += vec3(0.11, 0.22, 0.36) * oceanSpec;
     col += vec3(0.14, 0.068, 0.038) * termBand * (0.35 + 0.65 * fresnel);
-    col += uRimColor * (pow(1.0 - ndv, 2.75) * uRimIntensity * (0.14 + 0.86 * dayMask) * 0.72);
+    col += uRimColor * (pow(oneMinusNdv, 2.75) * uRimIntensity * (0.14 + 0.86 * dayMask) * 0.72);
   } else if (uSurfaceKind == 4) {
     // MOON_GLOBE: cool lunar regolith slate, soft Earthshine night fill, silver limb
     float dayMask = smoothstep(-0.04, 0.09, ndl);
@@ -167,15 +173,14 @@ void main() {
     col += vec3(0.068, 0.085, 0.114) * lunarDiff;
     // Subtle cool-blue Earthshine fill on lunar night side
     col += vec3(0.012, 0.024, 0.046) * (1.0 - dayMask) * (0.35 + 0.65 * fresnel);
-    col += uRimColor * (pow(1.0 - ndv, 3.4) * uRimIntensity * (0.16 + 0.84 * dayMask) * 0.56);
+    col += uRimColor * (pow(oneMinusNdv, 3.4) * uRimIntensity * (0.16 + 0.84 * dayMask) * 0.56);
   } else if (uSurfaceKind == 5) {
     // OCEAN: deep Pacific midnight blue + subtle dawn sun glint
     float diff = max(ndl, 0.0) * sunVis;
-    vec3 H = normalize(L + V);
-    float glint = pow(max(dot(N, H), 0.0), 48.0) * sunVis;
+    float glint = pow(ndh, 48.0) * smoothstep(0.0, 0.12, ndl) * sunVis;
     col += vec3(0.020, 0.058, 0.112) * (0.32 + 0.68 * diff);
     col += vec3(0.16, 0.26, 0.34) * glint;
-    col += uRimColor * (pow(1.0 - ndv, 3.8) * uRimIntensity * 0.45);
+    col += uRimColor * (pow(oneMinusNdv, 3.8) * uRimIntensity * 0.45);
   }
 
   // Dynamic plume / reentry plasma local point-light spill on nearby hulls, pad & terrain
@@ -191,9 +196,12 @@ void main() {
     float rNorm = dist / max(uPlumeLightRadius, 1.0);
     float atten = 1.0 / (1.0 + 1.8 * rNorm * rNorm);
     float fade = clamp(1.0 - rNorm * 0.22, 0.0, 1.0);
-    float wrapDiff = clamp((dot(N, Lp) + 0.35) / 1.35, 0.0, 1.0);
-    vec3 Hp = normalize(Lp + V);
-    float pSpec = pow(max(dot(N, Hp), 0.0), 18.0);
+    float ndlp = dot(N, Lp);
+    float wrapDiff = clamp((ndlp + 0.35) / 1.35, 0.0, 1.0);
+    vec3 hpSum = Lp + V;
+    float hpLen = length(hpSum);
+    float ndhp = (ndlp > 0.0 && hpLen > 1e-5) ? clamp(dot(N, hpSum / hpLen), 0.0, 1.0) : 0.0;
+    float pSpec = pow(ndhp, 18.0);
     col += uPlumeLightColor * (uPlumeLightIntensity * atten * fade * (wrapDiff * 0.40 + pSpec * 0.22));
   }
 

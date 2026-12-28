@@ -235,11 +235,12 @@ describe("MissionSimulation commands and time warp", () => {
     expect(held.crew.stick.pitch).toBe(0.5);
   });
 
-  it("instantiates Powered Descent, Saturn V Launch, and Cislunar/LOI via StageDirector with populated stage metadata", () => {
+  it("instantiates Powered Descent, Saturn V Launch, Cislunar/LOI, and Lunar Ascent & Rendezvous via StageDirector with populated stage metadata", () => {
     const stages = listRegisteredStages();
     expect(stages.map((s) => s.id)).toContain("POWERED_DESCENT");
     expect(stages.map((s) => s.id)).toContain("LAUNCH_TLI");
     expect(stages.map((s) => s.id)).toContain("CISLUNAR_LOI");
+    expect(stages.map((s) => s.id)).toContain("LUNAR_ASCENT_RENDEZVOUS");
 
     const controller = createStageController("POWERED_DESCENT", "FINAL_HOVER");
     expect(controller.stage.id).toBe("POWERED_DESCENT");
@@ -274,7 +275,17 @@ describe("MissionSimulation commands and time warp", () => {
     expect(defaultCtrl.getSnapshot().launch?.activeStage).toBe(1);
     expect(defaultCtrl.getSnapshot().mission?.activeLeg).toBe("LAUNCH");
 
-    expect(() => createStageController("LUNAR_ASCENT_RENDEZVOUS")).toThrow(/not registered/i);
+    const ascentCtrl = createStageController("LUNAR_ASCENT_RENDEZVOUS", "ASCENT_FULL");
+    expect(ascentCtrl.stage.id).toBe("LUNAR_ASCENT_RENDEZVOUS");
+    expect(ascentCtrl.stage.primaryBody).toBe("MOON");
+    expect(ascentCtrl.stage.flightComputer).toBe("LGC_LUMINARY");
+    expect(ascentCtrl.stage.maxTimeScale).toBe(256);
+    expect(ascentCtrl.terrainMeta).not.toBeNull();
+    expect(ascentCtrl.getSnapshot().ascent).toBeDefined();
+    expect(ascentCtrl.getSnapshot().vehicle.dps.ignited).toBe(false);
+    expect(ascentCtrl.getSnapshot().mission?.activeLeg).toBe("ASCENT");
+
+    expect(() => createStageController("TEI_REENTRY_SPLASHDOWN")).toThrow(/not registered/i);
   });
 
   it("enforces bounded event ring buffer and 2x trajectory compaction in FlightRecorder", () => {

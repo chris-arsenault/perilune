@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 import type { DapAxisPhasePlane, DskyKey } from "../contracts";
 import {
   ALARM_REACTION_SEC,
+  ASCENT_CREW_TAPE,
+  ASCENT_MILESTONE_KEYS,
+  ASCENT_PROCEDURES,
   AutomatedCrew,
+  buildAscentCrewCallout,
   buildContinuousCrewCallout,
   CISLUNAR_CREW_TAPE,
   CISLUNAR_PROCEDURES,
   CONTINUOUS_MILESTONE_KEYS,
   CREW_TAPE,
   DISPLAY_N62_KEYS,
+  getActiveAscentCrewCallout,
   getActiveCislunarCrewCallout,
   getActiveCrewCallout,
   getActiveLaunchCrewCallout,
@@ -19,7 +24,13 @@ import {
   MONITOR_N40_KEYS,
   MONITOR_N62_KEYS,
   MONITOR_N68_KEYS,
+  MONITOR_N76_KEYS,
   MONITOR_N81_KEYS,
+  PROCEED_KEYS,
+  SELECT_P12_KEYS,
+  SELECT_P32_KEYS,
+  SELECT_P34_KEYS,
+  SELECT_P35_KEYS,
 } from "./index";
 
 const TICK = 0.025;
@@ -175,6 +186,43 @@ describe("AutomatedCrew", () => {
     expect(keys.map((k) => k.key)).toEqual(MONITOR_N40_KEYS);
     expect(keys[0].t).toBeCloseTo(1_050, 6);
   });
+
+  it("executes Stage 4 ASCENT_PROCEDURES and dynamic ASCENT_MILESTONE_KEYS (V37E 12E, V16N76E, PRO, P32/P34/P35 V16N81E)", () => {
+    const crew = new AutomatedCrew(ASCENT_PROCEDURES);
+    crew.takeOver(0);
+    const prepKeys = run(crew, 0, 12);
+    expect(prepKeys.map((k) => k.key)).toEqual([...SELECT_P12_KEYS, ...MONITOR_N76_KEYS]);
+
+    const proKeys = run(crew, 113, 116);
+    expect(proKeys.map((k) => k.key)).toEqual(PROCEED_KEYS);
+
+    const dyn = new AutomatedCrew([]);
+    dyn.resetDynamic(400);
+    dyn.scheduleProcedure({
+      id: "ascent-csi",
+      missionTimeSec: 405,
+      keys: ASCENT_MILESTONE_KEYS.P32_CSI_SELECT,
+    });
+    dyn.scheduleProcedure({
+      id: "ascent-tpi",
+      missionTimeSec: 420,
+      keys: ASCENT_MILESTONE_KEYS.P34_TPI_SELECT,
+    });
+    dyn.scheduleProcedure({
+      id: "ascent-tpf",
+      missionTimeSec: 435,
+      keys: ASCENT_MILESTONE_KEYS.P35_TPF_SELECT,
+    });
+    const dynKeys = run(dyn, 400, 445);
+    expect(dynKeys.map((k) => k.key)).toEqual([
+      ...SELECT_P32_KEYS,
+      ...MONITOR_N81_KEYS,
+      ...SELECT_P34_KEYS,
+      ...MONITOR_N81_KEYS,
+      ...SELECT_P35_KEYS,
+      ...MONITOR_N81_KEYS,
+    ]);
+  });
 });
 
 describe("gimbalEquivalentStick", () => {
@@ -263,6 +311,25 @@ describe("Crew tape", () => {
     expect(getActiveCislunarCrewCallout(267_735)?.text).toContain("SPS ignition");
     expect(getActiveCislunarCrewCallout(268_105)?.text).toContain("in orbit around the Moon");
     expect(getActiveCislunarCrewCallout(300_000)).toBeNull();
+  });
+
+  it("provides ordered authentic Apollo 11 Stage 4 Lunar Ascent & Rendezvous callouts", () => {
+    expect(ASCENT_CREW_TAPE.length).toBe(11);
+    for (let i = 1; i < ASCENT_CREW_TAPE.length; i++) {
+      expect(ASCENT_CREW_TAPE[i].missionTimeSec).toBeGreaterThan(
+        ASCENT_CREW_TAPE[i - 1].missionTimeSec
+      );
+    }
+    expect(getActiveAscentCrewCallout(-120)?.text).toContain("cleared for takeoff");
+    expect(getActiveAscentCrewCallout(0)?.text).toContain("abort stage");
+    expect(getActiveAscentCrewCallout(10)?.text).toContain("Pitchover");
+    expect(getActiveAscentCrewCallout(435)?.text).toContain("back in lunar orbit");
+    expect(getActiveAscentCrewCallout(9_720)?.text).toContain("26.6 degrees");
+    expect(getActiveAscentCrewCallout(12_780)?.text).toContain("hard dock");
+
+    const dynamicDock = buildAscentCrewCallout("HARD_DOCK", 460_500, 460_500);
+    expect(dynamicDock.getLabel).toBe("127:55:00");
+    expect(dynamicDock.highlight).toBe(true);
   });
 
   it("supports generic time-windowed lookup via getActiveTapeEvent", () => {

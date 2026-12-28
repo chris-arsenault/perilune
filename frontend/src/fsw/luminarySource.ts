@@ -2070,6 +2070,11 @@ KLUMPP_ENTRY:
         QXCH    M_RET2                  # Save Bank 02 return address
         INCR    PHASE_TICKS
 
+        # 0. Stage 4 Lunar Ascent & Rendezvous programs (P12, P32, P33, P34, P35: PROG_ID <= 62)
+        CA      PROG_ID
+        AD      GM_PROG62
+        BZMF    KL_ASC_REND
+
         # 1. Check safety & touchdown cutoff discretes on Channel 0o30 (active-low!)
         READ    CHAN_MODE_FLAGS
         TS      M_TMP9                  # Cache Channel 0o30
@@ -2945,6 +2950,27 @@ P66_KLUMPP_FLY:
         TS      M_TMP1                  # dS_m
         TCF     P64_COMP
 
+# ---- P12 Powered Ascent & P32/P33/P34/P35 Rendezvous Standby (DPS Off, Hardware CDU Commands) ----
+        ROUTINE P12ASC
+KL_ASC_REND:
+        CA      ZERO
+        TS      THROT_CMD
+        TS      DPS_IGN_FLG
+        TS      TGO_WORD
+        TS      ACMD_S
+        TS      ACMD_Y
+        TS      ACMD_R
+        WRITE   CHAN_DPS_THROTTLE       # Keep Descent Propulsion System strictly OFF
+        TS      THRUST
+        # Mirror hardware CDU command counters (0o51..0o53) into DAP attitude targets
+        CA      CDUXCMD
+        TS      CDUX_CMD
+        CA      CDUYCMD
+        TS      CDUY_CMD
+        CA      CDUZCMD
+        TS      CDUZ_CMD
+        TCF     KL_PHASE_RET
+
 # ---- P68_LANDED: Engine Off, Surface Standby ----
         ROUTINE P68LAND
 P68LAND:
@@ -3045,6 +3071,7 @@ G_CUTOFF_MASK:  OCT     00203           # CONTACT (0o1) | ENG_STOP (0o2) | LANDE
 GM_CUTOFF_MASK: DEC     -131            # -0o203
 G_MODE_MASK:    OCT     00014           # Control mode bits 3..2
 G_POS_CLR:      OCT     77775           # Clear bit 1 (POS2)
+GM_PROG62:      DEC     -62
 GM_PROG63:      DEC     -63
 GM_PROG64:      DEC     -64
 GM_PROG65:      DEC     -65
@@ -4401,7 +4428,22 @@ KP_START_V37:
         TCF     KP_REFRESH
 
 KP_COMMIT_PROG:
-        # Validate program in {63, 64, 65, 66, 68}
+        # Validate program in {12, 32, 33, 34, 35, 63, 64, 65, 66, 68}
+        CA      KEY_BUF
+        AD      YM_P12
+        BZF     KP_SET_PROG
+        CA      KEY_BUF
+        AD      YM_P32
+        BZF     KP_SET_PROG
+        CA      KEY_BUF
+        AD      YM_P33
+        BZF     KP_SET_PROG
+        CA      KEY_BUF
+        AD      YM_P34
+        BZF     KP_SET_PROG
+        CA      KEY_BUF
+        AD      YM_P35
+        BZF     KP_SET_PROG
         CA      KEY_BUF
         AD      YM_P63
         BZF     KP_SET_PROG
@@ -4486,6 +4528,11 @@ YM_THREE:       DEC     -3
 YM_NINE:        DEC     -9
 Y_TEN:          DEC     10
 YM_V37:         DEC     -37
+YM_P12:         DEC     -12
+YM_P32:         DEC     -32
+YM_P33:         DEC     -33
+YM_P34:         DEC     -34
+YM_P35:         DEC     -35
 YM_P63:         DEC     -63
 YM_P64:         DEC     -64
 YM_P65:         DEC     -65
@@ -4688,10 +4735,17 @@ KL_DSKY_UPD:
 KL_NORM_DSKY:
         CA      ZERO
         TS      DSKY_R1_OCT
-        # Check selected display Noun (DISP_NOUN): 64 = LPD/AltRate/Alt, else 68 = Range/TGO/Vel
+        # Check selected display Noun (DISP_NOUN):
+        # 64 = LPD/AltRate/Alt, 76 = Ascent V_h/H_dot/Alt, 81 = Rendezvous Rng/RngRate/dV, else 68
         CA      DISP_NOUN
         AD      OM_PROG64
         BZF     KL_N64
+        CA      DISP_NOUN
+        AD      OM_NOUN76
+        BZF     KL_N76
+        CA      DISP_NOUN
+        AD      OM_NOUN81
+        BZF     KL_N81
         # Noun 68: R1 = Downrange (x100 m), R2 = TGO (s), R3 = Speed (m/s)
         CA      NAV_DOWNR
         MP      O_K032
@@ -4701,6 +4755,26 @@ KL_NORM_DSKY:
         TS      DSKY_R2
         CS      NAV_VS
         MP      O_K2048
+        TS      DSKY_R3
+        TCF     KL_RET
+KL_N76:
+        # Noun 76 (P12 Powered Ascent): R1 = V_horiz (m/s), R2 = H_dot (0.1 m/s), R3 = Alt (10 m)
+        # Driven strictly through Block II hardware input counters OPTY, INLINK, ALTM
+        CA      OPTY
+        TS      DSKY_R1
+        CA      INLINK
+        TS      DSKY_R2
+        CA      ALTM
+        TS      DSKY_R3
+        TCF     KL_RET
+KL_N81:
+        # Noun 81 (P32-P35 Rendezvous): R1 = Range (100 m), R2 = Range Rate (0.1 m/s), R3 = dV/Elev (0.1)
+        # Driven strictly through Block II hardware input counters RNRAD, RADARVEL, OPTX
+        CA      RNRAD
+        TS      DSKY_R1
+        CA      RADARVEL
+        TS      DSKY_R2
+        CA      OPTX
         TS      DSKY_R3
         TCF     KL_RET
 KL_N64:
@@ -4730,6 +4804,8 @@ OM_THROT_MIN:   DEC     -410
 OM_THROT_MAX:   DEC     -4095
 OM_AMIN_ROLL:   DEC     -512
 OM_PROG64:      DEC     -64
+OM_NOUN76:      DEC     -76
+OM_NOUN81:      DEC     -81
 O_CH14_ON:      OCT     30000
 O_MODE_MASK:    OCT     00014
 `;

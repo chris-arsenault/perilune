@@ -53,21 +53,30 @@ export function uplinkInitialState(
   e[FSW_ERASABLE.NAV_VY_SP] = toAgc15(
     Math.round(vehicle.velocityEnuMps[1] * FSW_SCALES.VEL_FINE_LSB_PER_MPS)
   );
-  e[FSW_ERASABLE.MASS_EST] = toAgc15(Math.round(clamp(vehicle.mass.totalMassKg, 6_850, 16_000)));
+  e[FSW_ERASABLE.MASS_EST] = toAgc15(Math.round(clamp(vehicle.mass.totalMassKg, 2_000, 16_000)));
 
   // Choose initial Luminary program & DSKY monitor noun for each scenario preset.
   // Unknown / other-stage presets fall back to P63, matching LmPhysicsEngine's PDI_FULL fallback.
   const progId =
-    preset === "HIGH_GATE_P64"
-      ? 64
-      : preset === "LOW_GATE_P66"
-        ? 66
-        : preset === "FINAL_HOVER"
-          ? 65
-          : 63;
-  const dispVerb = progId >= 65 ? 16 : 6;
-  const dispNoun = progId === 64 ? 64 : 68;
-  const radarPosBits = progId === 63 ? 0 : RADAR_CTRL_BITS.POS2;
+    preset === "ASCENT_FULL" || preset === "ASCENT_LIFTOFF"
+      ? 12
+      : preset === "CSI_BURN"
+        ? 32
+        : preset === "TPI_RENDEZVOUS"
+          ? 34
+          : preset === "LUNAR_DOCKING"
+            ? 35
+            : preset === "HIGH_GATE_P64"
+              ? 64
+              : preset === "LOW_GATE_P66"
+                ? 66
+                : preset === "FINAL_HOVER"
+                  ? 65
+                  : 63;
+  const isStage4 = progId < 63;
+  const dispVerb = isStage4 || progId >= 65 ? 16 : 6;
+  const dispNoun = progId === 12 ? 76 : isStage4 ? 81 : progId === 64 ? 64 : 68;
+  const radarPosBits = isStage4 || progId === 63 ? 0 : RADAR_CTRL_BITS.POS2;
 
   e[FSW_ERASABLE.PROG_ID] = toAgc15(progId);
   e[FSW_ERASABLE.DISP_VERB] = toAgc15(dispVerb);
@@ -90,12 +99,17 @@ export function uplinkInitialState(
   e[FSW_ERASABLE.CDUZ_PREV] = cz;
   e[FSW_ERASABLE.DAP_INIT_OK] = toAgc15(1);
 
-  // Pre-seed DPS throttle channel to match preset ignition state
-  const throtWord = Math.round(clamp(vehicle.dps.throttleCmd, 0, 1) * FSW_SCALES.THROT_MAX_WORD);
+  // Pre-seed DPS throttle channel to match preset ignition state (strictly OFF during Stage 4)
+  const dpsOn = !isStage4 && vehicle.dps.ignited;
+  const throtWord = dpsOn
+    ? Math.round(clamp(vehicle.dps.throttleCmd, 0, 1) * FSW_SCALES.THROT_MAX_WORD)
+    : 0;
   e[FSW_ERASABLE.THROT_CMD] = toAgc15(throtWord);
-  e[FSW_ERASABLE.DPS_IGN_FLG] = toAgc15(vehicle.dps.ignited ? 1 : 0);
-  const ch14 = vehicle.dps.ignited
-    ? throtWord | FSW_SCALES.THROT_IGN_BIT | FSW_SCALES.THROT_ARM_BIT
-    : FSW_SCALES.THROT_ARM_BIT;
+  e[FSW_ERASABLE.DPS_IGN_FLG] = toAgc15(dpsOn ? 1 : 0);
+  const ch14 = isStage4
+    ? 0
+    : dpsOn
+      ? throtWord | FSW_SCALES.THROT_IGN_BIT | FSW_SCALES.THROT_ARM_BIT
+      : FSW_SCALES.THROT_ARM_BIT;
   cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, ch14);
 }

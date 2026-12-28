@@ -25,47 +25,75 @@ import {
   APOLLO11_PDI_DOWNRANGE_ARC_M,
   APOLLO11_TARGET_PERILUNE_ALT_M,
   APOLLO11_DOI_PERILUNE_ALT_M,
+  APOLLO11_TPI_TRANSFER_ANGLE_RAD,
+  APS_ISP_VAC_SEC,
   buildCislunarAttitude,
   CislunarPhysicsEngine,
   clamp,
+  composeRcsChannelWords,
   computeApollo11FarSidePeriluneOutOfPlaneM,
+  computeAscentRcsChannelWords,
+  computeCdhBurnPlanMci,
+  computeCduGimbalAngles,
   computeCislunarGravityEci,
+  computeCsiBurnPlanMci,
   computeDoiBurnDeltaVMci,
   computeDynamicTliPlan,
   computeEarthGravityEnu,
+  computeLmAscentMassProperties,
   computeLmMassProperties,
   computeLoi2CircularizationDeltaVMci,
+  computeLunarLiftoffWindowSec,
   computeLunarOrbitElements,
+  computeLunarOrbitalElementsMci,
   computeMcc2DeltaVEci,
+  computeMidcourseRendezvousTrimMci,
+  computeP12AscentSteering,
+  computeRendezvousGeometryMci,
   computeSpsTliCompletionDeltaVEci,
+  computeTpfBrakingDeltaVMci,
+  computeTpiBurnPlanMci,
   computeTranquilitySiteEpochLonRad,
+  convertAscentStateToLunarOrbitMci,
   convertLaunchStateToCislunarInitial,
   convertLunarOrbitToLmInitial,
   createApollo11InclinedMoonPlane,
+  createAscentRendezvousPresetState,
   createInitialFullPropellantTree,
+  createInitialRcsJets,
   DPS_ISP_MAX_SEC,
   DPS_MAX_THRUST_N,
   EQUATORIAL_MOON_PLANE,
   getEarthAltitudeM,
   getMoonStateInPlaneEci,
   getTerrainMeta,
+  getTranquilityBasisMci,
   isOccultedByMoon,
+  LM_RCS_4JET_TRANSLATION_THRUST_N,
   LM5_APS_PROP_INITIAL_KG,
   LM5_DPS_FUEL_INITIAL_KG,
   LM5_DPS_OF_RATIO,
   LM5_DPS_OXIDIZER_INITIAL_KG,
   LM5_DRY_PLUS_ASCENT_KG,
   LM5_RCS_PROP_INITIAL_KG,
+  LmAscentPhysicsEngine,
   LmPhysicsEngine,
+  LUNAR_DOCKING_MAX_RANGE_M,
+  LUNAR_DOCKING_MAX_SPEED_MPS,
+  mat3MulVec,
+  mat3Transpose,
   moonInertialToTranquilityEnu,
   NOMINAL_LOI_DV_MPS,
   NOMINAL_TLI_DV_MPS,
   quatConj,
   quatMul,
+  quatNormalize,
   quatRotateVec,
   quatToEulerZYX,
   rk4CombineVec3,
   SaturnVPhysicsEngine,
+  stepMciOrbitalBody,
+  tranquilityEnuToMoonInertial,
   vecAdd,
   vecAddScaled,
   vecCross,
@@ -76,14 +104,20 @@ import {
   vecScale,
   vecSub,
   wrapAngleRad,
+  type AscentPhysicsStepResult,
   type CislunarActuatorCommand,
   type CislunarInitialCondition,
   type CislunarStepResult,
+  type CsiBurnPlanMci,
   type DoiBurnPlan,
   type DynamicTliPlan,
+  type LmAscentActuatorCommand,
+  type LunarLiftoffWindowPlan,
   type MoonOrbitPlane,
+  type P12AscentSteeringOutput,
   type SaturnVActuatorCommand,
   type SaturnVStepResult,
+  type TpiBurnPlanMci,
 } from "../physics";
 import {
   CISLUNAR_LOI_STAGE,
@@ -92,7 +126,10 @@ import {
   DEG_TO_RAD,
   EARTH_RADIUS,
   LAUNCH_TLI_STAGE,
+  LM_ASCENT_SPEC,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
   LUNAR_SOI_RADIUS_M,
+  MOON_INERTIAL_FRAME_DESCRIPTOR,
   MOON_MU,
   MOON_RADIUS,
   POWERED_DESCENT_STAGE,
@@ -102,6 +139,10 @@ import {
   TRANQUILITY_LAT_DEG,
   ZERO_VEC3,
   type AgcRomImage,
+  type AscentManeuverId,
+  type AscentPhase,
+  type AscentRendezvousTelemetry,
+  type AscentScenarioPreset,
   type CelestialBodyId,
   type CislunarEngineId,
   type CislunarScenarioPreset,
@@ -110,6 +151,7 @@ import {
   type CompanionBodyState,
   type CrewKeypress,
   type CrewTapeEvent,
+  type DpsState,
   type GuidancePhase,
   type LaunchScenarioPreset,
   type LaunchVehicleTelemetry,
@@ -124,6 +166,7 @@ import {
   type PerturbationConfig,
   type PoweredDescentPreset,
   type Quat,
+  type RcsJetState,
   type SimScenarioPreset,
   type SaturnVStageIndex,
   type TerrainPatchMeta,
@@ -132,7 +175,9 @@ import {
 } from "../contracts";
 import {
   APOLLO11_PROCEDURES,
+  ASCENT_MILESTONE_KEYS,
   AutomatedCrew,
+  buildAscentCrewCallout,
   buildContinuousCrewCallout,
   CISLUNAR_PROCEDURES,
   CONTINUOUS_MILESTONE_KEYS,
@@ -143,6 +188,7 @@ import {
   gimbalEquivalentStick,
   LAUNCH_PROCEDURES,
   SELECT_P66_KEYS,
+  type AscentMilestoneCalloutId,
   type ContinuousMilestoneCalloutId,
 } from "../crew";
 import { CISLUNAR_SUBPHASE } from "../fsw";
@@ -195,6 +241,46 @@ const DESCENT_PRESETS: ReadonlySet<string> = new Set<PoweredDescentPreset>([
   "LOW_GATE_P66",
   "FINAL_HOVER",
 ]);
+
+const ASCENT_PRESETS: ReadonlySet<string> = new Set<AscentScenarioPreset>([
+  "ASCENT_FULL",
+  "ASCENT_LIFTOFF",
+  "CSI_BURN",
+  "TPI_RENDEZVOUS",
+  "LUNAR_DOCKING",
+]);
+
+/** Stage 4 descriptor with `MOON_INERTIAL` reference frame after Handoff 3 (orbital rendezvous & docking). */
+const LUNAR_ASCENT_ORBIT_STAGE: MissionStageDescriptor = {
+  ...LUNAR_ASCENT_RENDEZVOUS_STAGE,
+  frame: MOON_INERTIAL_FRAME_DESCRIPTOR,
+};
+
+/** Idle Descent Propulsion System state enforced on every Stage 4 snapshot (Descent Stage left behind). */
+const IDLE_DPS_STATE: DpsState = {
+  armed: false,
+  ignited: false,
+  throttleCmd: 0,
+  throttleActual: 0,
+  thrustN: 0,
+  massFlowKgPerSec: 0,
+  ispSec: 0,
+  gimbalPitchRad: 0,
+  gimbalRollRad: 0,
+  gimbalPitchCmdRad: 0,
+  gimbalRollCmdRad: 0,
+  chamberTempK: 280,
+  exhaustPlumeFactor: 0,
+};
+
+/** Tranquility Base touchdown hold in `P68_LANDED` before seamless transition to Stage 4 `SURFACE_STAY` (s). */
+const LANDED_HOLD_BEFORE_ASCENT_SEC = 15.0;
+
+/** Lead time before Stage 4 liftoff window at which high-warp surface stay returns to 40 Hz ticks (s). */
+const ASCENT_STAY_EXIT_BEFORE_LIFTOFF_SEC = 25.0;
+
+/** Lead time before orbital rendezvous maneuvers at which high-warp coast returns to 40 Hz ticks (s). */
+const ASCENT_COAST_EXIT_LEAD_SEC = 30.0;
 
 /** Settling duration in EARTH_ORBIT after SECO-1 before exact Handoff 1 into ECI EPO coast (s). */
 const EPO_HANDOFF_SETTLE_SEC = 15.0;
@@ -249,6 +335,36 @@ type CislunarSubMode =
   | "LM_UNDOCKING"
   | "DOI_BURN"
   | "DOI_COAST_TO_PDI";
+
+type AscentSubMode =
+  | "SURFACE_STAY"
+  | "ASCENT_BURN"
+  | "COAST_TO_CSI"
+  | "CSI_BURN"
+  | "COAST_TO_CDH"
+  | "CDH_BURN"
+  | "COAST_TO_TPI"
+  | "TPI_BURN"
+  | "COAST_TO_TPF"
+  | "TPF_BRAKING"
+  | "LUNAR_DOCKING"
+  | "DOCKED_LUNAR_ORBIT";
+
+interface AscentOrbitBodyMci {
+  posMci: Vec3;
+  velMci: Vec3;
+  attMci: Quat;
+  omegaBody: Vec3;
+}
+
+interface AscentRcsBurnState {
+  readonly maneuver: AscentManeuverId;
+  readonly label: string;
+  readonly dirMci: Vec3;
+  readonly targetDvMps: number;
+  dvDoneMps: number;
+  elapsedSec: number;
+}
 
 interface SpsManeuverState {
   readonly label: string;
@@ -434,6 +550,44 @@ function predictOrbitalLunarArcEci(
   return pts;
 }
 
+function predictAscentOrbitalArcMci(
+  pos0: Vec3,
+  vel0: Vec3,
+  horizonSec: number,
+  plane: MoonOrbitPlane,
+  j2Gravity: boolean,
+  samples = 72
+): Vec3[] {
+  const pts: Vec3[] = [pos0];
+  let pos = pos0;
+  let vel = vel0;
+  const h = Math.max(1, horizonSec / Math.max(1, samples - 1));
+  for (let i = 1; i < samples; i++) {
+    const next = stepMciOrbitalBody(pos, vel, h, plane, j2Gravity, ZERO_VEC3, 15.0);
+    pos = next.posMciM;
+    vel = next.velMciMps;
+    pts.push(pos);
+  }
+  return pts;
+}
+
+function makeAscentTranslationRcsJets(
+  template: readonly RcsJetState[],
+  thrustN: number
+): RcsJetState[] {
+  const firing = thrustN > 1;
+  const perJetN = firing ? thrustN / 4 : 0;
+  return template.map((jet) => {
+    const active = firing && jet.forceDirBody[2] > 0.5;
+    return {
+      ...jet,
+      firing: active,
+      dutyCycle: active ? 1 : 0,
+      thrustN: active ? perJetN : 0,
+    };
+  });
+}
+
 /** Construct a 110 km circular retrograde lunar orbit initial condition in the Tranquility overflight plane. */
 function buildLunarOrbitDoiInitialCondition(moonPlane: MoonOrbitPlane): {
   readonly init: CislunarInitialCondition;
@@ -525,12 +679,13 @@ function buildLunarOrbitDoiInitialCondition(moonPlane: MoonOrbitPlane): {
 export class UnifiedMissionSimulation extends BaseStageSimulation {
   public readonly terrainMeta: TerrainPatchMeta = getTerrainMeta();
 
-  // Sub-engines & flight computers for all 3 mission legs
+  // Sub-engines & flight computers for all 4 mission legs
   private readonly launchPhysics: SaturnVPhysicsEngine;
   private readonly launchComputer = new LaunchComputerHarness();
   private readonly cislunarPhysics: CislunarPhysicsEngine;
   private readonly cislunarComputer = new CislunarComputerHarness();
   private readonly lmPhysics: LmPhysicsEngine;
+  private readonly ascentPhysics: LmAscentPhysicsEngine;
   private readonly descentComputer = new LuminaryLgcHarness();
   private readonly lvdc = new SaturnVLvdc();
   private readonly rendezvousRadar = new RendezvousRadarInterference();
@@ -539,6 +694,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private readonly launchCrew = new AutomatedCrew(LAUNCH_PROCEDURES);
   private readonly cislunarCrew = new AutomatedCrew(CISLUNAR_PROCEDURES);
   private readonly descentCrew = new AutomatedCrew(APOLLO11_PROCEDURES);
+  private readonly ascentCrew = new AutomatedCrew([]);
 
   // Unified event log + per-leg trajectory history recorders
   private readonly eventRecorder = new FlightRecorder({
@@ -555,6 +711,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         if (rE < 15_000_000) return 50_000;
         if (rE > 320_000_000) return 100_000;
         return 2_000_000;
+      }
+      if (this.activeLeg === "ASCENT" && this.isAscentInMciOrbit()) {
+        return 10_000;
       }
       return 100;
     },
@@ -635,8 +794,40 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   // Leg 3 (Descent) state
   private lmVehicle!: VehicleState6Dof;
   private pdiStartTimeSec = 0;
+  private landedStayElapsedSec = 0;
   private hasLiveCsmCompanion = false;
   private cachedCsmCompanionEnu: CompanionBodyState | null = null;
+
+  // Leg 4 (Lunar Ascent & Rendezvous) state
+  private ascentMode: AscentSubMode = "SURFACE_STAY";
+  private ascentStep!: AscentPhysicsStepResult;
+  private ascentSteering: P12AscentSteeringOutput | null = null;
+  private liftoffWindowPlan: LunarLiftoffWindowPlan | null = null;
+  private surfaceStayElapsedSec = 0;
+  private ascentPitchoverLogged = false;
+  private ascentEngineStopLogged = false;
+  private ascentOrbitLm: AscentOrbitBodyMci | null = null;
+  private ascentOrbitCsm: AscentOrbitBodyMci | null = null;
+  private ascentOrbitTimeSec = 0;
+  private ascentOrbitGetSec = 0;
+  private ascentRcsBurn: AscentRcsBurnState | null = null;
+  private ascentRcsThrustN = 0;
+  private ascentRcsTemplate: RcsJetState[] = createInitialRcsJets();
+  private ascentCoastElapsedSec = 0;
+  private ascentCoastPrevVr = 0;
+  private ascentCsiPlan: CsiBurnPlanMci | null = null;
+  private ascentTpiPlan: TpiBurnPlanMci | null = null;
+  private ascentCdhTargetTimeSec: number | null = null;
+  private ascentTpiInterceptTimeSec: number | null = null;
+  private ascentMc1Done = false;
+  private ascentMc2Done = false;
+  private ascentDocked = false;
+  private ascentDockedOffsetMci: Vec3 = ZERO_VEC3;
+  private ascentActiveCallout: CrewTapeEvent | null = null;
+  private ascentCachedArcMci: readonly Vec3[] = [];
+  private ascentPredictAccumSec = 0;
+  private ascentCoastAgcAccumSec = 0;
+  private ascentLastDesiredAttEnuOrMci: Quat = [1, 0, 0, 0];
 
   constructor(
     preset: SimScenarioPreset = "FULL_MISSION",
@@ -647,14 +838,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.launchPhysics = new SaturnVPhysicsEngine("LAUNCH_FULL", this.perturbations);
     this.cislunarPhysics = new CislunarPhysicsEngine("TLI_FULL", this.perturbations);
     this.lmPhysics = new LmPhysicsEngine("PDI_FULL", this.perturbations);
+    this.ascentPhysics = new LmAscentPhysicsEngine("ASCENT_FULL", this.perturbations);
     this.loadPreset(preset);
   }
 
-  /** Active mission stage descriptor dynamically reflecting the current leg. */
+  /** Active mission stage descriptor dynamically reflecting the current leg and coordinate frame. */
   public get stage(): MissionStageDescriptor {
     if (this.activeLeg === "LAUNCH") return LAUNCH_TLI_STAGE;
     if (this.activeLeg === "CISLUNAR") return CISLUNAR_LOI_STAGE;
-    return POWERED_DESCENT_STAGE;
+    if (this.activeLeg === "DESCENT") return POWERED_DESCENT_STAGE;
+    return this.isAscentInMciOrbit() ? LUNAR_ASCENT_ORBIT_STAGE : LUNAR_ASCENT_RENDEZVOUS_STAGE;
   }
 
   /** Active Block II AGC ROM dynamically reflecting the active onboard computer. */
@@ -664,9 +857,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return this.descentComputer.rom;
   }
 
-  /** Current active mission leg (`LAUNCH`, `CISLUNAR`, or `DESCENT`). */
+  /** Current active mission leg (`LAUNCH`, `CISLUNAR`, `DESCENT`, or `ASCENT`). */
   public getActiveLeg(): MissionLegId {
     return this.activeLeg;
+  }
+
+  private isAscentInMciOrbit(): boolean {
+    return this.ascentMode !== "SURFACE_STAY" && this.ascentMode !== "ASCENT_BURN";
   }
 
   /** Reset and load any Apollo 11 preset (continuous full mission or any mid-flight checkpoint). */
@@ -700,6 +897,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.activeContinuousCallout = null;
     this.simTimeSincePredictSec = 0;
     this.coastAgcAccumSec = 0;
+    this.landedStayElapsedSec = 0;
+    this.resetAscentStateFields();
 
     if (preset === "FULL_MISSION" || LAUNCH_PRESETS.has(preset)) {
       this.initLaunchPreset(
@@ -711,6 +910,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.initCislunarPreset(preset as CislunarScenarioPreset);
     } else if (DESCENT_PRESETS.has(preset)) {
       this.initDescentPreset(preset as PoweredDescentPreset);
+    } else if (ASCENT_PRESETS.has(preset)) {
+      this.initAscentPreset(preset as AscentScenarioPreset);
     } else {
       this.initLaunchPreset("LAUNCH_FULL");
     }
@@ -769,6 +970,40 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           }
         }
 
+        if (this.activeLeg === "ASCENT") {
+          const ascentCoastCap = this.computeAscentHighWarpCoastBudget(remaining);
+          if (ascentCoastCap !== null) {
+            const { budgetSec, maxSubstepSec } = ascentCoastCap;
+            const modeBefore = this.ascentMode;
+            if (budgetSec >= maxSubstepSec - 1e-9) {
+              totalMcts += this.stepAscentHighWarpSubstep(maxSubstepSec);
+              remaining -= maxSubstepSec;
+              this.refreshAutoTimeScale();
+              if (
+                (this.ascentMode !== modeBefore || this.ascentRcsBurn !== null) &&
+                this.autoTimeScale &&
+                this.timeScale <= 16
+              ) {
+                break;
+              }
+              continue;
+            }
+            if (budgetSec > 1e-6) {
+              totalMcts += this.stepAscentHighWarpSubstep(budgetSec);
+              remaining -= budgetSec;
+              this.refreshAutoTimeScale();
+              if (this.autoTimeScale && this.timeScale <= 16) {
+                break;
+              }
+              continue;
+            }
+            this.refreshAutoTimeScale();
+            if (this.autoTimeScale && this.timeScale <= 16) {
+              break;
+            }
+          }
+        }
+
         // Exact 40 Hz (`FIXED_TICK_SEC = 0.025 s`) closed-loop stepping
         this.tickResidualSec += remaining;
         remaining = 0;
@@ -804,6 +1039,18 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
               break;
             }
           }
+
+          if (this.activeLeg === "ASCENT" && this.tickResidualSec >= HIGH_WARP_ORBIT_SUBSTEP_SEC) {
+            this.refreshAutoTimeScale();
+            if (
+              this.timeScale > 16 &&
+              this.computeAscentHighWarpCoastBudget(this.tickResidualSec) !== null
+            ) {
+              remaining = this.tickResidualSec;
+              this.tickResidualSec = 0;
+              break;
+            }
+          }
         }
       }
 
@@ -826,6 +1073,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.activeLeg === "CISLUNAR") {
       return this.buildCislunarSnapshot();
     }
+    if (this.activeLeg === "ASCENT") {
+      return this.buildAscentSnapshot();
+    }
     return this.buildDescentSnapshot();
   }
 
@@ -845,6 +1095,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (this.lmOrbital) return this.buildLmOrbitalVehicleState();
       return this.cislunarStep.state;
     }
+    if (this.activeLeg === "ASCENT") {
+      return this.isAscentInMciOrbit()
+        ? this.buildAscentOrbitVehicleState()
+        : this.buildAscentEnuVehicleState();
+    }
     return this.lmVehicle;
   }
 
@@ -857,6 +1112,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.launchPhysics.setPerturbations(this.perturbations);
     this.cislunarPhysics.setPerturbations(this.perturbations);
     this.lmPhysics.setPerturbations(this.perturbations);
+    this.ascentPhysics.setPerturbations(this.perturbations);
     if (this.activeLeg === "CISLUNAR" && !this.lmOrbital) {
       this.refreshCislunarPrediction(true);
     }
@@ -922,6 +1178,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return;
     }
 
+    if (this.activeLeg === "ASCENT") {
+      if (mode === "AUTO") {
+        this.ascentCrew.resumeDynamic(t);
+      }
+      return;
+    }
+
     if (mode === "AUTO") {
       this.descentCrew.takeOver(Math.max(0, t - this.pdiStartTimeSec));
     }
@@ -977,6 +1240,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.activeLeg === "CISLUNAR") {
       return this.stepCislunarTick(dtSec);
     }
+    if (this.activeLeg === "ASCENT") {
+      return this.stepAscentTick(dtSec);
+    }
     return this.stepDescentTick(dtSec);
   }
 
@@ -985,6 +1251,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.observeLaunch();
     } else if (this.activeLeg === "CISLUNAR") {
       this.observeCislunar();
+    } else if (this.activeLeg === "ASCENT") {
+      this.descentComputer.syncDisplayAlarms();
     } else {
       this.observeDescent();
     }
@@ -1021,6 +1289,23 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         alarmCode,
         timeToNextEventSec: this.estimateTimeToNextCislunarEventSec(),
         doiBurnActive: this.cislunarMode === "DOI_BURN" || this.doiDpsIgnited,
+      });
+      return;
+    }
+
+    if (this.activeLeg === "ASCENT") {
+      const { alarmCode } = this.descentComputer.readProgramState();
+      const phase = this.getEffectiveAscentPhase();
+      const ascent = this.buildAscentTelemetry();
+      const vehicle = this.getActiveVehicle();
+      this.timeScale = computeContinuousAutoTimeScale({
+        activeLeg: "ASCENT",
+        vehicle,
+        ascent,
+        phase,
+        alarmCode,
+        surfaceStayElapsedSec: this.surfaceStayElapsedSec,
+        timeToNextEventSec: ascent.nextManeuverEtaSec,
       });
       return;
     }
@@ -3036,6 +3321,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.descentComputer.recordTelemetry(mctsAdvanced);
     this.descentLog.recordPosition(result.state);
     this.eventRecorder.recordPosition(result.state.positionEnuM);
+
+    // Seamless DESCENT -> ASCENT continuation after a brief Tranquility Base surface hold
+    const { phase } = this.descentComputer.readProgramState();
+    if (
+      phase === "P68_LANDED" &&
+      (this.lmVehicle.touchdownStatus === "LANDED_NOMINAL" ||
+        this.lmVehicle.touchdownStatus === "LANDED_HARD") &&
+      !this.descentComputer.switches.input.engineStop
+    ) {
+      this.landedStayElapsedSec += dtSec;
+      if (this.landedStayElapsedSec >= LANDED_HOLD_BEFORE_ASCENT_SEC - 1e-9) {
+        this.transitionDescentToAscent();
+      }
+    }
+
     return mctsAdvanced;
   }
 
@@ -3071,6 +3371,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       tliWindowSec: this.tliPlan ? this.tliPlan.tTliIgnSec : null,
       mcc2DeltaVMps: this.mcc2DeltaVMps,
       doiWindowSec: this.doiWindowSec,
+      ascentWindowSec: this.liftoffWindowPlan ? this.liftoffWindowPlan.tLiftoffSec : null,
     };
   }
 
@@ -3381,6 +3682,1723 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       activeCrewCallout: getActiveCrewCallout(descentElapsedSec),
       trajectoryHistoryEnuM: this.descentLog.getTrajectory(),
       predictedTrajectoryEnuM: predictTrajectory(vehicle, klumpp),
+      perf: { ...this.perf },
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // LEG 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit Docking
+  // -------------------------------------------------------------------------
+
+  private resetAscentStateFields(): void {
+    this.ascentMode = "SURFACE_STAY";
+    this.ascentSteering = null;
+    this.liftoffWindowPlan = null;
+    this.surfaceStayElapsedSec = 0;
+    this.ascentPitchoverLogged = false;
+    this.ascentEngineStopLogged = false;
+    this.ascentOrbitLm = null;
+    this.ascentOrbitCsm = null;
+    this.ascentOrbitTimeSec = 0;
+    this.ascentOrbitGetSec = 0;
+    this.ascentRcsBurn = null;
+    this.ascentRcsThrustN = 0;
+    this.ascentRcsTemplate = createInitialRcsJets();
+    this.ascentCoastElapsedSec = 0;
+    this.ascentCoastPrevVr = 0;
+    this.ascentCsiPlan = null;
+    this.ascentTpiPlan = null;
+    this.ascentCdhTargetTimeSec = null;
+    this.ascentTpiInterceptTimeSec = null;
+    this.ascentMc1Done = false;
+    this.ascentMc2Done = false;
+    this.ascentDocked = false;
+    this.ascentDockedOffsetMci = ZERO_VEC3;
+    this.ascentActiveCallout = null;
+    this.ascentCachedArcMci = [];
+    this.ascentPredictAccumSec = 0;
+    this.ascentCoastAgcAccumSec = 0;
+    this.ascentLastDesiredAttEnuOrMci = [1, 0, 0, 0];
+  }
+
+  private initAscentPreset(preset: AscentScenarioPreset): void {
+    this.activeLeg = "ASCENT";
+    this.resetAscentStateFields();
+    this.moonPlane = createApollo11InclinedMoonPlane();
+    this.tranquilitySiteEpochLonRad = 0;
+
+    const bundle = createAscentRendezvousPresetState(preset, this.moonPlane);
+    this.propTree = {
+      s1cPropKg: 0,
+      s2PropKg: 0,
+      s4bPropKg: 0,
+      spsPropKg: 6_800,
+      smRcsPropKg: 520,
+      lmDpsFuelKg: 0,
+      lmDpsOxKg: 0,
+      lmApsPropKg: bundle.lmApsPropKg,
+      lmRcsPropKg: bundle.lmRcsPropKg,
+      lmGearDeployFrac: 1.0,
+      lmUndocked: true,
+      lmStaged: preset !== "ASCENT_FULL",
+    };
+
+    this.ascentOrbitCsm = {
+      posMci: bundle.csmPosMciM,
+      velMci: bundle.csmVelMciMps,
+      attMci: bundle.csmAttMci,
+      omegaBody: ZERO_VEC3,
+    };
+
+    this.descentComputer.resetSwitches(
+      LUNAR_ASCENT_RENDEZVOUS_STAGE.defaultControlMode[this.operationMode]
+    );
+
+    if (preset === "ASCENT_FULL" || preset === "ASCENT_LIFTOFF") {
+      this.ascentPhysics.loadPreset(preset);
+      this.ascentStep = this.ascentPhysics.step(0);
+      const ascState = this.ascentStep.state;
+      this.ascentLastDesiredAttEnuOrMci = ascState.attitude;
+      this.ascentCrew.resetDynamic(ascState.missionTimeSec);
+
+      const basis0 = getTranquilityBasisMci(
+        ascState.missionTimeSec,
+        this.moonPlane,
+        this.tranquilitySiteEpochLonRad
+      );
+      const csmH = vecNormalize(
+        vecCross(bundle.csmPosMciM, bundle.csmVelMciMps),
+        vecScale(this.moonPlane.basisZ, -1)
+      );
+      const orbitNormalEnu = vecNormalize(
+        mat3MulVec(mat3Transpose(basis0.rotMatEnuToMci), csmH),
+        [0, -1, 0]
+      );
+
+      if (preset === "ASCENT_FULL") {
+        this.ascentMode = "SURFACE_STAY";
+        this.liftoffWindowPlan = computeLunarLiftoffWindowSec(
+          ascState.positionEnuM,
+          bundle.csmPosMciM,
+          bundle.csmVelMciMps,
+          ascState.missionTimeSec,
+          this.moonPlane,
+          this.tranquilitySiteEpochLonRad,
+          {
+            minStaySec: 20,
+            targetLeadPhaseDeg: 14.5,
+            j2Gravity: this.perturbations.j2Gravity,
+          }
+        );
+        this.ascentCrew.scheduleProcedure({
+          id: "ascent-prep-p12-n76",
+          missionTimeSec: ascState.missionTimeSec + 1.5,
+          keys: ASCENT_MILESTONE_KEYS.P12_SELECT_AND_MONITOR,
+        });
+        this.ascentCrew.scheduleProcedure({
+          id: "ascent-pro-liftoff",
+          missionTimeSec: Math.max(
+            ascState.missionTimeSec + 6.0,
+            this.liftoffWindowPlan.tLiftoffSec - 5.0
+          ),
+          keys: ASCENT_MILESTONE_KEYS.P12_PROCEED,
+        });
+        this.triggerAscentCallout("SURFACE_STAY", ascState.missionTimeSec, ascState.getSec);
+      } else {
+        this.ascentMode = "ASCENT_BURN";
+        this.liftoffWindowPlan = {
+          tLiftoffSec: ascState.missionTimeSec,
+          waitDurationSec: 0,
+          csmPhaseAtLiftoffDeg: 14.5,
+          csmPosAtLiftoffMciM: bundle.csmPosMciM,
+          csmVelAtLiftoffMciMps: bundle.csmVelMciMps,
+          orbitPlaneNormalMci: csmH,
+          orbitPlaneNormalEnuAtLiftoff: orbitNormalEnu,
+        };
+        this.ascentCrew.scheduleProcedure({
+          id: "ascent-liftoff-n76",
+          missionTimeSec: ascState.missionTimeSec + 1.0,
+          keys: ASCENT_MILESTONE_KEYS.P12_SELECT_AND_MONITOR,
+        });
+        this.triggerAscentCallout("ASCENT_LIFTOFF", ascState.missionTimeSec, ascState.getSec);
+      }
+
+      const initVeh = this.buildAscentEnuVehicleState();
+      const { progId } = this.descentComputer.resetWithUplink(preset, initVeh, [0, 0, 0]);
+      this.pushAscentSensorsToLgc(initVeh, [0, 0, 0]);
+      this.eventRecorder.reset(ascState.positionEnuM);
+      this.recordEvent(
+        "PHASE",
+        "info",
+        `Preset Loaded: ${preset}`,
+        `LGC ${this.descentComputer.rom.name} initialized in P${String(progId).padStart(2, "0")} at Tranquility Base (${Math.round(this.propTree.lmApsPropKg)} kg APS, ${Math.round(this.propTree.lmRcsPropKg)} kg RCS).`
+      );
+      return;
+    }
+
+    // Orbital Stage 4 jump-in presets (CSI_BURN, TPI_RENDEZVOUS, LUNAR_DOCKING)
+    this.ascentOrbitLm = {
+      posMci: bundle.lmPosMciM,
+      velMci: bundle.lmVelMciMps,
+      attMci: bundle.lmAttMci,
+      omegaBody: ZERO_VEC3,
+    };
+    this.ascentOrbitTimeSec = bundle.missionTimeSec;
+    this.ascentOrbitGetSec = bundle.getSec;
+    this.ascentLastDesiredAttEnuOrMci = bundle.lmAttMci;
+    this.ascentCrew.resetDynamic(bundle.missionTimeSec);
+
+    if (preset === "CSI_BURN") {
+      this.ascentMode = "CSI_BURN";
+      this.beginCsiBurn();
+      this.ascentCrew.scheduleProcedure({
+        id: "ascent-preset-csi-p32",
+        missionTimeSec: bundle.missionTimeSec + 0.5,
+        keys: ASCENT_MILESTONE_KEYS.P32_CSI_SELECT,
+      });
+    } else if (preset === "TPI_RENDEZVOUS") {
+      this.ascentMode = "COAST_TO_TPI";
+      this.ascentCoastElapsedSec = 0;
+      this.ascentCrew.scheduleProcedure({
+        id: "ascent-preset-tpi-p34",
+        missionTimeSec: bundle.missionTimeSec + 1.0,
+        keys: ASCENT_MILESTONE_KEYS.P34_TPI_SELECT,
+      });
+    } else {
+      this.ascentMode = "LUNAR_DOCKING";
+      this.ascentCrew.scheduleProcedure({
+        id: "ascent-preset-dock-p35",
+        missionTimeSec: bundle.missionTimeSec + 0.5,
+        keys: ASCENT_MILESTONE_KEYS.P35_TPF_SELECT,
+      });
+      this.triggerAscentCallout("DOCKING_APPROACH", bundle.missionTimeSec, bundle.getSec);
+    }
+
+    this.ascentCachedArcMci = predictAscentOrbitalArcMci(
+      bundle.lmPosMciM,
+      bundle.lmVelMciMps,
+      2_400,
+      this.moonPlane,
+      this.perturbations.j2Gravity
+    );
+
+    const initOrbVeh = this.buildAscentOrbitVehicleState();
+    const { progId } = this.descentComputer.resetWithUplink(preset, initOrbVeh, [0, 0, 0]);
+    this.pushAscentSensorsToLgc(initOrbVeh, [0, 0, 0]);
+    this.eventRecorder.reset(bundle.lmPosMciM);
+    this.recordEvent(
+      "PHASE",
+      "info",
+      `Preset Loaded: ${preset}`,
+      `LGC ${this.descentComputer.rom.name} initialized in P${String(progId).padStart(2, "0")} in lunar orbit (${Math.round(this.propTree.lmRcsPropKg)} kg LM RCS remaining).`
+    );
+  }
+
+  /**
+   * Seamless zero-reset `DESCENT -> ASCENT` continuation directly from Tranquility Base `P68_LANDED`:
+   * preserves exact landed ENU position, attitude, `GET`, carried `lmApsPropKg` (2,319 kg),
+   * actual remaining `lmRcsPropKg`, and the exact live orbiting `CSM-107 Columbia`!
+   * Zero writes to LGC erasable RAM — `AutomatedCrew` keys `V37E 12E`, `V16 N76 E`, and `PRO`.
+   */
+  private transitionDescentToAscent(): void {
+    const landed = this.lmVehicle;
+    const tCur = landed.missionTimeSec;
+    const getCur = landed.getSec;
+
+    this.resetAscentStateFields();
+    this.ascentPhysics.resetFromExactLandedState({
+      landedState: landed,
+      lmApsPropKg: this.propTree.lmApsPropKg,
+      lmRcsPropKg: this.propTree.lmRcsPropKg,
+      missionTimeSec: tCur,
+      getSec: getCur,
+    });
+    this.ascentStep = this.ascentPhysics.step(0);
+    this.propTree.lmStaged = false;
+    this.ascentLastDesiredAttEnuOrMci = this.ascentStep.state.attitude;
+
+    // Carry the exact live orbiting CSM-107 Columbia from Leg 2/3 into Stage 4 MCI!
+    if (this.hasLiveCsmCompanion && this.csmOrbital) {
+      const moonNow = getMoonStateInPlaneEci(tCur, this.moonPlane);
+      const csmPosMci = vecSub(this.csmOrbital.posEci, moonNow.positionEciM);
+      const csmVelMci = vecSub(this.csmOrbital.velEci, moonNow.velocityEciMps);
+      this.ascentOrbitCsm = {
+        posMci: csmPosMci,
+        velMci: csmVelMci,
+        attMci: this.csmOrbital.attitude,
+        omegaBody: ZERO_VEC3,
+      };
+    } else {
+      // Standalone DESCENT preset fallback: spawn overhead 110 km retrograde Columbia aligned with site
+      this.moonPlane = EQUATORIAL_MOON_PLANE;
+      this.tranquilitySiteEpochLonRad = 0;
+      const siteMci = tranquilityEnuToMoonInertial(
+        landed.positionEnuM,
+        ZERO_VEC3,
+        landed.attitude,
+        tCur,
+        this.moonPlane,
+        this.tranquilitySiteEpochLonRad
+      );
+      const siteLon = Math.atan2(
+        vecDot(siteMci.positionMciM, this.moonPlane.basisY),
+        vecDot(siteMci.positionMciM, this.moonPlane.basisX)
+      );
+      const csmLon = siteLon - 8.5 * DEG_TO_RAD;
+      const rCsm = MOON_RADIUS + LM_ASCENT_SPEC.nominalCsmOrbitAltM;
+      const vCsm = Math.sqrt(MOON_MU / rCsm);
+      const csmPosMci: Vec3 = [
+        rCsm *
+          (Math.cos(csmLon) * this.moonPlane.basisX[0] +
+            Math.sin(csmLon) * this.moonPlane.basisY[0]),
+        rCsm *
+          (Math.cos(csmLon) * this.moonPlane.basisX[1] +
+            Math.sin(csmLon) * this.moonPlane.basisY[1]),
+        rCsm *
+          (Math.cos(csmLon) * this.moonPlane.basisX[2] +
+            Math.sin(csmLon) * this.moonPlane.basisY[2]),
+      ];
+      const csmVelMci: Vec3 = [
+        vCsm *
+          (Math.sin(csmLon) * this.moonPlane.basisX[0] -
+            Math.cos(csmLon) * this.moonPlane.basisY[0]),
+        vCsm *
+          (Math.sin(csmLon) * this.moonPlane.basisX[1] -
+            Math.cos(csmLon) * this.moonPlane.basisY[1]),
+        vCsm *
+          (Math.sin(csmLon) * this.moonPlane.basisX[2] -
+            Math.cos(csmLon) * this.moonPlane.basisY[2]),
+      ];
+      this.ascentOrbitCsm = {
+        posMci: csmPosMci,
+        velMci: csmVelMci,
+        attMci: buildCislunarAttitude(csmVelMci, this.moonPlane.basisZ),
+        omegaBody: ZERO_VEC3,
+      };
+    }
+
+    // Solve optimal liftoff window against actual live orbiting CSM-107 Columbia
+    this.liftoffWindowPlan = computeLunarLiftoffWindowSec(
+      landed.positionEnuM,
+      this.ascentOrbitCsm.posMci,
+      this.ascentOrbitCsm.velMci,
+      tCur,
+      this.moonPlane,
+      this.tranquilitySiteEpochLonRad,
+      {
+        minStaySec: 60,
+        targetLeadPhaseDeg: 14.5,
+        maxSearchSec: 14_400,
+        j2Gravity: this.perturbations.j2Gravity,
+      }
+    );
+
+    this.activeLeg = "ASCENT";
+    this.ascentMode = "SURFACE_STAY";
+    this.surfaceStayElapsedSec = 0;
+
+    // Schedule real DSKY keystrokes on existing booted LGC (zero erasable RAM writes!)
+    this.ascentCrew.resetDynamic(tCur);
+    this.ascentCrew.scheduleProcedure({
+      id: "cont-ascent-p12-n76",
+      missionTimeSec: tCur + 1.5,
+      keys: ASCENT_MILESTONE_KEYS.P12_SELECT_AND_MONITOR,
+    });
+    this.ascentCrew.scheduleProcedure({
+      id: "cont-ascent-pro",
+      missionTimeSec: Math.max(tCur + 8.0, this.liftoffWindowPlan.tLiftoffSec - 5.0),
+      keys: ASCENT_MILESTONE_KEYS.P12_PROCEED,
+    });
+
+    this.triggerAscentCallout("SURFACE_STAY", tCur, getCur);
+    this.recordEvent(
+      "STAGE",
+      "success",
+      "STAGE 4 — TRANQUILITY BASE SURFACE STAY & ASCENT PREP",
+      `Seamless zero-reset continuation from P68_LANDED (${Math.round(this.propTree.lmApsPropKg)} kg APS, ${Math.round(this.propTree.lmRcsPropKg)} kg RCS). Liftoff window solved in ${Math.round(this.liftoffWindowPlan.waitDurationSec)} s for CSM-107 Columbia overflight.`
+    );
+  }
+
+  private computeAscentHighWarpCoastBudget(remaining: number): {
+    readonly budgetSec: number;
+    readonly maxSubstepSec: number;
+  } | null {
+    if (this.timeScale <= 16 || this.ascentRcsBurn !== null) return null;
+
+    if (this.ascentMode === "SURFACE_STAY" && this.liftoffWindowPlan) {
+      const dist =
+        this.liftoffWindowPlan.tLiftoffSec -
+        ASCENT_STAY_EXIT_BEFORE_LIFTOFF_SEC -
+        this.ascentStep.state.missionTimeSec;
+      if (dist > 1e-6) {
+        return {
+          budgetSec: Math.min(remaining, dist),
+          maxSubstepSec: HIGH_WARP_ORBIT_SUBSTEP_SEC,
+        };
+      }
+      return null;
+    }
+
+    if (
+      this.ascentMode === "COAST_TO_CSI" ||
+      this.ascentMode === "COAST_TO_CDH" ||
+      this.ascentMode === "COAST_TO_TPI" ||
+      this.ascentMode === "COAST_TO_TPF"
+    ) {
+      const eta = this.estimateAscentNextEventEtaSec();
+      if (eta !== null && eta > ASCENT_COAST_EXIT_LEAD_SEC) {
+        return {
+          budgetSec: Math.min(remaining, eta - ASCENT_COAST_EXIT_LEAD_SEC),
+          maxSubstepSec: HIGH_WARP_ORBIT_SUBSTEP_SEC,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private stepAscentHighWarpSubstep(hSec: number): number {
+    const csm = this.ascentOrbitCsm!;
+    let mctsAdvanced = 0;
+
+    if (this.ascentMode === "SURFACE_STAY") {
+      this.surfaceStayElapsedSec += hSec;
+      this.ascentStep = this.ascentPhysics.step(hSec);
+      const nextCsm = stepMciOrbitalBody(
+        csm.posMci,
+        csm.velMci,
+        hSec,
+        this.moonPlane,
+        this.perturbations.j2Gravity,
+        ZERO_VEC3,
+        2.0
+      );
+      csm.posMci = nextCsm.posMciM;
+      csm.velMci = nextCsm.velMciMps;
+      csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+
+      this.ascentCoastAgcAccumSec += hSec;
+      if (this.ascentCoastAgcAccumSec >= 30.0 - 1e-9) {
+        this.ascentCoastAgcAccumSec = 0;
+        const veh = this.buildAscentEnuVehicleState();
+        this.pushAscentSensorsToLgc(veh, [0, 0, 0]);
+        mctsAdvanced = this.descentComputer.advanceMcts(COAST_AGC_MONITOR_MCTS).mctsAdvanced;
+        this.descentComputer.recordTelemetry(mctsAdvanced);
+      }
+      return mctsAdvanced;
+    }
+
+    // Orbital MCI high-warp coast substep (COAST_TO_CSI / COAST_TO_CDH / COAST_TO_TPI / COAST_TO_TPF)
+    const lm = this.ascentOrbitLm!;
+    const nextLm = stepMciOrbitalBody(
+      lm.posMci,
+      lm.velMci,
+      hSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      2.0
+    );
+    const nextCsm = stepMciOrbitalBody(
+      csm.posMci,
+      csm.velMci,
+      hSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      2.0
+    );
+    lm.posMci = nextLm.posMciM;
+    lm.velMci = nextLm.velMciMps;
+    lm.attMci = buildCislunarAttitude(lm.velMci, this.moonPlane.basisZ);
+    csm.posMci = nextCsm.posMciM;
+    csm.velMci = nextCsm.velMciMps;
+    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+
+    this.ascentOrbitTimeSec += hSec;
+    this.ascentOrbitGetSec += hSec;
+    this.ascentCoastElapsedSec += hSec;
+    this.ascentRcsThrustN = 0;
+    this.ascentLastDesiredAttEnuOrMci = lm.attMci;
+
+    this.evaluateAscentOrbitCoastTransitions();
+
+    this.ascentPredictAccumSec += hSec;
+    if (this.ascentPredictAccumSec >= 60.0) {
+      this.ascentPredictAccumSec = 0;
+      this.ascentCachedArcMci = predictAscentOrbitalArcMci(
+        lm.posMci,
+        lm.velMci,
+        2_400,
+        this.moonPlane,
+        this.perturbations.j2Gravity
+      );
+    }
+
+    this.ascentCoastAgcAccumSec += hSec;
+    if (this.ascentCoastAgcAccumSec >= 30.0 - 1e-9) {
+      this.ascentCoastAgcAccumSec = 0;
+      const veh = this.buildAscentOrbitVehicleState();
+      this.pushAscentSensorsToLgc(veh, [0, 0, 0]);
+      mctsAdvanced = this.descentComputer.advanceMcts(COAST_AGC_MONITOR_MCTS).mctsAdvanced;
+      this.descentComputer.recordTelemetry(mctsAdvanced);
+    }
+
+    this.eventRecorder.recordPosition(lm.posMci);
+    return mctsAdvanced;
+  }
+
+  private stepAscentTick(dtSec: number): number {
+    const tNow = this.isAscentInMciOrbit()
+      ? this.ascentOrbitTimeSec
+      : this.ascentStep.state.missionTimeSec;
+
+    // 1. Scripted Apollo 11 crew operates LGC DSKY via real CH15/CH32 keys in AUTO
+    if (this.operationMode === "AUTO") {
+      const seen = {
+        missionTimeSec: tNow,
+        progLampLit: this.descentComputer.isProgLampLit(),
+      };
+      for (const action of this.ascentCrew.step(seen)) {
+        this.executeCommand(action, "CREW");
+      }
+    }
+
+    // 2. Dispatch active Stage 4 sub-mode
+    if (this.ascentMode === "SURFACE_STAY") {
+      return this.stepAscentSurfaceStayTick(dtSec);
+    }
+    if (this.ascentMode === "ASCENT_BURN") {
+      return this.stepAscentPoweredTick(dtSec);
+    }
+    if (
+      this.ascentMode === "CSI_BURN" ||
+      this.ascentMode === "CDH_BURN" ||
+      this.ascentMode === "TPI_BURN" ||
+      this.ascentRcsBurn !== null
+    ) {
+      return this.stepAscentRcsBurnTick(dtSec);
+    }
+    if (this.ascentMode === "TPF_BRAKING" || this.ascentMode === "LUNAR_DOCKING") {
+      return this.stepAscentTpfDockingTick(dtSec);
+    }
+    if (this.ascentMode === "DOCKED_LUNAR_ORBIT") {
+      return this.stepAscentDockedTick(dtSec);
+    }
+    return this.stepAscentOrbitCoastTick(dtSec);
+  }
+
+  private stepAscentSurfaceStayTick(dtSec: number): number {
+    const csm = this.ascentOrbitCsm!;
+    this.surfaceStayElapsedSec += dtSec;
+    this.ascentStep = this.ascentPhysics.step(dtSec);
+
+    const nextCsm = stepMciOrbitalBody(
+      csm.posMci,
+      csm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      0.1
+    );
+    csm.posMci = nextCsm.posMciM;
+    csm.velMci = nextCsm.velMciMps;
+    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+
+    const veh = this.buildAscentEnuVehicleState();
+    this.pushAscentSensorsToLgc(veh, this.ascentStep.pipaDeltaPulses);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.descentComputer.syncDisplayAlarms();
+    this.descentComputer.recordTelemetry(mctsAdvanced);
+
+    const engineStop = this.descentComputer.switches.input.engineStop;
+    const manualIgnite =
+      this.operationMode === "MANUAL" &&
+      !engineStop &&
+      (this.descentComputer.switches.input.throttleOverride ?? 0) > 0.5;
+    const autoWindowReached =
+      this.operationMode === "AUTO" &&
+      !engineStop &&
+      this.liftoffWindowPlan !== null &&
+      this.ascentStep.state.missionTimeSec >= this.liftoffWindowPlan.tLiftoffSec - 1e-6;
+
+    if (autoWindowReached || manualIgnite) {
+      this.ascentMode = "ASCENT_BURN";
+      this.ascentPitchoverLogged = false;
+      this.ascentEngineStopLogged = false;
+      this.propTree.lmStaged = true;
+      this.triggerAscentCallout(
+        "PYRO_STAGING",
+        this.ascentStep.state.missionTimeSec,
+        this.ascentStep.state.getSec
+      );
+      this.triggerAscentCallout(
+        "ASCENT_LIFTOFF",
+        this.ascentStep.state.missionTimeSec,
+        this.ascentStep.state.getSec
+      );
+      this.recordEvent(
+        "STAGE",
+        "success",
+        "PYROTECHNIC STAGING & RS-18 APS IGNITION",
+        `LM-5 Eagle Ascent Stage separated from Descent Stage at Tranquility Base; 15.57 kN RS-18 APS ignited for P12 Powered Ascent.`
+      );
+    }
+
+    return mctsAdvanced;
+  }
+
+  private stepAscentPoweredTick(dtSec: number): number {
+    const csm = this.ascentOrbitCsm!;
+    const curState = this.ascentStep.state;
+    const targetNormalEnu = this.liftoffWindowPlan?.orbitPlaneNormalEnuAtLiftoff ?? [0, -1, 0];
+
+    const steer = computeP12AscentSteering(
+      curState.positionEnuM,
+      curState.velocityEnuMps,
+      curState.mass.totalMassKg,
+      this.ascentStep.burnElapsedSec,
+      { targetOrbitNormalEnu: targetNormalEnu }
+    );
+    this.ascentSteering = steer;
+    this.ascentLastDesiredAttEnuOrMci = steer.commandedAttitude;
+
+    const { input } = this.descentComputer.switches;
+    const engineStop = input.engineStop;
+
+    if (engineStop && !this.ascentEngineStopLogged) {
+      this.ascentEngineStopLogged = true;
+      this.recordEvent(
+        "PROP",
+        "warn",
+        "APS ENGINE STOP — MANUAL SHUTDOWN",
+        "Crew ENGINE_STOP discrete cut off fixed RS-18 Ascent Propulsion System."
+      );
+    }
+
+    let cmd: LmAscentActuatorCommand;
+    if (engineStop) {
+      cmd = {
+        fireStagingBolts: true,
+        apsArmed: false,
+        apsIgnited: false,
+        rcsChannel5: 0,
+        rcsChannel6: 0,
+      };
+    } else if (this.operationMode === "MANUAL") {
+      const pitchSign: -1 | 0 | 1 =
+        input.pitchRateCmd > 0.15 ? 1 : input.pitchRateCmd < -0.15 ? -1 : 0;
+      const rollSign: -1 | 0 | 1 =
+        input.rollRateCmd > 0.15 ? 1 : input.rollRateCmd < -0.15 ? -1 : 0;
+      const yawSign: -1 | 0 | 1 = input.yawRateCmd > 0.15 ? 1 : input.yawRateCmd < -0.15 ? -1 : 0;
+      const { ch5, ch6 } = composeRcsChannelWords(pitchSign, rollSign, yawSign, false);
+      const apsOn = input.throttleOverride !== null ? input.throttleOverride > 0.1 : true;
+      cmd = {
+        fireStagingBolts: true,
+        apsArmed: true,
+        apsIgnited: apsOn,
+        rcsChannel5: ch5,
+        rcsChannel6: ch6,
+      };
+    } else {
+      const rcs = computeAscentRcsChannelWords(
+        curState.attitude,
+        curState.angularVelocityBodyRadPerSec,
+        steer.commandedAttitude
+      );
+      cmd = {
+        fireStagingBolts: true,
+        apsArmed: true,
+        apsIgnited: !steer.cutoff,
+        rcsChannel5: rcs.rcsChannel5,
+        rcsChannel6: rcs.rcsChannel6,
+      };
+    }
+
+    const res = this.ascentPhysics.step(dtSec, cmd);
+    this.ascentStep = res;
+    this.propTree.lmApsPropKg = res.apsPropellantKg;
+    this.propTree.lmRcsPropKg = res.rcsPropellantKg;
+    this.propTree.lmStaged = res.staged;
+
+    const nextCsm = stepMciOrbitalBody(
+      csm.posMci,
+      csm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      0.1
+    );
+    csm.posMci = nextCsm.posMciM;
+    csm.velMci = nextCsm.velMciMps;
+    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+
+    if (!this.ascentPitchoverLogged && res.burnElapsedSec >= 10.0) {
+      this.ascentPitchoverLogged = true;
+      this.triggerAscentCallout("ASCENT_PITCHOVER", res.state.missionTimeSec, res.state.getSec);
+      this.recordEvent(
+        "PHASE",
+        "info",
+        "P12 PITCHOVER — EXPLICIT PEG GUIDANCE",
+        `Vertical rise cleared at T+${res.burnElapsedSec.toFixed(1)} s; pitching West into Columbia's orbital plane.`
+      );
+    }
+
+    const veh = this.buildAscentEnuVehicleState();
+    this.pushAscentSensorsToLgc(veh, res.pipaDeltaPulses);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.descentComputer.syncDisplayAlarms();
+    this.descentComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(res.state.positionEnuM);
+
+    // Check P12 insertion cutoff -> zero-reset Handoff 3 (MOON_TRANQUILITY_ENU -> MOON_INERTIAL)
+    if (steer.cutoff && this.operationMode === "AUTO" && !engineStop) {
+      this.ascentStep = this.ascentPhysics.step(0.025, {
+        fireStagingBolts: true,
+        apsArmed: true,
+        apsIgnited: false,
+        rcsChannel5: 0,
+        rcsChannel6: 0,
+      });
+      this.propTree.lmApsPropKg = this.ascentStep.apsPropellantKg;
+      this.propTree.lmRcsPropKg = this.ascentStep.rcsPropellantKg;
+      this.performHandoff3AscentToLunarOrbit();
+    }
+
+    return mctsAdvanced;
+  }
+
+  private performHandoff3AscentToLunarOrbit(): void {
+    const ascState = this.ascentStep.state;
+    const handed = convertAscentStateToLunarOrbitMci(
+      ascState,
+      this.propTree,
+      this.moonPlane,
+      this.tranquilitySiteEpochLonRad
+    );
+
+    this.ascentOrbitLm = {
+      posMci: handed.positionMciM,
+      velMci: handed.velocityMciMps,
+      attMci: handed.attitudeMci,
+      omegaBody: handed.angularVelocityBodyRadPerSec,
+    };
+    this.ascentOrbitTimeSec = handed.missionTimeSec;
+    this.ascentOrbitGetSec = handed.getSec;
+    this.ascentLastDesiredAttEnuOrMci = handed.attitudeMci;
+    this.ascentCoastElapsedSec = 0;
+    this.ascentRcsThrustN = 0;
+    this.ascentRcsBurn = null;
+
+    const orbit = computeLunarOrbitalElementsMci(
+      handed.positionMciM,
+      handed.velocityMciMps,
+      this.moonPlane
+    );
+    this.ascentCoastPrevVr = orbit.radialSpeedMps;
+
+    this.handoffCount += 1;
+    this.ascentMode = "COAST_TO_CSI";
+    this.ascentCachedArcMci = predictAscentOrbitalArcMci(
+      handed.positionMciM,
+      handed.velocityMciMps,
+      3_600,
+      this.moonPlane,
+      this.perturbations.j2Gravity
+    );
+    this.eventRecorder.resetHistoryOnly(handed.positionMciM);
+
+    // Schedule real DSKY keystrokes V37E 32E + V16 N81 E for P32 CSI Rendezvous monitoring
+    this.ascentCrew.scheduleProcedure({
+      id: "ascent-handoff3-p32-n81",
+      missionTimeSec: handed.missionTimeSec + 1.0,
+      keys: ASCENT_MILESTONE_KEYS.P32_CSI_SELECT,
+    });
+    this.triggerAscentCallout("ASCENT_INSERTION", handed.missionTimeSec, handed.getSec);
+    this.recordEvent(
+      "STAGE",
+      "success",
+      "HANDOFF 3 — LUNAR ORBIT INSERTION (MCI)",
+      `Zero-reset Tranquility ENU -> MCI handoff complete! Insertion orbit ${(orbit.periluneAltM / 1000).toFixed(1)} x ${(orbit.apoluneAltM / 1000).toFixed(1)} km (${Math.round(this.propTree.lmApsPropKg)} kg APS reserve, ${Math.round(this.propTree.lmRcsPropKg)} kg RCS).`
+    );
+  }
+
+  private stepAscentOrbitCoastTick(dtSec: number): number {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+
+    const nextLm = stepMciOrbitalBody(
+      lm.posMci,
+      lm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      0.1
+    );
+    const nextCsm = stepMciOrbitalBody(
+      csm.posMci,
+      csm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      0.1
+    );
+    lm.posMci = nextLm.posMciM;
+    lm.velMci = nextLm.velMciMps;
+    lm.attMci = buildCislunarAttitude(lm.velMci, this.moonPlane.basisZ);
+    csm.posMci = nextCsm.posMciM;
+    csm.velMci = nextCsm.velMciMps;
+    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+
+    this.ascentOrbitTimeSec += dtSec;
+    this.ascentOrbitGetSec += dtSec;
+    this.ascentCoastElapsedSec += dtSec;
+    this.ascentRcsThrustN = 0;
+    this.ascentLastDesiredAttEnuOrMci = lm.attMci;
+
+    this.evaluateAscentOrbitCoastTransitions();
+
+    const veh = this.buildAscentOrbitVehicleState();
+    this.pushAscentSensorsToLgc(veh, [0, 0, 0]);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.descentComputer.syncDisplayAlarms();
+    this.descentComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(lm.posMci);
+    return mctsAdvanced;
+  }
+
+  private evaluateAscentOrbitCoastTransitions(): void {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const engineStop = this.descentComputer.switches.input.engineStop;
+
+    if (this.ascentMode === "COAST_TO_CSI") {
+      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+      const curVr = elems.radialSpeedMps;
+      const reachedApolune =
+        this.ascentCoastElapsedSec >= 300 &&
+        ((this.ascentCoastPrevVr > 0 && curVr <= 0) || this.ascentCoastElapsedSec >= 4_200);
+      this.ascentCoastPrevVr = curVr;
+      if (reachedApolune && !engineStop) {
+        this.ascentMode = "CSI_BURN";
+        this.beginCsiBurn();
+      }
+      return;
+    }
+
+    if (this.ascentMode === "COAST_TO_CDH") {
+      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+      const curVr = elems.radialSpeedMps;
+      const minCoast = 0.7 * (this.ascentCsiPlan?.coastToCdhSec ?? 3_400);
+      const reachedCdh =
+        this.ascentCoastElapsedSec >= minCoast &&
+        ((this.ascentCoastPrevVr < 0 && curVr >= 0) ||
+          (this.ascentCdhTargetTimeSec !== null &&
+            this.ascentOrbitTimeSec >= this.ascentCdhTargetTimeSec));
+      this.ascentCoastPrevVr = curVr;
+      if (reachedCdh && !engineStop) {
+        this.ascentMode = "CDH_BURN";
+        this.beginCdhBurn();
+      }
+      return;
+    }
+
+    if (this.ascentMode === "COAST_TO_TPI") {
+      const geom = computeRendezvousGeometryMci(
+        lm.posMci,
+        lm.velMci,
+        csm.posMci,
+        csm.velMci,
+        this.moonPlane
+      );
+      const tpiWindow =
+        geom.csmPhaseAngleDeg > 0 &&
+        geom.csmPhaseAngleDeg < 10 &&
+        geom.csmElevationDeg >= LM_ASCENT_SPEC.tpiElevationDeg &&
+        geom.csmElevationDeg <= 45;
+      if (tpiWindow && !engineStop) {
+        this.ascentMode = "TPI_BURN";
+        this.beginTpiBurn(geom.csmElevationDeg);
+      }
+      return;
+    }
+
+    if (this.ascentMode === "COAST_TO_TPF" && this.ascentTpiInterceptTimeSec !== null) {
+      const tRem = this.ascentTpiInterceptTimeSec - this.ascentOrbitTimeSec;
+      const rangeM = vecDistance(lm.posMci, csm.posMci);
+
+      if (rangeM <= 1_800 || tRem <= 45) {
+        this.ascentMode = "TPF_BRAKING";
+        this.ascentCrew.scheduleProcedure({
+          id: "ascent-tpf-p35-n81",
+          missionTimeSec: this.ascentOrbitTimeSec + 0.5,
+          keys: ASCENT_MILESTONE_KEYS.P35_TPF_SELECT,
+        });
+        this.triggerAscentCallout("TPF_BRAKING", this.ascentOrbitTimeSec, this.ascentOrbitGetSec);
+        this.recordEvent(
+          "PHASE",
+          "success",
+          "TPF BRAKING CORRIDOR — STATIONKEEPING APPROACH",
+          `Intercept arrival at range ${Math.round(rangeM)} m; initiating P35 Terminal Phase Finalization braking gates.`
+        );
+        return;
+      }
+
+      if (!this.ascentMc1Done && tRem <= 1_200 && !engineStop) {
+        this.ascentMc1Done = true;
+        this.beginMidcourseTrim("MC-1", tRem);
+        return;
+      }
+
+      if (!this.ascentMc2Done && tRem <= 400 && !engineStop) {
+        this.ascentMc2Done = true;
+        this.beginMidcourseTrim("MC-2", tRem);
+      }
+    }
+  }
+
+  private getCurrentAscentOrbitMassKg(): number {
+    return LM_ASCENT_SPEC.dryMassKg + this.propTree.lmApsPropKg + this.propTree.lmRcsPropKg;
+  }
+
+  private beginCsiBurn(): void {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const plan = computeCsiBurnPlanMci(
+      lm.posMci,
+      lm.velMci,
+      csm.posMci,
+      csm.velMci,
+      this.moonPlane,
+      this.getCurrentAscentOrbitMassKg()
+    );
+    this.ascentCsiPlan = plan;
+    this.ascentRcsBurn = {
+      maneuver: "CSI",
+      label: "CSI (CONCENTRIC SEQUENCE INITIATION)",
+      dirMci: vecNormalize(plan.deltaVMciMps, vecNormalize(lm.velMci)),
+      targetDvMps: plan.deltaVMagMps,
+      dvDoneMps: 0,
+      elapsedSec: 0,
+    };
+    this.triggerAscentCallout("CSI_BURN", this.ascentOrbitTimeSec, this.ascentOrbitGetSec);
+    this.recordEvent(
+      "PROP",
+      "success",
+      "CSI IGNITION — P32 COELLIPTIC INITIATION",
+      `LM RCS 4-jet burn (${plan.deltaVMagMps.toFixed(2)} m/s) raising perilune toward ${(plan.targetCoellipticAltM / 1000).toFixed(1)} km coelliptic corridor.`
+    );
+  }
+
+  private beginCdhBurn(): void {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const plan = computeCdhBurnPlanMci(
+      lm.posMci,
+      lm.velMci,
+      csm.posMci,
+      csm.velMci,
+      this.moonPlane,
+      this.getCurrentAscentOrbitMassKg()
+    );
+    this.ascentRcsBurn = {
+      maneuver: "CDH",
+      label: "CDH (CONSTANT DELTA HEIGHT)",
+      dirMci: vecNormalize(plan.deltaVMciMps, vecNormalize(lm.velMci)),
+      targetDvMps: plan.deltaVMagMps,
+      dvDoneMps: 0,
+      elapsedSec: 0,
+    };
+    this.triggerAscentCallout("CDH_BURN", this.ascentOrbitTimeSec, this.ascentOrbitGetSec);
+    this.recordEvent(
+      "PROP",
+      "success",
+      "CDH IGNITION — P33 CONSTANT DELTA HEIGHT",
+      `LM RCS 4-jet burn (${plan.deltaVMagMps.toFixed(2)} m/s, plane match ${plan.outOfPlaneDvMps.toFixed(2)} m/s) establishing Δh = ${(plan.deltaAltitudeM / 1000).toFixed(1)} km below Columbia.`
+    );
+  }
+
+  private beginTpiBurn(elevDeg: number): void {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const plan = computeTpiBurnPlanMci(
+      lm.posMci,
+      lm.velMci,
+      csm.posMci,
+      csm.velMci,
+      this.moonPlane,
+      APOLLO11_TPI_TRANSFER_ANGLE_RAD,
+      {
+        vehicleMassKg: this.getCurrentAscentOrbitMassKg(),
+        j2Gravity: this.perturbations.j2Gravity,
+      }
+    );
+    this.ascentTpiPlan = plan;
+    this.ascentTpiInterceptTimeSec = this.ascentOrbitTimeSec + plan.transferDurationSec;
+    this.ascentMc1Done = false;
+    this.ascentMc2Done = false;
+    this.ascentRcsBurn = {
+      maneuver: "TPI",
+      label: "TPI (TERMINAL PHASE INITIATION)",
+      dirMci: vecNormalize(plan.deltaVMciMps, vecNormalize(lm.velMci)),
+      targetDvMps: plan.deltaVMagMps,
+      dvDoneMps: 0,
+      elapsedSec: 0,
+    };
+    this.triggerAscentCallout("TPI_IGNITION", this.ascentOrbitTimeSec, this.ascentOrbitGetSec);
+    this.recordEvent(
+      "PROP",
+      "success",
+      "TPI IGNITION — P34 LAMBERT INTERCEPT",
+      `Columbia at ${elevDeg.toFixed(1)}° elevation! LM RCS 4-jet TPI burn (${plan.deltaVMagMps.toFixed(2)} m/s, 130° transfer in ${Math.round(plan.transferDurationSec)} s, predicted miss ${plan.predictedMissDistanceM.toFixed(1)} m).`
+    );
+  }
+
+  private beginMidcourseTrim(tag: "MC-1" | "MC-2", tRemSec: number): void {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const trim = computeMidcourseRendezvousTrimMci(
+      lm.posMci,
+      lm.velMci,
+      csm.posMci,
+      csm.velMci,
+      tRemSec,
+      this.moonPlane,
+      {
+        vehicleMassKg: this.getCurrentAscentOrbitMassKg(),
+        j2Gravity: this.perturbations.j2Gravity,
+      }
+    );
+    if (trim.deltaVMagMps < 0.05) return;
+    this.ascentRcsBurn = {
+      maneuver: "TPI",
+      label: `${tag} MIDCOURSE TRIM`,
+      dirMci: vecNormalize(trim.deltaVMciMps, vecNormalize(lm.velMci)),
+      targetDvMps: trim.deltaVMagMps,
+      dvDoneMps: 0,
+      elapsedSec: 0,
+    };
+    this.recordEvent(
+      "PROP",
+      "info",
+      `${tag} MIDCOURSE RENDEZVOUS TRIM`,
+      `LM RCS trim (${trim.deltaVMagMps.toFixed(2)} m/s) refining intercept at T-${Math.round(tRemSec)} s (predicted miss ${trim.predictedMissDistanceM.toFixed(1)} m).`
+    );
+  }
+
+  private stepAscentRcsBurnTick(dtSec: number): number {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const burn = this.ascentRcsBurn;
+    if (!burn) {
+      this.ascentRcsThrustN = 0;
+      return this.stepAscentOrbitCoastTick(dtSec);
+    }
+
+    const { input } = this.descentComputer.switches;
+    const engineStop = input.engineStop;
+    const massBefore = this.getCurrentAscentOrbitMassKg();
+    const veRcs = LM_ASCENT_SPEC.rcsIspVacSec * STANDARD_G0;
+    const dvRem = Math.max(0, burn.targetDvMps - burn.dvDoneMps);
+
+    let thrustN = 0;
+    if (!engineStop && this.propTree.lmRcsPropKg > 1e-4 && dvRem > 1e-4) {
+      if (this.operationMode === "MANUAL") {
+        const manualFrac =
+          input.throttleOverride !== null ? clamp(input.throttleOverride, 0, 1) : 0;
+        thrustN = manualFrac > 0.1 ? LM_RCS_4JET_TRANSLATION_THRUST_N * manualFrac : 0;
+      } else {
+        const maxAccel = LM_RCS_4JET_TRANSLATION_THRUST_N / massBefore;
+        const neededAccel = dvRem / dtSec;
+        const appliedAccel = Math.min(maxAccel, neededAccel);
+        thrustN = appliedAccel * massBefore;
+      }
+    }
+
+    const dm = thrustN > 0 ? Math.min(this.propTree.lmRcsPropKg, (thrustN / veRcs) * dtSec) : 0;
+    const massMid = massBefore - 0.5 * dm;
+    const thrustAccel =
+      thrustN > 0 ? vecScale(burn.dirMci, thrustN / Math.max(massMid, 500)) : ZERO_VEC3;
+    this.ascentRcsThrustN = thrustN;
+
+    const nextLm = stepMciOrbitalBody(
+      lm.posMci,
+      lm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      thrustAccel,
+      0.1
+    );
+    const nextCsm = stepMciOrbitalBody(
+      csm.posMci,
+      csm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      0.1
+    );
+    lm.posMci = nextLm.posMciM;
+    lm.velMci = nextLm.velMciMps;
+    lm.attMci = buildCislunarAttitude(burn.dirMci, this.moonPlane.basisZ);
+    csm.posMci = nextCsm.posMciM;
+    csm.velMci = nextCsm.velMciMps;
+    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+
+    this.ascentOrbitTimeSec += dtSec;
+    this.ascentOrbitGetSec += dtSec;
+    burn.elapsedSec += dtSec;
+    this.ascentLastDesiredAttEnuOrMci = lm.attMci;
+
+    if (dm > 0) {
+      this.propTree.lmRcsPropKg = Math.max(0, this.propTree.lmRcsPropKg - dm);
+      const massAfter = this.getCurrentAscentOrbitMassKg();
+      if (massAfter < massBefore) {
+        burn.dvDoneMps += veRcs * Math.log(massBefore / massAfter);
+      }
+    }
+
+    const done =
+      engineStop ||
+      this.propTree.lmRcsPropKg <= 1e-4 ||
+      (this.operationMode === "AUTO" && burn.dvDoneMps >= burn.targetDvMps - 0.005);
+
+    if (done) {
+      this.ascentRcsThrustN = 0;
+      this.ascentRcsBurn = null;
+      this.ascentCoastElapsedSec = 0;
+      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+      this.ascentCoastPrevVr = elems.radialSpeedMps;
+      this.ascentCachedArcMci = predictAscentOrbitalArcMci(
+        lm.posMci,
+        lm.velMci,
+        2_400,
+        this.moonPlane,
+        this.perturbations.j2Gravity
+      );
+
+      this.recordEvent(
+        "PROP",
+        engineStop ? "warn" : "success",
+        `${burn.label} ${engineStop ? "STOPPED" : "COMPLETE"}`,
+        `LM RCS burned ${burn.dvDoneMps.toFixed(2)} m/s (${Math.round(this.propTree.lmRcsPropKg)} kg LM RCS remaining).`
+      );
+
+      if (this.ascentMode === "CSI_BURN") {
+        this.ascentMode = "COAST_TO_CDH";
+        this.ascentCdhTargetTimeSec =
+          this.ascentOrbitTimeSec + (this.ascentCsiPlan?.coastToCdhSec ?? 3_500);
+        this.ascentCrew.scheduleProcedure({
+          id: "ascent-post-csi-p33-n81",
+          missionTimeSec: this.ascentOrbitTimeSec + 1.0,
+          keys: ASCENT_MILESTONE_KEYS.P33_CDH_SELECT,
+        });
+      } else if (this.ascentMode === "CDH_BURN") {
+        this.ascentMode = "COAST_TO_TPI";
+        this.ascentCrew.scheduleProcedure({
+          id: "ascent-post-cdh-p34-n81",
+          missionTimeSec: this.ascentOrbitTimeSec + 1.0,
+          keys: ASCENT_MILESTONE_KEYS.P34_TPI_SELECT,
+        });
+      } else if (this.ascentMode === "TPI_BURN") {
+        this.ascentMode = "COAST_TO_TPF";
+      }
+    }
+
+    const veh = this.buildAscentOrbitVehicleState();
+    this.pushAscentSensorsToLgc(veh, [0, 0, 0]);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.descentComputer.syncDisplayAlarms();
+    this.descentComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(lm.posMci);
+    return mctsAdvanced;
+  }
+
+  private stepAscentTpfDockingTick(dtSec: number): number {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const tpf = computeTpfBrakingDeltaVMci(
+      lm.posMci,
+      lm.velMci,
+      csm.posMci,
+      csm.velMci,
+      this.moonPlane
+    );
+
+    if (this.ascentMode === "TPF_BRAKING" && tpf.rangeM <= 150) {
+      this.ascentMode = "LUNAR_DOCKING";
+      this.triggerAscentCallout(
+        "DOCKING_APPROACH",
+        this.ascentOrbitTimeSec,
+        this.ascentOrbitGetSec
+      );
+      this.recordEvent(
+        "PHASE",
+        "success",
+        "FINAL LUNAR DOCKING APPROACH",
+        `Range ${Math.round(tpf.rangeM)} m — aligning Eagle overhead drogue (+Z) to Columbia nose probe (+Z).`
+      );
+    }
+
+    const { input } = this.descentComputer.switches;
+    const engineStop = input.engineStop;
+    const massBefore = this.getCurrentAscentOrbitMassKg();
+    const veRcs = LM_ASCENT_SPEC.rcsIspVacSec * STANDARD_G0;
+
+    let thrustN = 0;
+    let thrustAccel: Vec3 = ZERO_VEC3;
+    const uLos = vecNormalize(vecSub(csm.posMci, lm.posMci), vecNormalize(csm.velMci));
+
+    if (!engineStop && this.propTree.lmRcsPropKg > 1e-4) {
+      if (this.operationMode === "MANUAL") {
+        const manualFrac =
+          input.throttleOverride !== null ? clamp(input.throttleOverride, 0, 1) : 0;
+        if (manualFrac > 0.1) {
+          thrustN = LM_RCS_4JET_TRANSLATION_THRUST_N * manualFrac;
+          thrustAccel = vecScale(uLos, thrustN / massBefore);
+        }
+      } else if (tpf.deltaVMagMps > 0.008) {
+        const maxAccel = LM_RCS_4JET_TRANSLATION_THRUST_N / massBefore;
+        const desiredAccel = tpf.deltaVMagMps / dtSec;
+        const appliedAccel = Math.min(maxAccel, desiredAccel);
+        thrustN = appliedAccel * massBefore;
+        const uDir = vecNormalize(tpf.deltaVMciMps, uLos);
+        thrustAccel = vecScale(uDir, appliedAccel);
+      }
+    }
+
+    const dm = thrustN > 0 ? Math.min(this.propTree.lmRcsPropKg, (thrustN / veRcs) * dtSec) : 0;
+    this.ascentRcsThrustN = thrustN;
+    if (dm > 0) {
+      this.propTree.lmRcsPropKg = Math.max(0, this.propTree.lmRcsPropKg - dm);
+    }
+
+    const nextLm = stepMciOrbitalBody(
+      lm.posMci,
+      lm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      thrustAccel,
+      0.1
+    );
+    const nextCsm = stepMciOrbitalBody(
+      csm.posMci,
+      csm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      0.1
+    );
+    lm.posMci = nextLm.posMciM;
+    lm.velMci = nextLm.velMciMps;
+    csm.posMci = nextCsm.posMciM;
+    csm.velMci = nextCsm.velMciMps;
+
+    const uLosAfter = vecNormalize(vecSub(csm.posMci, lm.posMci), uLos);
+    // Nose-to-drogue alignment: Eagle +Z points toward Columbia; Columbia +Z CM nose probe points toward Eagle!
+    lm.attMci = buildCislunarAttitude(uLosAfter, this.moonPlane.basisZ);
+    csm.attMci =
+      this.ascentMode === "LUNAR_DOCKING"
+        ? buildCislunarAttitude(vecScale(uLosAfter, -1), this.moonPlane.basisZ)
+        : buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+
+    this.ascentOrbitTimeSec += dtSec;
+    this.ascentOrbitGetSec += dtSec;
+    this.ascentLastDesiredAttEnuOrMci = lm.attMci;
+
+    // Check hard-dock capture latch envelope (range <= 1.0 m && relSpeed <= 0.25 m/s)
+    const rangeAfter = vecDistance(lm.posMci, csm.posMci);
+    const relSpeedAfter = vecNorm(vecSub(lm.velMci, csm.velMci));
+    if (
+      tpf.phaseRecommendation === "DOCKED" ||
+      (rangeAfter <= LUNAR_DOCKING_MAX_RANGE_M && relSpeedAfter <= LUNAR_DOCKING_MAX_SPEED_MPS)
+    ) {
+      this.ascentDocked = true;
+      this.ascentMode = "DOCKED_LUNAR_ORBIT";
+      this.ascentRcsThrustN = 0;
+      const offsetVec = vecSub(csm.posMci, lm.posMci);
+      this.ascentDockedOffsetMci =
+        vecNorm(offsetVec) >= 0.05 ? offsetVec : vecScale(uLosAfter, 0.5);
+      // Mechanical capture latch equalizes orbital velocity of the mated stack
+      lm.velMci = [...csm.velMci] as Vec3;
+      const dockDir = vecNormalize(this.ascentDockedOffsetMci, uLosAfter);
+      lm.attMci = buildCislunarAttitude(dockDir, this.moonPlane.basisZ);
+      csm.attMci = buildCislunarAttitude(vecScale(dockDir, -1), this.moonPlane.basisZ);
+      this.triggerAscentCallout("HARD_DOCK", this.ascentOrbitTimeSec, this.ascentOrbitGetSec);
+      this.recordEvent(
+        "STAGE",
+        "success",
+        "HARD DOCK — EAGLE & COLUMBIA MATED IN LUNAR ORBIT",
+        `Capture latch confirmed at range ${rangeAfter.toFixed(2)} m, rel speed ${relSpeedAfter.toFixed(3)} m/s (${Math.round(this.propTree.lmRcsPropKg)} kg LM RCS remaining).`
+      );
+    }
+
+    const veh = this.buildAscentOrbitVehicleState();
+    this.pushAscentSensorsToLgc(veh, [0, 0, 0]);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.descentComputer.syncDisplayAlarms();
+    this.descentComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(lm.posMci);
+    return mctsAdvanced;
+  }
+
+  private stepAscentDockedTick(dtSec: number): number {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+
+    const nextCsm = stepMciOrbitalBody(
+      csm.posMci,
+      csm.velMci,
+      dtSec,
+      this.moonPlane,
+      this.perturbations.j2Gravity,
+      ZERO_VEC3,
+      0.1
+    );
+    csm.posMci = nextCsm.posMciM;
+    csm.velMci = nextCsm.velMciMps;
+    lm.posMci = vecSub(csm.posMci, this.ascentDockedOffsetMci);
+    lm.velMci = [...csm.velMci] as Vec3;
+
+    const dockDir = vecNormalize(this.ascentDockedOffsetMci, vecNormalize(csm.velMci));
+    lm.attMci = buildCislunarAttitude(dockDir, this.moonPlane.basisZ);
+    csm.attMci = buildCislunarAttitude(vecScale(dockDir, -1), this.moonPlane.basisZ);
+
+    this.ascentOrbitTimeSec += dtSec;
+    this.ascentOrbitGetSec += dtSec;
+    this.ascentRcsThrustN = 0;
+    this.ascentLastDesiredAttEnuOrMci = lm.attMci;
+
+    const veh = this.buildAscentOrbitVehicleState();
+    this.pushAscentSensorsToLgc(veh, [0, 0, 0]);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.descentComputer.syncDisplayAlarms();
+    this.descentComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(lm.posMci);
+    return mctsAdvanced;
+  }
+
+  private pushAscentSensorsToLgc(vehicle: VehicleState6Dof, pipaDeltaPulses: Vec3): void {
+    const ascent = this.buildAscentTelemetry();
+    const horizVelMps = this.isAscentInMciOrbit()
+      ? vehicle.horizontalSpeedMps
+      : (this.ascentSteering?.horizVelMps ?? vehicle.horizontalSpeedMps);
+    const radialVelMps = this.isAscentInMciOrbit()
+      ? vehicle.verticalSpeedMps
+      : (this.ascentSteering?.radialVelMps ?? vehicle.verticalSpeedMps);
+    const n81R3Tenths =
+      ascent.activeManeuver !== "NONE" && ascent.velocityToGoMps > 0.05
+        ? ascent.velocityToGoMps * 10
+        : ascent.csmElevationDeg * 10;
+    const desiredCdu = computeCduGimbalAngles(this.ascentLastDesiredAttEnuOrMci).gimbalAnglesRad;
+
+    this.descentComputer.pushAscentSensors(vehicle, pipaDeltaPulses, {
+      horizVelMps,
+      radialVelMps,
+      altitudeM: vehicle.altitudeM,
+      csmRangeM: ascent.csmRangeM,
+      csmRangeRateMps: ascent.csmRangeRateMps,
+      n81R3Tenths,
+      radarLocked: ascent.radarLocked,
+      desiredCduAnglesRad: desiredCdu,
+    });
+  }
+
+  private triggerAscentCallout(
+    id: AscentMilestoneCalloutId,
+    missionTimeSec: number,
+    getSec: number
+  ): void {
+    this.ascentActiveCallout = buildAscentCrewCallout(id, missionTimeSec, getSec);
+  }
+
+  private getEffectiveAscentPhase(): AscentPhase {
+    switch (this.ascentMode) {
+      case "SURFACE_STAY":
+        return "SURFACE_STAY";
+      case "ASCENT_BURN":
+        return "ASCENT_BURN";
+      case "CSI_BURN":
+        return "CSI_BURN";
+      case "CDH_BURN":
+        return "CDH_BURN";
+      case "TPI_BURN":
+        return "TPI_BURN";
+      case "TPF_BRAKING":
+        return "TPF_BRAKING";
+      case "LUNAR_DOCKING":
+        return "LUNAR_DOCKING";
+      case "DOCKED_LUNAR_ORBIT":
+        return "DOCKED_LUNAR_ORBIT";
+      default:
+        return "ASCENT_ORBIT";
+    }
+  }
+
+  private estimateAscentNextEventEtaSec(): number | null {
+    if (this.ascentMode === "SURFACE_STAY") {
+      return this.liftoffWindowPlan
+        ? Math.max(0, this.liftoffWindowPlan.tLiftoffSec - this.ascentStep.state.missionTimeSec)
+        : null;
+    }
+    if (!this.ascentOrbitLm || !this.ascentOrbitCsm) return null;
+
+    if (this.ascentMode === "COAST_TO_CSI") {
+      const elems = computeLunarOrbitalElementsMci(
+        this.ascentOrbitLm.posMci,
+        this.ascentOrbitLm.velMci,
+        this.moonPlane
+      );
+      if (elems.radialSpeedMps <= 0) return 0;
+      if (!Number.isFinite(elems.periodSec) || elems.eccentricity < 1e-4) {
+        return Math.max(0, 3_000 - this.ascentCoastElapsedSec);
+      }
+      const r = vecNorm(this.ascentOrbitLm.posMci);
+      const cosE = clamp((1 - r / elems.semiMajorAxisM) / elems.eccentricity, -1, 1);
+      const E = Math.acos(cosE);
+      const M = E - elems.eccentricity * Math.sin(E);
+      return Math.max(0, ((Math.PI - M) / (2 * Math.PI)) * elems.periodSec);
+    }
+
+    if (this.ascentMode === "COAST_TO_CDH") {
+      return this.ascentCdhTargetTimeSec !== null
+        ? Math.max(0, this.ascentCdhTargetTimeSec - this.ascentOrbitTimeSec)
+        : null;
+    }
+
+    if (this.ascentMode === "COAST_TO_TPI") {
+      const geom = computeRendezvousGeometryMci(
+        this.ascentOrbitLm.posMci,
+        this.ascentOrbitLm.velMci,
+        this.ascentOrbitCsm.posMci,
+        this.ascentOrbitCsm.velMci,
+        this.moonPlane
+      );
+      if (
+        geom.csmPhaseAngleDeg > 0 &&
+        geom.csmPhaseAngleDeg < 10 &&
+        geom.csmElevationDeg >= LM_ASCENT_SPEC.tpiElevationDeg
+      ) {
+        return 0;
+      }
+      const rLm = vecNorm(this.ascentOrbitLm.posMci);
+      const rCsm = vecNorm(this.ascentOrbitCsm.posMci);
+      const tpiElevRad = LM_ASCENT_SPEC.tpiElevationDeg * DEG_TO_RAD;
+      const sinGamma = clamp((rLm / Math.max(rCsm, rLm + 1_000)) * Math.cos(tpiElevRad), -1, 1);
+      const tpiPhaseRad = Math.max(0.005, 0.5 * Math.PI - tpiElevRad - Math.asin(sinGamma));
+      const nLm = Math.sqrt(MOON_MU / Math.max(MOON_RADIUS, rLm) ** 3);
+      const nCsm = Math.sqrt(MOON_MU / Math.max(MOON_RADIUS, rCsm) ** 3);
+      const catchup = Math.max(1e-7, nLm - nCsm);
+      const curPhase = geom.csmPhaseAngleDeg * DEG_TO_RAD;
+      const toClose =
+        curPhase >= tpiPhaseRad ? curPhase - tpiPhaseRad : curPhase + 2 * Math.PI - tpiPhaseRad;
+      return toClose / catchup;
+    }
+
+    if (this.ascentMode === "COAST_TO_TPF" && this.ascentTpiInterceptTimeSec !== null) {
+      const tRem = this.ascentTpiInterceptTimeSec - this.ascentOrbitTimeSec;
+      if (!this.ascentMc1Done) return Math.max(0, tRem - 1_200);
+      if (!this.ascentMc2Done) return Math.max(0, tRem - 400);
+      return Math.max(0, tRem - 45);
+    }
+
+    return null;
+  }
+
+  private buildAscentTelemetry(): AscentRendezvousTelemetry {
+    const csm = this.ascentOrbitCsm!;
+    const inMci = this.isAscentInMciOrbit() && this.ascentOrbitLm !== null;
+
+    let lmPosMci: Vec3;
+    let lmVelMci: Vec3;
+    if (inMci) {
+      lmPosMci = this.ascentOrbitLm!.posMci;
+      lmVelMci = this.ascentOrbitLm!.velMci;
+    } else {
+      const ascState = this.ascentStep.state;
+      const converted = tranquilityEnuToMoonInertial(
+        ascState.positionEnuM,
+        ascState.velocityEnuMps,
+        ascState.attitude,
+        ascState.missionTimeSec,
+        this.moonPlane,
+        this.tranquilitySiteEpochLonRad
+      );
+      lmPosMci = converted.positionMciM;
+      lmVelMci = converted.velocityMciMps;
+    }
+
+    const geom = computeRendezvousGeometryMci(
+      lmPosMci,
+      lmVelMci,
+      csm.posMci,
+      csm.velMci,
+      this.moonPlane
+    );
+
+    const apsPropKg = this.propTree.lmApsPropKg;
+    const apsInitKg = LM_ASCENT_SPEC.apsPropellantLoadedKg;
+    const apsPct = clamp((apsPropKg / apsInitKg) * 100, 0, 100);
+    const staged = inMci ? true : this.ascentStep.staged;
+    const apsIgnited = !inMci && this.ascentStep.aps.ignited;
+    const apsThrustN = apsIgnited ? this.ascentStep.aps.thrustN : 0;
+
+    let activeManeuver: AscentManeuverId = "NONE";
+    let velocityToGoMps = 0;
+    let timeToCutoffSec = 0;
+    let nextManeuverDvMps: number | null = null;
+
+    if (this.ascentMode === "ASCENT_BURN") {
+      activeManeuver = "P12_ASCENT";
+      velocityToGoMps = this.ascentSteering?.velocityToGoMps ?? 0;
+      timeToCutoffSec = this.ascentSteering?.timeToCutoffSec ?? 0;
+    } else if (this.ascentRcsBurn) {
+      activeManeuver = this.ascentRcsBurn.maneuver;
+      velocityToGoMps = Math.max(0, this.ascentRcsBurn.targetDvMps - this.ascentRcsBurn.dvDoneMps);
+      const accel = LM_RCS_4JET_TRANSLATION_THRUST_N / this.getCurrentAscentOrbitMassKg();
+      timeToCutoffSec = velocityToGoMps / Math.max(accel, 0.05);
+    } else if (this.ascentMode === "TPF_BRAKING" || this.ascentMode === "LUNAR_DOCKING") {
+      activeManeuver = this.ascentMode === "LUNAR_DOCKING" ? "DOCKING" : "TPF";
+      const tpf = computeTpfBrakingDeltaVMci(
+        lmPosMci,
+        lmVelMci,
+        csm.posMci,
+        csm.velMci,
+        this.moonPlane
+      );
+      velocityToGoMps = tpf.deltaVMagMps;
+      timeToCutoffSec =
+        tpf.targetClosureSpeedMps > 0.05 ? tpf.rangeM / tpf.targetClosureSpeedMps : 0;
+    } else if (this.ascentMode === "SURFACE_STAY") {
+      nextManeuverDvMps = LM_ASCENT_SPEC.targetInsertionHorizVelMps;
+    } else if (this.ascentMode === "COAST_TO_CSI") {
+      nextManeuverDvMps = 15.0;
+    } else if (this.ascentMode === "COAST_TO_CDH") {
+      nextManeuverDvMps = 14.0;
+    } else if (this.ascentMode === "COAST_TO_TPI") {
+      nextManeuverDvMps = 8.5;
+    } else if (this.ascentMode === "COAST_TO_TPF") {
+      nextManeuverDvMps = this.ascentTpiPlan?.predictedBrakingDvMps ?? 10.0;
+    }
+
+    return {
+      staged,
+      apsIgnited,
+      apsThrustN,
+      apsIspSec: apsIgnited ? APS_ISP_VAC_SEC : 0,
+      apsPropellantKg: apsPropKg,
+      apsPropellantInitialKg: apsInitKg,
+      apsPropellantPct: apsPct,
+      burnElapsedSec: this.ascentStep?.burnElapsedSec ?? 0,
+      targetInsertionAltM: LM_ASCENT_SPEC.targetInsertionAltM,
+      targetHorizVelMps: LM_ASCENT_SPEC.targetInsertionHorizVelMps,
+      velocityToGoMps,
+      timeToCutoffSec,
+      csmRangeM: geom.csmRangeM,
+      csmRangeRateMps: this.ascentDocked ? 0 : geom.csmRangeRateMps,
+      csmElevationDeg: geom.csmElevationDeg,
+      csmPhaseAngleDeg: geom.csmPhaseAngleDeg,
+      csmAltitudeM: geom.csmAltitudeM,
+      deltaAltitudeM: geom.deltaAltitudeM,
+      radarLocked: geom.radarLocked,
+      activeManeuver,
+      nextManeuverEtaSec: this.estimateAscentNextEventEtaSec(),
+      nextManeuverDvMps,
+      docked: this.ascentDocked,
+      descentStagePosEnuM: inMci ? null : this.ascentStep.descentStagePosEnuM,
+      lunarOrbitPeriluneAltM: geom.eagleOrbit.periluneAltM,
+      lunarOrbitApoluneAltM: geom.eagleOrbit.apoluneAltM,
+      lunarOrbitEccentricity: geom.eagleOrbit.eccentricity,
+    };
+  }
+
+  private buildAscentEnuVehicleState(): VehicleState6Dof {
+    const raw = this.ascentStep.state;
+    // Shared Stage 4 contract: Descent Stage is left behind / DPS strictly idle (`vehicle.dps.ignited === false`)
+    return {
+      ...raw,
+      dps: IDLE_DPS_STATE,
+    };
+  }
+
+  private buildAscentOrbitVehicleState(): VehicleState6Dof {
+    const lm = this.ascentOrbitLm!;
+    const csm = this.ascentOrbitCsm!;
+    const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+    const mass = computeLmAscentMassProperties(
+      this.propTree.lmApsPropKg,
+      this.propTree.lmRcsPropKg,
+      true,
+      this.perturbations.cgShiftWithBurn,
+      0
+    );
+    const cdu = computeCduGimbalAngles(lm.attMci);
+    const apsFuelKg = this.propTree.lmApsPropKg / 2.6;
+    const apsOxKg = this.propTree.lmApsPropKg - apsFuelKg;
+    const apsPct = clamp(
+      (this.propTree.lmApsPropKg / LM_ASCENT_SPEC.apsPropellantLoadedKg) * 100,
+      0,
+      100
+    );
+    const rangeToCsm = vecDistance(lm.posMci, csm.posMci);
+    const rcsJets = makeAscentTranslationRcsJets(this.ascentRcsTemplate, this.ascentRcsThrustN);
+
+    return {
+      missionTimeSec: this.ascentOrbitTimeSec,
+      getSec: this.ascentOrbitGetSec,
+      positionEnuM: lm.posMci,
+      velocityEnuMps: lm.velMci,
+      accelerationEnuMps2: ZERO_VEC3,
+      attitude: quatNormalize(lm.attMci),
+      angularVelocityBodyRadPerSec: lm.omegaBody,
+      eulerAnglesRad: quatToEulerZYX(lm.attMci),
+      altitudeM: elems.altitudeM,
+      terrainElevationM: 0,
+      verticalSpeedMps: elems.radialSpeedMps,
+      horizontalSpeedMps: elems.horizontalSpeedMps,
+      slantRangeToTargetM: rangeToCsm,
+      downrangeToTargetM: rangeToCsm,
+      crossrangeToTargetM: 0,
+      mass,
+      propellant: {
+        dpsFuelKg: apsFuelKg,
+        dpsOxidizerKg: apsOxKg,
+        dpsPropellantTotalKg: this.propTree.lmApsPropKg,
+        dpsPropellantInitialKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+        dpsPropellantPct: apsPct,
+        hoverSecondsRemaining: 0,
+        rcsPropellantKg: this.propTree.lmRcsPropKg,
+        rcsPropellantInitialKg: LM5_RCS_PROP_INITIAL_KG,
+        sloshAngleRad: [0, 0],
+        lowLevelLight: this.propTree.lmRcsPropKg < 25,
+      },
+      dps: IDLE_DPS_STATE,
+      rcsJets,
+      legs: [],
+      imu: {
+        gimbalAnglesRad: cdu.gimbalAnglesRad,
+        gimbalLockWarning: cdu.gimbalLockWarning,
+        sensedAccelBodyMps2: ZERO_VEC3,
+        pipaVelocityAccumMps: ZERO_VEC3,
+        pipaPulsesTotal: ZERO_VEC3,
+        bodyRatesRadPerSec: lm.omegaBody,
+      },
+      radar: {
+        powered: true,
+        antennaPosition: 2,
+        rangeLock: rangeToCsm <= 740_000,
+        velocityLock: rangeToCsm <= 740_000,
+        altitudeM: elems.altitudeM,
+        slantRangeM: rangeToCsm,
+        velocityBodyMps: ZERO_VEC3,
+        beams: [],
+        dataGood: rangeToCsm <= 740_000,
+        signalStrength: rangeToCsm <= 740_000 ? 1 : 0,
+      },
+      contactLight: false,
+      touchdownStatus: "IN_FLIGHT",
+      touchdownVerticalSpeedMps: null,
+      touchdownHorizontalSpeedMps: null,
+      touchdownTiltDeg: null,
+    };
+  }
+
+  private buildAscentSnapshot(): ObservatorySnapshot {
+    const inMci = this.isAscentInMciOrbit() && this.ascentOrbitLm !== null;
+    const phase = this.getEffectiveAscentPhase();
+    const ascent = this.buildAscentTelemetry();
+    const vehicle = inMci ? this.buildAscentOrbitVehicleState() : this.buildAscentEnuVehicleState();
+    const csm = this.ascentOrbitCsm!;
+
+    const companionBodies: CompanionBodyState[] = [];
+    if (inMci) {
+      companionBodies.push({
+        id: "csm-columbia",
+        label: "CSM-107 COLUMBIA",
+        vehicleModel: "CSM_COLUMBIA",
+        positionM: csm.posMci,
+        velocityMps: csm.velMci,
+        attitude: csm.attMci,
+        docked: ascent.docked,
+      });
+    } else {
+      if (ascent.staged && this.ascentStep.descentStagePosEnuM) {
+        companionBodies.push({
+          id: "lm-descent-stage",
+          label: "LM-5 DESCENT STAGE",
+          vehicleModel: "LM_EAGLE_DESCENT",
+          positionM: this.ascentStep.descentStagePosEnuM,
+          velocityMps: ZERO_VEC3,
+          attitude: this.ascentStep.descentStageAttEnu ?? this.ascentStep.state.attitude,
+          docked: false,
+        });
+      }
+      const csmEnu = moonInertialToTranquilityEnu(
+        csm.posMci,
+        csm.velMci,
+        csm.attMci,
+        vehicle.missionTimeSec,
+        this.moonPlane,
+        this.tranquilitySiteEpochLonRad
+      );
+      companionBodies.push({
+        id: "csm-columbia",
+        label: "CSM-107 COLUMBIA",
+        vehicleModel: "CSM_COLUMBIA",
+        positionM: csmEnu.positionEnuM,
+        velocityMps: csmEnu.velocityEnuMps,
+        attitude: csmEnu.attitudeEnu,
+        docked: false,
+      });
+    }
+
+    const klumpp = this.descentComputer.readGuidance(
+      vehicle,
+      this.perturbations.boulderFieldAtLanding
+    );
+    const dap = this.descentComputer.readDap();
+    const { controlMode, input } = this.descentComputer.switches;
+    const recentCallout =
+      this.ascentActiveCallout &&
+      vehicle.missionTimeSec - this.ascentActiveCallout.missionTimeSec <= 30
+        ? this.ascentActiveCallout
+        : null;
+
+    return {
+      stage: this.stage,
+      companionBodies,
+      ascent,
+      mission: this.buildMissionContinuity(vehicle),
+      simTimeSec: vehicle.missionTimeSec,
+      paused: this.paused,
+      timeScale: this.timeScale,
+      autoTimeScale: this.autoTimeScale,
+      phase,
+      controlMode,
+      perturbations: this.perturbations,
+      vehicle,
+      klumpp,
+      dap,
+      agc: this.descentComputer.readSnapshot(),
+      crew: {
+        operationMode: this.operationMode,
+        stick:
+          this.operationMode === "AUTO"
+            ? dapEquivalentStick(dap)
+            : { pitch: input.pitchRateCmd, roll: input.rollRateCmd, yaw: input.yawRateCmd },
+        lastKeypress: this.lastKeypress,
+      },
+      events: this.eventRecorder.getEvents(),
+      activeCrewCallout: recentCallout,
+      trajectoryHistoryEnuM: this.eventRecorder.getTrajectoryHistory(),
+      predictedTrajectoryEnuM: inMci ? this.ascentCachedArcMci : [vehicle.positionEnuM],
       perf: { ...this.perf },
     };
   }

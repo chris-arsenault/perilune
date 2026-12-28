@@ -267,7 +267,7 @@ export function recoveryEnuToEci(
 }
 
 /**
- * Anchor the USS Hornet CV-12 `RecoverySiteFrame` downrange (`downrangeArcM`, default `2,300 km`)
+ * Anchor the USS Hornet CV-12 `RecoverySiteFrame` downrange (`downrangeArcM`, default `2,400 km`)
  * along CM-107's actual Earth-relative Entry Interface ground track from `(posEciM, velEciMps, tEiSec)`.
  *
  * Guarantees a zero-reset Entry Interface handoff where CM-107 enters `EARTH_RECOVERY_ENU`
@@ -439,10 +439,10 @@ export function simulateFiniteSpsBurnEci(
 
   while (dv < targetDv - 1e-6 && prop > 1e-6 && burnSec < 600) {
     const massNow = csmDryKg + prop;
-    const accelNow = CSM_SPEC.spsThrustVacN / massNow;
     const dvRem = targetDv - dv;
     const maxPropTime = prop / SPS_MDOT_KG_S;
-    const h = Math.min(maxStep, maxPropTime, Math.max(0.005, dvRem / accelNow));
+    const exactRemTime = (massNow / SPS_MDOT_KG_S) * (1 - Math.exp(-dvRem / SPS_VE_MPS));
+    const h = Math.min(maxStep, maxPropTime, exactRemTime);
     if (h <= 1e-7) break;
 
     const dm = Math.min(prop, SPS_MDOT_KG_S * h);
@@ -697,6 +697,13 @@ export function predictEntryInterfaceEci(
   const entryRelVel = vecSub(entryCross.vel, vecCross(EARTH_OMEGA_VEC_ECI, entryCross.pos));
   const entryRelSpeedMps = vecNorm(entryRelVel);
   const entryRelGammaDeg = computeFlightPathAngleDeg(entryCross.pos, entryRelVel);
+  const rMag = Math.max(1, vecNorm(entryCross.pos));
+  const rDot = vecDot(entryCross.pos, entryCross.vel) / rMag;
+  const rDdot = Math.max(
+    0.5,
+    (entrySpeedMps * entrySpeedMps - rDot * rDot) / rMag - EARTH_MU / (rMag * rMag)
+  );
+  const vacuumPerigeeTimeSec = entryCross.t + Math.max(0, -rDot / rDdot);
 
   return {
     reachesEntryInterface: true,
@@ -709,12 +716,7 @@ export function predictEntryInterfaceEci(
     entryRelSpeedMps,
     entryRelGammaDeg,
     vacuumPerigeeAltM,
-    vacuumPerigeeTimeSec:
-      entryCross.t +
-      Math.max(
-        0,
-        (-vecDot(entryCross.pos, entryCross.vel) / Math.max(1, entrySpeedMps * entrySpeedMps)) * 0.5
-      ),
+    vacuumPerigeeTimeSec,
     isProgradeEarthArrival,
   };
 }
@@ -794,10 +796,11 @@ export function computeTeiBurnPlanMci(
   const aM = epsM < -1e2 ? -MOON_MU / (2 * epsM) : rM0;
   const orbitPeriodSec = clamp(2 * Math.PI * Math.sqrt(aM ** 3 / MOON_MU), 5_800, 9_000);
 
-  // Sample 1 full lunar orbit starting 120 s ahead in 40 cached states for fast coarse scan
+  // Sample 1.15 full lunar orbits starting 120 s ahead in 46 cached states so both the ~25 s
+  // synodic shift and +-2-sample bracketing margin always keep a valid optimum strictly interior
   const minCoastSec = 120;
-  const sampleCount = 40;
-  const sampleDt = orbitPeriodSec / sampleCount;
+  const sampleCount = 46;
+  const sampleDt = (1.15 * orbitPeriodSec) / sampleCount;
   const orbitSamples: { readonly pos: Vec3; readonly vel: Vec3; readonly t: number }[] = [];
   let curState = propagateReturn3BodyEci(
     posEci0,
@@ -859,64 +862,100 @@ export function computeTeiBurnPlanMci(
     return { ignState, dvMps, burn, pred, transitSec, score };
   };
 
-  // Coarse 40-point scan across the full lunar orbit
-  let bestIdx = 0;
-  let bestEval = evalAtState(orbitSamples[0], nominalTeiDvMps);
-  for (let i = 1; i < orbitSamples.length; i++) {
-    const ev = evalAtState(orbitSamples[i], nominalTeiDvMps);
-    if (ev.score < bestEval.score) {
-      bestEval = ev;
-      bestIdx = i;
+  // Coarse scan across 1.15 lunar orbits and collect all local minima (ensuring an interior
+  // orbit-1 optimum is ALWAYS refined even if i = 0 sits just past orbit 0's missed optimum)
+  const coarseEvals = orbitSamples.map((s) => evalAtState(s, nominalTeiDvMps));
+  const candidateIndices: number[] = [];
+  for (let i = 1; i < coarseEvals.length - 1; i++) {
+    if (
+      coarseEvals[i].score <= coarseEvals[i - 1].score &&
+      coarseEvals[i].score <= coarseEvals[i + 1].score
+    ) {
+      candidateIndices.push(i);
     }
   }
+  if (coarseEvals[0].score < coarseEvals[1].score) {
+    candidateIndices.push(0);
+  }
+  if (candidateIndices.length === 0) {
+    let minIdx = 0;
+    for (let i = 1; i < coarseEvals.length; i++) {
+      if (coarseEvals[i].score < coarseEvals[minIdx].score) minIdx = i;
+    }
+    candidateIndices.push(minIdx);
+  }
+  candidateIndices.sort((a, b) => coarseEvals[a].score - coarseEvals[b].score);
 
-  // Bracket around the best coarse index and refine ignition time via golden-section search
-  const loIdx = Math.max(0, bestIdx - 2);
-  const hiIdx = Math.min(orbitSamples.length - 1, bestIdx + 2);
-  const baseSample = orbitSamples[loIdx];
-  let loDt = 0;
-  let hiDt = Math.max(sampleDt, orbitSamples[hiIdx].t - baseSample.t);
+  // Refine up to the top 2 distinct local-minimum brackets via golden-section search
+  const phi = 0.6180339887498949;
+  const refineBracket = (centerIdx: number) => {
+    const loIdx = Math.max(0, centerIdx - 2);
+    const hiIdx = Math.min(orbitSamples.length - 1, centerIdx + 2);
+    const baseSample = orbitSamples[loIdx];
+    let loDt = 0;
+    let hiDt = Math.max(sampleDt, orbitSamples[hiIdx].t - baseSample.t);
 
-  const evalOffset = (dtFromBase: number, dvMps: number) => {
-    const st =
-      dtFromBase <= 1e-6
-        ? baseSample
-        : propagateReturn3BodyEci(
-            baseSample.pos,
-            baseSample.vel,
-            baseSample.t,
-            dtFromBase,
-            moonPlane,
-            perturbations
-          );
-    return evalAtState(st, dvMps);
+    const evalOffset = (dtFromBase: number, dvMps: number) => {
+      const st =
+        dtFromBase <= 1e-6
+          ? baseSample
+          : propagateReturn3BodyEci(
+              baseSample.pos,
+              baseSample.vel,
+              baseSample.t,
+              dtFromBase,
+              moonPlane,
+              perturbations
+            );
+      return evalAtState(st, dvMps);
+    };
+
+    let localBest = coarseEvals[centerIdx];
+    let cDt = hiDt - phi * (hiDt - loDt);
+    let dDt = loDt + phi * (hiDt - loDt);
+    let evC = evalOffset(cDt, nominalTeiDvMps);
+    let evD = evalOffset(dDt, nominalTeiDvMps);
+    if (evC.score < localBest.score) localBest = evC;
+    if (evD.score < localBest.score) localBest = evD;
+
+    for (let iter = 0; iter < 14; iter++) {
+      if (evC.score < evD.score) {
+        hiDt = dDt;
+        dDt = cDt;
+        evD = evC;
+        cDt = hiDt - phi * (hiDt - loDt);
+        evC = evalOffset(cDt, nominalTeiDvMps);
+        if (evC.score < localBest.score) localBest = evC;
+      } else {
+        loDt = cDt;
+        cDt = dDt;
+        evC = evD;
+        dDt = loDt + phi * (hiDt - loDt);
+        evD = evalOffset(dDt, nominalTeiDvMps);
+        if (evD.score < localBest.score) localBest = evD;
+      }
+    }
+
+    return { localBest, baseSample, evalOffset };
   };
 
-  const phi = 0.6180339887498949;
-  let cDt = hiDt - phi * (hiDt - loDt);
-  let dDt = loDt + phi * (hiDt - loDt);
-  let evC = evalOffset(cDt, nominalTeiDvMps);
-  let evD = evalOffset(dDt, nominalTeiDvMps);
-  if (evC.score < bestEval.score) bestEval = evC;
-  if (evD.score < bestEval.score) bestEval = evD;
-
-  for (let iter = 0; iter < 14; iter++) {
-    if (evC.score < evD.score) {
-      hiDt = dDt;
-      dDt = cDt;
-      evD = evC;
-      cDt = hiDt - phi * (hiDt - loDt);
-      evC = evalOffset(cDt, nominalTeiDvMps);
-      if (evC.score < bestEval.score) bestEval = evC;
-    } else {
-      loDt = cDt;
-      cDt = dDt;
-      evC = evD;
-      dDt = loDt + phi * (hiDt - loDt);
-      evD = evalOffset(dDt, nominalTeiDvMps);
-      if (evD.score < bestEval.score) bestEval = evD;
+  const refinedCandidates: number[] = [];
+  for (const idx of candidateIndices) {
+    if (refinedCandidates.every((prev) => Math.abs(prev - idx) > 3)) {
+      refinedCandidates.push(idx);
+      if (refinedCandidates.length >= 2) break;
     }
   }
+
+  let winner = refineBracket(refinedCandidates[0]);
+  for (let k = 1; k < refinedCandidates.length; k++) {
+    const alt = refineBracket(refinedCandidates[k]);
+    if (alt.localBest.score < winner.localBest.score) {
+      winner = alt;
+    }
+  }
+  let bestEval = winner.localBest;
+  const { baseSample, evalOffset } = winner;
 
   // Optional fine delta-V polish if transit time is outside [58 h, 66 h] or gamma off-center
   const bestDtFromBase = Math.max(0, bestEval.ignState.t - baseSample.t);
@@ -1047,10 +1086,10 @@ export function computeReturnMccDeltaVEci(
       // entryGammaDeg is negative; shallower = closer to 0 -> (entryGammaDeg - safeGamma) > 0
       residual = pred.entryGammaDeg - safeGamma;
     } else {
-      const signedPerigeeAlt = pred.isProgradeEarthArrival
-        ? pred.vacuumPerigeeAltM
-        : -(2 * EARTH_RADIUS + Math.abs(pred.vacuumPerigeeAltM));
-      residual = (signedPerigeeAlt - targetVacPerigeeAltM) / 22_000;
+      const rpM = Math.max(0, EARTH_RADIUS + pred.vacuumPerigeeAltM);
+      const signedRpM = pred.isProgradeEarthArrival ? rpM : -rpM;
+      const targetRpM = EARTH_RADIUS + targetVacPerigeeAltM;
+      residual = (signedRpM - targetRpM) / 22_000;
     }
     return { dvTrans, pred, residual };
   };
@@ -1065,10 +1104,10 @@ export function computeReturnMccDeltaVEci(
     cur.pred.entryGammaDeg !== null &&
     Math.abs(cur.pred.entryGammaDeg - safeGamma) < 0.02
   )) {
-    const maxDvMps = 80.0;
+    const maxDvMps = 450.0;
     let dv = 0;
 
-    for (let iter = 0; iter < 10; iter++) {
+    for (let iter = 0; iter < 14; iter++) {
       iterations = iter + 1;
       if (
         cur.pred.reachesEntryInterface &&
@@ -1079,17 +1118,22 @@ export function computeReturnMccDeltaVEci(
         break;
       }
 
-      const probeStep = Math.abs(cur.residual) > 0.8 ? 1.5 : 0.25;
+      const inCorridor =
+        cur.pred.reachesEntryInterface &&
+        cur.pred.isProgradeEarthArrival &&
+        cur.pred.entryGammaDeg !== null;
+      const probeStep = inCorridor ? (Math.abs(cur.residual) > 0.8 ? 1.0 : 0.25) : 3.0;
       const probed = evalScalar(clamp(dv + probeStep, -maxDvMps, maxDvMps));
       const actualStep = probed.dvTrans - dv;
       const deriv = Math.abs(actualStep) > 1e-6 ? (probed.residual - cur.residual) / actualStep : 0;
 
+      const maxStepMps = inCorridor ? 25.0 : 120.0;
       if (Math.abs(deriv) < 1e-6) {
         // Fallback directional step
-        dv = clamp(dv - Math.sign(cur.residual) * 4.0, -maxDvMps, maxDvMps);
+        dv = clamp(dv - Math.sign(cur.residual) * (inCorridor ? 4.0 : 25.0), -maxDvMps, maxDvMps);
       } else {
         const rawStep = -cur.residual / deriv;
-        const clampedStep = clamp(rawStep, -25.0, 25.0);
+        const clampedStep = clamp(rawStep, -maxStepMps, maxStepMps);
         dv = clamp(dv + clampedStep, -maxDvMps, maxDvMps);
       }
 
@@ -1197,7 +1241,7 @@ export function createTeiPresetInitialCondition(
   if (preset === "ENTRY_INTERFACE") {
     const tEi = CM_REENTRY_SPEC.apollo11EiGetOffsetSec;
     const site = createDefaultPacificRecoverySite(tEi);
-    // Construct an exact Entry Interface state 2,300 km West (uprange) of USS Hornet along East track
+    // Construct an exact Entry Interface state 2,400 km West (uprange) of USS Hornet along East track
     const arcAngle = NOMINAL_ENTRY_DOWNRANGE_ARC_M / EARTH_RADIUS;
     const rEi = EARTH_RADIUS + CM_REENTRY_SPEC.entryInterfaceAltM;
     // Position in EARTH_RECOVERY_ENU: West by arcAngle on sphere of radius rEi

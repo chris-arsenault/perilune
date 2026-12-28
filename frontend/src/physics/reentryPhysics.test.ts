@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CM_REENTRY_SPEC,
   DEG_TO_RAD,
+  EARTH_OMEGA,
   EARTH_RADIUS,
   IDENTITY_QUAT,
   MOON_MU,
@@ -33,12 +34,26 @@ import {
   createReturnRecoverySiteFromEntryEci,
   createTeiPresetInitialCondition,
   eciToRecoveryEnu,
+  getRecoveryEnuBasisEci,
+  NOMINAL_ENTRY_DOWNRANGE_ARC_M,
   predictEntryInterfaceEci,
   propagateReturn3BodyEci,
   recoveryEnuToEci,
   simulateFiniteSpsBurnEci,
 } from "./teiTargeting";
-import { eulerZYXToQuat, vecAdd, vecDistance, vecDot, vecNorm, vecScale } from "./vecMath";
+import {
+  eulerZYXToQuat,
+  mat3MulVec,
+  quatInvRotateVec,
+  vecAdd,
+  vecCross,
+  vecDistance,
+  vecDot,
+  vecNorm,
+  vecNormalize,
+  vecScale,
+  vecSub,
+} from "./vecMath";
 
 function quatDotAbs(a: Quat, b: Quat): number {
   return Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
@@ -367,12 +382,327 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
       expect(res.reentry.cmRcsPropellantKg).toBeLessThan(CM_REENTRY_SPEC.cmRcsPropellantKg);
       expect(res.reentry.cmRcsPropellantKg).toBeGreaterThan(20);
       expect(totalPipaPulses).toBeGreaterThan(100_000);
-      expect(bankReversalCount).toBeGreaterThanOrEqual(0);
+      expect(bankReversalCount).toBeGreaterThanOrEqual(1);
+      // Verify physically realistic vacuumPerigeeTimeSec > entryTimeSec and radial vertical splashdown speed
+      expect(predEi.vacuumPerigeeTimeSec).toBeGreaterThan(eiTimeSec + 50);
+      expect(predEi.vacuumPerigeeTimeSec).toBeLessThan(eiTimeSec + 600);
+      expect(res.state.touchdownVerticalSpeedMps).not.toBeNull();
+      expect(res.state.touchdownVerticalSpeedMps!).toBeLessThan(-8.0);
+      expect(res.state.touchdownVerticalSpeedMps!).toBeGreaterThan(-10.5);
       // Settled smoothly on Pacific Ocean surface
       expect(Math.abs(res.reentry.earthAltitudeM)).toBeLessThan(3.0);
       expect(res.reentry.earthSpeedMps).toBeLessThan(2.0);
     }
   }, 30_000);
+
+  it("solves TEI cleanly across all lunar-orbit phases including the synodic wrap boundary (110 s before orbit 0 optimum)", () => {
+    const plane = EQUATORIAL_MOON_PLANE;
+    const rL = MOON_RADIUS + 110_000;
+    const vL = Math.sqrt(MOON_MU / rL);
+    const tBase = CM_REENTRY_SPEC.apollo11TeiGetOffsetSec - 300;
+    const basePlan = computeTeiBurnPlanMci(
+      vecScale(plane.basisX, rL),
+      vecScale(plane.basisY, -vL),
+      tBase,
+      plane,
+      5_550,
+      480
+    );
+    expect(basePlan.predictedEntryGammaDeg).not.toBeNull();
+    expect(
+      Math.abs((basePlan.predictedEntryGammaDeg ?? 0) - CM_REENTRY_SPEC.targetEntryGammaDeg)
+    ).toBeLessThan(0.35);
+
+    // Explicitly test starting 110 s before orbit 0's optimum (forcing wrap to orbit 1) plus 4 quadrant phases
+    const moonBase = getMoonStateInPlaneEci(tBase, plane);
+    const baseEciPos = vecAdd(moonBase.positionEciM, vecScale(plane.basisX, rL));
+    const baseEciVel = vecAdd(moonBase.velocityEciMps, vecScale(plane.basisY, -vL));
+    const wrapStartOffset = Math.max(0, basePlan.coastToIgnSec - 110);
+    const wrapState = propagateReturn3BodyEci(
+      baseEciPos,
+      baseEciVel,
+      tBase,
+      wrapStartOffset,
+      plane
+    );
+    const moonWrap = getMoonStateInPlaneEci(wrapState.t, plane);
+    const wrapPlan = computeTeiBurnPlanMci(
+      vecSub(wrapState.pos, moonWrap.positionEciM),
+      vecSub(wrapState.vel, moonWrap.velocityEciMps),
+      wrapState.t,
+      plane,
+      5_550,
+      480
+    );
+    expect(wrapPlan.predictedEntryGammaDeg).not.toBeNull();
+    expect(
+      Math.abs((wrapPlan.predictedEntryGammaDeg ?? 0) - CM_REENTRY_SPEC.targetEntryGammaDeg)
+    ).toBeLessThan(0.35);
+    expect(wrapPlan.predictedVacuumPerigeeAltM).toBeGreaterThan(15_000);
+    expect(wrapPlan.predictedVacuumPerigeeAltM).toBeLessThan(70_000);
+
+    for (const angleDeg of [0, 90, 180, 270]) {
+      const th = angleDeg * DEG_TO_RAD;
+      const posMci = vecAdd(
+        vecScale(plane.basisX, rL * Math.cos(th)),
+        vecScale(plane.basisY, rL * Math.sin(th))
+      );
+      // Retrograde velocity (-basisZ angular momentum)
+      const velMci = vecAdd(
+        vecScale(plane.basisX, vL * Math.sin(th)),
+        vecScale(plane.basisY, -vL * Math.cos(th))
+      );
+      const plan = computeTeiBurnPlanMci(posMci, velMci, tBase, plane, 5_550, 480);
+      expect(plan.predictedEntryGammaDeg).not.toBeNull();
+      expect(
+        Math.abs((plan.predictedEntryGammaDeg ?? 0) - CM_REENTRY_SPEC.targetEntryGammaDeg)
+      ).toBeLessThan(0.35);
+      expect(plan.estimatedSpsPropRemainingKg).toBeGreaterThan(500);
+    }
+  }, 30_000);
+
+  it("converges dispersed MCC-5 trajectories (shallow skip-out, steep impact, retrograde arrival) with real finite SPS burns and exact Tsiolkovsky cutoff", () => {
+    const plane = EQUATORIAL_MOON_PLANE;
+    const coastInit = createTeiPresetInitialCondition("TRANSEARTH_COAST", plane);
+    const uRad = vecNormalize(coastInit.positionM);
+    const uTrans = vecNormalize(vecCross(plane.basisZ, uRad));
+
+    // Verify exact Tsiolkovsky step cutoff (no 0.005 s overshoot on tiny 0.05 m/s burn)
+    const tinyBurn = simulateFiniteSpsBurnEci(
+      coastInit.positionM,
+      coastInit.velocityMps,
+      coastInit.missionTimeSec,
+      coastInit.spsPropellantKg,
+      0.05,
+      plane,
+      coastInit.smRcsPropellantKg,
+      undefined,
+      uTrans
+    );
+    expect(Math.abs(tinyBurn.achievedDvMps - 0.05)).toBeLessThan(1e-4);
+
+    // 1. Shallow skip-out dispersion (+35 m/s transverse -> misses EI high)
+    // 2. Steep impact dispersion (-25 m/s transverse -> steep dive)
+    // 3. Retrograde arrival dispersion (large negative transverse -> flips to retrograde Earth approach!)
+    const hEarthNow = vecDot(vecCross(coastInit.positionM, coastInit.velocityMps), plane.basisZ);
+    const rNow = vecNorm(coastInit.positionM);
+    const retroFlipDv = -(hEarthNow / rNow) * 1.45; // pushes h_earth well into negative (retrograde)
+
+    const dispersions: readonly {
+      readonly name: string;
+      readonly dvPertMps: number;
+      readonly expectRetroBefore: boolean;
+    }[] = [
+      { name: "shallow_skip", dvPertMps: 35, expectRetroBefore: false },
+      { name: "steep_impact", dvPertMps: -25, expectRetroBefore: false },
+      { name: "retrograde_arrival", dvPertMps: retroFlipDv, expectRetroBefore: true },
+    ];
+
+    for (const disp of dispersions) {
+      const dispVel = vecAdd(coastInit.velocityMps, vecScale(uTrans, disp.dvPertMps));
+      const beforePred = predictEntryInterfaceEci(
+        coastInit.positionM,
+        dispVel,
+        coastInit.missionTimeSec,
+        plane
+      );
+      if (disp.expectRetroBefore) {
+        expect(beforePred.isProgradeEarthArrival).toBe(false);
+      }
+
+      const mcc = computeReturnMccDeltaVEci(
+        coastInit.positionM,
+        dispVel,
+        coastInit.missionTimeSec,
+        plane,
+        CM_REENTRY_SPEC.targetEntryGammaDeg
+      );
+      expect(mcc.deltaVMagMps).toBeGreaterThan(5);
+      expect(mcc.predictedEntryGammaDeg).not.toBeNull();
+      expect(
+        Math.abs((mcc.predictedEntryGammaDeg ?? 0) - CM_REENTRY_SPEC.targetEntryGammaDeg)
+      ).toBeLessThan(0.15);
+
+      // Execute REAL finite-thrust AJ10-137 SPS burn (giving extra prop reserve for the extreme retrograde test)
+      const availProp = disp.expectRetroBefore ? 2_500 : coastInit.spsPropellantKg;
+      const postMcc = simulateFiniteSpsBurnEci(
+        coastInit.positionM,
+        dispVel,
+        coastInit.missionTimeSec,
+        availProp,
+        mcc.deltaVMagMps,
+        plane,
+        coastInit.smRcsPropellantKg,
+        undefined,
+        vecNormalize(mcc.deltaVEciMps)
+      );
+      const afterPred = predictEntryInterfaceEci(
+        postMcc.posEciM,
+        postMcc.velEciMps,
+        postMcc.tEndSec,
+        plane
+      );
+      expect(afterPred.reachesEntryInterface).toBe(true);
+      expect(afterPred.isProgradeEarthArrival).toBe(true);
+      expect(
+        Math.abs((afterPred.entryGammaDeg ?? 0) - CM_REENTRY_SPEC.targetEntryGammaDeg)
+      ).toBeLessThan(0.25);
+    }
+  }, 30_000);
+
+  it("captures and splashes down safely across the entire Apollo 11 entry corridor (-5.5 deg shallow, -6.48 deg nominal, -7.2 deg steep) with active bank reversals", () => {
+    const tEi = CM_REENTRY_SPEC.apollo11EiGetOffsetSec;
+    const site = createDefaultPacificRecoverySite(tEi);
+    const gf = createRecoveryGravityFrame(site);
+    const basis = getRecoveryEnuBasisEci(tEi, site);
+    const arcAngle = NOMINAL_ENTRY_DOWNRANGE_ARC_M / EARTH_RADIUS;
+    const rEi = EARTH_RADIUS + CM_REENTRY_SPEC.entryInterfaceAltM;
+    const posEnuM: Vec3 = [-rEi * Math.sin(arcAngle), 0, rEi * Math.cos(arcAngle) - EARTH_RADIUS];
+    const uLocal: Vec3 = [-Math.sin(arcAngle), 0, Math.cos(arcAngle)];
+    const tLocal: Vec3 = [Math.cos(arcAngle), 0, Math.sin(arcAngle)];
+    const posEciM = vecAdd(basis.originEciM, mat3MulVec(basis.rotMatEnuToEci, posEnuM));
+    const uEci = mat3MulVec(basis.rotMatEnuToEci, uLocal);
+    const tEci = mat3MulVec(basis.rotMatEnuToEci, tLocal);
+
+    for (const gammaDeg of [-5.5, -6.48, -7.2]) {
+      const gammaRad = gammaDeg * DEG_TO_RAD;
+      const vInertial = 11_030;
+      const velEciMps = vecAdd(
+        vecScale(tEci, vInertial * Math.cos(gammaRad)),
+        vecScale(uEci, vInertial * Math.sin(gammaRad))
+      );
+      const enu = eciToRecoveryEnu(posEciM, velEciMps, IDENTITY_QUAT, tEi, site);
+      // Offset crossrange slightly (+35 km North) on nominal to verify active lateral bank reversal
+      const startPos: Vec3 =
+        gammaDeg === -6.48 ? [enu.positionEnuM[0], 35_000, enu.positionEnuM[2]] : enu.positionEnuM;
+      const initAtt = buildCmEntryAttitudeEnu(
+        startPos,
+        enu.velocityEnuMps,
+        0,
+        CM_REENTRY_SPEC.trimAngleOfAttackDeg * DEG_TO_RAD,
+        gf
+      );
+
+      const eng = new CmReentryPhysicsEngine({
+        missionTimeSec: 0,
+        getSec: tEi,
+        positionEnuM: startPos,
+        velocityEnuMps: enu.velocityEnuMps,
+        attitude: initAtt,
+        angularVelocityBodyRadPerSec: ZERO_VEC3,
+        cmRcsPropellantKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
+        recoverySite: site,
+      });
+
+      let res = eng.step(0.1);
+      let maxAltAfterDive = 0;
+      let passedPeakG = false;
+      let bankReversals = 0;
+      let lastSign = 0;
+      for (let i = 0; i < 4_000 && !res.reentry.splashedDown; i++) {
+        res = eng.step(0.4);
+        if (res.reentry.gLoad > 1.5) passedPeakG = true;
+        if (passedPeakG && res.reentry.earthAltitudeM > maxAltAfterDive) {
+          maxAltAfterDive = res.reentry.earthAltitudeM;
+        }
+        if (!res.reentry.drogueDeployed && Math.abs(res.reentry.commandedBankAngleDeg) > 15) {
+          const s = Math.sign(res.reentry.commandedBankAngleDeg);
+          if (lastSign !== 0 && s !== lastSign) bankReversals++;
+          lastSign = s;
+        }
+      }
+
+      expect(res.reentry.splashedDown).toBe(true);
+      // Must never skip back out of the atmosphere above Entry Interface
+      expect(maxAltAfterDive).toBeLessThan(CM_REENTRY_SPEC.entryInterfaceAltM);
+      expect(res.reentry.splashdownSpeedMps!).toBeGreaterThanOrEqual(8.5);
+      expect(res.reentry.splashdownSpeedMps!).toBeLessThanOrEqual(10.0);
+      expect(res.reentry.peakGLoad).toBeGreaterThan(2.5);
+      expect(res.reentry.peakGLoad).toBeLessThan(11.0);
+      if (gammaDeg === -6.48) {
+        expect(bankReversals).toBeGreaterThanOrEqual(1);
+        expect(res.reentry.rangeToHornetM).toBeLessThan(30_000);
+      }
+    }
+  }, 30_000);
+
+  it("enforces zero RCS thrust when propellant is depleted, monotonic drogueDeployFrac on early deployMains, and exact non-zero omega round-trip in resetFromExactEntryState", () => {
+    const eiPreset = createTeiPresetInitialCondition("ENTRY_INTERFACE");
+
+    // 1. Depleted CM-RCS propellant -> zero firing jets & zero phantom torque
+    const dryEng = new CmReentryPhysicsEngine({
+      missionTimeSec: 0,
+      getSec: eiPreset.getSec,
+      positionEnuM: eiPreset.positionM,
+      velocityEnuMps: eiPreset.velocityMps,
+      attitude: eiPreset.attitude,
+      angularVelocityBodyRadPerSec: ZERO_VEC3,
+      cmRcsPropellantKg: 0,
+      recoverySite: eiPreset.recoverySite,
+    });
+    const dryRes = dryEng.step(0.2, {
+      commandedBankAngleRad: Math.PI * 0.5,
+      manualRcsTorqueBodyNm: [500, 500, 500],
+    });
+    expect(dryRes.reentry.cmRcsPropellantKg).toBe(0);
+    expect(dryRes.state.rcsJets.every((j) => !j.firing && j.thrustN === 0)).toBe(true);
+
+    // 2. Early deployMains before drogues inflate must NEVER jump drogueDeployFrac upward
+    const chutePreset = createTeiPresetInitialCondition("CHUTES_SPLASHDOWN");
+    const earlyMainEng = new CmReentryPhysicsEngine({
+      missionTimeSec: chutePreset.missionTimeSec,
+      getSec: chutePreset.getSec,
+      positionEnuM: chutePreset.positionM,
+      velocityEnuMps: chutePreset.velocityMps,
+      attitude: chutePreset.attitude,
+      angularVelocityBodyRadPerSec: ZERO_VEC3,
+      cmRcsPropellantKg: chutePreset.cmRcsPropellantKg,
+      recoverySite: chutePreset.recoverySite,
+    });
+    const rEarly = earlyMainEng.step(0.2, { deployMains: true });
+    expect(rEarly.reentry.mainChutesDeployed).toBe(true);
+    expect(rEarly.reentry.drogueDeployFrac).toBe(0);
+
+    // 3. Non-zero angularVelocityBodyEciRadPerSec round-trip in resetFromExactEntryState
+    const site = eiPreset.recoverySite;
+    const tEi = CM_REENTRY_SPEC.apollo11EiGetOffsetSec;
+    const eciState = recoveryEnuToEci(
+      eiPreset.positionM,
+      eiPreset.velocityMps,
+      eiPreset.attitude,
+      tEi,
+      site
+    );
+    const omegaBodyEci: Vec3 = [0.035, -0.022, 0.048];
+    const handoffEng = new CmReentryPhysicsEngine();
+    handoffEng.resetFromExactEntryState(
+      eciState.positionEciM,
+      eciState.velocityEciMps,
+      eciState.attitudeEci,
+      omegaBodyEci,
+      tEi,
+      tEi,
+      CM_REENTRY_SPEC.cmRcsPropellantKg,
+      site
+    );
+    const snap = handoffEng.getSnapshot();
+    // Reconstruct inertial body angular rate: omega_eci = omega_enu + R_bodyToEci^T * omega_E
+    const omegaEarthBody = quatInvRotateVec(eciState.attitudeEci, [0, 0, EARTH_OMEGA]);
+    const reconstructedOmegaEci = vecAdd(snap.state.angularVelocityBodyRadPerSec, omegaEarthBody);
+    expect(vecDistance(reconstructedOmegaEci, omegaBodyEci)).toBeLessThan(1e-12);
+    // Verify non-zero crossrangeToTargetM reporting on off-track vehicle
+    const offTrackEng = new CmReentryPhysicsEngine({
+      missionTimeSec: 0,
+      getSec: tEi,
+      positionEnuM: [eiPreset.positionM[0], 25_000, eiPreset.positionM[2]],
+      velocityEnuMps: eiPreset.velocityMps,
+      attitude: eiPreset.attitude,
+      angularVelocityBodyRadPerSec: ZERO_VEC3,
+      cmRcsPropellantKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
+      recoverySite: site,
+    });
+    expect(Math.abs(offTrackEng.getSnapshot().state.crossrangeToTargetM)).toBeGreaterThan(20_000);
+  });
 
   it("constructs calibrated initial conditions for all 5 Stage 5 jump-in presets and flies ENTRY_INTERFACE & CHUTES_SPLASHDOWN to splashdown", () => {
     const presets: readonly ReentryScenarioPreset[] = [

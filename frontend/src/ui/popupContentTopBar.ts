@@ -1223,7 +1223,7 @@ export function buildPresetPopup(
     },
     ENTRY_INTERFACE: {
       title: "ENTRY INTERFACE (400,000 FT · -6.48°)",
-      what: "Starts at 121.92 km Entry Interface moving at ~11.0 km/s on Apollo 11's -6.48° corridor 2,300 km uprange of USS Hornet (CV-12).",
+      what: "Starts at 121.92 km Entry Interface moving at ~11.0 km/s on Apollo 11's -6.48° corridor 2,400 km uprange of USS Hornet (CV-12).",
       read: "Observe hypersonic lifting bank-angle guidance, ~6.5 G peak deceleration, ~2,700 K AVCOAT heating, S-band plasma blackout, and chutes.",
       start: "GET 195:03:05 · 121.92 km EI · 11.0 km/s",
     },

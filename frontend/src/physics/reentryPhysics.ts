@@ -492,7 +492,7 @@ export function predictRemainingEntryRangeM(
     rangeM += sDot * stepDt;
     t += stepDt;
 
-    if (h > 140_000 && gamma > 0.01) {
+    if (h > 125_000 && gamma > 0.005) {
       skippedOut = true;
       break;
     }
@@ -569,13 +569,15 @@ export function computeCmcEntryBankAngle(
   }
 
   // Authentic Apollo 11 velocity-scheduled lateral deadband (~18 km hypersonic -> ~2 km terminal)
-  // Prevents rapid bank-reversal chatter while keeping splashdown crossrange well inside 15 km.
+  // Freeze bankSign once past target (downrangeToTargetM < 0) to prevent terminal chatter.
   const crossDeadbandM = clamp(1_200 + 0.00028 * speedMps * speedMps, 2_000, 18_000);
   let bankSign: -1 | 1 = safeSign;
-  if (crossrangeErrorM > crossDeadbandM) {
-    bankSign = 1;
-  } else if (crossrangeErrorM < -crossDeadbandM) {
-    bankSign = -1;
+  if (downrangeToTargetM >= 0) {
+    if (crossrangeErrorM > crossDeadbandM) {
+      bankSign = 1;
+    } else if (crossrangeErrorM < -crossDeadbandM) {
+      bankSign = -1;
+    }
   }
 
   // Pre-entry above sensible atmosphere: hold lift-up (0 deg) ready for capture
@@ -595,9 +597,45 @@ export function computeCmcEntryBankAngle(
 
   const gammaRad = Math.atan2(verticalSpeedMps, Math.max(1, horizontalSpeedMps));
 
-  // Initial capture phase (P63): hold lift-up through the initial deceleration dive
-  // until vertical descent rate approaches pull-up (> -120 m/s) so peak G stays ~6.2-6.8 G
-  if (speedMps > 8_200 && verticalSpeedMps < -120) {
+  // Exact rotating-Earth Eotvos Coriolis coefficient along current ground track (-2 * (omega x hVelUnit) · localUp)
+  const coriolisUpPerMps = -2 * vecDot(vecCross(gravityFrame.omegaVec, hVelUnit), localUp);
+
+  // Evaluate zero-lift (ballistic) prediction to distinguish shallow skip-out risk from steep high-G entries
+  const predBallistic = predictRemainingEntryRangeM(
+    altM,
+    speedMps,
+    gammaRad,
+    0.0,
+    massKg,
+    coriolisUpPerMps
+  );
+
+  // Superorbital capture priority: on shallow entries (-5.4..-5.9 deg) where zero-lift would skip
+  // out or barely graze (< 4.2 G peak), command full lift-down (180 deg) until safely captured sub-orbital
+  if (speedMps > 7_700 && gLoad < 4.5 && (predBallistic.skippedOut || predBallistic.peakG < 4.2)) {
+    const cosCap = -1.0;
+    const bankRad = bankSign * Math.acos(cosCap);
+    return {
+      commandedBankAngleRad: bankRad,
+      commandedBankAngleDeg: bankRad * RAD_TO_DEG,
+      bankSign,
+      cosBankCmd: cosCap,
+      rangeToTargetM,
+      downrangeToTargetM,
+      crossrangeErrorM,
+      predictedRangeM: predBallistic.rangeM,
+      subphase: "CAPTURE_P63",
+    };
+  }
+
+  // Initial capture phase (P63): hold lift-up through the initial deceleration dive on nominal/steep
+  // entries where ballistic flight would exceed 7.2 G, capping nominal peak G cleanly near ~6.4 G
+  if (
+    speedMps > 8_200 &&
+    verticalSpeedMps < -120 &&
+    !predBallistic.skippedOut &&
+    predBallistic.peakG > 7.2
+  ) {
     const cosInit = 0.96;
     const bankRad = bankSign * Math.acos(cosInit);
     return {
@@ -608,26 +646,23 @@ export function computeCmcEntryBankAngle(
       rangeToTargetM,
       downrangeToTargetM,
       crossrangeErrorM,
-      predictedRangeM: rangeToTargetM,
+      predictedRangeM: predBallistic.rangeM,
       subphase: "CAPTURE_P63",
     };
   }
 
-  // Exact rotating-Earth Eotvos Coriolis coefficient along current ground track (-2 * (omega x hVelUnit) · localUp)
-  const coriolisUpPerMps = -2 * vecDot(vecCross(gravityFrame.omegaVec, hVelUnit), localUp);
-
-  // Numerical predictor-corrector: bracket & bisect `cosBank in [-0.85, +0.96]`
+  // Numerical predictor-corrector: allow full lift-down (`-1.0` = 180 deg) for shallow-corridor capture
   const targetDownrangeM = Math.max(0, downrangeToTargetM);
-  let lo = -0.85;
+  let lo = -1.0;
   let hi = 0.96;
 
   // Enforce G-load safety ceiling at all hypersonic/supersonic speeds (caps secondary peak cleanly < 7.8 G)
-  if (speedMps > 800 && verticalSpeedMps < -40 && gLoad > 5.8) {
+  if (speedMps > 800 && verticalSpeedMps < -40 && gLoad > 5.8 && !predBallistic.skippedOut) {
     lo = Math.max(lo, clamp((gLoad - 5.6) * 0.55, 0.0, 0.96));
   }
   // Prevent atmospheric skip-out if ascending at high altitude
   if (verticalSpeedMps > 12 && altM > 53_000) {
-    hi = Math.min(hi, clamp(0.0 - (verticalSpeedMps - 12) * 0.02, -0.85, 0.0));
+    hi = Math.min(hi, clamp(0.0 - (verticalSpeedMps - 12) * 0.025, -1.0, 0.0));
   }
   if (lo > hi) {
     lo = hi;
@@ -666,10 +701,13 @@ export function computeCmcEntryBankAngle(
     }
   }
 
-  // Enforce G-load safety ceiling if predicted remaining trajectory exceeds 7.8 G
-  if (bestPred.peakG > 7.8 && !bestPred.skippedOut && speedMps > 1_200) {
+  // Guarantee capture if even bisected cosBank predicts skip-out (full 180 deg lift-down)
+  if (bestPred.skippedOut) {
+    bestCos = -1.0;
+  } else if (bestPred.peakG > 7.8 && speedMps > 1_200) {
+    // Enforce G-load safety ceiling if predicted remaining trajectory exceeds 7.8 G
     const gBoost = clamp((bestPred.peakG - 7.8) * 0.32, 0, 0.7);
-    bestCos = clamp(bestCos + gBoost, -0.85, 0.96);
+    bestCos = clamp(bestCos + gBoost, -1.0, 0.96);
   }
 
   // Keep minimum lateral authority (~18 deg bank) when significant crossrange error exists
@@ -916,6 +954,7 @@ export class CmReentryPhysicsEngine {
 
   private splashedDown = false;
   private splashdownSpeedMps: number | null = null;
+  private splashdownVerticalSpeedMps: number | null = null;
 
   private imu: ImuState = createInitialImuState(
     IDENTITY_QUAT,
@@ -995,6 +1034,9 @@ export class CmReentryPhysicsEngine {
     const alt = getAltitudeAboveDatum(this.rigid.pos, this.gravityFrame);
     this.splashedDown = alt <= 0;
     this.splashdownSpeedMps = this.splashedDown ? vecNorm(this.rigid.vel) : null;
+    this.splashdownVerticalSpeedMps = this.splashedDown
+      ? decomposeSurfaceVelocity(this.rigid.pos, this.rigid.vel, this.gravityFrame).verticalSpeedMps
+      : null;
 
     this.bankSign = 1;
     this.guidanceElapsedSec = CMC_GUIDANCE_UPDATE_SEC;
@@ -1137,8 +1179,11 @@ export class CmReentryPhysicsEngine {
       }
       if (this.mainChutesDeployed) {
         this.mainChutesDeployFrac = clamp(this.mainChutesDeployFrac + h / MAIN_INFLATION_SEC, 0, 1);
-        // Drogues release cleanly as main parachutes open
-        this.drogueDeployFrac = clamp(1 - this.mainChutesDeployFrac * 1.5, 0, 1);
+        // Drogues release cleanly without ever jumping above existing inflation on early deployMains
+        this.drogueDeployFrac = Math.min(
+          this.drogueDeployFrac,
+          clamp(1 - this.mainChutesDeployFrac * 1.5, 0, 1)
+        );
       }
     } else {
       // Parachutes cut away upon Pacific Ocean splashdown
@@ -1203,8 +1248,14 @@ export class CmReentryPhysicsEngine {
     const altAfter = getAltitudeAboveDatum(this.rigid.pos, this.gravityFrame);
     if (!this.splashedDown && altAfter <= 0) {
       this.splashedDown = true;
-      // Record exact pre-impact ocean contact speed before seawater hydrodynamic braking
-      this.splashdownSpeedMps = altBefore > 0 ? vecNorm(velBefore) : vecNorm(this.rigid.vel);
+      // Record exact pre-impact ocean contact speed & radial vertical speed before seawater braking
+      const contactVel = altBefore > 0 ? velBefore : this.rigid.vel;
+      this.splashdownSpeedMps = vecNorm(contactVel);
+      this.splashdownVerticalSpeedMps = decomposeSurfaceVelocity(
+        this.rigid.pos,
+        contactVel,
+        this.gravityFrame
+      ).verticalSpeedMps;
       this.drogueDeployFrac = 0;
       this.mainChutesDeployFrac = 0;
     }
@@ -1479,11 +1530,15 @@ export class CmReentryPhysicsEngine {
         st.vel,
         this.gravityFrame
       );
-      // Smooth immersion-scaled vertical & horizontal hydrodynamic damping settles splashdown cleanly
-      const vertDragN =
+      // Smooth immersion-scaled vertical & horizontal hydrodynamic damping (clamped to +-80 G for RK4 stability)
+      const maxVertDragN = m * STANDARD_G0 * 80;
+      const vertDragN = clamp(
         subFrac *
-        (-m * 2.6 * verticalSpeedMps -
-          0.5 * SEAWATER_DENSITY_KG_M3 * 6.0 * verticalSpeedMps * Math.abs(verticalSpeedMps));
+          (-m * 2.6 * verticalSpeedMps -
+            0.5 * SEAWATER_DENSITY_KG_M3 * 6.0 * verticalSpeedMps * Math.abs(verticalSpeedMps)),
+        -maxVertDragN,
+        maxVertDragN
+      );
       const horizDragN = vecScale(horizontalVel, -m * 1.4 * Math.max(0.25, subFrac));
 
       nonGravForceEnu = vecAdd(vecScale(localUp, buoyancyN + vertDragN), horizDragN);
@@ -1643,17 +1698,25 @@ export class CmReentryPhysicsEngine {
 
   private buildVehicleState(): VehicleState6Dof {
     const altM = getAltitudeAboveDatum(this.rigid.pos, this.gravityFrame);
-    const { verticalSpeedMps, horizontalSpeedMps } = decomposeSurfaceVelocity(
-      this.rigid.pos,
-      this.rigid.vel,
-      this.gravityFrame
-    );
+    const { localUp, verticalSpeedMps, horizontalSpeedMps, horizontalVel } =
+      decomposeSurfaceVelocity(this.rigid.pos, this.rigid.vel, this.gravityFrame);
     const mass = computeCmMassProperties(
       this.cmRcsPropKg,
       this.avcoatAblatedKg,
       this.perturbations.cgShiftWithBurn
     );
     const rangeToHornetM = getDownrangeArcM(this.rigid.pos, this.gravityFrame);
+
+    // Compute signed spherical downrange & crossrange relative to USS Hornet `(0, 0, 0)`
+    const targetUp: Vec3 = [0, 0, 1];
+    const toTargetUnit = vecNormalize(
+      vecAddScaled(targetUp, localUp, -vecDot(targetUp, localUp)),
+      [1, 0, 0]
+    );
+    const hVelUnit =
+      horizontalSpeedMps > 0.5 ? vecScale(horizontalVel, 1 / horizontalSpeedMps) : toTargetUnit;
+    const rightUnit = vecNormalize(vecCross(hVelUnit, localUp), [0, -1, 0]);
+    const crossrangeToTargetM = rangeToHornetM * vecDot(toTargetUnit, rightUnit);
 
     const propellant: PropellantTankState = {
       dpsFuelKg: 0,
@@ -1685,7 +1748,7 @@ export class CmReentryPhysicsEngine {
       horizontalSpeedMps,
       slantRangeToTargetM: vecNorm(this.rigid.pos),
       downrangeToTargetM: rangeToHornetM,
-      crossrangeToTargetM: 0,
+      crossrangeToTargetM,
       mass,
       propellant,
       dps: EMPTY_REENTRY_DPS,
@@ -1695,7 +1758,7 @@ export class CmReentryPhysicsEngine {
       radar: EMPTY_REENTRY_RADAR,
       contactLight: this.splashedDown,
       touchdownStatus,
-      touchdownVerticalSpeedMps: this.splashdownSpeedMps !== null ? -this.splashdownSpeedMps : null,
+      touchdownVerticalSpeedMps: this.splashdownVerticalSpeedMps,
       touchdownHorizontalSpeedMps: this.splashedDown ? horizontalSpeedMps : null,
       touchdownTiltDeg: this.splashedDown ? 0 : null,
     };

@@ -39,14 +39,19 @@ export {
 } from "./graphicsSettings";
 export {
   HIGH_WARP_TIME_SCALES,
+  MAP_FOCUS_TARGETS,
   MEDIUM_WARP_TIME_SCALES,
   MISSION_STAGES,
   camerasForStage,
+  computeRecommendedCameraForMissionState,
+  isEciMapAvailable,
   overlaysForStage,
   presetsForStage,
   timeScalesForStage,
+  type RecommendedCameraState,
   type StageSwitchChoice,
 } from "./missionControls";
+export { MapFocusBar, type MapFocusBarProps } from "./MapFocusBar";
 export { ObservatoryPopupProvider, type ObservatoryPopupProviderProps } from "./ObservatoryPopup";
 export {
   useExplain,

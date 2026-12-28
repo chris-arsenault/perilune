@@ -19,9 +19,11 @@ import {
   type DskyKey,
   type FlightComputerId,
   type GraphicsSettings,
+  type MapFocusTarget,
   type MissionStageId,
   type ObservatorySnapshot,
   type OperationMode,
+  type ReferenceFrameId,
   type RenderOverlayFlags,
   type SimCommand,
   type SimScenarioPreset,
@@ -40,6 +42,8 @@ import {
   FlightStatsBar,
   GuidanceInspector,
   HelpModal,
+  MAP_FOCUS_TARGETS,
+  MapFocusBar,
   ObservatoryPopupProvider,
   PHONE_TOUR,
   PhoneShell,
@@ -48,9 +52,11 @@ import {
   TopBar,
   VehicleInspector,
   ViewportCanvas,
+  computeRecommendedCameraForMissionState,
   createWorkerSimClient,
   getStageUiMeta,
   hideIntroPermanently,
+  isEciMapAvailable,
   isIntroHidden,
   loadGraphicsSettings,
   saveGraphicsSettings,
@@ -209,6 +215,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     activeTrackTitle: DEFAULT_STAGE_META.initialSoundTrackTitle,
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>("CHASE_ORBIT");
+  const [mapFocus, setMapFocus] = useState<MapFocusTarget>("SYSTEM");
   const [cameraHud, setCameraHud] = useState<{
     state: CameraState;
     viewportHeightPx: number;
@@ -233,6 +240,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const operationModeRef = useRef<OperationMode>("AUTO");
   const activeStageRef = useRef<MissionStageId>(DEFAULT_STAGE_ID);
   const pendingStageSwitchRef = useRef<MissionStageId | null>(null);
+  const lastAutoCameraRegimeRef = useRef<string | null>(null);
+  const userPinnedRegimeRef = useRef<string | null>(null);
+  const currentRegimeKeyRef = useRef<string | null>(null);
+  const cameraModeRef = useRef<CameraMode>("CHASE_ORBIT");
+  const mapFocusRef = useRef<MapFocusTarget>("SYSTEM");
   const keyFlashTimerRef = useRef<number | null>(null);
   const lastHudCommitMsRef = useRef(0);
   const lastHudSnapRef = useRef<ObservatorySnapshot | null>(null);
@@ -244,15 +256,45 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   pausedRef.current = snapshot?.paused ?? true;
   operationModeRef.current = operationMode;
   activeStageRef.current = activeStage;
+  cameraModeRef.current = cameraMode;
+  mapFocusRef.current = mapFocus;
   shortcutsOffRef.current = dialog !== null || tour !== null;
 
   const handleRendererReady = useCallback((handle: VectorRendererHandle | null) => {
     rendererHandleRef.current = handle;
     if (handle) {
       handle.setGraphicsSettings?.(graphicsRef.current);
+      handle.setMapFocus?.(mapFocusRef.current);
       if (pendingHudSnapRef.current) {
         handle.updateSnapshot(pendingHudSnapRef.current);
       }
+    }
+  }, []);
+
+  const handleUserCameraModeChange = useCallback((mode: CameraMode) => {
+    userPinnedRegimeRef.current = currentRegimeKeyRef.current;
+    const snap = lastHudSnapRef.current;
+    const frameId: ReferenceFrameId | undefined =
+      snap && snap.stage.id === activeStageRef.current ? snap.stage.frame.id : undefined;
+    if (
+      mode === "FREE_ORBIT" &&
+      cameraModeRef.current !== "FREE_ORBIT" &&
+      isEciMapAvailable(activeStageRef.current, frameId)
+    ) {
+      mapFocusRef.current = "SYSTEM";
+      setMapFocus("SYSTEM");
+    }
+    cameraModeRef.current = mode;
+    setCameraMode(mode);
+  }, []);
+
+  const handleSelectMapFocus = useCallback((focus: MapFocusTarget) => {
+    userPinnedRegimeRef.current = currentRegimeKeyRef.current;
+    mapFocusRef.current = focus;
+    setMapFocus(focus);
+    if (cameraModeRef.current !== "FREE_ORBIT") {
+      cameraModeRef.current = "FREE_ORBIT";
+      setCameraMode("FREE_ORBIT");
     }
   }, []);
 
@@ -556,9 +598,42 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     soundRef.current?.playDskyKey(crewKey);
   }, [crewKey, crewKeySeq, flashDskyKey]);
 
+  // KSP-style automatic CHASE <-> MAP camera switching on regime transitions,
+  // preserving full user override within the active regime.
+  useEffect(() => {
+    if (!snapshot) {
+      return;
+    }
+    const snapStageId = snapshot.stage.id;
+    if (pendingStageSwitchRef.current !== null && snapStageId !== pendingStageSwitchRef.current) {
+      return;
+    }
+    const rec = computeRecommendedCameraForMissionState(
+      snapStageId,
+      snapshot.phase,
+      snapshot.timeScale,
+      snapshot.stage.frame.id
+    );
+    currentRegimeKeyRef.current = rec.regimeKey;
+    if (rec.regimeKey !== lastAutoCameraRegimeRef.current) {
+      lastAutoCameraRegimeRef.current = rec.regimeKey;
+      if (userPinnedRegimeRef.current !== rec.regimeKey) {
+        userPinnedRegimeRef.current = null;
+        cameraModeRef.current = rec.mode;
+        setCameraMode(rec.mode);
+        if (rec.mode === "FREE_ORBIT" && rec.mapFocus) {
+          mapFocusRef.current = rec.mapFocus;
+          setMapFocus(rec.mapFocus);
+        }
+      }
+    }
+  }, [snapshot]);
+
   const handleSelectStage = useCallback(
     (stageId: MissionStageId) => {
       const preset = getDefaultPresetForStage(stageId);
+      userPinnedRegimeRef.current = null;
+      lastAutoCameraRegimeRef.current = null;
       pendingStageSwitchRef.current = stageId;
       activeStageRef.current = stageId;
       setActiveStage(stageId);
@@ -570,6 +645,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const handleSelectPreset = useCallback(
     (preset: SimScenarioPreset) => {
+      userPinnedRegimeRef.current = null;
+      lastAutoCameraRegimeRef.current = null;
       const targetStage = findStageForPreset(preset);
       if (targetStage && targetStage !== activeStageRef.current) {
         pendingStageSwitchRef.current = targetStage;
@@ -662,8 +739,36 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
       const cam = CAMERA_KEY_MAP[e.key];
       if (cam && !e.repeat) {
-        setCameraMode(cam);
+        handleUserCameraModeChange(cam);
         return;
+      }
+
+      if ((e.key === "m" || e.key === "M") && !e.repeat) {
+        e.preventDefault();
+        handleUserCameraModeChange(
+          cameraModeRef.current === "FREE_ORBIT" ? "CHASE_ORBIT" : "FREE_ORBIT"
+        );
+        return;
+      }
+
+      if (e.key === "Tab" && !e.repeat && cameraModeRef.current === "FREE_ORBIT") {
+        const snap = lastHudSnapRef.current;
+        const frameId: ReferenceFrameId | undefined =
+          snap && snap.stage.id === activeStageRef.current ? snap.stage.frame.id : undefined;
+        if (
+          isEciMapAvailable(activeStageRef.current, frameId) &&
+          document.querySelector('[role="dialog"]') === null
+        ) {
+          e.preventDefault();
+          const curIdx = MAP_FOCUS_TARGETS.indexOf(mapFocusRef.current);
+          const step = e.shiftKey ? -1 : 1;
+          const nextFocus =
+            MAP_FOCUS_TARGETS[
+              (curIdx + step + MAP_FOCUS_TARGETS.length) % MAP_FOCUS_TARGETS.length
+            ];
+          handleSelectMapFocus(nextFocus);
+          return;
+        }
       }
 
       const lower = e.key.toLowerCase();
@@ -697,7 +802,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, []);
+  }, [handleSelectMapFocus, handleUserCameraModeChange]);
 
   const perturbations = snapshot?.perturbations ?? DEFAULT_PERTURBATIONS;
   const controlMode = snapshot?.controlMode ?? "PGNS_AUTO";
@@ -737,6 +842,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       snapshot={snapshot}
       terrainMeta={effectiveTerrainMeta}
       cameraMode={cameraMode}
+      mapFocus={mapFocus}
       overlays={overlays}
       graphics={graphics}
       leftDockOpen={leftDockOpen}
@@ -792,6 +898,17 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       phase={snapshot?.phase}
     />
   );
+  const activeFrameId: ReferenceFrameId | undefined =
+    snapshot?.stage.id === activeStage ? snapshot.stage.frame.id : undefined;
+  const showMapFocusBar =
+    cameraMode === "FREE_ORBIT" && isEciMapAvailable(activeStage, activeFrameId);
+  const mapFocusBar = showMapFocusBar ? (
+    <MapFocusBar
+      mapFocus={mapFocus}
+      onSelectMapFocus={handleSelectMapFocus}
+      onReturnToChase={() => handleUserCameraModeChange("CHASE_ORBIT")}
+    />
+  ) : null;
   const scaleBar = (
     <ScaleBar
       cameraState={cameraHud?.state ?? null}
@@ -887,11 +1004,12 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             onToggleMute={handleToggleMute}
             onToggleMusic={handleToggleMusic}
             onToggleSfx={handleToggleSfx}
-            onCameraModeChange={setCameraMode}
+            onCameraModeChange={handleUserCameraModeChange}
             onToggleOverlay={handleToggleOverlay}
             onToggleGraphics={handleToggleGraphics}
             onSelectGraphicsPreset={handleSelectGraphicsPreset}
             flightStats={flightStats}
+            mapFocusBar={mapFocusBar}
             scaleBar={scaleBar}
             dsky={dskyPanel}
             attitude={fdaiBall}
@@ -934,7 +1052,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             onToggleMute={handleToggleMute}
             onToggleMusic={handleToggleMusic}
             onToggleSfx={handleToggleSfx}
-            onCameraModeChange={setCameraMode}
+            onCameraModeChange={handleUserCameraModeChange}
             onToggleOverlay={handleToggleOverlay}
             onToggleGraphics={handleToggleGraphics}
             onSelectGraphicsPreset={handleSelectGraphicsPreset}
@@ -970,7 +1088,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             {/* Central Open 3D Viewport HUD Overlay (pointer-events: none passes all drag/zoom through) */}
             <div className="obs-center-clear">
               {flightStats}
-              {scaleBar}
+              <div className="obs-viewport-bottom-left">
+                {mapFocusBar}
+                {scaleBar}
+              </div>
             </div>
 
             {/* Right Dock: Deep Process Inspectors */}

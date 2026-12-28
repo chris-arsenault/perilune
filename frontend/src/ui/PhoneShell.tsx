@@ -87,6 +87,7 @@ export interface PhoneShellProps {
   onToggleGraphics?: (key: keyof GraphicsSettings) => void;
   onSelectGraphicsPreset?: (preset: GraphicsPresetChoice) => void;
   flightStats: ReactNode;
+  mapFocusBar?: ReactNode;
   scaleBar: ReactNode;
   dsky: ReactNode;
   attitude: ReactNode;
@@ -123,7 +124,14 @@ export function PhoneShell(props: PhoneShellProps) {
           </div>
         )}
 
-        <div className="obs-phone-clear">{openPanel === null && props.scaleBar}</div>
+        <div className="obs-phone-clear">
+          {openPanel === null && (
+            <div className="obs-viewport-bottom-left">
+              {props.mapFocusBar}
+              {props.scaleBar}
+            </div>
+          )}
+        </div>
         {snapshot?.activeCrewCallout && (
           <CrewBanner
             callout={snapshot.activeCrewCallout}

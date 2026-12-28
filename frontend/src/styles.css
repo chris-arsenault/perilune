@@ -3270,6 +3270,90 @@ body,
 }
 
 /* ===========================
+   Bottom-Left Viewport Stack (Map Focus HUD + Scale Bar)
+   =========================== */
+
+.obs-viewport-bottom-left {
+  align-self: flex-start;
+  margin-top: auto;
+  margin-left: 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+  max-width: calc(100% - 4px);
+}
+
+.obs-viewport-bottom-left .obs-scale-bar {
+  margin-top: 0;
+  margin-left: 0;
+}
+
+.obs-map-focus-bar {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 5px;
+  max-width: 100%;
+  background: rgba(6, 10, 18, 0.84);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(30, 45, 69, 0.86);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.obs-map-focus-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgba(56, 232, 255, 0.72);
+  padding: 0 3px;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.obs-map-focus-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.obs-map-focus-btn {
+  padding: 3px 7px;
+  min-height: 22px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.obs-map-focus-sep {
+  width: 1px;
+  height: 14px;
+  background: rgba(56, 232, 255, 0.22);
+  flex-shrink: 0;
+}
+
+.obs-map-focus-chase {
+  padding: 3px 8px;
+  min-height: 22px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  color: var(--accent-emerald);
+  border-color: rgba(45, 226, 168, 0.42);
+  background: rgba(45, 226, 168, 0.1);
+}
+
+.obs-map-focus-chase:hover {
+  color: #dffef3;
+  border-color: rgba(45, 226, 168, 0.85);
+  background: rgba(45, 226, 168, 0.2);
+}
+
+/* ===========================
    Zoom-Aware Dynamic Map Scale Bar
    =========================== */
 
@@ -3378,6 +3462,7 @@ body,
 }
 
 @container obs-viewport-center (max-width: 180px) {
+  .obs-viewport-bottom-left,
   .obs-scale-bar {
     display: none;
   }
@@ -4431,8 +4516,35 @@ body,
   font-size: 10.5px;
 }
 
-.obs-root--phone .obs-scale-bar {
+.obs-root--phone .obs-viewport-bottom-left {
   align-self: flex-end;
+  margin-top: 0;
+  margin-left: 0;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.obs-root--phone .obs-map-focus-bar {
+  padding: 2px 4px;
+  gap: 3px;
+}
+
+.obs-root--phone .obs-map-focus-label {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  padding: 0 2px;
+}
+
+.obs-root--phone .obs-map-focus-btn,
+.obs-root--phone .obs-map-focus-chase {
+  min-height: 44px;
+  padding: 0 6px;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+}
+
+.obs-root--phone .obs-scale-bar {
+  align-self: flex-start;
 }
 
 .obs-root--phone .obs-crew-banner {

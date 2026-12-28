@@ -10,7 +10,7 @@
  *   [11]    glowWeight (0 = crisp non-bloom wireframe, >0 = HDR bloom intensity)
  */
 
-import type { Vec3 } from "../contracts";
+import type { Quat, Vec3 } from "../contracts";
 import { vec3Add, vec3Cross, vec3Length, vec3Normalize, vec3Scale, vec3Sub } from "./math";
 import type { Rgba } from "./palette";
 
@@ -301,6 +301,115 @@ export class LineSegmentBatch {
       widthPx,
       glowWeight
     );
+  }
+
+  /**
+   * Transform segments `[startIndex, segmentCount)` in-place with zero heap allocations:
+   * applies `p' = offset + R(attitudeQuat) * (scale * p)` and optional color/width/glow tinting.
+   */
+  transformSegments(
+    startIndex: number,
+    offset: Vec3,
+    attitudeQuat?: Quat,
+    scale = 1,
+    colorTint?: Rgba,
+    colorMix = 0,
+    widthScale = 1,
+    glowBoost = 0
+  ): void {
+    const start = Math.max(0, Math.min(startIndex, this.count));
+    if (start >= this.count) {
+      return;
+    }
+
+    const b = this.buffer;
+    const ox = offset[0];
+    const oy = offset[1];
+    const oz = offset[2];
+    const hasRot = attitudeQuat !== undefined;
+    let r00 = 1,
+      r01 = 0,
+      r02 = 0;
+    let r10 = 0,
+      r11 = 1,
+      r12 = 0;
+    let r20 = 0,
+      r21 = 0,
+      r22 = 1;
+
+    if (hasRot) {
+      const len = Math.hypot(attitudeQuat[0], attitudeQuat[1], attitudeQuat[2], attitudeQuat[3]);
+      const inv = len > 1e-12 ? 1 / len : 0;
+      const w = inv > 0 ? attitudeQuat[0] * inv : 1;
+      const qx = attitudeQuat[1] * inv;
+      const qy = attitudeQuat[2] * inv;
+      const qz = attitudeQuat[3] * inv;
+      const xx = qx * qx;
+      const yy = qy * qy;
+      const zz = qz * qz;
+      const xy = qx * qy;
+      const xz = qx * qz;
+      const yz = qy * qz;
+      const wx = w * qx;
+      const wy = w * qy;
+      const wz = w * qz;
+      r00 = 1 - 2 * (yy + zz);
+      r01 = 2 * (xy - wz);
+      r02 = 2 * (xz + wy);
+      r10 = 2 * (xy + wz);
+      r11 = 1 - 2 * (xx + zz);
+      r12 = 2 * (yz - wx);
+      r20 = 2 * (xz - wy);
+      r21 = 2 * (yz + wx);
+      r22 = 1 - 2 * (xx + yy);
+    }
+
+    const mix = colorTint ? Math.max(0, Math.min(1, colorMix)) : 0;
+    const invMix = 1 - mix;
+    const tr = colorTint ? colorTint[0] : 0;
+    const tg = colorTint ? colorTint[1] : 0;
+    const tb = colorTint ? colorTint[2] : 0;
+    const ta = colorTint ? colorTint[3] : 1;
+    const applyTint = colorTint !== undefined && (mix > 0 || ta !== 1);
+
+    for (let i = start; i < this.count; i++) {
+      const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+      const x0 = b[o] * scale;
+      const y0 = b[o + 1] * scale;
+      const z0 = b[o + 2] * scale;
+      const x1 = b[o + 3] * scale;
+      const y1 = b[o + 4] * scale;
+      const z1 = b[o + 5] * scale;
+
+      if (hasRot) {
+        b[o] = r00 * x0 + r01 * y0 + r02 * z0 + ox;
+        b[o + 1] = r10 * x0 + r11 * y0 + r12 * z0 + oy;
+        b[o + 2] = r20 * x0 + r21 * y0 + r22 * z0 + oz;
+        b[o + 3] = r00 * x1 + r01 * y1 + r02 * z1 + ox;
+        b[o + 4] = r10 * x1 + r11 * y1 + r12 * z1 + oy;
+        b[o + 5] = r20 * x1 + r21 * y1 + r22 * z1 + oz;
+      } else {
+        b[o] = x0 + ox;
+        b[o + 1] = y0 + oy;
+        b[o + 2] = z0 + oz;
+        b[o + 3] = x1 + ox;
+        b[o + 4] = y1 + oy;
+        b[o + 5] = z1 + oz;
+      }
+
+      if (applyTint) {
+        b[o + 6] = b[o + 6] * invMix + tr * mix;
+        b[o + 7] = b[o + 7] * invMix + tg * mix;
+        b[o + 8] = b[o + 8] * invMix + tb * mix;
+        b[o + 9] = b[o + 9] * ta;
+      }
+      if (widthScale !== 1) {
+        b[o + 10] *= widthScale;
+      }
+      if (glowBoost !== 0) {
+        b[o + 11] = Math.max(0, Math.min(1.5, b[o + 11] + glowBoost));
+      }
+    }
   }
 }
 

@@ -29,7 +29,7 @@ import {
   type ViewportSafeArea,
 } from "../contracts";
 import { isCislunarStageSnapshot, isLaunchStageSnapshot } from "./dynamicOverlay";
-import { CSM_GEOMETRY_CONSTANTS } from "./geometry/csmGeometry";
+import { CSM_GEOMETRY_CONSTANTS, resolveCislunarLmState } from "./geometry/csmGeometry";
 import {
   KSC_GROUND_LEVEL_Z_M,
   earthCurvatureDropM,
@@ -589,6 +589,17 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
   bodyRadiusM: EARTH_RADIUS,
 
   getVehicleBoundingRadiusM(snapshot): number {
+    const lmInfo = resolveCislunarLmState(snapshot);
+    if (snapshot?.phase === "DOI_BURN") {
+      // Focused on undocked LM-5 Eagle (matches POWERED_DESCENT 5.8 m for zero-jump DOI -> PDI handoff!)
+      return 5.8;
+    }
+    if (snapshot?.phase === "LM_UNDOCKING") {
+      return lmInfo.primaryIsLm ? 7.5 : 13.5;
+    }
+    if (lmInfo.primaryIsLm) {
+      return 5.8;
+    }
     const cfg = snapshot?.cislunar?.stackConfig ?? "SIVB_STACK";
     if (cfg === "SIVB_STACK") {
       // Full 38.7 m S-IVB + SLA + CSM TLI stack
@@ -686,18 +697,71 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
       [-1, 0, 0]
     );
     const orbitalUp: Vec3Mut = [0, 0, 1];
+    const lmInfo = resolveCislunarLmState(snapshot);
+    const cgRot = snapshot ? quatRotateVec3(att, snapshot.vehicle.mass.cgBodyM) : [0, 0, 0];
+    const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
+
+    // Focus target in vehicle-relative coordinates: [0,0,0] normally, or LM-5 Eagle during DOI_BURN
+    // even when CSM-107 remains the primary vehicle in the snapshot!
+    let focusTarget: Vec3Mut = [0, 0, 0];
+    if (lmInfo.focusOnLm && !lmInfo.primaryIsLm && snapshot) {
+      const lmComp = snapshot.companionBodies?.find(
+        (comp) =>
+          !comp.docked &&
+          (comp.vehicleModel === "LM_EAGLE_DESCENT" ||
+            comp.vehicleModel === "LM_EAGLE_ASCENT" ||
+            comp.id === "lm-eagle-stowed")
+      );
+      if (lmComp) {
+        focusTarget = [
+          lmComp.positionM[0] - originEci[0],
+          lmComp.positionM[1] - originEci[1],
+          lmComp.positionM[2] - originEci[2],
+        ];
+      } else if (lmInfo.syntheticSepM > 0) {
+        const sepBody: Vec3 = [
+          CSM_GEOMETRY_CONSTANTS.lmDockedOriginBodyM[0],
+          CSM_GEOMETRY_CONSTANTS.lmDockedOriginBodyM[1],
+          CSM_GEOMETRY_CONSTANTS.lmDockedOriginBodyM[2] + lmInfo.syntheticSepM,
+        ];
+        focusTarget = bodyPointToWorldEnu(sepBody, structOriginVehRel, att);
+      }
+    }
 
     switch (mode) {
       case "CHASE_ORBIT": {
-        const target: Vec3Mut = [0, 0, 0];
+        const target: Vec3Mut = [focusTarget[0], focusTarget[1], focusTarget[2]];
         const effDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
         // Reference azimuth against away-from-body direction so Earth/Moon sits cleanly in backdrop
         const bodyAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
         const offset = computeEnuOrbitOffset(bodyAz + p.azimuthRad, p.elevationRad, effDist);
-        return { pos: offset, target, up: orbitalUp, fovDeg: p.fovDeg, floorClearanceM: 0 };
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
       }
 
       case "COCKPIT_LPD": {
+        if (lmInfo.primaryIsLm) {
+          // Mounted at LM Commander's triangular window looking forward (+X)
+          const pos = bodyPointToWorldEnu(
+            LM_GEOMETRY_CONSTANTS.commanderEyeBodyM,
+            structOriginVehRel,
+            att
+          );
+          const lookDirBody: Vec3 = vec3Normalize([
+            Math.cos(p.elevationRad) * Math.cos(p.azimuthRad),
+            Math.cos(p.elevationRad) * Math.sin(p.azimuthRad),
+            Math.sin(p.elevationRad),
+          ]);
+          const dirEci = vec3Normalize(quatRotateVec3(att, lookDirBody), [1, 0, 0]);
+          const target = vec3Add(pos, vec3Scale(dirEci, p.distanceM));
+          const up = vec3Normalize(quatRotateVec3(att, [0, 0, 1]), [0, 0, 1]);
+          return { pos, target, up, fovDeg: p.fovDeg, floorClearanceM: 0 };
+        }
         // Command Module forward rendezvous window looking along +Z docking probe
         const zShift =
           cislunar?.stackConfig === "SIVB_STACK" ? CSM_GEOMETRY_CONSTANTS.sivbStackCsmZOffsetM : 0;
@@ -706,8 +770,6 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
           CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[1],
           CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[2] + zShift,
         ];
-        const cgRot = snapshot ? quatRotateVec3(att, snapshot.vehicle.mass.cgBodyM) : [0, 0, 0];
-        const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
         const pos = bodyPointToWorldEnu(eyeBody, structOriginVehRel, att);
 
         // Look forward (+Z) with subtle crew head-look offsets
@@ -723,12 +785,18 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
       }
 
       case "SURFACE_TRACK": {
-        // Earth-Moon Corridor / Body-Anchored Track: sit on the far side of the CSM looking
-        // through the spacecraft toward the glowing Earth (TLI) or Moon (SOI/LOI)!
-        const target: Vec3Mut = [0, 0, 0];
+        // Earth-Moon Corridor / Body-Anchored Track: sit on the far side of the spacecraft looking
+        // through the vehicle toward the glowing Earth (TLI) or Moon (SOI/LOI/DOI)!
+        const target: Vec3Mut = [focusTarget[0], focusTarget[1], focusTarget[2]];
         const backAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
         const offset = computeEnuOrbitOffset(backAz + p.azimuthRad, p.elevationRad, p.distanceM);
-        return { pos: offset, target, up: orbitalUp, fovDeg: p.fovDeg, floorClearanceM: 0 };
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
       }
 
       case "RADAR_BEAM": {
@@ -774,9 +842,15 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
 
       case "FREE_ORBIT": {
         // Wide cislunar orbital overview centered cleanly near spacecraft (zoomable to 600,000 km)
-        const target: Vec3Mut = [0, 0, 0];
+        const target: Vec3Mut = [focusTarget[0], focusTarget[1], focusTarget[2]];
         const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, p.distanceM);
-        return { pos: offset, target, up: orbitalUp, fovDeg: p.fovDeg, floorClearanceM: 0 };
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
       }
     }
   },
@@ -808,13 +882,16 @@ function resolveCameraStageId(snapshot: ObservatorySnapshot | null): MissionStag
   if (!snapshot) {
     return "POWERED_DESCENT";
   }
+  if (snapshot.stage?.id) {
+    return snapshot.stage.id;
+  }
   if (isCislunarStageSnapshot(snapshot)) {
     return "CISLUNAR_LOI";
   }
   if (isLaunchStageSnapshot(snapshot)) {
     return "LAUNCH_TLI";
   }
-  return snapshot.stage?.id ?? "POWERED_DESCENT";
+  return "POWERED_DESCENT";
 }
 
 /**
@@ -961,8 +1038,17 @@ export class CameraController {
   update(snapshot: ObservatorySnapshot | null, dtSec = 1 / 60): void {
     const nextStageId = resolveCameraStageId(snapshot);
     if (nextStageId !== this.stageId) {
+      const prevParams = this.modeParamsByStage.get(this.stageId);
+      const prevChaseZoom = prevParams?.CHASE_ORBIT.zoomFactor;
+      const isContinuous = snapshot?.mission?.continuousMission === true;
       this.stageId = nextStageId;
-      // Snap cleanly when switching between stages of wildly different vehicle scale
+      // Preserve a sensible clamped zoomFactor across continuous mission leg handoffs
+      // while NEVER allowing an extreme cislunar zoom (or too-close zoom) to break framing
+      if (isContinuous && prevChaseZoom !== undefined && Number.isFinite(prevChaseZoom)) {
+        const nextChase = this.activeParams.CHASE_ORBIT;
+        nextChase.zoomFactor = clamp(prevChaseZoom, 0.55, 2.5);
+      }
+      // Snap cleanly when switching between stages of distinct reference frames/scales
       this.hasInitializedPosition = false;
     }
 
@@ -1003,22 +1089,42 @@ export class CameraController {
     profile: CameraStageProfile,
     dtSec: number
   ): void {
-    const desiredOffset = vec3Sub(desired.pos, desired.target);
+    const safeTarget: Vec3Mut = [
+      Number.isFinite(desired.target[0]) ? desired.target[0] : 0,
+      Number.isFinite(desired.target[1]) ? desired.target[1] : 0,
+      Number.isFinite(desired.target[2]) ? desired.target[2] : 0,
+    ];
+    const safePos: Vec3Mut = [
+      Number.isFinite(desired.pos[0]) ? desired.pos[0] : safeTarget[0] + 20,
+      Number.isFinite(desired.pos[1]) ? desired.pos[1] : safeTarget[1] - 20,
+      Number.isFinite(desired.pos[2]) ? desired.pos[2] : safeTarget[2] + 10,
+    ];
+    const safeUp: Vec3Mut = vec3Normalize(
+      [
+        Number.isFinite(desired.up[0]) ? desired.up[0] : 0,
+        Number.isFinite(desired.up[1]) ? desired.up[1] : 0,
+        Number.isFinite(desired.up[2]) ? desired.up[2] : 1,
+      ],
+      [0, 0, 1]
+    );
+    const safeFovDeg = Number.isFinite(desired.fovDeg) ? clamp(desired.fovDeg, 15, 110) : 46;
+
+    const desiredOffset = vec3Sub(safePos, safeTarget);
     const shouldSnap = !this.hasInitializedPosition || this.mode === "COCKPIT_LPD";
     if (shouldSnap) {
-      this.targetEnuM = desired.target;
+      this.targetEnuM = safeTarget;
       this.offsetEnuM = desiredOffset;
-      this.positionEnuM = desired.pos;
-      this.upEnu = desired.up;
-      this.activeFovDeg = desired.fovDeg;
+      this.positionEnuM = safePos;
+      this.upEnu = safeUp;
+      this.activeFovDeg = safeFovDeg;
       this.hasInitializedPosition = true;
     } else {
-      const safeDt = clamp(dtSec, 0.001, 0.1);
+      const safeDt = Number.isFinite(dtSec) ? clamp(dtSec, 0.001, 0.1) : 1 / 60;
       const alpha = 1 - Math.exp(-10 * safeDt);
-      this.targetEnuM = desired.target;
+      this.targetEnuM = safeTarget;
       if (this.mode === "SURFACE_TRACK") {
         // Stationary ground observer: damp observer position smoothly while locking look-at target
-        this.positionEnuM = vec3Lerp(this.positionEnuM, desired.pos, alpha);
+        this.positionEnuM = vec3Lerp(this.positionEnuM, safePos, alpha);
         this.offsetEnuM = vec3Sub(this.positionEnuM, this.targetEnuM);
       } else {
         // Vehicle-following modes: damp only the relative offset so vehicle stays dead-center
@@ -1029,11 +1135,12 @@ export class CameraController {
           this.terrainMeta
         );
       }
-      this.upEnu = vec3Normalize(vec3Lerp(this.upEnu, desired.up, alpha));
-      this.activeFovDeg = this.activeFovDeg + (desired.fovDeg - this.activeFovDeg) * alpha;
+      this.upEnu = vec3Normalize(vec3Lerp(this.upEnu, safeUp, alpha));
+      this.activeFovDeg = this.activeFovDeg + (safeFovDeg - this.activeFovDeg) * alpha;
     }
 
-    this.activeDistanceM = Math.max(0.1, vec3Length(vec3Sub(this.targetEnuM, this.positionEnuM)));
+    const dist = vec3Length(vec3Sub(this.targetEnuM, this.positionEnuM));
+    this.activeDistanceM = Number.isFinite(dist) ? Math.max(0.1, dist) : 20;
   }
 
   /** Current camera up vector in Local ENU frame. */

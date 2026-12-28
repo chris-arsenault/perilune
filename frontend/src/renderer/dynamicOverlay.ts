@@ -14,6 +14,7 @@
 import {
   DEG_TO_RAD,
   MOON_ORBIT_OMEGA_RAD_S,
+  MOON_RADIUS,
   type CameraMode,
   type MissionStageId,
   type ObservatorySnapshot,
@@ -21,7 +22,11 @@ import {
   type TerrainPatchMeta,
   type Vec3,
 } from "../contracts";
-import { CSM_GEOMETRY_CONSTANTS, pushCislunarPlumes } from "./geometry/csmGeometry";
+import {
+  CSM_GEOMETRY_CONSTANTS,
+  pushCislunarPlumes,
+  resolveCislunarLmState,
+} from "./geometry/csmGeometry";
 import {
   appendEarthAtmosphericHorizonAndBands,
   evaluateEarthLocalUpEnu,
@@ -253,7 +258,10 @@ export function isLaunchStageSnapshot(snapshot: ObservatorySnapshot | null | und
   if (!snapshot) {
     return false;
   }
-  return snapshot.stage?.id === "LAUNCH_TLI" || snapshot.launch !== undefined;
+  if (snapshot.stage?.id) {
+    return snapshot.stage.id === "LAUNCH_TLI";
+  }
+  return snapshot.launch !== undefined;
 }
 
 /** True when `snapshot` represents the Apollo 11 Cislunar / TLI / LOI stage (`CISLUNAR_LOI`). */
@@ -261,7 +269,10 @@ export function isCislunarStageSnapshot(snapshot: ObservatorySnapshot | null | u
   if (!snapshot) {
     return false;
   }
-  return snapshot.stage?.id === "CISLUNAR_LOI" || snapshot.cislunar !== undefined;
+  if (snapshot.stage?.id) {
+    return snapshot.stage.id === "CISLUNAR_LOI";
+  }
+  return snapshot.cislunar !== undefined;
 }
 
 /** Default overlay toggle state (all signature Chimera overlays enabled). */
@@ -974,6 +985,76 @@ function buildLunarDescentDynamicOverlays(
       batch.pushPolyline(diamondRel, PALETTE.lpdActiveMark, 1.9, 0.85, true);
     }
   }
+
+  // 9. Overhead CSM-107 Columbia tactical diamond reticle + subtle orbital vector cue
+  //    Shown in FREE_ORBIT / RADAR_BEAM / wide views so overhead Columbia (~100 km) is
+  //    immediately readable without cluttering close-up CHASE_ORBIT or COCKPIT_LPD!
+  if (
+    cameraMode !== "COCKPIT_LPD" &&
+    snapshot.companionBodies &&
+    snapshot.companionBodies.length > 0
+  ) {
+    const camDistFromLm = vec3Length(vec3Sub(vPos, cameraPosEnuM));
+    const showTacticalReticle =
+      cameraMode === "FREE_ORBIT" || cameraMode === "RADAR_BEAM" || camDistFromLm >= 120;
+    if (showTacticalReticle) {
+      const farPlaneM = Math.max(600_000, MOON_RADIUS * 0.35, camDistFromLm * 25);
+      const maxDrawDistM = farPlaneM * 0.78;
+      const pulse = 1 + 0.1 * Math.sin(timeSec * 3.8);
+
+      for (let i = 0; i < snapshot.companionBodies.length; i++) {
+        const comp = snapshot.companionBodies[i];
+        if (comp.docked) {
+          continue;
+        }
+        if (comp.vehicleModel !== "CSM_COLUMBIA" && !comp.id.toLowerCase().includes("csm")) {
+          continue;
+        }
+        const rawRel = worldToCameraRelative(comp.positionM, cameraPosEnuM);
+        if (
+          !Number.isFinite(rawRel[0]) ||
+          !Number.isFinite(rawRel[1]) ||
+          !Number.isFinite(rawRel[2])
+        ) {
+          continue;
+        }
+        const rawDist = vec3Length(rawRel);
+        if (rawDist <= 150) {
+          continue;
+        }
+        const scale = rawDist > maxDrawDistM ? maxDrawDistM / rawDist : 1;
+        const px = rawRel[0] * scale;
+        const py = rawRel[1] * scale;
+        const pz = rawRel[2] * scale;
+        const drawDist = rawDist * scale;
+        const pRel: Vec3 = [px, py, pz];
+
+        // Crisp 3D wireframe octahedron diamond reticle scaled to view distance
+        const dSize = clamp(drawDist * 0.014, 14, 6_000) * pulse;
+        const top: Vec3 = [px, py, pz + dSize];
+        const bot: Vec3 = [px, py, pz - dSize];
+        const ring: Vec3[] = [
+          [px + dSize, py, pz],
+          [px, py + dSize, pz],
+          [px - dSize, py, pz],
+          [px, py - dSize, pz],
+        ];
+        batch.pushPolyline(ring, PALETTE.csmDockingCyan, 1.65, 0.72, true);
+        for (let k = 0; k < 4; k++) {
+          batch.pushSegment(top, ring[k], PALETTE.csmDockingCyan, 1.5, 0.72);
+          batch.pushSegment(bot, ring[k], PALETTE.csmDockingCyan, 1.5, 0.72);
+        }
+
+        // Subtle orbital velocity vector cue pointing along CSM-107's lunar orbital track
+        const vSpeed = vec3Length(comp.velocityMps);
+        if (Number.isFinite(vSpeed) && vSpeed > 1) {
+          const vDir = vec3Scale(comp.velocityMps, 1 / vSpeed);
+          const cueTip = vec3Add(pRel, vec3Scale(vDir, dSize * 3.0));
+          batch.pushArrow(pRel, cueTip, withAlpha(PALETTE.csmHighGainGold, 0.72), 1.35, 0.45, 0.22);
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -1233,24 +1314,31 @@ function buildCislunarDynamicOverlays(
       }
     }
 
-    // Command Module rendezvous window Crew Optical Alignment Sight (COAS) reticle
+    // Crew Optical Alignment Sight (COAS) reticle in COCKPIT_LPD
     if (cameraMode === "COCKPIT_LPD") {
-      const zShift =
-        cislunar?.stackConfig === "SIVB_STACK" ? CSM_GEOMETRY_CONSTANTS.sivbStackCsmZOffsetM : 0;
-      const eyeBody: Vec3 = [
-        CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[0],
-        CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[1],
-        CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[2] + zShift,
-      ];
-      const reticleCenterBody: Vec3 = [eyeBody[0], eyeBody[1], eyeBody[2] + 0.72];
-      const centerRel = bodyPointToCamRel(
-        reticleCenterBody,
-        structOriginVehRel,
-        att,
-        cameraPosRelM
-      );
-      const uEci = vec3Normalize(quatRotateVec3(att, [0, 1, 0]));
-      const vEci = vec3Normalize(quatRotateVec3(att, [1, 0, 0]));
+      const lmInfo = resolveCislunarLmState(snapshot);
+      let centerRel: Vec3;
+      let uEci: Vec3;
+      let vEci: Vec3;
+      if (lmInfo.primaryIsLm) {
+        const eyeBody = LM_GEOMETRY_CONSTANTS.commanderEyeBodyM;
+        const reticleCenterBody: Vec3 = [eyeBody[0] + 0.72, eyeBody[1], eyeBody[2]];
+        centerRel = bodyPointToCamRel(reticleCenterBody, structOriginVehRel, att, cameraPosRelM);
+        uEci = vec3Normalize(quatRotateVec3(att, [0, 1, 0]));
+        vEci = vec3Normalize(quatRotateVec3(att, [0, 0, 1]));
+      } else {
+        const zShift =
+          cislunar?.stackConfig === "SIVB_STACK" ? CSM_GEOMETRY_CONSTANTS.sivbStackCsmZOffsetM : 0;
+        const eyeBody: Vec3 = [
+          CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[0],
+          CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[1],
+          CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM[2] + zShift,
+        ];
+        const reticleCenterBody: Vec3 = [eyeBody[0], eyeBody[1], eyeBody[2] + 0.72];
+        centerRel = bodyPointToCamRel(reticleCenterBody, structOriginVehRel, att, cameraPosRelM);
+        uEci = vec3Normalize(quatRotateVec3(att, [0, 1, 0]));
+        vEci = vec3Normalize(quatRotateVec3(att, [1, 0, 0]));
+      }
 
       batch.pushCircle(centerRel, uEci, vEci, 0.048, 16, PALETTE.lpdScale, 1.35, 0.55);
       batch.pushCircle(centerRel, uEci, vEci, 0.016, 12, PALETTE.lpdActiveMark, 1.4, 0.75);
@@ -1343,11 +1431,13 @@ export function buildDynamicOverlays(
   terrainMeta: TerrainPatchMeta,
   nowMs: number
 ): void {
-  const stageId: MissionStageId = isCislunarStageSnapshot(snapshot)
-    ? "CISLUNAR_LOI"
-    : isLaunchStageSnapshot(snapshot)
-      ? "LAUNCH_TLI"
-      : (snapshot.stage?.id ?? "POWERED_DESCENT");
+  const stageId: MissionStageId = snapshot.stage?.id
+    ? snapshot.stage.id
+    : isCislunarStageSnapshot(snapshot)
+      ? "CISLUNAR_LOI"
+      : isLaunchStageSnapshot(snapshot)
+        ? "LAUNCH_TLI"
+        : "POWERED_DESCENT";
   const builder = STAGE_OVERLAY_BUILDERS[stageId] ?? buildLunarDescentDynamicOverlays;
   builder(batch, plumeBatch, snapshot, cameraPosEnuM, cameraMode, overlays, terrainMeta, nowMs);
 }

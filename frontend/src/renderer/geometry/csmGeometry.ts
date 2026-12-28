@@ -40,6 +40,14 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, withAlpha, type Rgba } from "../palette";
+import {
+  LM_GEOMETRY_CONSTANTS,
+  buildLmWireframe,
+  computeGimbaledExhaustDirBody,
+  computeGimbaledNozzleExitBodyM,
+  createDefaultLmGeometryState,
+  type LmGeometryState,
+} from "./lmGeometry";
 import { addSolidBox, addSolidFrustum, applyGimbalRotation, pushWireFrustumZ } from "./primitives";
 
 /** Authentic Apollo 11 CSM-107 Columbia & S-IVB-506 structural dimensions (meters). */
@@ -102,7 +110,150 @@ export const CSM_GEOMETRY_CONSTANTS = {
   s4bCenterZM: 15.9,
   /** Docked LM-5 Eagle origin offset in CSM-local frame so LM docking hatch mates flush at z = 9.68 m. */
   lmDockedOriginBodyM: [-0.18, 0.0, 12.9] as Vec3,
+  /**
+   * Axial Z station of stowed folded-gear LM-5 Eagle body origin inside the closed
+   * S-IVB SLA shroud (`z = 19.9..28.5 m`, upright `+Z` docking hatch facing CSM nose).
+   */
+  sivbSlaLmMountZM: 19.9 + LM_GEOMETRY_CONSTANTS.slaMountOffsetAboveBaseM,
 } as const;
+
+/** Resolved cislunar LM separation, primary-focus, and landing-gear deployment state. */
+export interface CislunarLmSeparationInfo {
+  /** True during `LM_UNDOCKING` / `DOI_BURN` or once `mission.propellants.lmUndocked` is set. */
+  readonly isUndockedOrDoi: boolean;
+  /** True when primary `snapshot.vehicle` represents LM-5 Eagle (with CSM-107 as companion). */
+  readonly primaryIsLm: boolean;
+  /** True when camera should focus on LM-5 Eagle (`DOI_BURN` or `primaryIsLm`). */
+  readonly focusOnLm: boolean;
+  /** Effective LM-5 landing gear deployment fraction in `[0, 1]`. */
+  readonly lmGearDeployFrac: number;
+  /**
+   * Synthetic axial separation distance beyond the docked collar along CSM `+Z` (m)
+   * used when undocking/DOI is active without a separate LM companion body.
+   */
+  readonly syntheticSepM: number;
+}
+
+/** Mutable variant of `CislunarLmSeparationInfo` for zero-allocation per-frame reuse. */
+export interface MutableCislunarLmSeparationInfo {
+  isUndockedOrDoi: boolean;
+  primaryIsLm: boolean;
+  focusOnLm: boolean;
+  lmGearDeployFrac: number;
+  syntheticSepM: number;
+}
+
+/**
+ * Populate `out` with the active cislunar LM separation, camera-focus, and landing gear
+ * state (zero heap allocations).
+ */
+export function resolveCislunarLmStateInto(
+  snapshot: ObservatorySnapshot | null,
+  out: MutableCislunarLmSeparationInfo
+): MutableCislunarLmSeparationInfo {
+  if (!snapshot) {
+    out.isUndockedOrDoi = false;
+    out.primaryIsLm = false;
+    out.focusOnLm = false;
+    out.lmGearDeployFrac = 0;
+    out.syntheticSepM = 0;
+    return out;
+  }
+
+  const phase = snapshot.phase;
+  const missionProp = snapshot.mission?.propellants;
+  const isUndocking = phase === "LM_UNDOCKING";
+  const isDoi = phase === "DOI_BURN";
+  const isUndocked = isUndocking || isDoi || missionProp?.lmUndocked === true;
+
+  let hasCsmCompanion = false;
+  let hasLmCompanion = false;
+  const comps = snapshot.companionBodies;
+  if (comps && comps.length > 0) {
+    for (let i = 0; i < comps.length; i++) {
+      const c = comps[i];
+      if (c.docked) {
+        continue;
+      }
+      if (c.vehicleModel === "CSM_COLUMBIA" || c.id.toLowerCase().includes("csm")) {
+        hasCsmCompanion = true;
+      } else if (
+        c.vehicleModel === "LM_EAGLE_DESCENT" ||
+        c.vehicleModel === "LM_EAGLE_ASCENT" ||
+        c.id === "lm-eagle-stowed"
+      ) {
+        hasLmCompanion = true;
+      }
+    }
+  }
+
+  const primaryIsLm =
+    snapshot.stage.activeVehicle === "LM_EAGLE_DESCENT" ||
+    snapshot.stage.activeVehicle === "LM_EAGLE_ASCENT" ||
+    (isUndocked && hasCsmCompanion);
+  const focusOnLm = primaryIsLm || isDoi;
+  const defaultGearFrac = isDoi ? 1 : isUndocking ? 0.5 : isUndocked ? 1 : 0;
+  const lmGearDeployFrac = clamp(missionProp?.lmGearDeployFrac ?? defaultGearFrac, 0, 1);
+  const syntheticSepM =
+    !primaryIsLm && isUndocked && !hasLmCompanion
+      ? isDoi
+        ? 24.0
+        : 2.0 + 18.0 * lmGearDeployFrac
+      : 0;
+
+  out.isUndockedOrDoi = isUndocked;
+  out.primaryIsLm = primaryIsLm;
+  out.focusOnLm = focusOnLm;
+  out.lmGearDeployFrac = lmGearDeployFrac;
+  out.syntheticSepM = syntheticSepM;
+  return out;
+}
+
+/** Pure convenience wrapper returning a `CislunarLmSeparationInfo` snapshot. */
+export function resolveCislunarLmState(
+  snapshot: ObservatorySnapshot | null
+): CislunarLmSeparationInfo {
+  return resolveCislunarLmStateInto(snapshot, {
+    isUndockedOrDoi: false,
+    primaryIsLm: false,
+    focusOnLm: false,
+    lmGearDeployFrac: 0,
+    syntheticSepM: 0,
+  });
+}
+
+const SIVB_STOWED_LM_TEMPLATE: LmGeometryState = createDefaultLmGeometryState();
+const SIVB_STOWED_LM_SCRATCH = {
+  dps: SIVB_STOWED_LM_TEMPLATE.dps,
+  propellant: SIVB_STOWED_LM_TEMPLATE.propellant,
+  legs: SIVB_STOWED_LM_TEMPLATE.legs,
+  radarAntennaPosition: SIVB_STOWED_LM_TEMPLATE.radarAntennaPosition,
+  showContactProbes: false,
+  gearDeployFrac: 0,
+};
+const SIVB_STOWED_LM_ORIGIN: Vec3Mut = [0, 0, 0];
+
+/**
+ * Append the real folded-gear LM-5 Eagle wireframe mounted upright inside the closed
+ * S-IVB SLA shroud (`z = 19.9..28.5 m`) in subtle cyan/gold X-ray accent styling.
+ */
+export function buildSivbStowedLmWireframe(
+  batch: LineSegmentBatch,
+  gearDeployFrac = 0,
+  zShiftM = 0
+): void {
+  SIVB_STOWED_LM_SCRATCH.gearDeployFrac = clamp(gearDeployFrac, 0, 1);
+  SIVB_STOWED_LM_ORIGIN[0] = 0;
+  SIVB_STOWED_LM_ORIGIN[1] = 0;
+  SIVB_STOWED_LM_ORIGIN[2] = CSM_GEOMETRY_CONSTANTS.sivbSlaLmMountZM + zShiftM;
+  buildLmWireframe(batch, SIVB_STOWED_LM_SCRATCH, {
+    centerWorldM: SIVB_STOWED_LM_ORIGIN,
+    colorTint: PALETTE.lmStowedCyan,
+    colorMix: 0.48,
+    widthScale: 0.88,
+    glowBoost: 0.14,
+  });
+}
 
 /** Static wireframe + solid depth-occluder pair for CSM-107 or S-IVB/SLA assemblies. */
 export interface CsmAssemblyGeometry {
@@ -1102,12 +1253,77 @@ export function pushCislunarPlumes(
   const att = vehicle.attitude;
   const timeSec = nowMs * 0.001;
   const c = CSM_GEOMETRY_CONSTANTS;
+  const lmInfo = resolveCislunarLmState(snapshot);
 
   // Vehicle structural origin in vehicle-relative coords (CG = [0, 0, 0])
   const cgRotated = quatRotateVec3(att, vehicle.mass.cgBodyM);
   const structOriginVehRel: Vec3 = [-cgRotated[0], -cgRotated[1], -cgRotated[2]];
 
-  if (cislunar && cislunar.engineIgnited) {
+  const isDoiPhase = snapshot.phase === "DOI_BURN";
+  const lmDpsFiring =
+    (isDoiPhase || lmInfo.primaryIsLm) &&
+    ((vehicle.dps.ignited && vehicle.dps.exhaustPlumeFactor > 0.01) ||
+      (isDoiPhase && Boolean(cislunar && cislunar.engineIgnited)));
+
+  if (lmDpsFiring) {
+    const pulse = 1 + 0.04 * Math.sin(timeSec * 38) + 0.025 * Math.cos(timeSec * 61);
+    const plumeScale = vehicle.dps.ignited ? clamp(vehicle.dps.exhaustPlumeFactor, 0.25, 1) : 0.75;
+    const gPitch = vehicle.dps.ignited
+      ? vehicle.dps.gimbalPitchRad
+      : (cislunar?.gimbalPitchRad ?? 0);
+    const gRoll = vehicle.dps.ignited ? vehicle.dps.gimbalRollRad : (cislunar?.gimbalYawRad ?? 0);
+    const exitBody = computeGimbaledNozzleExitBodyM(gPitch, gRoll);
+    const exhaustDirBody = computeGimbaledExhaustDirBody(gPitch, gRoll);
+
+    let exitRel: Vec3;
+    let exhaustDirEci: Vec3;
+
+    if (lmInfo.primaryIsLm) {
+      exitRel = bodyPointToCamRel(exitBody, structOriginVehRel, att, cameraPosRelM);
+      exhaustDirEci = vec3Normalize(quatRotateVec3(att, exhaustDirBody));
+    } else {
+      const lmComp = snapshot.companionBodies?.find(
+        (comp) =>
+          !comp.docked &&
+          (comp.vehicleModel === "LM_EAGLE_DESCENT" ||
+            comp.vehicleModel === "LM_EAGLE_ASCENT" ||
+            comp.id === "lm-eagle-stowed")
+      );
+      if (lmComp) {
+        const compVehRel: Vec3 = [
+          lmComp.positionM[0] - vehicle.positionEnuM[0],
+          lmComp.positionM[1] - vehicle.positionEnuM[1],
+          lmComp.positionM[2] - vehicle.positionEnuM[2],
+        ];
+        exitRel = bodyPointToCamRel(exitBody, compVehRel, lmComp.attitude, cameraPosRelM);
+        exhaustDirEci = vec3Normalize(quatRotateVec3(lmComp.attitude, exhaustDirBody));
+      } else {
+        // Synthetic nose-to-nose separated LM along CSM +Z (flipped 180 deg about +Y)
+        const lmExitInCsmBody: Vec3 = [
+          c.lmDockedOriginBodyM[0] - exitBody[0],
+          c.lmDockedOriginBodyM[1] + exitBody[1],
+          c.lmDockedOriginBodyM[2] + lmInfo.syntheticSepM - exitBody[2],
+        ];
+        const lmDirInCsmBody: Vec3 = [-exhaustDirBody[0], exhaustDirBody[1], -exhaustDirBody[2]];
+        exitRel = bodyPointToCamRel(lmExitInCsmBody, structOriginVehRel, att, cameraPosRelM);
+        exhaustDirEci = vec3Normalize(quatRotateVec3(att, lmDirInCsmBody));
+      }
+    }
+
+    pushVacuumBellPlume(
+      plumeBatch,
+      exitRel,
+      exhaustDirEci,
+      LM_GEOMETRY_CONSTANTS.nozzleExitRadiusM * 0.94,
+      (8.5 + 11.5 * plumeScale) * pulse,
+      3.4,
+      PALETTE.dpsPlumeCore,
+      PALETTE.dpsPlumeInner,
+      PALETTE.dpsPlumeOuter,
+      timeSec,
+      10
+    );
+  } else if (cislunar && cislunar.engineIgnited) {
     const pulse = 1 + 0.045 * Math.sin(timeSec * 36) + 0.025 * Math.cos(timeSec * 57);
 
     if (cislunar.activeEngine === "J2_TLI") {

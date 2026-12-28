@@ -15,7 +15,9 @@ import {
   type TerrainPatchMeta,
   type Vec3,
 } from "../../contracts";
+import { getCameraStageProfile } from "../camera";
 import { buildDynamicOverlays } from "../dynamicOverlay";
+import { buildCsmStaticGeometry, buildSpsBellDynamicGeometry } from "../geometry/csmGeometry";
 import {
   buildLmOccluderMesh,
   buildLmWireframe,
@@ -34,14 +36,16 @@ import {
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
+  clamp,
   lmStructuralOriginEnu,
   mat4CameraRelativeTranslation,
   mat4ModelBodyToCamRel,
   mat4Multiply,
   type Mat4,
+  type Vec3Mut,
 } from "../math";
 import { XRAY_RGB } from "../palette";
-import type { SceneContext, SceneDrawLists, SceneDriver } from "./types";
+import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } from "./types";
 
 interface LunarDescentGpu {
   readonly lmLineGpu: GpuLineBuffer;
@@ -54,6 +58,7 @@ interface LunarDescentGpu {
   readonly regionalWireGpu: GpuLineBuffer;
   readonly regionalCraterGpu: GpuLineBuffer;
   readonly regionalOccluderGpu: GpuSolidMesh;
+  csmCompanion: CompanionGpuEntry | null;
 }
 
 const DEFAULT_FALLBACK_POS_ENU: Vec3 = [0, 0, 12];
@@ -95,6 +100,7 @@ export class LunarDescentScene implements SceneDriver {
     rcsJets: LmGeometryState["rcsJets"];
     radarAntennaPosition: LmGeometryState["radarAntennaPosition"];
     showContactProbes: boolean;
+    gearDeployFrac: number;
   } = {
     dps: this.defaultLmState.dps,
     propellant: this.defaultLmState.propellant,
@@ -102,15 +108,18 @@ export class LunarDescentScene implements SceneDriver {
     rcsJets: this.defaultLmState.rcsJets,
     radarAntennaPosition: this.defaultLmState.radarAntennaPosition,
     showContactProbes: true,
+    gearDeployFrac: 1,
   };
 
-  // Pre-allocated float32 matrices
+  // Pre-allocated float32 matrices & float64 scratch vector (zero per-frame allocations)
   private readonly lmModelMat = new Float32Array(16);
   private readonly lmMvpMat = new Float32Array(16);
   private readonly terrainModelMat = new Float32Array(16);
   private readonly terrainMvpMat = new Float32Array(16);
   private readonly regionalModelMat = new Float32Array(16);
   private readonly regionalMvpMat = new Float32Array(16);
+  private readonly compModelMat = new Float32Array(16);
+  private readonly compDrawPosEnu: Vec3Mut = [0, 0, 0];
 
   initGpu(ctx: SceneContext): void {
     if (this.gpu) {
@@ -153,7 +162,22 @@ export class LunarDescentScene implements SceneDriver {
       regionalWireGpu,
       regionalCraterGpu,
       regionalOccluderGpu,
+      csmCompanion: null,
     };
+  }
+
+  private getOrCreateCsmCompanionGpu(ctx: SceneContext, res: LunarDescentGpu): CompanionGpuEntry {
+    if (res.csmCompanion) {
+      return res.csmCompanion;
+    }
+    // Center CSM-107 Columbia about its mid-body CG (`zOffsetM = -5.0 m`) with cold SPS bell
+    const built = buildCsmStaticGeometry({ zOffsetM: -5.0, highGainDeployed: true });
+    buildSpsBellDynamicGeometry(built.wireframe, 0, 0, false, -5.0);
+    const lineGpu = ctx.linePipeline.createLineBuffer();
+    lineGpu.upload(built.wireframe, ctx.gl.STATIC_DRAW);
+    const occluderGpu = ctx.linePipeline.createSolidMesh(built.occluder);
+    res.csmCompanion = { lineGpu, occluderGpu };
+    return res.csmCompanion;
   }
 
   onContextLost(): void {
@@ -253,6 +277,7 @@ export class LunarDescentScene implements SceneDriver {
     }
 
     // Update reusable LM state & rebuild per-frame articulated wireframe
+    const gearDeployFrac = clamp(snapshot?.mission?.propellants.lmGearDeployFrac ?? 1, 0, 1);
     if (snapshot) {
       this.lmState.dps = snapshot.vehicle.dps;
       this.lmState.propellant = snapshot.vehicle.propellant;
@@ -260,6 +285,7 @@ export class LunarDescentScene implements SceneDriver {
       this.lmState.rcsJets = snapshot.vehicle.rcsJets;
       this.lmState.radarAntennaPosition = snapshot.vehicle.radar.antennaPosition;
       this.lmState.showContactProbes = overlays.contactProbes;
+      this.lmState.gearDeployFrac = gearDeployFrac;
     } else {
       this.lmState.dps = this.defaultLmState.dps;
       this.lmState.propellant = this.defaultLmState.propellant;
@@ -267,11 +293,57 @@ export class LunarDescentScene implements SceneDriver {
       this.lmState.rcsJets = this.defaultLmState.rcsJets;
       this.lmState.radarAntennaPosition = this.defaultLmState.radarAntennaPosition;
       this.lmState.showContactProbes = overlays.contactProbes;
+      this.lmState.gearDeployFrac = 1;
     }
 
     this.lmBatch.reset();
     buildLmWireframe(this.lmBatch, this.lmState);
     res.lmLineGpu.upload(this.lmBatch, gl.DYNAMIC_DRAW);
+
+    // Prepare overhead orbiting CSM-107 Columbia companion body (if present, e.g. ~100 km overhead)
+    const companions = snapshot?.companionBodies;
+    if (companions && companions.length > 0) {
+      const [, farPlaneM] = getCameraStageProfile("POWERED_DESCENT").computeNearFar(
+        camera.mode,
+        camera.distanceM
+      );
+      const maxDrawDistM = farPlaneM * 0.78;
+      for (let i = 0; i < companions.length; i++) {
+        const comp = companions[i];
+        if (comp.docked) {
+          continue;
+        }
+        if (comp.vehicleModel !== "CSM_COLUMBIA" && !comp.id.toLowerCase().includes("csm")) {
+          continue;
+        }
+        const dx = comp.positionM[0] - camera.positionEnuM[0];
+        const dy = comp.positionM[1] - camera.positionEnuM[1];
+        const dz = comp.positionM[2] - camera.positionEnuM[2];
+        if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+          continue;
+        }
+        const distM = Math.hypot(dx, dy, dz);
+        if (distM > maxDrawDistM && distM > 1) {
+          const s = maxDrawDistM / distM;
+          this.compDrawPosEnu[0] = camera.positionEnuM[0] + dx * s;
+          this.compDrawPosEnu[1] = camera.positionEnuM[1] + dy * s;
+          this.compDrawPosEnu[2] = camera.positionEnuM[2] + dz * s;
+        } else {
+          this.compDrawPosEnu[0] = comp.positionM[0];
+          this.compDrawPosEnu[1] = comp.positionM[1];
+          this.compDrawPosEnu[2] = comp.positionM[2];
+        }
+        const csmGpu = this.getOrCreateCsmCompanionGpu(ctx, res);
+        const slot = drawLists.acquireCompanionSlot(csmGpu);
+        mat4ModelBodyToCamRel(
+          this.compDrawPosEnu,
+          comp.attitude,
+          camera.positionEnuM,
+          this.compModelMat
+        );
+        mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+      }
+    }
 
     this.worldOverlayBatch.reset();
     this.plumeBatch.reset();
@@ -301,6 +373,12 @@ export class LunarDescentScene implements SceneDriver {
     if (!isCockpit) {
       drawLists.pushOccluder(res.lmOccluderGpu, this.lmMvpMat);
     }
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushOccluder(item.gpu.occluderGpu, item.mvp);
+      }
+    }
 
     // PASS 2: Chimera X-Ray Back-Edges
     if (overlays.terrainContours) {
@@ -317,6 +395,12 @@ export class LunarDescentScene implements SceneDriver {
     if (!isCockpit) {
       drawLists.pushXrayLine(res.lmLineGpu, this.lmMvpMat, 0.84, 0.0001, 0.15, XRAY_RGB.lm, 0.78);
     }
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushXrayLine(item.gpu.lineGpu, item.mvp, 0.84, 0.00004, 0.14, XRAY_RGB.csm, 0.78);
+      }
+    }
 
     // PASS 3: Front Primary Crisp Edges
     if (overlays.terrainContours) {
@@ -331,6 +415,12 @@ export class LunarDescentScene implements SceneDriver {
     }
     drawLists.pushFrontLine(res.worldOverlayGpu, viewProjMat, 0.00008);
     drawLists.pushFrontLine(res.lmLineGpu, this.lmMvpMat, 0.00008);
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushFrontLine(item.gpu.lineGpu, item.mvp, 0.00002);
+      }
+    }
 
     // PASS 3b: Additive Plumes
     if (res.plumeGpu.segmentCount > 0) {
@@ -349,6 +439,12 @@ export class LunarDescentScene implements SceneDriver {
     }
     drawLists.pushBloomLine(res.worldOverlayGpu, viewProjMat);
     drawLists.pushBloomLine(res.lmLineGpu, this.lmMvpMat);
+    for (let i = 0; i < drawLists.companionCount; i++) {
+      const item = drawLists.companions[i];
+      if (item.gpu) {
+        drawLists.pushBloomLine(item.gpu.lineGpu, item.mvp);
+      }
+    }
     if (res.plumeGpu.segmentCount > 0) {
       drawLists.pushBloomLine(res.plumeGpu, viewProjMat);
     }
@@ -368,6 +464,10 @@ export class LunarDescentScene implements SceneDriver {
     this.gpu.regionalWireGpu.dispose();
     this.gpu.regionalCraterGpu.dispose();
     this.gpu.regionalOccluderGpu.dispose();
+    if (this.gpu.csmCompanion) {
+      this.gpu.csmCompanion.lineGpu.dispose();
+      this.gpu.csmCompanion.occluderGpu.dispose();
+    }
     this.gpu = null;
   }
 }

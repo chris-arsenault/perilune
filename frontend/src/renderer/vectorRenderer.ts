@@ -161,7 +161,10 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       drawLists.clearRefs();
     }
     const nextScene = createSceneDriver(nextStageId);
-    if (hasExplicitTerrain) {
+    // Always seed Tranquility Base terrain when entering POWERED_DESCENT (including seamless
+    // continuous-mission handoffs from LAUNCH_TLI -> CISLUNAR_LOI -> POWERED_DESCENT where
+    // `setTerrainMeta` was not called at launch boot).
+    if (hasExplicitTerrain || nextStageId === "POWERED_DESCENT") {
       nextScene.setTerrainMeta?.(terrainMeta);
     }
     nextScene.initGpu(res.sceneCtx);

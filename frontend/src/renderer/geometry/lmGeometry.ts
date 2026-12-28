@@ -31,6 +31,7 @@ import {
   type LandingLegId,
   type LandingLegState,
   type PropellantTankState,
+  type Quat,
   type RcsJetState,
   type Vec3,
 } from "../../contracts";
@@ -77,7 +78,31 @@ export const LM_GEOMETRY_CONSTANTS = {
   defaultFootpadZM: FOOTPAD_Z_BODY_M,
   /** Lunar surface contact probe length below footpad (m). */
   contactProbeLengthM: CONTACT_PROBE_LENGTH_M,
+  /**
+   * Axial height of LM Body origin (`Z = 0`) above the Saturn V / S-IVB SLA base ring
+   * (`z = 85.5 m` on Saturn V, `z = 19.9 m` on S-IVB) so the DPS nozzle (`z_lm = -2.00 m`)
+   * clears the IU deck by 10 cm and the entire folded LM fits cleanly inside the SLA taper.
+   */
+  slaMountOffsetAboveBaseM: 2.1,
 } as const;
+
+/** Optional rigid transform and accent styling applied when emitting LM-5 Eagle wireframe. */
+export interface LmWireframeTransform {
+  /** World or parent-body origin where LM Body `[0, 0, 0]` is placed (m). */
+  readonly centerWorldM?: Vec3;
+  /** Orientation quaternion (`body -> target frame`). Omit for identity. */
+  readonly attitudeQuat?: Quat;
+  /** Uniform scale multiplier (default `1`). */
+  readonly scale?: number;
+  /** Optional accent color tint blended into emitted segments. */
+  readonly colorTint?: Rgba;
+  /** Blend factor in `[0, 1]` toward `colorTint` (default `0`). */
+  readonly colorMix?: number;
+  /** Multiplicative line width scale (default `1`). */
+  readonly widthScale?: number;
+  /** Additive HDR glow boost (default `0`). */
+  readonly glowBoost?: number;
+}
 
 /** Input telemetry subset required to generate a live frame of LM-5 geometry. */
 export interface LmGeometryState {
@@ -96,7 +121,17 @@ export interface LmGeometryState {
   radarAntennaPosition?: 1 | 2;
   /** Whether to draw the 1.7 m lunar contact probes beneath footpads. */
   showContactProbes?: boolean;
+  /**
+   * Landing gear deployment fraction in `[0, 1]` (default `1` = fully deployed & locked):
+   * - `0`: folded/stowed tightly against octagonal Descent Stage inside Saturn V SLA
+   * - `0 < f < 1`: smooth continuous kinematic leg deployment & footpad/probe articulation
+   * - `1`: fully deployed 9.40 m span with 1.7 m lunar contact probes extended
+   */
+  gearDeployFrac?: number;
 }
+
+/** Semantic alias for `LmGeometryState` used across dynamic multi-stage renderers. */
+export type LmDynamicRenderState = LmGeometryState;
 
 /** Default resting state useful for initial pre-snapshot rendering and unit tests. */
 export function createDefaultLmGeometryState(): LmGeometryState {
@@ -138,6 +173,7 @@ export function createDefaultLmGeometryState(): LmGeometryState {
     ],
     radarAntennaPosition: 2,
     showContactProbes: true,
+    gearDeployFrac: 1,
   };
 }
 
@@ -223,13 +259,20 @@ function pushWireCylinderZ(
 
 /**
  * Append the complete topological CAD wireframe of LM-5 Eagle into `batch`
- * in LM Body frame coordinates (meters).
+ * in LM Body frame coordinates (meters), or transformed into an arbitrary
+ * target frame when `transform` is provided (zero extra heap allocations).
  */
-export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState): void {
+export function buildLmWireframe(
+  batch: LineSegmentBatch,
+  state: LmGeometryState,
+  transform?: LmWireframeTransform
+): void {
+  const startSegmentIndex = batch.segmentCount;
   const flatR = LM_GEOMETRY_CONSTANTS.descentFlatRadiusM;
   const zBot = LM_GEOMETRY_CONSTANTS.descentBottomZM;
   const zTop = LM_GEOMETRY_CONSTANTS.descentTopZM;
   const zMid = (zBot + zTop) * 0.5;
+  const deployFrac = clamp(state.gearDeployFrac ?? 1, 0, 1);
 
   // =========================================================================
   // 1. DESCENT STAGE OCTAGONAL STRUCTURAL CHASSIS
@@ -486,9 +529,30 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
 
   // =========================================================================
   // 5. FOUR ARTICULATING LANDING GEAR LEGS (1=+X, 2=+Y, 3=-X, 4=-Y)
+  //    Smoothly articulated by `deployFrac` in [0, 1]:
+  //      0 = folded tightly against octagonal Descent Stage inside Saturn V SLA
+  //      1 = fully deployed 9.40 m span (identical to Powered Descent geometry)
   // =========================================================================
   const defaultLegs = createDefaultLmGeometryState().legs;
   const legsToDraw = state.legs.length === 4 ? state.legs : defaultLegs;
+
+  // Stowed vs deployed kinematic parameters (in radial/axial plane of each leg)
+  const hingeExt = 0.34 + (0.68 - 0.34) * deployFrac;
+  const lowerApexExt = 0.16 + (0.62 - 0.16) * deployFrac;
+  const lowerApexZ = zBot + 0.06 + (0.02 - 0.06) * deployFrac;
+  // Stowed primary strut folds inward & parallel to octagonal Descent wall (`r = 2.375, z = -1.48`)
+  const stowedPadJointR = flatR + 0.24;
+  const stowedPadJointZ = -1.48;
+  const stowedHingeR = flatR + 0.34;
+  const stowedHingeZ = zTop - 0.1;
+  const stowedDr = stowedPadJointR - stowedHingeR;
+  const stowedDz = stowedPadJointZ - stowedHingeZ;
+  const stowedStrutLen = Math.hypot(stowedDr, stowedDz);
+  const stowedStrutAng = Math.atan2(stowedDr, -stowedDz);
+  // Footpad circular dish folds upward 78 deg against leg when stowed (`0 deg` horizontal when deployed)
+  const padFoldRad = (1 - deployFrac) * ((78 * Math.PI) / 180);
+  const cosPadFold = Math.cos(padFoldRad);
+  const sinPadFold = Math.sin(padFoldRad);
 
   for (const leg of legsToDraw) {
     // Cardinal radial unit direction based on leg.id (1=+X, 2=+Y, 3=-X, 4=-Y)
@@ -498,17 +562,57 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
     const tx = -ry; // tangent unit vector CCW around +Z
     const ty = rx;
 
-    const comp = clamp(leg.strutCompressionM, 0, 0.85);
-    // Footpad bottom moves upward by strut compression stroke
-    const padCenter: Vec3 = [leg.footpadBodyM[0], leg.footpadBodyM[1], leg.footpadBodyM[2] + comp];
-    const padJoint: Vec3 = [padCenter[0], padCenter[1], padCenter[2] + 0.14];
+    const comp = clamp(leg.strutCompressionM, 0, 0.85) * deployFrac;
 
     // Outrigger truss anchored on Descent Stage flat face
     const outTopL: Vec3 = [rx * flatR + tx * 0.62, ry * flatR + ty * 0.62, zTop - 0.08];
     const outTopR: Vec3 = [rx * flatR - tx * 0.62, ry * flatR - ty * 0.62, zTop - 0.08];
     const outBotL: Vec3 = [rx * flatR + tx * 0.62, ry * flatR + ty * 0.62, zBot + 0.1];
     const outBotR: Vec3 = [rx * flatR - tx * 0.62, ry * flatR - ty * 0.62, zBot + 0.1];
-    const upperHinge: Vec3 = [rx * (flatR + 0.68), ry * (flatR + 0.68), zTop - 0.1];
+    const upperHingeR = flatR + hingeExt;
+    const upperHingeZ = zTop - 0.1;
+    const upperHinge: Vec3 = [rx * upperHingeR, ry * upperHingeR, upperHingeZ];
+
+    // Compute live footpad ball-joint & dish orientation along smooth polar swing arc
+    let padJoint: Vec3;
+    let padCenter: Vec3;
+    let padU: Vec3;
+    let padV: Vec3;
+    let padN: Vec3;
+
+    if (deployFrac >= 1 - 1e-6) {
+      // Exact deployed path: bit-for-bit identical to canonical Powered Descent geometry
+      padCenter = [leg.footpadBodyM[0], leg.footpadBodyM[1], leg.footpadBodyM[2] + comp];
+      padJoint = [padCenter[0], padCenter[1], padCenter[2] + 0.14];
+      padU = [1, 0, 0];
+      padV = [0, 1, 0];
+      padN = [0, 0, 1];
+    } else {
+      const deployedPadJointR = rx * leg.footpadBodyM[0] + ry * leg.footpadBodyM[1];
+      const deployedPadJointT = tx * leg.footpadBodyM[0] + ty * leg.footpadBodyM[1];
+      const deployedPadJointZ = leg.footpadBodyM[2] + comp + 0.14;
+      const deployedDr = deployedPadJointR - (flatR + 0.68);
+      const deployedDz = deployedPadJointZ - upperHingeZ;
+      const deployedStrutLen = Math.hypot(deployedDr, deployedDz);
+      const deployedStrutAng = Math.atan2(deployedDr, -deployedDz);
+
+      const curLen = stowedStrutLen + (deployedStrutLen - stowedStrutLen) * deployFrac;
+      const curAng = stowedStrutAng + (deployedStrutAng - stowedStrutAng) * deployFrac;
+      const curJointR = upperHingeR + curLen * Math.sin(curAng);
+      const curJointZ = upperHingeZ - curLen * Math.cos(curAng);
+      const curJointT = deployedPadJointT * deployFrac;
+
+      padJoint = [rx * curJointR + tx * curJointT, ry * curJointR + ty * curJointT, curJointZ];
+      // Tilted footpad plane: radial axis tilts upward by `padFoldRad` around tangent axis
+      padU = [rx * cosPadFold, ry * cosPadFold, sinPadFold];
+      padV = [tx, ty, 0];
+      padN = [-rx * sinPadFold, -ry * sinPadFold, cosPadFold];
+      padCenter = [
+        padJoint[0] - padN[0] * 0.14,
+        padJoint[1] - padN[1] * 0.14,
+        padJoint[2] - padN[2] * 0.14,
+      ];
+    }
 
     // Outrigger triangular support brackets
     batch.pushSegment(outTopL, upperHinge, PALETTE.lmSecondary, 1.2, 0);
@@ -524,7 +628,7 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
 
     // Secondary A-frame drag struts (connecting lower chassis to mid-strut collar)
     const collar = vec3Add(upperHinge, vec3Scale(strutVec, 0.58));
-    const lowerApex: Vec3 = [rx * (flatR + 0.62), ry * (flatR + 0.62), zBot + 0.02];
+    const lowerApex: Vec3 = [rx * (flatR + lowerApexExt), ry * (flatR + lowerApexExt), lowerApexZ];
     batch.pushSegment(outBotL, lowerApex, PALETTE.lmSecondary, 1.1, 0);
     batch.pushSegment(outBotR, lowerApex, PALETTE.lmSecondary, 1.1, 0);
     batch.pushSegment(lowerApex, collar, PALETTE.lmPrimary, 1.3, 0);
@@ -558,13 +662,14 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
 
     // Circular dish footpad (0.94 m diameter -> radius 0.47 m)
     const padRadius = 0.47;
-    const padColor = leg.footpadContact ? PALETTE.lmProbeContact : PALETTE.lmPrimary;
-    const padGlow = leg.footpadContact ? 0.55 : 0;
-    batch.pushCircle(padCenter, [1, 0, 0], [0, 1, 0], padRadius, 14, padColor, 1.55, padGlow);
+    const padColor =
+      leg.footpadContact && deployFrac > 0.95 ? PALETTE.lmProbeContact : PALETTE.lmPrimary;
+    const padGlow = leg.footpadContact && deployFrac > 0.95 ? 0.55 : 0;
+    batch.pushCircle(padCenter, padU, padV, padRadius, 14, padColor, 1.55, padGlow);
     batch.pushCircle(
-      [padCenter[0], padCenter[1], padCenter[2] + 0.07],
-      [1, 0, 0],
-      [0, 1, 0],
+      [padCenter[0] + padN[0] * 0.07, padCenter[1] + padN[1] * 0.07, padCenter[2] + padN[2] * 0.07],
+      padU,
+      padV,
       padRadius * 0.72,
       12,
       PALETTE.lmSecondary,
@@ -574,12 +679,14 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
     // 4 radial dish spokes from pad joint to rim
     for (let s = 0; s < 4; s++) {
       const sa = (s * Math.PI) / 2;
+      const cs = Math.cos(sa) * padRadius;
+      const ss = Math.sin(sa) * padRadius;
       batch.pushSegment(
         padJoint,
         [
-          padCenter[0] + Math.cos(sa) * padRadius,
-          padCenter[1] + Math.sin(sa) * padRadius,
-          padCenter[2],
+          padCenter[0] + padU[0] * cs + padV[0] * ss,
+          padCenter[1] + padU[1] * cs + padV[1] * ss,
+          padCenter[2] + padU[2] * cs + padV[2] * ss,
         ],
         PALETTE.lmSecondary,
         0.95,
@@ -587,39 +694,65 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
       );
     }
 
-    // 1.7 m Lunar Surface Contact Probe (mounted on Legs 2, 3, 4 on Apollo 11; shown on all legs
-    // with vivid contact glow whenever `leg.probeContact` trips!)
+    // 1.7 m Lunar Surface Contact Probe (folded upward against strut when stowed, swinging smoothly
+    // downward as landing gear unfolds to `deployFrac = 1`)
     if (state.showContactProbes !== false) {
       const probeLen = LM_GEOMETRY_CONSTANTS.contactProbeLengthM;
-      const probeRoot: Vec3 = [
-        padCenter[0] + rx * 0.42,
-        padCenter[1] + ry * 0.42,
-        padCenter[2] + 0.04,
-      ];
-      // Slight bend outward when probe contacts regolith; flatten along regolith on footpad touchdown
-      const bend = leg.footpadContact ? 0.38 : leg.probeContact ? 0.28 : 0.04;
-      const visibleLen = leg.footpadContact
-        ? 0.08
-        : clamp(Math.min(probeLen, leg.groundClearanceM + 0.15), 0.35, probeLen);
-      const probeTip: Vec3 = [
-        probeRoot[0] + rx * bend,
-        probeRoot[1] + ry * bend,
-        probeRoot[2] - visibleLen,
-      ];
-      const probeColor = leg.probeContact ? PALETTE.lmProbeContact : PALETTE.lmProbeIdle;
-      const probeGlow = leg.probeContact ? 0.9 : 0;
-      batch.pushSegment(probeRoot, probeTip, probeColor, leg.probeContact ? 1.85 : 1.05, probeGlow);
-      if (leg.probeContact) {
-        batch.pushCircle(
+      if (deployFrac >= 1 - 1e-6) {
+        const probeRoot: Vec3 = [
+          padCenter[0] + rx * 0.42,
+          padCenter[1] + ry * 0.42,
+          padCenter[2] + 0.04,
+        ];
+        // Slight bend outward when probe contacts regolith; flatten along regolith on footpad touchdown
+        const bend = leg.footpadContact ? 0.38 : leg.probeContact ? 0.28 : 0.04;
+        const visibleLen = leg.footpadContact
+          ? 0.08
+          : clamp(Math.min(probeLen, leg.groundClearanceM + 0.15), 0.35, probeLen);
+        const probeTip: Vec3 = [
+          probeRoot[0] + rx * bend,
+          probeRoot[1] + ry * bend,
+          probeRoot[2] - visibleLen,
+        ];
+        const probeColor = leg.probeContact ? PALETTE.lmProbeContact : PALETTE.lmProbeIdle;
+        const probeGlow = leg.probeContact ? 0.9 : 0;
+        batch.pushSegment(
+          probeRoot,
           probeTip,
-          [1, 0, 0],
-          [0, 1, 0],
-          0.24,
-          12,
-          PALETTE.lmProbeContact,
-          1.5,
-          0.85
+          probeColor,
+          leg.probeContact ? 1.85 : 1.05,
+          probeGlow
         );
+        if (leg.probeContact) {
+          batch.pushCircle(
+            probeTip,
+            [1, 0, 0],
+            [0, 1, 0],
+            0.24,
+            12,
+            PALETTE.lmProbeContact,
+            1.5,
+            0.85
+          );
+        }
+      } else {
+        // Articulating probe: folded compactly upward against stowed leg at deployFrac=0,
+        // swinging smoothly downward and extending to full 1.7 m length as deployFrac -> 1
+        const probeRoot: Vec3 = [
+          padCenter[0] + padU[0] * 0.42 + padN[0] * 0.04,
+          padCenter[1] + padU[1] * 0.42 + padN[1] * 0.04,
+          padCenter[2] + padU[2] * 0.42 + padN[2] * 0.04,
+        ];
+        const swingRad = (1 - deployFrac) * Math.PI;
+        const len = 0.45 + (probeLen - 0.45) * deployFrac * deployFrac;
+        const radialSwing = Math.sin(swingRad) * (0.04 + 0.52 * deployFrac);
+        const probeDir = vec3Normalize([rx * radialSwing, ry * radialSwing, -Math.cos(swingRad)]);
+        const probeTip: Vec3 = [
+          probeRoot[0] + probeDir[0] * len,
+          probeRoot[1] + probeDir[1] * len,
+          probeRoot[2] + probeDir[2] * len,
+        ];
+        batch.pushSegment(probeRoot, probeTip, PALETTE.lmProbeIdle, 1.0, 0);
       }
     }
   }
@@ -785,6 +918,19 @@ export function buildLmWireframe(batch: LineSegmentBatch, state: LmGeometryState
       const v = vec3Cross(dir, u);
       batch.pushCircle(tip, u, v, 0.085, 8, withAlpha(PALETTE.lmSecondary, 0.9), 0.95, 0);
     }
+  }
+
+  if (transform) {
+    batch.transformSegments(
+      startSegmentIndex,
+      transform.centerWorldM ?? [0, 0, 0],
+      transform.attitudeQuat,
+      transform.scale ?? 1,
+      transform.colorTint,
+      transform.colorMix ?? 0,
+      transform.widthScale ?? 1,
+      transform.glowBoost ?? 0
+    );
   }
 }
 

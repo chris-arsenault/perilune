@@ -36,6 +36,9 @@ export const PALETTE = {
   lmNozzleHot: hexToRgba("#ff8c38", 0.96),
   lmProbeIdle: hexToRgba("#7d93b5", 0.82),
   lmProbeContact: hexToRgba("#32f59a", 1.0),
+  /** Subtle cyan/gold X-ray accent tint for stowed LM-5 Eagle inside Saturn V / S-IVB SLA. */
+  lmStowedCyan: hexToRgba("#5ce1e6", 0.92),
+  lmStowedGold: hexToRgba("#e8be6b", 0.9),
 
   // Tranquility Base Terrain & Hazards
   terrainGrid: hexToRgba("#1d2e47", 0.5),
@@ -174,6 +177,7 @@ export const XRAY_RGB: {
   readonly csm: Rgb;
   readonly earth: Rgb;
   readonly moon: Rgb;
+  readonly stowedLm: Rgb;
 } = {
   lm: [PALETTE.lmXray[0], PALETTE.lmXray[1], PALETTE.lmXray[2]],
   terrain: [PALETTE.terrainXray[0], PALETTE.terrainXray[1], PALETTE.terrainXray[2]],
@@ -181,4 +185,5 @@ export const XRAY_RGB: {
   csm: [PALETTE.csmXray[0], PALETTE.csmXray[1], PALETTE.csmXray[2]],
   earth: [PALETTE.earthGlobeXray[0], PALETTE.earthGlobeXray[1], PALETTE.earthGlobeXray[2]],
   moon: [PALETTE.moonGlobeXray[0], PALETTE.moonGlobeXray[1], PALETTE.moonGlobeXray[2]],
+  stowedLm: [PALETTE.lmStowedCyan[0], PALETTE.lmStowedCyan[1], PALETTE.lmStowedCyan[2]],
 };

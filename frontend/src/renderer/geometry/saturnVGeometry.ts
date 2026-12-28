@@ -34,6 +34,12 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, withAlpha, type Rgba } from "../palette";
+import {
+  LM_GEOMETRY_CONSTANTS,
+  buildLmWireframe,
+  createDefaultLmGeometryState,
+  type LmGeometryState,
+} from "./lmGeometry";
 import { addSolidFrustum, applyGimbalRotation, pushWireFrustumZ } from "./primitives";
 
 /** Separable Saturn V structural sub-assemblies. */
@@ -78,6 +84,12 @@ export const SATURN_V_RENDER_CONSTANTS = {
   iuTopZM: 85.5,
   /** Service Module / Command Module separation plane Z (m). */
   cmBaseZM: 98.2,
+  /**
+   * Axial Z station of stowed LM-5 Eagle body origin inside the Saturn V SLA
+   * (`z = 85.5..94.0 m`, upright: Ascent docking hatch `+Z` facing CSM nose,
+   * Descent Stage + folded legs `-Z` clearing the S-IVB IU by 10 cm).
+   */
+  slaLmMountZM: SATURN_V_GEOMETRY.sla.zBaseM + LM_GEOMETRY_CONSTANTS.slaMountOffsetAboveBaseM,
 } as const;
 
 /** Input telemetry subset controlling Saturn V stack geometry & live articulation. */
@@ -90,6 +102,47 @@ export interface SaturnVGeometryState {
   readonly gimbalPitchRad: number;
   readonly gimbalYawRad: number;
   readonly engineThrustN: number;
+  /** LM-5 Eagle landing gear deployment fraction inside the SLA (default `0` = stowed/folded). */
+  readonly lmGearDeployFrac?: number;
+  /**
+   * Whether to emit the stowed LM-5 wireframe directly into the main Saturn V batch
+   * (default `true`; `SaturnLaunchScene` sets `false` and renders it via a dedicated
+   * cyan/gold X-ray buffer so the SLA occluder lets it shine through cleanly).
+   */
+  readonly includeStowedLm?: boolean;
+}
+
+const STOWED_LM_TEMPLATE: LmGeometryState = createDefaultLmGeometryState();
+const STOWED_LM_SCRATCH_STATE = {
+  dps: STOWED_LM_TEMPLATE.dps,
+  propellant: STOWED_LM_TEMPLATE.propellant,
+  legs: STOWED_LM_TEMPLATE.legs,
+  radarAntennaPosition: STOWED_LM_TEMPLATE.radarAntennaPosition,
+  showContactProbes: false,
+  gearDeployFrac: 0,
+};
+const STOWED_LM_ORIGIN_SCRATCH: Vec3Mut = [0, 0, 0];
+
+/**
+ * Append the real folded-gear LM-5 Eagle wireframe mounted upright inside the Saturn V
+ * SLA (`z = 85.5..94.0 m`) in subtle cyan/gold X-ray accent styling.
+ */
+export function buildSaturnVStowedLmWireframe(
+  batch: LineSegmentBatch,
+  gearDeployFrac = 0,
+  zShiftM = 0
+): void {
+  STOWED_LM_SCRATCH_STATE.gearDeployFrac = clamp(gearDeployFrac, 0, 1);
+  STOWED_LM_ORIGIN_SCRATCH[0] = 0;
+  STOWED_LM_ORIGIN_SCRATCH[1] = 0;
+  STOWED_LM_ORIGIN_SCRATCH[2] = SATURN_V_RENDER_CONSTANTS.slaLmMountZM + zShiftM;
+  buildLmWireframe(batch, STOWED_LM_SCRATCH_STATE, {
+    centerWorldM: STOWED_LM_ORIGIN_SCRATCH,
+    colorTint: PALETTE.lmStowedCyan,
+    colorMix: 0.48,
+    widthScale: 0.88,
+    glowBoost: 0.14,
+  });
 }
 
 /** Default fully assembled SA-506 liftoff configuration on LC-39A. */
@@ -103,6 +156,8 @@ export function createDefaultSaturnVGeometryState(): SaturnVGeometryState {
     gimbalPitchRad: 0,
     gimbalYawRad: 0,
     engineThrustN: 0,
+    lmGearDeployFrac: 0,
+    includeStowedLm: true,
   };
 }
 
@@ -937,6 +992,11 @@ export function buildSaturnVSubAssemblyWireframe(
           PALETTE.svHullPrimary,
           1.6
         );
+      }
+
+      // Physically mounted folded-gear LM-5 Eagle stowed inside the SLA from Pad 39A T+0
+      if (state.includeStowedLm !== false) {
+        buildSaturnVStowedLmWireframe(batch, state.lmGearDeployFrac ?? 0, zShiftM);
       }
 
       // Service Module (SM) cylinder (94.0..98.2 m, R = 1.95 m) with radiator panels & RCS quads

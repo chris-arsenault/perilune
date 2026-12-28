@@ -14,6 +14,7 @@ import type {
 } from "./launch";
 import type { LvdcSnapshot } from "./lvdc";
 import type { Quat, Vec3 } from "./math";
+import type { ContinuousMissionPreset, MissionContinuityTelemetry } from "./mission";
 import type {
   CrewTapeEvent,
   ManualControlInput,
@@ -32,6 +33,8 @@ export type GuidancePhase =
   | "P66_TERMINAL"
   | "P68_LANDED"
   | "ABORT"
+  | "LM_UNDOCKING"
+  | "DOI_BURN"
   | LaunchPhase
   | CislunarPhase;
 
@@ -40,7 +43,7 @@ export type ControlMode = "PGNS_AUTO" | "PGNS_ATT_HOLD" | "P66_ROD" | "MANUAL_DI
 
 /** Entry-point scenario presets for instant exploration of key Apollo 11 moments. */
 export type SimScenarioPreset =
-  PoweredDescentPreset | LaunchScenarioPreset | CislunarScenarioPreset;
+  PoweredDescentPreset | LaunchScenarioPreset | CislunarScenarioPreset | ContinuousMissionPreset;
 
 /** Allan Klumpp quartic/quadratic Powered Descent / Launch guidance telemetry. */
 export interface KlumppState {
@@ -142,6 +145,8 @@ export interface ObservatorySnapshot {
   readonly cislunar?: CislunarTelemetry;
   /** IBM Saturn V LVDC + ST-124M flight computer telemetry (present during Saturn V Launch & S-IVB TLI). */
   readonly lvdc?: LvdcSnapshot;
+  /** Unified continuous-mission continuity, propellant tree, and dynamic maneuver telemetry. */
+  readonly mission?: MissionContinuityTelemetry;
   /** Mission time since PDI (s). */
   simTimeSec: number;
   paused: boolean;

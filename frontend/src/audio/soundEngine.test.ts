@@ -245,6 +245,8 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       MCC_BURN: "cislunar-coast",
       LOI_BURN: "cislunar-loi",
       LUNAR_ORBIT: "cislunar-loi",
+      LM_UNDOCKING: "cislunar-coast",
+      DOI_BURN: "cislunar-loi",
       PRE_PDI: "descent-braking",
       P63_BRAKING: "descent-braking",
       P64_APPROACH: "descent-approach",

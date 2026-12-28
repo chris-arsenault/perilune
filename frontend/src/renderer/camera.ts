@@ -24,13 +24,19 @@ import {
   type MissionStageId,
   type ObservatorySnapshot,
   type Quat,
+  type ReferenceFrameId,
   type TerrainPatchMeta,
   type Vec3,
   type ViewportSafeArea,
 } from "../contracts";
-import { isCislunarStageSnapshot, isLaunchStageSnapshot } from "./dynamicOverlay";
+import {
+  isAscentStageSnapshot,
+  isCislunarStageSnapshot,
+  isLaunchStageSnapshot,
+} from "./dynamicOverlay";
 import {
   CSM_GEOMETRY_CONSTANTS,
+  isCsmCompanion,
   isLmCompanion,
   resolveCislunarLmStateInto,
   type MutableCislunarLmSeparationInfo,
@@ -890,12 +896,395 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
   },
 };
 
+/**
+ * Camera profile for Apollo 11 Stage 4: Lunar Ascent & Rendezvous
+ * (`LUNAR_ASCENT_RENDEZVOUS`), spanning BOTH:
+ * - `MOON_TRANQUILITY_ENU` (`SURFACE_STAY`, `ASCENT_BURN`): world ENU coordinates
+ *   identical to `POWERED_DESCENT` for zero-jump P68 -> Surface Stay -> Liftoff continuity.
+ * - `MOON_INERTIAL` (`ASCENT_ORBIT` through `DOCKED_LUNAR_ORBIT`): vehicle-relative
+ *   coordinates (`vehicle CG = [0, 0, 0]`) for zero Float32 jitter at 1,850 km selenocentric radius.
+ */
+const LUNAR_ASCENT_CAMERA_PROFILE: CameraStageProfile = {
+  stageId: "LUNAR_ASCENT_RENDEZVOUS",
+  bodyRadiusM: MOON_RADIUS,
+
+  getVehicleBoundingRadiusM(snapshot): number {
+    if (!snapshot) {
+      return 5.8;
+    }
+    const ascent = snapshot.ascent;
+    const isStaged = ascent
+      ? ascent.staged
+      : snapshot.stage.frame.id === "MOON_INERTIAL" || snapshot.phase !== "SURFACE_STAY";
+    if (!isStaged || snapshot.phase === "SURFACE_STAY") {
+      // Complete LM-5 Eagle resting on Tranquility Base (matches POWERED_DESCENT 5.8 m)
+      return 5.8;
+    }
+    const isDocked = Boolean(ascent?.docked) || snapshot.phase === "DOCKED_LUNAR_ORBIT";
+    if (isDocked) {
+      // Combined mated Ascent Stage + CSM-107 Columbia stack
+      return 10.5;
+    }
+    if (snapshot.phase === "LUNAR_DOCKING") {
+      // Smoothly frame both Eagle & Columbia during close docking approach, settling to 10.5 m at capture
+      const rangeM = ascent?.csmRangeM;
+      if (rangeM !== undefined && Number.isFinite(rangeM) && rangeM > 18 && rangeM < 120) {
+        return clamp(10.5 + (rangeM - 18) * 0.35, 10.5, 36);
+      }
+      return 10.5;
+    }
+    // Standalone LM-5 Eagle Ascent Stage (ASCENT_BURN, ASCENT_ORBIT, CSI, CDH, TPI, TPF)
+    return 3.8;
+  },
+
+  createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
+    return {
+      CHASE_ORBIT: {
+        azimuthRad: -0.72,
+        elevationRad: 0.32,
+        distanceM: 18.5,
+        fovDeg: 46,
+        minDistM: 4.0,
+        maxDistM: 25_000_000,
+        minElRad: -1.46,
+        maxElRad: 1.48,
+      },
+      COCKPIT_LPD: {
+        // Overhead rendezvous window looking along +Z toward Columbia / docking drogue
+        azimuthRad: 0,
+        elevationRad: 0,
+        distanceM: 140,
+        fovDeg: 58,
+        minDistM: 10,
+        maxDistM: 50_000,
+        minElRad: -0.45,
+        maxElRad: 0.45,
+      },
+      SURFACE_TRACK: {
+        // Tranquility Base ground observer in ENU, or Moon-anchored orbital tracker in MCI
+        azimuthRad: -2.25,
+        elevationRad: 0.1,
+        distanceM: 34,
+        fovDeg: 42,
+        minDistM: 10,
+        maxDistM: 25_000_000,
+        minElRad: -1.35,
+        maxElRad: 1.35,
+      },
+      RADAR_BEAM: {
+        // Rendezvous Radar RF beam / docking corridor view (multiplier over auto-framed span)
+        azimuthRad: -0.92,
+        elevationRad: 0.22,
+        distanceM: 1.0,
+        fovDeg: 48,
+        minDistM: 0.35,
+        maxDistM: 8.0,
+        minElRad: -1.35,
+        maxElRad: 1.35,
+      },
+      FREE_ORBIT: {
+        // Wide lunar ascent & orbital overview showing both Eagle and Columbia
+        azimuthRad: -0.95,
+        elevationRad: 0.44,
+        distanceM: 420,
+        fovDeg: 50,
+        minDistM: 12,
+        maxDistM: 25_000_000,
+        minElRad: -1.48,
+        maxElRad: 1.48,
+      },
+    };
+  },
+
+  evaluateLocalUp(): Vec3Mut {
+    return [0, 0, 1];
+  },
+
+  clampAboveSurface(posEnuM, clearanceM, terrainMeta): Vec3Mut {
+    if (clearanceM <= 0) {
+      return posEnuM;
+    }
+    return clampAboveLunarSurface(posEnuM, clearanceM, terrainMeta);
+  },
+
+  computeDesiredPose(mode, p, snapshot, terrainMeta, framedChaseDistanceM): CameraDesiredPose {
+    const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 5];
+    const attitude: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
+    const ascent = snapshot?.ascent;
+    const isInertial = snapshot?.stage.frame.id === "MOON_INERTIAL";
+    const isStaged = ascent
+      ? ascent.staged
+      : isInertial || (snapshot !== null && snapshot.phase !== "SURFACE_STAY");
+    const isDocked = Boolean(ascent?.docked) || snapshot?.phase === "DOCKED_LUNAR_ORBIT";
+
+    // Locate CSM-107 Columbia companion body (if present)
+    let csmComp = undefined;
+    const comps = snapshot?.companionBodies;
+    if (comps && comps.length > 0) {
+      for (let i = 0; i < comps.length; i++) {
+        if (isCsmCompanion(comps[i])) {
+          csmComp = comps[i];
+          break;
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // FRAME A: MOON_TRANQUILITY_ENU (SURFACE_STAY & ASCENT_BURN)
+    // -------------------------------------------------------------------------
+    if (!isInertial) {
+      switch (mode) {
+        case "CHASE_ORBIT": {
+          const target: Vec3Mut = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
+          const chaseDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
+          const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, chaseDist);
+          const pos = clampAboveLunarSurface(vec3Add(target, offset), 0.8, terrainMeta);
+          return { pos, target, up: [0, 0, 1], fovDeg: p.fovDeg, floorClearanceM: 0.8 };
+        }
+
+        case "COCKPIT_LPD": {
+          const structOrigin = snapshot
+            ? lmStructuralOriginEnu(vehiclePos, attitude, snapshot.vehicle.mass.cgBodyM)
+            : vehiclePos;
+          if (!isStaged) {
+            // Surface Stay: Commander's forward triangular window looking across Tranquility Base
+            const pos = bodyPointToWorldEnu(
+              LM_GEOMETRY_CONSTANTS.commanderEyeBodyM,
+              structOrigin,
+              attitude
+            );
+            const lookPitch = -0.18 + p.elevationRad;
+            const dirBody: Vec3 = [
+              Math.cos(lookPitch) * Math.cos(p.azimuthRad),
+              Math.cos(lookPitch) * Math.sin(p.azimuthRad),
+              Math.sin(lookPitch),
+            ];
+            const dirEnu = vec3Normalize(quatRotateVec3(attitude, dirBody), [1, 0, 0]);
+            const target = vec3Add(pos, vec3Scale(dirEnu, p.distanceM));
+            const up = vec3Normalize(quatRotateVec3(attitude, [0, 0, 1]), [0, 0, 1]);
+            return { pos, target, up, fovDeg: p.fovDeg, floorClearanceM: 0 };
+          }
+          // Ascent Burn: Overhead rendezvous window looking +Z toward lunar sky / Columbia
+          const pos = bodyPointToWorldEnu(
+            LM_GEOMETRY_CONSTANTS.rendezvousWindowEyeBodyM,
+            structOrigin,
+            attitude
+          );
+          const dirBody: Vec3 = vec3Normalize([
+            Math.sin(p.elevationRad),
+            Math.sin(p.azimuthRad) * Math.cos(p.elevationRad),
+            Math.cos(p.elevationRad) * Math.cos(p.azimuthRad),
+          ]);
+          const dirEnu = vec3Normalize(quatRotateVec3(attitude, dirBody), [0, 0, 1]);
+          const target = vec3Add(pos, vec3Scale(dirEnu, p.distanceM));
+          const up = vec3Normalize(quatRotateVec3(attitude, [-1, 0, 0]), [0, 0, 1]);
+          return { pos, target, up, fovDeg: p.fovDeg, floorClearanceM: 0 };
+        }
+
+        case "SURFACE_TRACK": {
+          // Tranquility Base ground observer watching Eagle blast off the Descent Stage
+          const site = ascent?.descentStagePosEnuM ?? terrainMeta.actualTranquilityBaseEnuM;
+          const dist = clamp(p.distanceM, 10, 450);
+          const obsX = site[0] + Math.cos(p.azimuthRad) * dist;
+          const obsY = site[1] + Math.sin(p.azimuthRad) * dist;
+          const groundZ = evaluateTerrainElevationM(obsX, obsY, terrainMeta);
+          const eyeHeight = 2.2 + Math.sin(clamp(p.elevationRad, 0.02, 0.85)) * dist * 0.45;
+          const pos: Vec3Mut = [obsX, obsY, groundZ + eyeHeight];
+          const target: Vec3Mut = [vehiclePos[0], vehiclePos[1], vehiclePos[2]];
+          const slantDist = vec3Length(vec3Sub(target, pos));
+          const teleT = clamp((slantDist - 40) / 1400, 0, 1);
+          const fovDeg = clamp(44 - teleT * 18, 24, 48);
+          return { pos, target, up: [0, 0, 1], fovDeg, floorClearanceM: 0 };
+        }
+
+        case "RADAR_BEAM": {
+          // Frame Eagle + left-behind Descent Stage during liftoff, transitioning to ascent corridor
+          const baseRef = ascent?.descentStagePosEnuM ?? terrainMeta.actualTranquilityBaseEnuM;
+          const sep = vec3Length(vec3Sub(vehiclePos, baseRef));
+          const blend = isStaged && sep < 2_000 ? 0.36 * clamp((2_000 - sep) / 1_500, 0, 1) : 0;
+          const target = vec3Lerp(vehiclePos, baseRef, blend);
+          const baseSpan = Math.max(framedChaseDistanceM ?? 24, sep * 1.15);
+          const autoDist = clamp(baseSpan * p.distanceM, 16, 8_000);
+          const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, autoDist);
+          const pos = clampAboveLunarSurface(vec3Add(target, offset), 1.5, terrainMeta);
+          return { pos, target, up: [0, 0, 1], fovDeg: p.fovDeg, floorClearanceM: 1.5 };
+        }
+
+        case "FREE_ORBIT": {
+          const site = ascent?.descentStagePosEnuM ?? terrainMeta.actualTranquilityBaseEnuM;
+          const distToSite = vec3Length(vec3Sub(vehiclePos, site));
+          const blendToSite = 0.35 * clamp((1_600 - distToSite) / 600, 0, 1);
+          const target = vec3Lerp(vehiclePos, site, blendToSite);
+          const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, p.distanceM);
+          const pos = clampAboveLunarSurface(vec3Add(target, offset), 3.0, terrainMeta);
+          return { pos, target, up: [0, 0, 1], fovDeg: p.fovDeg, floorClearanceM: 3.0 };
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // FRAME B: MOON_INERTIAL (ASCENT_ORBIT -> CSI -> CDH -> TPI -> TPF -> DOCKING)
+    // Strictly vehicle-relative coordinates (`vehicle CG = [0, 0, 0]`) for zero
+    // Float32 jitter at ~1,850 km selenocentric radius!
+    // -------------------------------------------------------------------------
+    const originMci = vehiclePos;
+    const toMoon = vec3Normalize([-originMci[0], -originMci[1], -originMci[2]], [-1, 0, 0]);
+    const awayFromMoonAz = Math.atan2(-toMoon[1], -toMoon[0]);
+    const orbitalUp: Vec3Mut = [0, 0, 1];
+    const cgRot = snapshot ? quatRotateVec3(attitude, snapshot.vehicle.mass.cgBodyM) : [0, 0, 0];
+    const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
+
+    let csmVehRel: Vec3Mut | null = null;
+    let csmRangeM = Number.POSITIVE_INFINITY;
+    if (csmComp) {
+      const dx = csmComp.positionM[0] - originMci[0];
+      const dy = csmComp.positionM[1] - originMci[1];
+      const dz = csmComp.positionM[2] - originMci[2];
+      if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)) {
+        csmVehRel = [dx, dy, dz];
+        csmRangeM = Math.hypot(dx, dy, dz);
+      }
+    }
+
+    // Center combined Eagle + Columbia docked stack cleanly when hard-docked
+    const dockedCenterOffset: Vec3Mut = isDocked
+      ? vec3Scale(vec3Normalize(quatRotateVec3(attitude, [0, 0, 1])), 2.4)
+      : [0, 0, 0];
+
+    switch (mode) {
+      case "CHASE_ORBIT": {
+        let target: Vec3Mut = [dockedCenterOffset[0], dockedCenterOffset[1], dockedCenterOffset[2]];
+        if (
+          !isDocked &&
+          snapshot?.phase === "LUNAR_DOCKING" &&
+          csmVehRel &&
+          csmRangeM > 1 &&
+          csmRangeM <= 120
+        ) {
+          target = vec3Scale(csmVehRel, 0.38);
+        }
+        const effDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
+        const offset = computeEnuOrbitOffset(
+          awayFromMoonAz + p.azimuthRad,
+          p.elevationRad,
+          effDist
+        );
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
+      }
+
+      case "COCKPIT_LPD": {
+        // Overhead rendezvous window looking along +Z toward Columbia / docking drogue
+        const pos = bodyPointToWorldEnu(
+          LM_GEOMETRY_CONSTANTS.rendezvousWindowEyeBodyM,
+          structOriginVehRel,
+          attitude
+        );
+        const lookDirBody: Vec3 = vec3Normalize([
+          Math.sin(p.elevationRad),
+          Math.sin(p.azimuthRad) * Math.cos(p.elevationRad),
+          Math.cos(p.elevationRad) * Math.cos(p.azimuthRad),
+        ]);
+        const dirMci = vec3Normalize(quatRotateVec3(attitude, lookDirBody), [0, 0, 1]);
+        const target = vec3Add(pos, vec3Scale(dirMci, p.distanceM));
+        const up = vec3Normalize(quatRotateVec3(attitude, [-1, 0, 0]), [0, 0, 1]);
+        return { pos, target, up, fovDeg: p.fovDeg, floorClearanceM: 0 };
+      }
+
+      case "SURFACE_TRACK": {
+        // Moon-anchored orbital tracker looking through Eagle toward the glowing 3D Moon sphere
+        const target: Vec3Mut = [
+          dockedCenterOffset[0],
+          dockedCenterOffset[1],
+          dockedCenterOffset[2],
+        ];
+        const dist = clamp(
+          Math.max(p.distanceM, framedChaseDistanceM ?? 28),
+          p.minDistM,
+          p.maxDistM
+        );
+        const offset = computeEnuOrbitOffset(awayFromMoonAz + p.azimuthRad, p.elevationRad, dist);
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
+      }
+
+      case "RADAR_BEAM": {
+        // Rendezvous Radar RF tracking beam / docking corridor framing
+        let target: Vec3Mut = [dockedCenterOffset[0], dockedCenterOffset[1], dockedCenterOffset[2]];
+        let axisDir: Vec3Mut = vec3Normalize(quatRotateVec3(attitude, [0, 0, 1]), [1, 0, 0]);
+        let baseDist = framedChaseDistanceM ?? 32;
+
+        if (!isDocked && csmVehRel && csmRangeM > 1) {
+          axisDir = vec3Normalize(csmVehRel, axisDir);
+          if (csmRangeM <= 4_000) {
+            // Close TPF / Docking corridor: frame both Eagle & Columbia along the alignment sightline!
+            target = vec3Scale(csmVehRel, 0.42);
+            baseDist = Math.max(baseDist, csmRangeM * 1.45);
+          } else {
+            // Long-range CSI / CDH / TPI: sit off-axis behind Eagle looking down the RR RF beam!
+            baseDist = Math.max(baseDist, 36);
+          }
+        }
+
+        const autoDist = clamp(baseDist * p.distanceM, 14, 18_000);
+        const baseAz = Math.atan2(-axisDir[1], -axisDir[0]);
+        const offset = computeEnuOrbitOffset(baseAz + p.azimuthRad, p.elevationRad, autoDist);
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
+      }
+
+      case "FREE_ORBIT": {
+        // Wide lunar orbital overview showing both Eagle and Columbia against the 3D Moon
+        let target: Vec3Mut = [dockedCenterOffset[0], dockedCenterOffset[1], dockedCenterOffset[2]];
+        let effDist = p.distanceM;
+        if (!isDocked && csmVehRel && csmRangeM > 50 && csmRangeM < 25_000) {
+          target = vec3Scale(csmVehRel, 0.35);
+          effDist = Math.max(effDist, csmRangeM * 1.65);
+        }
+        const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, effDist);
+        return {
+          pos: vec3Add(target, offset),
+          target,
+          up: orbitalUp,
+          fovDeg: p.fovDeg,
+          floorClearanceM: 0,
+        };
+      }
+    }
+  },
+
+  computeNearFar(mode, activeDistanceM): [number, number] {
+    const far = Math.max(25_000_000, activeDistanceM * 35);
+    if (mode === "COCKPIT_LPD") {
+      return [0.18, far];
+    }
+    const near = clamp(activeDistanceM * 0.015, 0.25, 25_000);
+    return [near, far];
+  },
+};
+
 /** Registry of data-driven camera profiles keyed by `MissionStageId`. */
 export const CAMERA_STAGE_PROFILES: Readonly<Partial<Record<MissionStageId, CameraStageProfile>>> =
   {
     POWERED_DESCENT: POWERED_DESCENT_CAMERA_PROFILE,
     LAUNCH_TLI: LAUNCH_TLI_CAMERA_PROFILE,
     CISLUNAR_LOI: CISLUNAR_LOI_CAMERA_PROFILE,
+    LUNAR_ASCENT_RENDEZVOUS: LUNAR_ASCENT_CAMERA_PROFILE,
   };
 
 /** Look up the `CameraStageProfile` for `stageId` (falling back to `POWERED_DESCENT`). */
@@ -909,6 +1298,9 @@ function resolveCameraStageId(snapshot: ObservatorySnapshot | null): MissionStag
   }
   if (snapshot.stage?.id) {
     return snapshot.stage.id;
+  }
+  if (isAscentStageSnapshot(snapshot)) {
+    return "LUNAR_ASCENT_RENDEZVOUS";
   }
   if (isCislunarStageSnapshot(snapshot)) {
     return "CISLUNAR_LOI";
@@ -939,6 +1331,8 @@ export class CameraController {
   private activeDistanceM = 45;
   private activeFovDeg = 46;
   private hasInitializedPosition = false;
+  /** Most recent reference frame ID, used to snap cleanly on internal ENU <-> MCI handoffs. */
+  private lastFrameId: ReferenceFrameId | null = null;
   /** Viewport aspect ratio (`cssWidth / cssHeight`), updated on resize. */
   private viewportAspect = 16 / 9;
   /** Unobstructed clear horizontal/vertical viewport fractions between HUD docks. */
@@ -1062,6 +1456,7 @@ export class CameraController {
    */
   update(snapshot: ObservatorySnapshot | null, dtSec = 1 / 60): void {
     const nextStageId = resolveCameraStageId(snapshot);
+    const nextFrameId = snapshot?.stage?.frame?.id ?? null;
     if (nextStageId !== this.stageId) {
       const prevParams = this.modeParamsByStage.get(this.stageId);
       const prevChaseZoom = prevParams?.CHASE_ORBIT.zoomFactor;
@@ -1076,6 +1471,21 @@ export class CameraController {
       }
       // Snap cleanly when switching between stages of distinct reference frames/scales
       this.hasInitializedPosition = false;
+    } else if (
+      this.lastFrameId !== null &&
+      nextFrameId !== null &&
+      nextFrameId !== this.lastFrameId
+    ) {
+      // Internal reference frame handoff within a stage (e.g. MOON_TRANQUILITY_ENU -> MOON_INERTIAL):
+      // preserve clamped zoomFactor and snap cleanly to eliminate 1,737 km interpolation jump!
+      const curZoom = this.activeParams.CHASE_ORBIT.zoomFactor;
+      if (curZoom !== undefined && Number.isFinite(curZoom)) {
+        this.activeParams.CHASE_ORBIT.zoomFactor = clamp(curZoom, 0.55, 2.5);
+      }
+      this.hasInitializedPosition = false;
+    }
+    if (nextFrameId !== null) {
+      this.lastFrameId = nextFrameId;
     }
 
     const profile = this.activeProfile;

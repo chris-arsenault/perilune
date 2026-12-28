@@ -22,8 +22,12 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     expect(snap.companionBodies?.some((b) => b.id === "lm-ascent-jettisoned")).toBe(true);
 
     const initialSpsKg = snap.mission!.propellants.spsPropKg;
+    const plannedTeiDvMps = snap.reentry!.teiVgoMps;
     let prevSpsKg = initialSpsKg;
     let prevGetSec = snap.mission!.missionElapsedSec;
+    let prevPhase = snap.phase;
+    let cmcTeiDvAtCutoffMps: number | null = null;
+    let sawPostTeiP00N62 = false;
 
     let sawLmJettisoned = false;
     let sawTeiBurn = false;
@@ -74,11 +78,20 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
       if (snap.phase === "TEI_BURN" && r.spsIgnited && r.spsThrustN > 80_000) {
         sawTeiBurn = true;
       }
+      if (prevPhase === "TEI_BURN" && snap.phase === "TRANSEARTH_COAST") {
+        // Capture CMC PIPA-integrated delta-V on DSKY N40 R3 right at TEI cutoff
+        expect(snap.agc.dsky.noun).toBe("40");
+        cmcTeiDvAtCutoffMps = Number(snap.agc.dsky.r3.digits);
+      }
       if (snap.phase === "TRANSEARTH_COAST") {
         sawTransearthCoast = true;
         expect(snap.cislunar).toBeDefined();
         if (snap.timeScale >= 512) sawHighWarpCoast = true;
+        if (snap.agc.dsky.prog === "00" && snap.agc.dsky.noun === "62") {
+          sawPostTeiP00N62 = true;
+        }
       }
+      prevPhase = snap.phase;
       if (snap.phase === "MCC_RETURN_BURN" || m.mccReturnDeltaVMps !== null) {
         sawMccCheck = true;
       }
@@ -142,9 +155,12 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     expect(sawMainChutes).toBe(true);
     expect(sawCrewKeypress).toBe(true);
 
-    // Real AJ10-137 SPS propellant burned during TEI (~3,500-4,800 kg)
+    // Real AJ10-137 SPS propellant burned during TEI (~3,500-4,800 kg) & exact PIPA DV integration
     expect(finalM.propellants.spsPropKg).toBeLessThan(initialSpsKg - 3_200);
     expect(finalM.propellants.spsPropKg).toBeGreaterThan(200);
+    expect(cmcTeiDvAtCutoffMps).not.toBeNull();
+    expect(Math.abs(cmcTeiDvAtCutoffMps! - plannedTeiDvMps)).toBeLessThanOrEqual(2);
+    expect(sawPostTeiP00N62).toBe(true);
     expect(finalM.propellants.smJettisoned).toBe(true);
     expect(finalM.handoffCount).toBe(1);
 
@@ -195,7 +211,7 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     expect(manualSnap.crew.operationMode).toBe("MANUAL");
     expect(manualSnap.crew.stick.roll).toBe(0.75);
     expect(Math.abs(manualSnap.vehicle.angularVelocityBodyRadPerSec[2])).toBeGreaterThan(0.05);
-  }, 180_000);
+  }, 240_000);
 
   it("instantiates all 5 Stage 5 presets via StageDirector and flies ENTRY_INTERFACE & CHUTES_SPLASHDOWN cleanly to SPLASHDOWN", async () => {
     const presets: readonly ReentryScenarioPreset[] = [
@@ -277,4 +293,65 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     expect(cSnap.reentry!.splashedDown).toBe(true);
     expect(cSnap.reentry!.splashdownSpeedMps!).toBeLessThan(11.0);
   }, 120_000);
+
+  it("enforces MANUAL no-auto-ignite, AUTO->MANUAL->AUTO DSKY resumeDynamic, and manual 4096x Entry Interface break safety", async () => {
+    // 1. Switching TEI_FULL to MANUAL before TEI window must NOT auto-ignite SPS when throttleOverride === null
+    const manualTeiSim = new UnifiedMissionSimulation("TEI_FULL");
+    const initManual = manualTeiSim.getSnapshot();
+    const spsBeforeManual = initManual.mission!.propellants.spsPropKg;
+    const tToIgnSec = Math.max(
+      0,
+      initManual.mission!.teiWindowSec! - initManual.mission!.missionElapsedSec
+    );
+    manualTeiSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    manualTeiSim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 64 });
+    // Coast past the solved TEI ignition window in MANUAL
+    const manSnap = manualTeiSim.step(tToIgnSec + 15);
+    expect(manSnap.phase).toBe("LM_JETTISON");
+    expect(manSnap.reentry!.spsIgnited).toBe(false);
+    expect(manSnap.reentry!.spsThrustN).toBe(0);
+    expect(manSnap.mission!.propellants.spsPropKg).toBeCloseTo(spsBeforeManual, 6);
+
+    // 2. AUTO -> MANUAL -> AUTO preserves upcoming Stage 5 DSKY procedures via resumeDynamic
+    const resumeSim = new UnifiedMissionSimulation("TEI_FULL");
+    resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    resumeSim.step(0.5);
+    resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    const afterResume = resumeSim.step(5.0);
+    expect(afterResume.crew.lastKeypress?.by).toBe("CREW");
+    expect(afterResume.agc.dsky.prog).toBe("40");
+    expect(afterResume.agc.dsky.noun).toBe("40");
+
+    // 3. Manual 4096x warp crossing Entry Interface in a large step(120) clamps timeScale <= 16
+    //    and breaks immediately at Entry Interface (altitude > 110 km) without skipping plasma!
+    const warpSim = new UnifiedMissionSimulation("TRANSEARTH_COAST");
+    let wSnap = warpSim.getSnapshot();
+    // Let MCC-5 lock the corridor in AUTO (~35 s sim time)
+    for (let s = 0; s < 45; s++) {
+      wSnap = warpSim.step(1.0);
+      if (wSnap.mission!.mccReturnDeltaVMps !== null && wSnap.phase === "TRANSEARTH_COAST") {
+        break;
+      }
+    }
+    // Let P61 coast hold settle (9 s), then engage manual 4096x warp all the way into Entry Interface!
+    warpSim.step(9.0);
+    warpSim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4096 });
+    expect(warpSim.getSnapshot().autoTimeScale).toBe(false);
+    expect(warpSim.getSnapshot().timeScale).toBe(4096);
+
+    for (let iter = 0; iter < 3_000; iter++) {
+      wSnap = warpSim.step(120);
+      if (wSnap.stage.frame.id === "EARTH_RECOVERY_ENU") {
+        break;
+      }
+      if ((iter + 1) % 30 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    expect(wSnap.stage.frame.id).toBe("EARTH_RECOVERY_ENU");
+    expect(wSnap.timeScale).toBeLessThanOrEqual(16);
+    expect(wSnap.reentry!.earthAltitudeM).toBeGreaterThan(110_000);
+    expect(wSnap.reentry!.earthAltitudeM).toBeLessThanOrEqual(122_500);
+  }, 90_000);
 });

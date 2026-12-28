@@ -1041,6 +1041,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private returnTeiTargetDvMps = 0;
   private returnTeiDvDoneMps = 0;
   private returnTeiBurnElapsedSec = 0;
+  private returnPipaZAccumMps = 0;
   private returnMccScheduledTimeSec: number | null = null;
   private returnMccCompleted = false;
   private returnMccDeltaVMps: number | null = null;
@@ -1290,15 +1291,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
           // If a frame handoff just occurred or we entered a high-warp coast window mid-call,
           // hand control back cleanly so time warp & stage state adjust immediately.
-          if (
-            this.activeLeg !== legBefore ||
-            (this.activeLeg === "RETURN" &&
-              returnModeBefore !== "ATMOSPHERIC_ENTRY" &&
-              this.returnMode === "ATMOSPHERIC_ENTRY")
-          ) {
+          const crossedEntryInterface =
+            this.activeLeg === "RETURN" &&
+            returnModeBefore !== "ATMOSPHERIC_ENTRY" &&
+            this.returnMode === "ATMOSPHERIC_ENTRY";
+          if (this.activeLeg !== legBefore || crossedEntryInterface) {
             this.refreshAutoTimeScale();
-            if (this.autoTimeScale && this.timeScale <= 16) {
+            if (crossedEntryInterface || (this.autoTimeScale && this.timeScale <= 16)) {
               this.tickResidualSec = 0;
+              remaining = 0;
             } else {
               remaining = this.tickResidualSec;
               this.tickResidualSec = 0;
@@ -5851,6 +5852,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnTeiTargetDvMps = 0;
     this.returnTeiDvDoneMps = 0;
     this.returnTeiBurnElapsedSec = 0;
+    this.returnPipaZAccumMps = 0;
     this.returnMccScheduledTimeSec = null;
     this.returnMccCompleted = false;
     this.returnMccDeltaVMps = null;
@@ -5980,7 +5982,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.returnMode = "LM_JETTISON";
       const fwd = quatRotateVec(init.attitude, [0, 0, 1]);
       this.returnCompanion = {
-        posEci: vecAddScaled(init.positionM, fwd, 6.0),
+        posEci: vecAddScaled(init.positionM, fwd, 7.9),
         velEci: [...init.velocityMps] as Vec3,
         attitude: buildCislunarAttitude(vecScale(fwd, -1), this.moonPlane.basisZ),
         omegaBody: ZERO_VEC3,
@@ -6101,7 +6103,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const moonNow = getMoonStateInPlaneEci(tCur, this.moonPlane);
     const csmPosEci = vecAdd(moonNow.positionEciM, csm.posMci);
     const csmVelEci = vecAdd(moonNow.velocityEciMps, csm.velMci);
-    const lmPosEci = vecAdd(moonNow.positionEciM, lm.posMci);
     const lmVelEci = vecAdd(moonNow.velocityEciMps, lm.velMci);
 
     const teiPlan = computeTeiBurnPlanMci(
@@ -6125,6 +6126,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.propTree.smJettisoned = false;
     this.returnCmRcsPropKg = CM_REENTRY_SPEC.cmRcsPropellantKg;
 
+    const csmFwd = quatRotateVec(csm.attMci, [0, 0, 1]);
     this.returnCsm = {
       posEci: csmPosEci,
       velEci: csmVelEci,
@@ -6132,7 +6134,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       omegaBody: ZERO_VEC3,
     };
     this.returnCompanion = {
-      posEci: lmPosEci,
+      posEci: vecAddScaled(csmPosEci, csmFwd, 7.9),
       velEci: lmVelEci,
       attitude: lm.attMci,
       omegaBody: ZERO_VEC3,
@@ -6208,6 +6210,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     if (this.returnMode === "TRANSEARTH_COAST") {
+      if (vecNorm(this.returnCsm.posEci) <= EARTH_RADIUS + 2_500_000) return null;
       let maxBeforeEvent = remaining;
       if (!this.returnMccCompleted && this.returnMccScheduledTimeSec !== null) {
         const distMcc = this.returnMccScheduledTimeSec - 30.0 - this.returnTimeSec;
@@ -6414,8 +6417,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.omegaBody = ZERO_VEC3;
       }
 
-      // Trigger far-side TEI ignition at solved window
+      // Trigger far-side TEI ignition at solved window (AUTO mode only)
       if (
+        this.operationMode === "AUTO" &&
         this.returnLmJettisoned &&
         this.returnTeiPlan &&
         this.returnTimeSec >= this.returnTeiPlan.tIgnSec - 1e-6 &&
@@ -6426,6 +6430,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.returnTeiTargetDvMps = this.returnTeiPlan.deltaVMps;
         this.returnTeiDvDoneMps = 0;
         this.returnTeiBurnElapsedSec = 0;
+        this.returnPipaZAccumMps = 0;
         this.returnSpsIgnited = true;
         this.returnCoastElapsedSec = 0;
         this.returnEngineStopLogged = false;
@@ -6467,10 +6472,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           );
         }
       } else {
-        const manualThrottle =
-          this.operationMode === "MANUAL" && input.throttleOverride !== null
-            ? clamp(input.throttleOverride, 0, 1)
-            : null;
         if (this.operationMode === "MANUAL") {
           this.integrateReturnManualAttitude(csm, dtSec);
         } else {
@@ -6483,9 +6484,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         const dvRem = Math.max(0, this.returnTeiTargetDvMps - this.returnTeiDvDoneMps);
         const aMax = CSM_SPEC.spsThrustVacN / Math.max(mBefore, 1_000);
         const throttle =
-          manualThrottle !== null ? manualThrottle : clamp(dvRem / (aMax * dtSec), 0.05, 1.0);
+          this.operationMode === "MANUAL"
+            ? input.throttleOverride !== null
+              ? clamp(input.throttleOverride, 0, 1)
+              : 0
+            : clamp(dvRem / (aMax * dtSec), 0.05, 1.0);
 
-        if (throttle > 0.01 && dvRem > 1e-4) {
+        if (throttle > 0.01 && (this.operationMode === "MANUAL" || dvRem > 1e-4)) {
           const dm = Math.min(this.propTree.spsPropKg, RETURN_SPS_MDOT_KG_S * throttle * dtSec);
           const massMid = mBefore - 0.5 * dm;
           const thrustN = (dm / dtSec) * CSM_SPEC.spsIspVacSec * STANDARD_G0;
@@ -6510,7 +6515,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           const dvStep =
             CSM_SPEC.spsIspVacSec * STANDARD_G0 * Math.log(mBefore / Math.max(1, mBefore - dm));
           this.returnTeiDvDoneMps += dvStep;
-          pipaZPulses = dvStep / AGC_PIPA_PULSE_MPS;
+          this.returnPipaZAccumMps += dvStep;
+          const pulses = Math.trunc(this.returnPipaZAccumMps / AGC_PIPA_PULSE_MPS);
+          this.returnPipaZAccumMps -= pulses * AGC_PIPA_PULSE_MPS;
+          pipaZPulses = pulses;
         } else {
           this.returnSpsIgnited = false;
           this.returnSpsThrustN = 0;
@@ -6546,14 +6554,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg;
         const dvRem = Math.max(0, this.returnMccTargetDvMps - this.returnMccDvDoneMps);
         const aMax = CSM_SPEC.spsThrustVacN / Math.max(mBefore, 1_000);
-        const manualThrottle =
-          this.operationMode === "MANUAL" && input.throttleOverride !== null
-            ? clamp(input.throttleOverride, 0, 1)
-            : null;
         const throttle =
-          manualThrottle !== null ? manualThrottle : clamp(dvRem / (aMax * dtSec), 0.05, 1.0);
+          this.operationMode === "MANUAL"
+            ? input.throttleOverride !== null
+              ? clamp(input.throttleOverride, 0, 1)
+              : 0
+            : clamp(dvRem / (aMax * dtSec), 0.05, 1.0);
 
-        if (throttle > 0.01 && dvRem > 1e-4) {
+        if (throttle > 0.01 && (this.operationMode === "MANUAL" || dvRem > 1e-4)) {
           const dm = Math.min(this.propTree.spsPropKg, RETURN_SPS_MDOT_KG_S * throttle * dtSec);
           const massMid = mBefore - 0.5 * dm;
           const thrustN = (dm / dtSec) * CSM_SPEC.spsIspVacSec * STANDARD_G0;
@@ -6570,7 +6578,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           const dvStep =
             CSM_SPEC.spsIspVacSec * STANDARD_G0 * Math.log(mBefore / Math.max(1, mBefore - dm));
           this.returnMccDvDoneMps += dvStep;
-          pipaZPulses = dvStep / AGC_PIPA_PULSE_MPS;
+          this.returnPipaZAccumMps += dvStep;
+          const pulses = Math.trunc(this.returnPipaZAccumMps / AGC_PIPA_PULSE_MPS);
+          this.returnPipaZAccumMps -= pulses * AGC_PIPA_PULSE_MPS;
+          pipaZPulses = pulses;
         } else {
           this.returnSpsIgnited = false;
           this.returnSpsThrustN = 0;
@@ -6584,13 +6595,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (!this.returnSmJettisoned && this.returnCoastElapsedSec >= 3.5 - 1e-9) {
         this.returnSmJettisoned = true;
         this.propTree.smJettisoned = true;
-        const vHat = vecNormalize(csm.velEci, [1, 0, 0]);
+        const bodyZ = quatRotateVec(csm.attitude, [0, 0, 1]);
         const uRadE = vecNormalize(csm.posEci, [0, 0, 1]);
-        const side = vecNormalize(vecCross(uRadE, vHat), this.moonPlane.basisZ);
-        // Service Module separates aft & slightly laterally behind CM-107
+        const side = vecNormalize(vecCross(uRadE, bodyZ), this.moonPlane.basisZ);
+        // Service Module separates aft along -bodyZ cleanly behind CM-107 heat shield
         this.returnCompanion = {
-          posEci: vecAddScaled(csm.posEci, vHat, -8.0),
-          velEci: vecAdd(vecAddScaled(csm.velEci, vHat, -0.9), vecScale(side, 0.25)),
+          posEci: vecAddScaled(csm.posEci, bodyZ, -4.0),
+          velEci: vecAdd(vecAddScaled(csm.velEci, bodyZ, -0.9), vecScale(side, 0.25)),
           attitude: csm.attitude,
           omegaBody: [0.04, 0.03, -0.02],
         };
@@ -6705,6 +6716,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         false
       );
 
+      // Transition CMC cleanly from P40/N40 to P00/N62 coast monitor inside the 8 s 1x coast hold
+      this.returnCrew.scheduleProcedure({
+        id: "return-post-tei-p00-n62",
+        missionTimeSec: this.returnTimeSec + 1.0,
+        keys: REENTRY_MILESTONE_KEYS.P00_COAST_MONITOR,
+      });
+
       this.triggerReturnCallout("TEI_CUTOFF", this.returnTimeSec, this.returnGetSec);
       this.recordEvent(
         "PROP",
@@ -6757,8 +6775,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         `Transearth midcourse burn complete (${this.returnMccDvDoneMps.toFixed(2)} m/s; predicted EI gamma ${this.returnPredEi.entryGammaDeg?.toFixed(2) ?? "N/A"} deg).`
       );
     } else if (this.returnMode === "TRANSEARTH_COAST") {
-      // Evaluate scheduled MCC-5 return midcourse trim
+      // Evaluate scheduled MCC-5 return midcourse trim (AUTO mode only)
       if (
+        this.operationMode === "AUTO" &&
         !this.returnMccCompleted &&
         this.returnMccScheduledTimeSec !== null &&
         this.returnTimeSec >= this.returnMccScheduledTimeSec
@@ -6776,6 +6795,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           this.returnMode = "MCC_RETURN_BURN";
           this.returnMccTargetDvMps = mcc.deltaVMagMps;
           this.returnMccDvDoneMps = 0;
+          this.returnPipaZAccumMps = 0;
           this.returnMccDirEci = vecNormalize(mcc.deltaVEciMps, [1, 0, 0]);
           this.returnSpsIgnited = true;
           this.returnCoastElapsedSec = 0;
@@ -6831,7 +6851,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             "PHASE",
             "info",
             "PROGRAM 62 — CM/SM SEPARATION PREP",
-            `15 minutes to Earth Entry Interface (alt ${Math.round((vecNorm(csm.posEci) - EARTH_RADIUS) / 1_000)} km); preparing Service Module jettison.`
+            `${Math.max(1, Math.round(tToEi / 60))} minutes (${Math.round(tToEi)} s) to Earth Entry Interface (alt ${Math.round((vecNorm(csm.posEci) - EARTH_RADIUS) / 1_000)} km); preparing Service Module jettison.`
           );
         }
       }
@@ -7164,7 +7184,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       mass: {
         dryMassKg,
         totalMassKg,
-        cgBodyM: ZERO_VEC3,
+        cgBodyM: this.returnSmJettisoned ? [-0.18, 0, -0.35] : [0, 0, 5.0],
         inertiaDiagKgM2: this.returnSmJettisoned ? [6_100, 5_850, 6_900] : [35_000, 35_000, 18_000],
         inertiaProductsKgM2: ZERO_VEC3,
       },
@@ -7370,10 +7390,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const dap = this.cislunarComputer.readDap();
     const { controlMode, input } = this.cislunarComputer.switches;
 
+    const rawBankErrDeg = reentry.commandedBankAngleDeg - reentry.bankAngleDeg;
+    const wrappedBankErrDeg = ((((rawBankErrDeg + 180) % 360) + 360) % 360) - 180;
     const autoStick = isEntry
       ? {
           pitch: 0,
-          roll: clamp((reentry.commandedBankAngleDeg - reentry.bankAngleDeg) / 45, -1, 1),
+          roll: clamp(wrappedBankErrDeg / 45, -1, 1),
           yaw: 0,
         }
       : dapEquivalentStick(dap);

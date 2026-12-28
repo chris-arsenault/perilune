@@ -632,7 +632,8 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const e = this.cpu.memory.erasable;
     const program = fromAgc15(e[CISLUNAR_ERASABLE.PROG_ID]);
     const tgoSec = Math.max(0, fromAgc15(e[CISLUNAR_ERASABLE.TGO_SEC]));
-    const bankErrDeg = reentry.commandedBankAngleDeg - reentry.bankAngleDeg;
+    const rawBankErrDeg = reentry.commandedBankAngleDeg - reentry.bankAngleDeg;
+    const bankErrDeg = ((((rawBankErrDeg + 180) % 360) + 360) % 360) - 180;
     return {
       program,
       tgoSec,

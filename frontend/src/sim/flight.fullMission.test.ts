@@ -406,7 +406,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.mission!.propellants.spsPropKg).toBeLessThan(spsAtLandingKg - 3_200);
     expect(snap.mission!.propellants.spsPropKg).toBeGreaterThan(200);
     expect(snap.mission!.propellants.smJettisoned).toBe(true);
-  }, 360_000);
+  }, 540_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");

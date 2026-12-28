@@ -38,6 +38,9 @@ export const SELECT_P35_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3
 /** `V16N76E`: monitor P12 Powered Ascent horizontal velocity, radial rate, and altitude continuously. */
 export const MONITOR_N76_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "7", "6", "ENTR"];
 
+/** `V37E 00E`: select CMC Program P00 (Idling / Coast Monitor). */
+export const SELECT_P00_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "0", "0", "ENTR"];
+
 /** `V37E 40E`: select CMC Program P40 (SPS Burn — TEI / MCC). */
 export const SELECT_P40_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "4", "0", "ENTR"];
 
@@ -150,6 +153,7 @@ export const ASCENT_PROCEDURES: readonly CrewProcedure[] = [
  */
 export const REENTRY_MILESTONE_KEYS = {
   TEI_P40_SELECT: [...SELECT_P40_KEYS, ...MONITOR_N40_KEYS] as readonly DskyKey[],
+  P00_COAST_MONITOR: [...SELECT_P00_KEYS, ...MONITOR_N62_KEYS] as readonly DskyKey[],
   MCC_P40_SELECT: [...SELECT_P40_KEYS, ...MONITOR_N40_KEYS] as readonly DskyKey[],
   P61_ENTRY_PREP: SELECT_P61_KEYS,
   P62_SM_SEP: SELECT_P62_KEYS,

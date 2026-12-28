@@ -27,6 +27,7 @@
  */
 
 import {
+  DEG_TO_RAD,
   EARTH_MOON_DISTANCE_M,
   EARTH_RADIUS,
   IDENTITY_QUAT,
@@ -41,12 +42,10 @@ import {
   type RenderOverlayFlags,
   type Vec3,
 } from "../../contracts";
-import { getCameraStageProfile } from "../camera";
-import { buildDynamicOverlays } from "../dynamicOverlay";
+import { buildDynamicOverlays, pushKspMapBodyMarker } from "../dynamicOverlay";
 import {
   buildEarthGlobeGeometry,
   buildMoonGlobeGeometry,
-  computeAngularPreservingBodyProxy,
   pushCelestialLimbRing,
   type CelestialBodyGeometry,
 } from "../geometry/celestialBodyGeometry";
@@ -81,6 +80,7 @@ import {
   mat4Identity,
   mat4ModelBodyToCamRel,
   mat4Multiply,
+  mat4Perspective,
   type Mat4,
   type Vec3Mut,
 } from "../math";
@@ -112,6 +112,7 @@ interface CmReentryGpu {
   readonly moonOccluderGpu: GpuSolidMesh;
   readonly pacificLineGpu: GpuLineBuffer;
   readonly pacificOccluderGpu: GpuSolidMesh;
+  readonly backdropOverlayGpu: GpuLineBuffer;
   readonly worldOverlayGpu: GpuLineBuffer;
   readonly plumeGpu: GpuLineBuffer;
   readonly smOnlyCompanion: CompanionGpuEntry;
@@ -280,6 +281,7 @@ export class CmReentryScene implements SceneDriver {
   // Reusable per-frame CPU line batches (zero allocations once warmed up)
   private readonly spsBellBatch = new LineSegmentBatch(256);
   private readonly cmSoloBatch = new LineSegmentBatch(1024);
+  private readonly backdropOverlayBatch = new LineSegmentBatch(256);
   private readonly worldOverlayBatch = new LineSegmentBatch(4096);
   private readonly plumeBatch = new LineSegmentBatch(4096);
 
@@ -303,8 +305,6 @@ export class CmReentryScene implements SceneDriver {
   private readonly compVehRel: Vec3Mut = [0, 0, 0];
   private readonly earthCamRel: Vec3Mut = [0, 0, 0];
   private readonly moonCamRel: Vec3Mut = [0, 0, 0];
-  private readonly earthProxyCenter: Vec3Mut = [0, 0, 0];
-  private readonly moonProxyCenter: Vec3Mut = [0, 0, 0];
   private readonly cmPosCamRel: Vec3Mut = [0, 0, 0];
   private readonly velDirScratch: Vec3Mut = [0, 0, -1];
   private readonly chuteUpScratch: Vec3Mut = [0, 0, 1];
@@ -383,6 +383,7 @@ export class CmReentryScene implements SceneDriver {
     const pacificOccluderGpu = linePipeline.createSolidMesh(this.pacificGeo.occluder, false);
 
     // 8. Dynamic overlay & additive plume/plasma buffers
+    const backdropOverlayGpu = linePipeline.createLineBuffer();
     const worldOverlayGpu = linePipeline.createLineBuffer();
     const plumeGpu = linePipeline.createLineBuffer();
 
@@ -402,6 +403,7 @@ export class CmReentryScene implements SceneDriver {
       moonOccluderGpu,
       pacificLineGpu,
       pacificOccluderGpu,
+      backdropOverlayGpu,
       worldOverlayGpu,
       plumeGpu,
       smOnlyCompanion: {
@@ -539,7 +541,6 @@ export class CmReentryScene implements SceneDriver {
     }
 
     // 2. Docked & Detached Companions (`lm-ascent-jettisoned`, `sm-jettisoned`) via Float64 subtraction
-    let maxNearCompanionCamDistM = 0;
     let drewLmAscent = false;
     const companions = snapshot?.companionBodies;
     if (companions && companions.length > 0) {
@@ -573,15 +574,6 @@ export class CmReentryScene implements SceneDriver {
         this.compVehRel[1] = comp.positionM[1] - originEci[1];
         this.compVehRel[2] = comp.positionM[2] - originEci[2];
 
-        const dCompCam = Math.hypot(
-          this.compVehRel[0] - camPosRel[0],
-          this.compVehRel[1] - camPosRel[1],
-          this.compVehRel[2] - camPosRel[2]
-        );
-        if (Number.isFinite(dCompCam) && dCompCam > maxNearCompanionCamDistM && dCompCam < 50_000) {
-          maxNearCompanionCamDistM = dCompCam;
-        }
-
         const compGpu = this.resolveCompanionGpu(res, comp);
         const slot = drawLists.acquireCompanionSlot(compGpu);
         mat4ModelBodyToCamRel(this.compVehRel, comp.attitude, camPosRel, slot.modelMat);
@@ -596,12 +588,7 @@ export class CmReentryScene implements SceneDriver {
       mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
     }
 
-    // 3. Dual-Body Earth & Moon Spheres (Angular-Size-Preserving & Occlusion-Safe!)
-    const [nearPlaneM, farPlaneM] = getCameraStageProfile("TEI_REENTRY_SPLASHDOWN").computeNearFar(
-      camera.mode,
-      camera.distanceM
-    );
-
+    // 3. 100% Real-Scale Earth & Moon (KSP Dual-Layer Scaled-Space Backdrop vs Unified Map)
     this.earthCamRel[0] = -originEci[0] - camPosRel[0];
     this.earthCamRel[1] = -originEci[1] - camPosRel[1];
     this.earthCamRel[2] = -originEci[2] - camPosRel[2];
@@ -613,128 +600,97 @@ export class CmReentryScene implements SceneDriver {
 
     const earthDistTrue = Math.hypot(this.earthCamRel[0], this.earthCamRel[1], this.earthCamRel[2]);
     const moonDistTrue = Math.hypot(this.moonCamRel[0], this.moonCamRel[1], this.moonCamRel[2]);
-    const trueSurfaceAltM = Math.max(
-      0,
-      Math.min(earthDistTrue - EARTH_RADIUS, moonDistTrue - MOON_RADIUS)
-    );
-    const companionClearanceM = Math.min(maxNearCompanionCamDistM * 1.5, trueSurfaceAltM * 0.85);
-    const baseClearanceM =
-      camera.mode === "COCKPIT_LPD"
-        ? Math.max(250, companionClearanceM)
-        : camera.distanceM > 50_000
-          ? Math.max(camera.distanceM * 2.0, companionClearanceM)
-          : Math.max(500, camera.distanceM * 6, companionClearanceM);
-
-    // Contain Earth & Moon angular radii so neither body ever swallows the sky from lunar orbit
-    // or Earth approach, and ensure both globes remain legible in wide 2-body 384,400 km overview!
-    const maxAngularRad = camera.mode === "COCKPIT_LPD" ? 0.24 : 0.2;
-    const overviewBlend = clamp((camera.distanceM - 25_000_000) / 150_000_000, 0, 1);
-    const earthMinAngularRad = overviewBlend > 0 ? 0.055 * overviewBlend : undefined;
-    const moonMinAngularRad = overviewBlend > 0 ? 0.024 * overviewBlend : undefined;
-
-    let earthProxyR: number;
-    let moonProxyR: number;
-    if (moonDistTrue < earthDistTrue) {
-      moonProxyR = computeAngularPreservingBodyProxy(
-        this.moonCamRel,
-        MOON_RADIUS,
-        farPlaneM,
-        this.moonProxyCenter,
-        nearPlaneM,
-        baseClearanceM,
-        maxAngularRad,
-        moonMinAngularRad
-      );
-      const moonProxyDist = Math.hypot(
-        this.moonProxyCenter[0],
-        this.moonProxyCenter[1],
-        this.moonProxyCenter[2]
-      );
-      const moonRatio = moonProxyDist > 1 ? Math.min(0.9999, moonProxyR / moonProxyDist) : 0;
-      const moonLimbDepthM = moonProxyDist * (1 - moonRatio * moonRatio);
-      earthProxyR = computeAngularPreservingBodyProxy(
-        this.earthCamRel,
-        EARTH_RADIUS,
-        farPlaneM,
-        this.earthProxyCenter,
-        nearPlaneM,
-        Math.max(baseClearanceM, moonLimbDepthM * 1.06),
-        maxAngularRad,
-        earthMinAngularRad
-      );
-    } else {
-      earthProxyR = computeAngularPreservingBodyProxy(
-        this.earthCamRel,
-        EARTH_RADIUS,
-        farPlaneM,
-        this.earthProxyCenter,
-        nearPlaneM,
-        baseClearanceM,
-        maxAngularRad,
-        earthMinAngularRad
-      );
-      const earthProxyDist = Math.hypot(
-        this.earthProxyCenter[0],
-        this.earthProxyCenter[1],
-        this.earthProxyCenter[2]
-      );
-      const earthRatio = earthProxyDist > 1 ? Math.min(0.9999, earthProxyR / earthProxyDist) : 0;
-      const earthLimbDepthM = earthProxyDist * (1 - earthRatio * earthRatio);
-      moonProxyR = computeAngularPreservingBodyProxy(
-        this.moonCamRel,
-        MOON_RADIUS,
-        farPlaneM,
-        this.moonProxyCenter,
-        nearPlaneM,
-        Math.max(baseClearanceM, earthLimbDepthM * 1.06),
-        maxAngularRad,
-        moonMinAngularRad
-      );
-    }
 
     const simTimeSec = snapshot ? snapshot.simTimeSec : nowMs * 0.001;
     const earthYawRad = 1.45 + simTimeSec * EARTH_ROT_RATE_RAD_S;
     writeScaledRotZTranslationMat4(
-      this.earthProxyCenter[0],
-      this.earthProxyCenter[1],
-      this.earthProxyCenter[2],
-      earthProxyR,
+      this.earthCamRel[0],
+      this.earthCamRel[1],
+      this.earthCamRel[2],
+      EARTH_RADIUS,
       earthYawRad,
       this.earthModelMat
     );
-    mat4Multiply(viewProjMat, this.earthModelMat, this.earthMvpMat);
 
     const moonYawRad = Math.atan2(-moonPosEci[1], -moonPosEci[0]);
     writeScaledRotZTranslationMat4(
-      this.moonProxyCenter[0],
-      this.moonProxyCenter[1],
-      this.moonProxyCenter[2],
-      moonProxyR,
+      this.moonCamRel[0],
+      this.moonCamRel[1],
+      this.moonCamRel[2],
+      MOON_RADIUS,
       moonYawRad,
       this.moonModelMat
     );
-    mat4Multiply(viewProjMat, this.moonModelMat, this.moonMvpMat);
 
-    // 4. Dynamic Overlays (Earth/Moon Limb Rings, Transearth Ribbon, Predicted Arc, SPS/RCS Plumes)
+    const useBackdrop = camera.mode !== "FREE_ORBIT";
+    let celestialVp: Mat4 = viewProjMat;
+    if (useBackdrop) {
+      const minSurfaceClearanceM = Math.max(
+        5_000,
+        Math.min(earthDistTrue - EARTH_RADIUS, moonDistTrue - MOON_RADIUS)
+      );
+      const backdropNear = clamp(minSurfaceClearanceM * 0.08, 2_000, 100_000);
+      const backdropFar = Math.max(800_000_000, Math.max(earthDistTrue, moonDistTrue) * 1.5);
+      mat4Perspective(
+        camera.fovDeg * DEG_TO_RAD,
+        drawLists.viewportAspect,
+        backdropNear,
+        backdropFar,
+        drawLists.backdropProjMat
+      );
+      mat4Multiply(drawLists.backdropProjMat, drawLists.viewMat, drawLists.backdropViewProjMat);
+      drawLists.backdropFarPlaneM = backdropFar;
+      drawLists.hasBackdrop = true;
+      celestialVp = drawLists.backdropViewProjMat;
+    }
+
+    mat4Multiply(celestialVp, this.earthModelMat, this.earthMvpMat);
+    mat4Multiply(celestialVp, this.moonModelMat, this.moonMvpMat);
+
+    // 4. Dynamic Overlays (Limb Rings, Map Reticles, Transearth Ribbon, Predicted Arc, SPS/RCS Plumes)
+    this.backdropOverlayBatch.reset();
     this.worldOverlayBatch.reset();
     this.plumeBatch.reset();
 
+    const limbBatch = useBackdrop ? this.backdropOverlayBatch : this.worldOverlayBatch;
     if (overlays.terrainContours) {
       pushCelestialLimbRing(
-        this.worldOverlayBatch,
-        this.earthProxyCenter,
-        earthProxyR,
+        limbBatch,
+        this.earthCamRel,
+        EARTH_RADIUS,
         PALETTE.earthGlobeLimb,
         1.75,
         0.78
       );
       pushCelestialLimbRing(
-        this.worldOverlayBatch,
-        this.moonProxyCenter,
-        moonProxyR,
+        limbBatch,
+        this.moonCamRel,
+        MOON_RADIUS,
         PALETTE.moonGlobeLimb,
         1.55,
         0.58
+      );
+    }
+
+    if (!useBackdrop) {
+      const fovRad = camera.fovDeg * DEG_TO_RAD;
+      pushKspMapBodyMarker(
+        this.worldOverlayBatch,
+        this.earthCamRel,
+        EARTH_RADIUS,
+        earthDistTrue,
+        fovRad,
+        drawLists.viewportHeightPx,
+        PALETTE.earthGlobeLimb
+      );
+      pushKspMapBodyMarker(
+        this.worldOverlayBatch,
+        this.moonCamRel,
+        MOON_RADIUS,
+        moonDistTrue,
+        fovRad,
+        drawLists.viewportHeightPx,
+        PALETTE.moonGlobeEquator
       );
     }
 
@@ -751,6 +707,9 @@ export class CmReentryScene implements SceneDriver {
         activeGraphics.proceduralSurfaceFx
       );
     }
+    if (useBackdrop) {
+      res.backdropOverlayGpu.upload(this.backdropOverlayBatch, gl.DYNAMIC_DRAW);
+    }
     res.worldOverlayGpu.upload(this.worldOverlayBatch, gl.DYNAMIC_DRAW);
     res.plumeGpu.upload(this.plumeBatch, gl.DYNAMIC_DRAW);
 
@@ -764,24 +723,42 @@ export class CmReentryScene implements SceneDriver {
     const timeSec = nowMs * 0.001;
     drawLists.lighting.timeSec = timeSec;
 
-    // Analytical ray-marched Earth Rayleigh/Mie atmosphere & Moon Earthshine limb
+    // Analytical ray-marched real-scale Earth Rayleigh/Mie atmosphere (~140.2 km, strictly below 185.2 km LEO)
+    // & Moon Earthshine limb (~13.9 km, strictly below 15.2 km DOI perilune)
     if (activeGraphics.rayMarchedAtmosphere) {
-      if (earthProxyR > 0) {
-        drawLists.pushAtmosphere(
-          this.earthProxyCenter,
-          earthProxyR,
-          earthProxyR * 1.09,
+      if (useBackdrop) {
+        drawLists.pushBackdropAtmosphere(
+          this.earthCamRel,
+          EARTH_RADIUS,
+          EARTH_RADIUS * 1.022,
           APOLLO11_SUN_DIR_ECI,
           ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
           1.05,
           0
         );
-      }
-      if (moonProxyR > 0) {
+        drawLists.pushBackdropAtmosphere(
+          this.moonCamRel,
+          MOON_RADIUS,
+          MOON_RADIUS * 1.008,
+          APOLLO11_SUN_DIR_ECI,
+          ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB,
+          0.8,
+          0
+        );
+      } else {
         drawLists.pushAtmosphere(
-          this.moonProxyCenter,
-          moonProxyR,
-          moonProxyR * 1.045,
+          this.earthCamRel,
+          EARTH_RADIUS,
+          EARTH_RADIUS * 1.022,
+          APOLLO11_SUN_DIR_ECI,
+          ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+          1.05,
+          0
+        );
+        drawLists.pushAtmosphere(
+          this.moonCamRel,
+          MOON_RADIUS,
+          MOON_RADIUS * 1.008,
           APOLLO11_SUN_DIR_ECI,
           ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB,
           0.8,
@@ -838,28 +815,53 @@ export class CmReentryScene implements SceneDriver {
     }
 
     // PASS 1: Lit Dark Technical Surfaces & Depth Occluders
-    drawLists.pushOccluder(
-      res.earthOccluderGpu,
-      this.earthMvpMat,
-      this.earthModelMat,
-      SURFACE_MATERIAL_KIND.EARTH_GLOBE,
-      RIM_RGB.earth,
-      0.68,
-      true,
-      SILHOUETTE_RGBA.earth,
-      1.35
-    );
-    drawLists.pushOccluder(
-      res.moonOccluderGpu,
-      this.moonMvpMat,
-      this.moonModelMat,
-      SURFACE_MATERIAL_KIND.MOON_GLOBE,
-      RIM_RGB.moon,
-      0.52,
-      true,
-      SILHOUETTE_RGBA.moon,
-      1.25
-    );
+    if (useBackdrop) {
+      drawLists.pushBackdropOccluder(
+        res.earthOccluderGpu,
+        this.earthMvpMat,
+        this.earthModelMat,
+        SURFACE_MATERIAL_KIND.EARTH_GLOBE,
+        RIM_RGB.earth,
+        0.68,
+        true,
+        SILHOUETTE_RGBA.earth,
+        1.35
+      );
+      drawLists.pushBackdropOccluder(
+        res.moonOccluderGpu,
+        this.moonMvpMat,
+        this.moonModelMat,
+        SURFACE_MATERIAL_KIND.MOON_GLOBE,
+        RIM_RGB.moon,
+        0.52,
+        true,
+        SILHOUETTE_RGBA.moon,
+        1.25
+      );
+    } else {
+      drawLists.pushOccluder(
+        res.earthOccluderGpu,
+        this.earthMvpMat,
+        this.earthModelMat,
+        SURFACE_MATERIAL_KIND.EARTH_GLOBE,
+        RIM_RGB.earth,
+        0.68,
+        true,
+        SILHOUETTE_RGBA.earth,
+        1.35
+      );
+      drawLists.pushOccluder(
+        res.moonOccluderGpu,
+        this.moonMvpMat,
+        this.moonModelMat,
+        SURFACE_MATERIAL_KIND.MOON_GLOBE,
+        RIM_RGB.moon,
+        0.52,
+        true,
+        SILHOUETTE_RGBA.moon,
+        1.25
+      );
+    }
     if (!isCockpit) {
       drawLists.pushOccluder(
         isCmSolo ? res.cmSoloOccluderGpu : res.csmOccluderGpu,
@@ -892,16 +894,45 @@ export class CmReentryScene implements SceneDriver {
 
     // PASS 2: Chimera X-Ray Back-Edges
     if (overlays.terrainContours) {
-      drawLists.pushXrayLine(
-        res.earthLineGpu,
-        this.earthMvpMat,
-        0.72,
-        0,
-        0.12,
-        XRAY_RGB.earth,
-        0.85
-      );
-      drawLists.pushXrayLine(res.moonLineGpu, this.moonMvpMat, 0.72, 0, 0.11, XRAY_RGB.moon, 0.85);
+      if (useBackdrop) {
+        drawLists.pushBackdropXrayLine(
+          res.earthLineGpu,
+          this.earthMvpMat,
+          0.72,
+          0,
+          0.12,
+          XRAY_RGB.earth,
+          0.85
+        );
+        drawLists.pushBackdropXrayLine(
+          res.moonLineGpu,
+          this.moonMvpMat,
+          0.72,
+          0,
+          0.11,
+          XRAY_RGB.moon,
+          0.85
+        );
+      } else {
+        drawLists.pushXrayLine(
+          res.earthLineGpu,
+          this.earthMvpMat,
+          0.72,
+          0,
+          0.12,
+          XRAY_RGB.earth,
+          0.85
+        );
+        drawLists.pushXrayLine(
+          res.moonLineGpu,
+          this.moonMvpMat,
+          0.72,
+          0,
+          0.11,
+          XRAY_RGB.moon,
+          0.85
+        );
+      }
     }
     if (!isCockpit) {
       if (isCmSolo) {
@@ -944,8 +975,16 @@ export class CmReentryScene implements SceneDriver {
 
     // PASS 3: Front Primary Crisp Edges + Additive Plumes
     if (overlays.terrainContours) {
-      drawLists.pushFrontLine(res.earthLineGpu, this.earthMvpMat, 0);
-      drawLists.pushFrontLine(res.moonLineGpu, this.moonMvpMat, 0);
+      if (useBackdrop) {
+        drawLists.pushBackdropFrontLine(res.earthLineGpu, this.earthMvpMat, 0);
+        drawLists.pushBackdropFrontLine(res.moonLineGpu, this.moonMvpMat, 0);
+        if (res.backdropOverlayGpu.segmentCount > 0) {
+          drawLists.pushBackdropFrontLine(res.backdropOverlayGpu, drawLists.backdropViewProjMat, 0);
+        }
+      } else {
+        drawLists.pushFrontLine(res.earthLineGpu, this.earthMvpMat, 0);
+        drawLists.pushFrontLine(res.moonLineGpu, this.moonMvpMat, 0);
+      }
     }
     drawLists.pushFrontLine(res.worldOverlayGpu, viewProjMat, 0);
     if (isCmSolo) {
@@ -965,7 +1004,7 @@ export class CmReentryScene implements SceneDriver {
     }
 
     // PASS 4: Half-Res HDR Bloom Emissive Extraction
-    if (overlays.terrainContours) {
+    if (overlays.terrainContours && !useBackdrop) {
       drawLists.pushBloomLine(res.earthLineGpu, this.earthMvpMat);
       drawLists.pushBloomLine(res.moonLineGpu, this.moonMvpMat);
     }
@@ -1333,6 +1372,7 @@ export class CmReentryScene implements SceneDriver {
     this.gpu.moonOccluderGpu.dispose();
     this.gpu.pacificLineGpu.dispose();
     this.gpu.pacificOccluderGpu.dispose();
+    this.gpu.backdropOverlayGpu.dispose();
     this.gpu.worldOverlayGpu.dispose();
     this.gpu.plumeGpu.dispose();
     this.gpu = null;

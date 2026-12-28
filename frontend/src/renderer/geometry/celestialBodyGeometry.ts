@@ -56,8 +56,8 @@ function pushSphereRing(
 /**
  * Push a spherical-surface polyline defined by `(latDeg, lonDeg)` pairs (e.g.
  * stylized continental coastlines on Earth), subdividing long great-circle arcs
- * to `<= 5 deg` per segment so chords stay strictly above the `0.996` solid
- * depth occluder (`1.001 * cos(2.5 deg) = 1.00005 > 0.996`).
+ * to `<= 5 deg` per segment so chords stay strictly above the `0.997` solid
+ * depth occluder (`1.0005 * cos(2.5 deg) = 0.99955 > 0.997`).
  */
 function pushSphericalCoastPolyline(
   batch: LineSegmentBatch,
@@ -71,7 +71,7 @@ function pushSphericalCoastPolyline(
   if (n < 2) {
     return;
   }
-  const coastRadius = 1.001;
+  const coastRadius = 1.0005;
   const maxStepRad = 5 * DEG_TO_RAD;
   const unitPts: Vec3[] = coords.map(([lat, lon]) => sphericalPoint(lat, lon, 1.0));
   const edgeCount = closed && n >= 3 ? n : n - 1;
@@ -95,13 +95,13 @@ function pushSphericalCoastPolyline(
 }
 
 /**
- * Build a watertight unit-sphere UV triangle mesh (`radius = 0.996`) for Pass 1
- * matte-void hidden-line occlusion of Earth and Moon.
+ * Build a watertight unit-sphere UV triangle mesh (`radius = 0.997`) for Pass 1
+ * matte-void / lit-surface hidden-line occlusion of real-scale Earth and Moon.
  */
 export function buildCelestialSphereOccluder(
-  latBands = 20,
-  lonSegments = 32,
-  insetRadius = 0.996
+  latBands = 32,
+  lonSegments = 56,
+  insetRadius = 0.997
 ): SolidMeshData {
   const builder = new SolidMeshBuilder();
 
@@ -162,8 +162,9 @@ export function buildCelestialSphereOccluder(
 export function buildEarthGlobeGeometry(): CelestialBodyGeometry {
   const batch = new LineSegmentBatch(2048);
 
-  // Meridians every 15 deg (24 total)
-  const merSteps = 32;
+  // Meridians every 15 deg (24 total) at r = 1.0005 so chords stay strictly above 0.997 occluder
+  const graticuleRadius = 1.0005;
+  const merSteps = 36;
   for (let m = 0; m < 24; m++) {
     const lonDeg = m * 15;
     const isPrime = m === 0 || m === 12;
@@ -179,13 +180,13 @@ export function buildEarthGlobeGeometry(): CelestialBodyGeometry {
     const pts: Vec3[] = [];
     for (let s = 0; s <= merSteps; s++) {
       const latDeg = -84 + (168 * s) / merSteps;
-      pts.push(sphericalPoint(latDeg, lonDeg, 1.0));
+      pts.push(sphericalPoint(latDeg, lonDeg, graticuleRadius));
     }
     batch.pushPolyline(pts, col, width, glow, false);
   }
 
   // Latitude parallels every 15 deg (-75..+75)
-  const parSegs = 48;
+  const parSegs = 64;
   for (let latDeg = -75; latDeg <= 75; latDeg += 15) {
     const isEquator = latDeg === 0;
     const isMajor = latDeg % 30 === 0;
@@ -196,10 +197,10 @@ export function buildEarthGlobeGeometry(): CelestialBodyGeometry {
         : withAlpha(PALETTE.earthGlobeMeridian, 0.46);
     const latRad = latDeg * DEG_TO_RAD;
     batch.pushCircle(
-      [0, 0, Math.sin(latRad)],
+      [0, 0, Math.sin(latRad) * graticuleRadius],
       [1, 0, 0],
       [0, 1, 0],
-      Math.cos(latRad),
+      Math.cos(latRad) * graticuleRadius,
       parSegs,
       col,
       isEquator ? 1.55 : isMajor ? 1.1 : 0.85,
@@ -307,7 +308,7 @@ export function buildEarthGlobeGeometry(): CelestialBodyGeometry {
 
   return {
     wireframe: batch,
-    occluder: buildCelestialSphereOccluder(20, 32, 0.996),
+    occluder: buildCelestialSphereOccluder(32, 56, 0.997),
   };
 }
 
@@ -323,8 +324,9 @@ export function buildEarthGlobeGeometry(): CelestialBodyGeometry {
 export function buildMoonGlobeGeometry(): CelestialBodyGeometry {
   const batch = new LineSegmentBatch(2048);
 
-  // Selenographic meridians every 20 deg (18 total)
-  const merSteps = 28;
+  // Selenographic meridians every 20 deg (18 total) at r = 1.0005 above 0.997 occluder
+  const graticuleRadius = 1.0005;
+  const merSteps = 36;
   for (let m = 0; m < 18; m++) {
     const lonDeg = m * 20;
     const isPrime = m === 0 || m === 9;
@@ -337,13 +339,13 @@ export function buildMoonGlobeGeometry(): CelestialBodyGeometry {
     const pts: Vec3[] = [];
     for (let s = 0; s <= merSteps; s++) {
       const latDeg = -84 + (168 * s) / merSteps;
-      pts.push(sphericalPoint(latDeg, lonDeg, 1.0));
+      pts.push(sphericalPoint(latDeg, lonDeg, graticuleRadius));
     }
     batch.pushPolyline(pts, col, isPrime ? 1.35 : isMajor ? 1.05 : 0.8, isPrime ? 0.28 : 0, false);
   }
 
   // Selenographic parallels every 15 deg (-75..+75)
-  const parSegs = 44;
+  const parSegs = 56;
   for (let latDeg = -75; latDeg <= 75; latDeg += 15) {
     const isEquator = latDeg === 0;
     const isMajor = latDeg % 30 === 0;
@@ -354,10 +356,10 @@ export function buildMoonGlobeGeometry(): CelestialBodyGeometry {
         : withAlpha(PALETTE.moonGlobeMeridian, 0.44);
     const latRad = latDeg * DEG_TO_RAD;
     batch.pushCircle(
-      [0, 0, Math.sin(latRad)],
+      [0, 0, Math.sin(latRad) * graticuleRadius],
       [1, 0, 0],
       [0, 1, 0],
-      Math.cos(latRad),
+      Math.cos(latRad) * graticuleRadius,
       parSegs,
       col,
       isEquator ? 1.45 : isMajor ? 1.05 : 0.8,
@@ -405,7 +407,7 @@ export function buildMoonGlobeGeometry(): CelestialBodyGeometry {
 
   return {
     wireframe: batch,
-    occluder: buildCelestialSphereOccluder(20, 32, 0.996),
+    occluder: buildCelestialSphereOccluder(32, 56, 0.997),
   };
 }
 

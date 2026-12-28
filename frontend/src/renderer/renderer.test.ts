@@ -46,6 +46,7 @@ import {
   type GuidancePhase,
   type LandingLegState,
   type LaunchVehicleTelemetry,
+  type MapFocusTarget,
   type MissionContinuityTelemetry,
   type ObservatorySnapshot,
   type RcsJetState,
@@ -79,6 +80,7 @@ import {
   pushCgTriad,
   pushFlightVectors,
   pushKscFlameTrenchBillows,
+  pushKspMapBodyMarker,
   pushLunarSurfaceInteractionFx,
   pushPacificSplashdownRipples,
   pushPredictedTrajectory,
@@ -2743,7 +2745,7 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
     assertAllFinite(earth.wireframe.getDataView());
     assertAllFinite(moon.wireframe.getDataView());
 
-    // Every Earth wireframe & coastline segment midpoint stays strictly above 0.996 solid occluder!
+    // Every Earth wireframe & coastline segment midpoint stays strictly above 0.997 solid occluder!
     const earthView = earth.wireframe.getDataView();
     let minEarthMidR = Number.POSITIVE_INFINITY;
     for (let i = 0; i < earthView.length; i += LINE_INSTANCE_STRIDE_FLOATS) {
@@ -2753,7 +2755,7 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
       const r = Math.hypot(mx, my, mz);
       if (r < minEarthMidR) minEarthMidR = r;
     }
-    expect(minEarthMidR).toBeGreaterThan(0.9965);
+    expect(minEarthMidR).toBeGreaterThan(0.9975);
 
     // Angular-size-preserving & 24-bit depth-safe proxy at 384,400 km in close CHASE_ORBIT!
     const nearM = 0.36;
@@ -2848,7 +2850,9 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
       1_000,
       drawLists
     );
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + S-IVB/SLA + CSM
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local S-IVB/SLA + CSM
     expect(drawLists.additiveLineCount).toBe(1); // J-2 plume
 
     // 2. CSM_FREE_TDE with s4b-spent (open 4-petal SLA) + lm-eagle-stowed companions at 384,400 km!
@@ -2901,7 +2905,9 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
       drawLists
     );
     expect(drawLists.companionCount).toBe(2);
-    expect(drawLists.occluderCount).toBe(5); // Earth + Moon + CSM + s4b-spent + lm-eagle-stowed
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(3); // Local CSM + s4b-spent + lm-eagle-stowed
 
     const comp0Ref = drawLists.companions[0];
     const comp0MvpRef = comp0Ref.mvp;
@@ -2953,7 +2959,9 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
       3_000,
       drawLists
     );
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + docked LM-5 Eagle
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local CSM + docked LM-5 Eagle
     expect(drawLists.additiveLineCount).toBe(1); // SPS + SM RCS plumes
 
     // Context loss & full GPU disposal check
@@ -3000,7 +3008,11 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
       assertAllFinite(camCtrl.getViewUpEnu());
       expect(near).toBeGreaterThan(0);
       expect(near).toBeLessThan(far);
-      expect(far).toBeGreaterThanOrEqual(120_000_000);
+      if (mode === "FREE_ORBIT") {
+        expect(far).toBeGreaterThanOrEqual(2_000_000_000);
+      } else {
+        expect(far).toBe(250_000);
+      }
 
       // All camera coordinates remain vehicle-relative (never polluted by 3.84e8 m ECI offset!)
       if (mode !== "FREE_ORBIT") {
@@ -3008,7 +3020,7 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
       }
     }
 
-    // Verify full 6 m -> 600,000 km cislunar zoom range in CHASE_ORBIT
+    // Verify local 6 m -> 2,500 m spacecraft zoom range in CHASE_ORBIT (with tight 250 km local far plane)
     camCtrl.setMode("CHASE_ORBIT");
     camCtrl.update(loiSnap, 1 / 60);
     // Zoom in to minimum 6 m and let smoothing settle
@@ -3021,24 +3033,33 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
     const [nearClose, farClose] = camCtrl.computeNearFar();
     expect(camCtrl.getCameraState().distanceM).toBeCloseTo(6, 1);
     expect(nearClose).toBeCloseTo(0.25, 2);
-    expect(farClose).toBeGreaterThanOrEqual(120_000_000);
+    expect(farClose).toBe(250_000);
 
-    // Zoom all the way out to 600,000 km Earth-Moon corridor scale!
-    for (let i = 0; i < 40; i++) {
+    // Zoom out in CHASE_ORBIT caps cleanly at 2,500 m around the spacecraft
+    for (let i = 0; i < 20; i++) {
       camCtrl.zoom(2.0);
     }
-    camCtrl.update(loiSnap, 0.1);
-    // Step smoothing to settle at 600,000 km
+    for (let i = 0; i < 40; i++) {
+      camCtrl.update(loiSnap, 0.1);
+    }
+    expect(camCtrl.getCameraState().distanceM).toBeCloseTo(2_500, 0);
+
+    // Switch to FREE_ORBIT (MAP) and zoom all the way out to 3,500,000 km Earth-Moon system scale!
+    camCtrl.setMode("FREE_ORBIT");
+    camCtrl.update(loiSnap, 1 / 60);
+    for (let i = 0; i < 20; i++) {
+      camCtrl.zoom(2.0);
+    }
     for (let i = 0; i < 40; i++) {
       camCtrl.update(loiSnap, 0.1);
     }
     const farState = camCtrl.getCameraState();
     const [nearFar, farFar] = camCtrl.computeNearFar();
-    expect(farState.distanceM).toBeGreaterThan(300_000_000);
-    expect(nearFar).toBeGreaterThan(50_000);
-    expect(nearFar).toBeLessThanOrEqual(20_000_000);
-    expect(farFar).toBeGreaterThan(10_000_000_000);
-    expect(farFar / nearFar).toBeLessThan(6_000);
+    expect(farState.distanceM).toBeGreaterThan(3_000_000_000);
+    expect(nearFar).toBeGreaterThan(1_000_000);
+    expect(nearFar).toBeLessThanOrEqual(12_000_000);
+    expect(farFar).toBeGreaterThan(50_000_000_000);
+    expect(farFar / nearFar).toBeLessThan(8_000);
     expect(nearFar).toBeLessThan(farFar);
   });
 
@@ -3443,7 +3464,9 @@ describe("Continuous Mission Phase 2 — Folded LM Gear, SLA Stowage, Undocking/
       2_000,
       drawLists
     );
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + separating LM-5 Eagle
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local CSM + separating LM-5 Eagle
 
     // 2. DOI_BURN (primary = LM-5 Eagle, CSM-107 Columbia nearby companion, DPS ignited, legs locked = 1)
     const csmComp: CompanionBodyState = {
@@ -3484,7 +3507,9 @@ describe("Continuous Mission Phase 2 — Folded LM Gear, SLA Stowage, Undocking/
       drawLists
     );
     expect(drawLists.companionCount).toBe(1); // CSM-107 Columbia rendered as companion
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + LM-5 + CSM-107 companion
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local LM-5 + CSM-107 companion
     expect(drawLists.additiveLineCount).toBe(1); // LM DPS exhaust plume emitted!
     assertAllFinite(drawLists.companions[0].mvp);
 
@@ -3860,9 +3885,11 @@ describe("Continuous Mission Phase 2 — Folded LM Gear, SLA Stowage, Undocking/
       drawLists
     );
     expect(drawLists.companionCount).toBe(1);
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + single LM companion
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local CSM + single LM companion
 
-    // 2. CSM primary + CSM_LM_DOCKED + DOI_BURN + undocked LM companion (synthetic DPS glow/gimbal active) -> occluderCount === 4
+    // 2. CSM primary + CSM_LM_DOCKED + DOI_BURN + undocked LM companion (synthetic DPS glow/gimbal active) -> occluderCount === 2
     const doiSnap = makeCsmPrimaryUndockedSnap("DOI_BURN", "CSM_LM_DOCKED", 1.0, true);
     camCtrl.update(doiSnap, 1 / 60);
     drawLists.reset();
@@ -3876,7 +3903,8 @@ describe("Continuous Mission Phase 2 — Folded LM Gear, SLA Stowage, Undocking/
       drawLists
     );
     expect(drawLists.companionCount).toBe(1);
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + single LM companion (NO duplicate!)
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon
+    expect(drawLists.occluderCount).toBe(2); // Local CSM + single LM companion (NO duplicate!)
     expect(drawLists.additiveLineCount).toBe(1); // LM DPS exhaust plume emitted at companion
 
     // 3. Even if stackConfig === "CSM_FREE_TDE" + !lmDocked during DOI_BURN:
@@ -5351,7 +5379,9 @@ describe("Stage 5: TEI, Reentry & Splashdown (CM-107, Plasma, ELS Parachutes, Pa
       1_000,
       drawLists
     );
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + lm-ascent-jettisoned
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local CSM + lm-ascent-jettisoned
     expect(drawLists.companionCount).toBe(1);
     expect(drawLists.additiveLineCount).toBe(1); // Active AJ10-137 SPS + SM RCS plumes!
     assertAllFinite(drawLists.companions[0].mvp);
@@ -5388,7 +5418,9 @@ describe("Stage 5: TEI, Reentry & Splashdown (CM-107, Plasma, ELS Parachutes, Pa
       2_000,
       drawLists
     );
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CM Solo + sm-jettisoned
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local CM Solo + sm-jettisoned
     expect(drawLists.companionCount).toBe(1);
     assertAllFinite(drawLists.companions[0].mvp);
 
@@ -5774,7 +5806,9 @@ describe("Stage 5: TEI, Reentry & Splashdown (CM-107, Plasma, ELS Parachutes, Pa
       drawLists
     );
     expect(drawLists.companionCount).toBe(1); // Docked LM-5 Ascent rendered via lmDockedLocalMat!
-    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + Docked LM-5 Ascent
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2); // Real-scale Earth + Moon in Scaled-Space Backdrop
+    expect(drawLists.occluderCount).toBe(2); // Local CSM + Docked LM-5 Ascent
     assertAllFinite(drawLists.companions[0].mvp);
 
     // Pre-jettison without explicit companion entry STILL renders mated LM-5 Ascent (zero flicker)
@@ -5914,11 +5948,13 @@ describe("Stage 5: TEI, Reentry & Splashdown (CM-107, Plasma, ELS Parachutes, Pa
     );
     expect(drawLists.companionCount).toBe(1); // NaN companion skipped!
     assertAllFinite(drawLists.companions[0].mvp);
-    // Moon proxy nearest surface stays strictly behind the 1,200 m LM companion!
-    const moonMvp = drawLists.occluders[1].mvp;
-    const moonCenterDist = Math.hypot(moonMvp[12], moonMvp[13], moonMvp[14]);
-    const moonProxyR = moonMvp[10];
-    expect(moonCenterDist - moonProxyR).toBeGreaterThan(1_200 * 1.2);
+    // Real-scale Moon sits in Scaled-Space Backdrop behind depth clear (~110 km surface clearance >> 1,200 m companion)!
+    expect(drawLists.hasBackdrop).toBe(true);
+    const moonModel = drawLists.backdropOccluders[1].modelMat;
+    const moonCenterDist = Math.hypot(moonModel[12], moonModel[13], moonModel[14]);
+    const moonTrueR = moonModel[10];
+    expect(moonTrueR).toBeCloseTo(MOON_RADIUS, -1);
+    expect(moonCenterDist - moonTrueR).toBeGreaterThan(1_200 * 1.2);
 
     scene.dispose();
     expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
@@ -6083,14 +6119,14 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
     expect(earthD + earthR).toBeLessThan(overviewFar * 0.8);
     expect(moonD + moonR).toBeLessThan(overviewFar * 0.8);
 
-    // 3. 24-bit Float32 depth separation in 2-body overview (near scaled above 350,000 km -> zero z-fighting!)
+    // 3. 24-bit Float32 depth separation in Map View (`near = clamp(d * 0.004, 1_000, 12_000_000)`, `far = max(2e9, d * 25)`)
     const [nearOv, farOv] = getCameraStageProfile("CISLUNAR_LOI").computeNearFar(
       "FREE_ORBIT",
       1_250_000_000
     );
-    expect(nearOv).toBeGreaterThan(10_000_000);
-    expect(nearOv).toBeLessThan(100_000_000);
-    expect(farOv / nearOv).toBeLessThan(4_000);
+    expect(nearOv).toBeCloseTo(5_000_000, 0);
+    expect(farOv).toBeCloseTo(31_250_000_000, 0);
+    expect(farOv / nearOv).toBeLessThan(6_500);
 
     const projOv = mat4Perspective(50 * DEG_TO_RAD, 16 / 9, nearOv, farOv);
     const projectDepthF32 = (viewZ: number): number => {
@@ -6100,7 +6136,7 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       return Math.fround(clipZ / clipW);
     };
     const moonFrontZ = projectDepthF32(-(moonD - moonR));
-    const moonOccZ = projectDepthF32(-(moonD - moonR * 0.996));
+    const moonOccZ = projectDepthF32(-(moonD - moonR * 0.997));
     const moonBackZ = projectDepthF32(-(moonD + moonR));
     expect(moonFrontZ).toBeLessThan(moonOccZ);
     expect(moonOccZ).toBeLessThan(moonBackZ);
@@ -6135,74 +6171,74 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
     expect(vec3Length(vec3Sub(cAbove, cBelow))).toBeLessThan(1_000);
   });
 
-  it("CHASE_ORBIT maintains independent close-up and high-warp zoom factors across timeScale >= 32 <-> < 32", () => {
+  it("Pure KSP CHASE_ORBIT stays strictly locked on the spacecraft at timeScale 1x, 64x & 4096x in CISLUNAR_LOI and TEI_REENTRY_SPLASHDOWN", () => {
     const camCtrl = new CameraController();
     camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
     camCtrl.setMode("CHASE_ORBIT");
 
-    const epoPos: Vec3 = [EARTH_RADIUS + 185_200, 0, 0];
-    const epo1x = makeCislunarOverviewSnap({
-      positionEciM: epoPos,
-      phase: "TLI_BURN",
-      timeScale: 1,
-      stackConfig: "SIVB_STACK",
-    });
-    const epo64x = makeCislunarOverviewSnap({
-      positionEciM: epoPos,
-      phase: "EARTH_ORBIT",
-      timeScale: 64,
-      stackConfig: "SIVB_STACK",
-    });
+    // 1. CISLUNAR_LOI across 1x, 64x (EPO), 4096x (Translunar Coast), 64x (Lunar Orbit)
+    const cislunarSnaps = [
+      makeCislunarOverviewSnap({
+        positionEciM: [EARTH_RADIUS + 185_200, 0, 0],
+        phase: "EARTH_ORBIT",
+        timeScale: 64,
+        stackConfig: "SIVB_STACK",
+      }),
+      makeCislunarOverviewSnap({
+        positionEciM: [192_000_000, 20_000_000, 0],
+        phase: "TRANSLUNAR_COAST",
+        timeScale: 4096,
+        stackConfig: "CSM_LM_DOCKED",
+      }),
+      makeCislunarOverviewSnap({
+        positionEciM: [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0],
+        phase: "LUNAR_ORBIT",
+        timeScale: 64,
+        stackConfig: "CSM_LM_DOCKED",
+        dominantBody: "MOON",
+      }),
+    ];
 
-    // 1. Zoom far out manually at 1x close-up (zoomFactor >> 1)
-    camCtrl.update(epo1x, 1 / 60);
-    for (let i = 0; i < 12; i++) {
+    for (const snap of cislunarSnaps) {
+      for (let i = 0; i < 40; i++) {
+        camCtrl.update(snap, 0.1);
+      }
+      const st = camCtrl.getCameraState();
+      // ALWAYS locked onto local spacecraft origin [0, 0, 0] with distance <= 2,500 m!
+      expect(vec3Length(st.targetEnuM)).toBeLessThan(1e-3);
+      expect(st.distanceM).toBeGreaterThanOrEqual(6);
+      expect(st.distanceM).toBeLessThanOrEqual(2_500);
+    }
+
+    // Zooming all the way out in CHASE_ORBIT caps strictly at 2,500 m (never hijacks into map)
+    for (let i = 0; i < 25; i++) {
       camCtrl.zoom(2.0);
     }
-    for (let i = 0; i < 30; i++) {
-      camCtrl.update(epo1x, 0.1);
+    for (let i = 0; i < 40; i++) {
+      camCtrl.update(cislunarSnaps[1], 0.1);
     }
-    expect(camCtrl.getCameraState().distanceM).toBeGreaterThan(50_000);
+    expect(camCtrl.getCameraState().distanceM).toBeCloseTo(2_500, 0);
+    expect(vec3Length(camCtrl.getCameraState().targetEnuM)).toBeLessThan(1e-3);
 
-    // 2. Engage 64x high-warp -> high-warp zoom starts cleanly at 1.0x (NOT flung to maxDistM!)
-    for (let i = 0; i < 45; i++) {
-      camCtrl.update(epo64x, 0.1);
+    // 2. TEI_REENTRY_SPLASHDOWN (ECI) at 4096x Transearth Coast stays locked on spacecraft too!
+    const reentryCtrl = new CameraController();
+    reentryCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    reentryCtrl.setMode("CHASE_ORBIT");
+    const tec4096x: ObservatorySnapshot = {
+      ...makeMockReentrySnapshot({
+        phase: "TRANSEARTH_COAST",
+        recoveryEnu: false,
+        positionM: [180_000_000, -25_000_000, 0],
+      }),
+      timeScale: 4096,
+    };
+    for (let i = 0; i < 40; i++) {
+      reentryCtrl.update(tec4096x, 0.1);
     }
-    const expectedEpoDist = computeFramedDistanceM(
-      EARTH_RADIUS * 1.45,
-      46,
-      16 / 9,
-      0.36,
-      0.56,
-      0.84
-    );
-    expect(camCtrl.getCameraState().distanceM).toBeGreaterThan(expectedEpoDist * 0.85);
-    expect(camCtrl.getCameraState().distanceM).toBeLessThan(expectedEpoDist * 1.15);
-
-    // 3. Zoom way in during 64x high-warp -> dropping back to 1x must NOT trap camera at 6 m inside S-IVB!
-    for (let i = 0; i < 6; i++) {
-      camCtrl.zoom(0.5);
-    }
-    for (let i = 0; i < 20; i++) {
-      camCtrl.update(epo64x, 0.1);
-    }
-    expect(camCtrl.getCameraState().distanceM).toBeLessThan(expectedEpoDist * 0.2);
-
-    // Reset fresh close-up zoomFactor test: fresh controller zoomed in during 64x returns to clean 1.0x S-IVB framing at 1x!
-    const freshCtrl = new CameraController();
-    freshCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
-    freshCtrl.setMode("CHASE_ORBIT");
-    freshCtrl.update(epo64x, 1 / 60);
-    for (let i = 0; i < 8; i++) {
-      freshCtrl.zoom(0.5); // slams highWarpZoomFactor to 0.05 floor
-    }
-    freshCtrl.update(epo64x, 0.1);
-    // Drop back to 1x TLI burn: close-up zoomFactor is still untouched at 1.0 -> full S-IVB framing!
-    for (let i = 0; i < 50; i++) {
-      freshCtrl.update(epo1x, 0.1);
-    }
-    const expectedSivbDist = computeFramedDistanceM(22, 46, 16 / 9, 0.36, 0.56, 0.84);
-    expect(freshCtrl.getCameraState().distanceM).toBeCloseTo(expectedSivbDist, 0);
+    const rSt = reentryCtrl.getCameraState();
+    expect(vec3Length(rSt.targetEnuM)).toBeLessThan(1e-3);
+    expect(rSt.distanceM).toBeGreaterThanOrEqual(6);
+    expect(rSt.distanceM).toBeLessThanOrEqual(2_500);
   });
 
   it("CISLUNAR_LOI and TEI_REENTRY_SPLASHDOWN clampAboveSurface prevent camera eye from penetrating Earth or Moon spheres", () => {
@@ -6228,7 +6264,7 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       leoPos[1] + clampedEarthRel[1],
       leoPos[2] + clampedEarthRel[2],
     ];
-    expect(vec3Length(camWorldEarth)).toBeGreaterThanOrEqual(EARTH_RADIUS * 1.06 - 1);
+    expect(vec3Length(camWorldEarth)).toBeGreaterThanOrEqual(EARTH_RADIUS * 1.08 - 1);
     assertAllFinite(clampedEarthRel);
 
     // Close-up 35 m spacecraft chase camera in 185 km LEO remains undisturbed!
@@ -6262,32 +6298,36 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       lloPos[2] + clampedMoonRel[2],
     ];
     expect(vec3Length(vec3Sub(camWorldMoon, moonPos))).toBeGreaterThanOrEqual(
-      MOON_RADIUS * 1.06 - 1
+      MOON_RADIUS * 1.12 - 1
     );
     assertAllFinite(clampedMoonRel);
   });
 
-  it("CISLUNAR_LOI FREE_ORBIT frames the Earth-Moon midpoint with ViewportSafeArea and CHASE_ORBIT smoothly shifts across EPO / 2-body / lunar / close-up", () => {
+  it("KSP Real-Scale FREE_ORBIT (MAP) supports all 4 MapFocusTarget values (SYSTEM/EARTH/SHIP/MOON), resets zoom cleanly, and zooms out to 3,500,000 km from ANY focus", () => {
     const camCtrl = new CameraController();
     camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    expect(camCtrl.getMapFocus()).toBe("SYSTEM");
 
-    // 1. FREE_ORBIT frames Earth-Moon midpoint cleanly with ViewportSafeArea!
     const coastPos: Vec3 = [150_000_000, 20_000_000, 0];
     const coastSnap = makeCislunarOverviewSnap({
       positionEciM: coastPos,
       phase: "TRANSLUNAR_COAST",
-      timeScale: 1,
+      timeScale: 64,
       stackConfig: "CSM_LM_DOCKED",
     });
-    camCtrl.setMode("FREE_ORBIT");
-    camCtrl.update(coastSnap, 1 / 60);
-    const freeState = camCtrl.getCameraState();
+
     const expectedMidRel: Vec3 = [
       0.5 * EARTH_MOON_DISTANCE_M - coastPos[0],
       -coastPos[1],
       -coastPos[2],
     ];
-    const expectedFreeDist = computeFramedDistanceM(
+    const expectedEarthRel: Vec3 = [-coastPos[0], -coastPos[1], -coastPos[2]];
+    const expectedMoonRel: Vec3 = [EARTH_MOON_DISTANCE_M - coastPos[0], -coastPos[1], -coastPos[2]];
+
+    camCtrl.setMode("FREE_ORBIT");
+    camCtrl.update(coastSnap, 1 / 60);
+    const sysState = camCtrl.getCameraState();
+    const expectedSysDist = computeFramedDistanceM(
       0.56 * EARTH_MOON_DISTANCE_M,
       50,
       16 / 9,
@@ -6295,136 +6335,100 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       0.56,
       0.84
     );
-    expect(vec3Length(vec3Sub(freeState.targetEnuM, expectedMidRel))).toBeLessThan(1);
-    expect(freeState.distanceM).toBeCloseTo(expectedFreeDist, -2);
-    assertAllFinite(freeState.positionEnuM);
+    expect(vec3Length(vec3Sub(sysState.targetEnuM, expectedMidRel))).toBeLessThan(1);
+    expect(sysState.distanceM).toBeCloseTo(expectedSysDist, -2);
+    assertAllFinite(sysState.positionEnuM);
 
-    // Narrower HUD safe area automatically pulls FREE_ORBIT farther back
+    // Narrower HUD safe area automatically pulls SYSTEM map focus farther back
     camCtrl.setViewportGeometry(16 / 9, 0.35, 0.72);
     camCtrl.setMode("CHASE_ORBIT");
     camCtrl.setMode("FREE_ORBIT");
     camCtrl.update(coastSnap, 1 / 60);
-    expect(camCtrl.getCameraState().distanceM).toBeGreaterThan(freeState.distanceM * 1.1);
-
-    // 2. CHASE_ORBIT automatic high-warp framing & smooth return to close-up!
+    expect(camCtrl.getCameraState().distanceM).toBeGreaterThan(sysState.distanceM * 1.1);
     camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
-    camCtrl.setMode("CHASE_ORBIT");
 
-    // Start close-up at 1x in 185 km EPO
-    const epoPos: Vec3 = [EARTH_RADIUS + 185_200, 0, 0];
-    const epo1x = makeCislunarOverviewSnap({
-      positionEciM: epoPos,
-      phase: "EARTH_ORBIT",
-      timeScale: 1,
-      stackConfig: "SIVB_STACK",
-    });
-    camCtrl.update(epo1x, 1 / 60);
-    const closeState = camCtrl.getCameraState();
-    const expectedCloseDist = computeFramedDistanceM(22, 46, 16 / 9, 0.36, 0.56, 0.84);
-    expect(closeState.distanceM).toBeCloseTo(expectedCloseDist, 1);
-    expect(vec3Length(closeState.targetEnuM)).toBeLessThan(1);
+    // Verify all 4 MapFocusTarget selections: target, zoom reset on switch, and full 3,500,000 km zoom-out!
+    const focusCases: readonly {
+      readonly focus: MapFocusTarget;
+      readonly expectedTarget: Vec3;
+      readonly expectedDefaultDist: number;
+      readonly expectedMinDist: number;
+    }[] = [
+      {
+        focus: "EARTH",
+        expectedTarget: expectedEarthRel,
+        expectedDefaultDist: computeFramedDistanceM(
+          EARTH_RADIUS * 1.55,
+          50,
+          16 / 9,
+          0.34,
+          0.56,
+          0.84
+        ),
+        expectedMinDist: 8_500_000,
+      },
+      {
+        focus: "SHIP",
+        expectedTarget: [0, 0, 0],
+        expectedDefaultDist: 120_000_000,
+        expectedMinDist: 2_000_000,
+      },
+      {
+        focus: "MOON",
+        expectedTarget: expectedMoonRel,
+        expectedDefaultDist: computeFramedDistanceM(
+          MOON_RADIUS * 2.2,
+          50,
+          16 / 9,
+          0.32,
+          0.56,
+          0.84
+        ),
+        expectedMinDist: 2_800_000,
+      },
+      {
+        focus: "SYSTEM",
+        expectedTarget: expectedMidRel,
+        expectedDefaultDist: expectedSysDist,
+        expectedMinDist: 5_000_000,
+      },
+    ];
 
-    // Shift to Case A: 64x EPO coast -> smoothly frames Earth & Earth Parking Orbit!
-    const epo64x = makeCislunarOverviewSnap({
-      positionEciM: epoPos,
-      phase: "EARTH_ORBIT",
-      timeScale: 64,
-      stackConfig: "SIVB_STACK",
-    });
-    for (let i = 0; i < 45; i++) {
-      camCtrl.update(epo64x, 0.1);
+    for (const c of focusCases) {
+      camCtrl.setMapFocus(c.focus);
+      expect(camCtrl.getMapFocus()).toBe(c.focus);
+      // Settle smoothly onto new target (zoomFactor was cleanly reset to 1.0!)
+      for (let i = 0; i < 60; i++) {
+        camCtrl.update(coastSnap, 0.1);
+      }
       const st = camCtrl.getCameraState();
-      assertAllFinite(st.positionEnuM);
-      assertAllFinite(st.targetEnuM);
-      // Camera eye must NEVER dip inside Earth on any intermediate frame!
-      const camWorld: Vec3 = [
-        epoPos[0] + st.positionEnuM[0],
-        epoPos[1] + st.positionEnuM[1],
-        epoPos[2] + st.positionEnuM[2],
-      ];
-      expect(vec3Length(camWorld)).toBeGreaterThan(EARTH_RADIUS);
-    }
-    const epoHighState = camCtrl.getCameraState();
-    const expectedEpoDist = computeFramedDistanceM(
-      EARTH_RADIUS * 1.45,
-      46,
-      16 / 9,
-      0.36,
-      0.56,
-      0.84
-    );
-    expect(epoHighState.distanceM).toBeGreaterThan(expectedEpoDist * 0.85);
-    expect(epoHighState.distanceM).toBeLessThan(expectedEpoDist * 1.15);
-    const earthRel: Vec3 = [-epoPos[0], -epoPos[1], -epoPos[2]];
-    expect(vec3Length(vec3Sub(epoHighState.targetEnuM, earthRel))).toBeLessThan(10_000);
+      expect(vec3Length(vec3Sub(st.targetEnuM, c.expectedTarget))).toBeLessThan(100_000);
+      expect(st.distanceM).toBeGreaterThan(c.expectedDefaultDist * 0.9);
+      expect(st.distanceM).toBeLessThan(c.expectedDefaultDist * 1.1);
 
-    // Shift to Case B: 4096x deep Translunar Coast -> smoothly frames 2-Body Earth-Moon overview!
-    const deepCoast4096x = makeCislunarOverviewSnap({
-      positionEciM: coastPos,
-      phase: "TRANSLUNAR_COAST",
-      timeScale: 4096,
-      stackConfig: "CSM_LM_DOCKED",
-    });
-    for (let i = 0; i < 45; i++) {
-      camCtrl.update(deepCoast4096x, 0.1);
-    }
-    const twoBodyHighState = camCtrl.getCameraState();
-    const expectedTwoBodyDist = computeFramedDistanceM(
-      0.56 * EARTH_MOON_DISTANCE_M,
-      46,
-      16 / 9,
-      0.44,
-      0.56,
-      0.84
-    );
-    expect(twoBodyHighState.distanceM).toBeGreaterThan(expectedTwoBodyDist * 0.85);
-    expect(twoBodyHighState.distanceM).toBeLessThan(expectedTwoBodyDist * 1.15);
-    expect(vec3Length(vec3Sub(twoBodyHighState.targetEnuM, expectedMidRel))).toBeLessThan(500_000);
+      // Zoom all the way OUT to 3,500,000 km from THIS focus!
+      for (let i = 0; i < 20; i++) {
+        camCtrl.zoom(2.0);
+      }
+      for (let i = 0; i < 60; i++) {
+        camCtrl.update(coastSnap, 0.1);
+      }
+      expect(camCtrl.getCameraState().distanceM).toBeGreaterThan(3_200_000_000);
+      expect(camCtrl.getCameraState().distanceM).toBeLessThanOrEqual(3_500_000_001);
 
-    // Shift to Case C: 64x Lunar Orbit coast -> smoothly frames Moon & lunar orbit!
-    const lloPos: Vec3 = [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0];
-    const llo64x = makeCislunarOverviewSnap({
-      positionEciM: lloPos,
-      phase: "LUNAR_ORBIT",
-      timeScale: 64,
-      stackConfig: "CSM_LM_DOCKED",
-      dominantBody: "MOON",
-    });
-    for (let i = 0; i < 45; i++) {
-      camCtrl.update(llo64x, 0.1);
+      // Zoom all the way IN to focus minDistM!
+      for (let i = 0; i < 25; i++) {
+        camCtrl.zoom(0.5);
+      }
+      for (let i = 0; i < 60; i++) {
+        camCtrl.update(coastSnap, 0.1);
+      }
+      expect(camCtrl.getCameraState().distanceM).toBeGreaterThanOrEqual(c.expectedMinDist * 0.95);
+      expect(camCtrl.getCameraState().distanceM).toBeLessThan(c.expectedMinDist * 1.15);
     }
-    const lunarHighState = camCtrl.getCameraState();
-    const expectedLunarDist = computeFramedDistanceM(
-      MOON_RADIUS * 1.6,
-      46,
-      16 / 9,
-      0.36,
-      0.56,
-      0.84
-    );
-    expect(lunarHighState.distanceM).toBeGreaterThan(expectedLunarDist * 0.85);
-    expect(lunarHighState.distanceM).toBeLessThan(expectedLunarDist * 1.15);
-
-    // Drop back to 16x (below 32x threshold) -> smoothly glides right back in to close-up spacecraft!
-    const llo16x = makeCislunarOverviewSnap({
-      positionEciM: lloPos,
-      phase: "LOI_BURN",
-      timeScale: 16,
-      stackConfig: "CSM_LM_DOCKED",
-      dominantBody: "MOON",
-    });
-    for (let i = 0; i < 50; i++) {
-      camCtrl.update(llo16x, 0.1);
-      assertAllFinite(camCtrl.getCameraState().positionEnuM);
-      assertAllFinite(camCtrl.getCameraState().targetEnuM);
-    }
-    const returnedClose = camCtrl.getCameraState();
-    const expectedLoiCloseDist = computeFramedDistanceM(10.5, 46, 16 / 9, 0.36, 0.56, 0.84);
-    expect(returnedClose.distanceM).toBeCloseTo(expectedLoiCloseDist, 0);
-    expect(vec3Length(returnedClose.targetEnuM)).toBeLessThan(1);
   });
 
-  it("CislunarScene & CmReentryScene render clean finite geometry with contained Earth/Moon & tactical beacons in both 1x close-up and 4096x 2-body overview", () => {
+  it("CislunarScene & CmReentryScene ALWAYS render 100% TRUE 1:1 physical Earth/Moon radii (3.667:1) with Scaled-Space Backdrop in Chase and unified pass + KSP reticles/orbits in Map", () => {
     const fakePipeline = {
       createLineBuffer: () => {
         let segs = 0;
@@ -6467,10 +6471,10 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
     const camCtrl = new CameraController();
     camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
 
-    // 1. CislunarScene: 1x close-up LEO (Earth MUST remain contained, never 153 deg!)
+    // 1. CislunarScene: CHASE_ORBIT in 185 km LEO -> Scaled-Space Backdrop active, exact 1:1 radii!
     const leo1x = makeCislunarOverviewSnap({
       positionEciM: [EARTH_RADIUS + 185_200, 0, 0],
-      phase: "TLI_BURN",
+      phase: "EARTH_ORBIT",
       timeScale: 1,
       stackConfig: "SIVB_STACK",
     });
@@ -6486,16 +6490,18 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       1_000,
       drawLists
     );
-    expect(drawLists.occluderCount).toBeGreaterThanOrEqual(3);
-    const leoEarthMvp = drawLists.occluders[0].mvp;
-    assertAllFinite(leoEarthMvp);
-    const leoEarthDist = Math.hypot(leoEarthMvp[12], leoEarthMvp[13], leoEarthMvp[14]);
-    const leoEarthR = leoEarthMvp[10];
-    // Contained angular radius (<= sin(0.21)) & strictly >= 500 m clearance from camera lens!
-    expect(leoEarthR / leoEarthDist).toBeLessThanOrEqual(Math.sin(0.21) + 1e-4);
-    expect(leoEarthDist - leoEarthR).toBeGreaterThanOrEqual(499);
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2);
+    expect(drawLists.occluderCount).toBe(2); // Local S-IVB + CSM
+    const leoEarthModel = drawLists.backdropOccluders[0].modelMat;
+    const leoMoonModel = drawLists.backdropOccluders[1].modelMat;
+    assertAllFinite(leoEarthModel);
+    assertAllFinite(leoMoonModel);
+    expect(leoEarthModel[10]).toBeCloseTo(EARTH_RADIUS, -1);
+    expect(leoMoonModel[10]).toBeCloseTo(MOON_RADIUS, -1);
+    expect(leoEarthModel[10] / leoMoonModel[10]).toBeCloseTo(EARTH_RADIUS / MOON_RADIUS, 4);
 
-    // 2. CislunarScene: 4096x deep Translunar Coast 2-Body Overview
+    // 2. CislunarScene: MAP (`FREE_ORBIT`) in deep Translunar Coast -> unified pass (`hasBackdrop === false`), exact 1:1 radii!
     const coast4096x = makeCislunarOverviewSnap({
       positionEciM: [192_000_000, 28_000_000, 0],
       phase: "TRANSLUNAR_COAST",
@@ -6503,46 +6509,76 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       stackConfig: "CSM_LM_DOCKED",
     });
     camCtrl.setMode("FREE_ORBIT");
+    camCtrl.setMapFocus("SYSTEM");
     camCtrl.update(coast4096x, 1 / 60);
-    const cislunarOverviewCam = camCtrl.getCameraState();
+    const cislunarMapCam = camCtrl.getCameraState();
     drawLists.reset();
     cislunarScene.prepareFrame(
       stubCtx,
       coast4096x,
-      cislunarOverviewCam,
+      cislunarMapCam,
       createDefaultOverlayFlags(),
       vp,
       2_000,
       drawLists
     );
-    for (let i = 0; i < drawLists.occluderCount; i++) {
-      assertAllFinite(drawLists.occluders[i].mvp);
-    }
-    const ovEarthMvp = drawLists.occluders[0].mvp;
-    const ovMoonMvp = drawLists.occluders[1].mvp;
-    const ovEarthDist = Math.hypot(ovEarthMvp[12], ovEarthMvp[13], ovEarthMvp[14]);
-    const ovMoonDist = Math.hypot(ovMoonMvp[12], ovMoonMvp[13], ovMoonMvp[14]);
-    expect(ovEarthMvp[10] / ovEarthDist).toBeGreaterThanOrEqual(Math.sin(0.05) - 1e-3);
-    expect(ovMoonMvp[10] / ovMoonDist).toBeGreaterThanOrEqual(Math.sin(0.02) - 1e-3);
-    expect(ovEarthMvp[10] / ovEarthDist).toBeGreaterThan((ovMoonMvp[10] / ovMoonDist) * 2.0);
+    expect(drawLists.hasBackdrop).toBe(false);
+    expect(drawLists.backdropOccluderCount).toBe(0);
+    expect(drawLists.occluderCount).toBeGreaterThanOrEqual(3); // Unified Earth + Moon + CSM/LM
+    const mapEarthModel = drawLists.occluders[0].modelMat;
+    const mapMoonModel = drawLists.occluders[1].modelMat;
+    expect(mapEarthModel[10]).toBeCloseTo(EARTH_RADIUS, -1);
+    expect(mapMoonModel[10]).toBeCloseTo(MOON_RADIUS, -1);
+    expect(mapEarthModel[10] / mapMoonModel[10]).toBeCloseTo(EARTH_RADIUS / MOON_RADIUS, 4);
 
-    // Verify dynamic overlay emits tactical spacecraft beacon & Lunar SOI ring in 2-body overview
-    const ovBatch = new LineSegmentBatch(2048);
-    const ovPlume = new LineSegmentBatch(256);
+    // 3. KSP Map Body Reticle: emits thin camera-facing reticle when pxDiam < 28, fades out >= 28!
+    const reticleDistant = new LineSegmentBatch(128);
+    pushKspMapBodyMarker(
+      reticleDistant,
+      [0, 0, -1_000_000_000],
+      EARTH_RADIUS,
+      1_000_000_000,
+      50 * DEG_TO_RAD,
+      720,
+      PALETTE.earthGlobeLimb
+    );
+    // At 1,000,000 km: pxDiam ~ 9.8 px (< 28 px) -> circle (32 segs) + 4 cardinal ticks = 36 segs!
+    expect(reticleDistant.segmentCount).toBe(36);
+    assertAllFinite(reticleDistant.getDataView());
+
+    const reticleClose = new LineSegmentBatch(128);
+    pushKspMapBodyMarker(
+      reticleClose,
+      [0, 0, -40_000_000],
+      EARTH_RADIUS,
+      40_000_000,
+      50 * DEG_TO_RAD,
+      720,
+      PALETTE.earthGlobeLimb
+    );
+    // At 40,000 km: pxDiam ~ 246 px (>= 28 px) -> 0 reticle segments (unobstructed real-scale globe!)
+    expect(reticleClose.segmentCount).toBe(0);
+
+    // 4. Closed real-scale 185 km Earth Parking Orbit in MAP view sits strictly outside Earth!
+    const epoMapBatch = new LineSegmentBatch(2048);
+    const epoMapPlume = new LineSegmentBatch(256);
+    camCtrl.setMapFocus("EARTH");
+    camCtrl.update(leo1x, 1 / 60);
+    const epoMapCam = camCtrl.getCameraState();
     buildDynamicOverlays(
-      ovBatch,
-      ovPlume,
-      coast4096x,
-      cislunarOverviewCam.positionEnuM,
+      epoMapBatch,
+      epoMapPlume,
+      leo1x,
+      epoMapCam.positionEnuM,
       "FREE_ORBIT",
       createDefaultOverlayFlags(),
       TRANQUILITY_TERRAIN_META,
       2_000
     );
-    expect(ovBatch.segmentCount).toBeGreaterThan(40);
-    assertAllFinite(ovBatch.getDataView());
+    expect(epoMapBatch.segmentCount).toBeGreaterThan(120); // 96-seg closed EPO + beacon + SOI ring
+    assertAllFinite(epoMapBatch.getDataView());
 
-    // 3. CmReentryScene: 1x close-up TEI & 4096x Transearth Coast 2-Body Overview
+    // 5. CmReentryScene: exact 1:1 physical radii in BOTH CHASE (backdrop) and MAP (unified)!
     const tei1x = makeMockReentrySnapshot({
       phase: "TEI_BURN",
       recoveryEnu: false,
@@ -6560,9 +6596,10 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       3_000,
       drawLists
     );
-    for (let i = 0; i < drawLists.occluderCount; i++) {
-      assertAllFinite(drawLists.occluders[i].mvp);
-    }
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropOccluderCount).toBe(2);
+    expect(drawLists.backdropOccluders[0].modelMat[10]).toBeCloseTo(EARTH_RADIUS, -1);
+    expect(drawLists.backdropOccluders[1].modelMat[10]).toBeCloseTo(MOON_RADIUS, -1);
 
     const tec4096x: ObservatorySnapshot = {
       ...makeMockReentrySnapshot({
@@ -6573,6 +6610,7 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       timeScale: 4096,
     };
     camCtrl.setMode("FREE_ORBIT");
+    camCtrl.setMapFocus("SYSTEM");
     camCtrl.update(tec4096x, 1 / 60);
     const reentryOverviewCam = camCtrl.getCameraState();
     drawLists.reset();
@@ -6585,9 +6623,10 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       4_000,
       drawLists
     );
-    for (let i = 0; i < drawLists.occluderCount; i++) {
-      assertAllFinite(drawLists.occluders[i].mvp);
-    }
+    expect(drawLists.hasBackdrop).toBe(false);
+    expect(drawLists.backdropOccluderCount).toBe(0);
+    expect(drawLists.occluders[0].modelMat[10]).toBeCloseTo(EARTH_RADIUS, -1);
+    expect(drawLists.occluders[1].modelMat[10]).toBeCloseTo(MOON_RADIUS, -1);
 
     const reentryOvBatch = new LineSegmentBatch(2048);
     const reentryOvPlume = new LineSegmentBatch(256);
@@ -6822,6 +6861,7 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
     drawElementsCalls: number;
     drawArraysCalls: number;
     cullFaceHistory: number[];
+    clearHistory: number[];
     uniform1fHistory: Map<string, number[]>;
     uniform4fvHistory: Map<string, number[][]>;
     boundFramebuffers: Array<object | null>;
@@ -6842,6 +6882,7 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
     const uniform1fHistory = new Map<string, number[]>();
     const uniform4fvHistory = new Map<string, number[][]>();
     const cullFaceHistory: number[] = [];
+    const clearHistory: number[] = [];
     const boundFramebuffers: Array<object | null> = [];
     const texInternalFormats: number[] = [];
     const locToName = new WeakMap<object, string>();
@@ -7011,7 +7052,9 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       depthMask: noop,
       clearColor: noop,
       clearDepth: noop,
-      clear: noop,
+      clear: (mask: number) => {
+        clearHistory.push(mask);
+      },
       enable: noop,
       disable: noop,
       cullFace: (mode: number) => {
@@ -7069,6 +7112,7 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
         return drawArraysCalls;
       },
       cullFaceHistory,
+      clearHistory,
       uniform1fHistory,
       uniform4fvHistory,
       boundFramebuffers,
@@ -7362,14 +7406,15 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       drawLists
     );
     expect(drawLists.lighting.sunVisibility).toBe(0);
+    expect(drawLists.hasBackdrop).toBe(true);
     expect(
-      drawLists.occluders
-        .slice(0, drawLists.occluderCount)
+      drawLists.backdropOccluders
+        .slice(0, drawLists.backdropOccluderCount)
         .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.EARTH_GLOBE)
     ).toBe(true);
     expect(
-      drawLists.occluders
-        .slice(0, drawLists.occluderCount)
+      drawLists.backdropOccluders
+        .slice(0, drawLists.backdropOccluderCount)
         .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.MOON_GLOBE)
     ).toBe(true);
     cislunarScene.dispose();
@@ -7695,15 +7740,16 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       drawLists,
       allOn
     );
-    expect(drawLists.atmosphereCount).toBe(2);
+    expect(drawLists.hasBackdrop).toBe(true);
+    expect(drawLists.backdropAtmosphereCount).toBe(2);
     expect(
-      drawLists.atmospheres
-        .slice(0, drawLists.atmosphereCount)
+      drawLists.backdropAtmospheres
+        .slice(0, drawLists.backdropAtmosphereCount)
         .some((a) => a.kind === ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE)
     ).toBe(true);
     expect(
-      drawLists.atmospheres
-        .slice(0, drawLists.atmosphereCount)
+      drawLists.backdropAtmospheres
+        .slice(0, drawLists.backdropAtmosphereCount)
         .some((a) => a.kind === ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB)
     ).toBe(true);
     expect(drawLists.volumetricCount).toBe(1);
@@ -7720,6 +7766,7 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       drawLists,
       phase2Off
     );
+    expect(drawLists.backdropAtmosphereCount).toBe(0);
     expect(drawLists.atmosphereCount).toBe(0);
     expect(drawLists.volumetricCount).toBe(0);
     cislunarScene.dispose();
@@ -8527,5 +8574,230 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
     expect(ANAMORPHIC_STREAK_FS).toContain("0.55");
     expect(HDR_FILMIC_COMPOSITE_FS).toContain("AGX_INSET");
     expect(HDR_FILMIC_COMPOSITE_FS).toContain("0.28");
+  });
+
+  it("VectorRendererHandle.setMapFocus / getMapFocus round-trips cleanly and executeFourPassPipeline clears depth between Scaled-Space Backdrop and local spacecraft", () => {
+    const mockGl = makeMockWebGL2Context({ colorBufferFloat: true });
+    const canvas = {
+      width: 1280,
+      height: 720,
+      clientWidth: 1280,
+      clientHeight: 720,
+      getContext: (contextId: string) => (contextId === "webgl2" ? mockGl.gl : null),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as HTMLCanvasElement;
+    const renderer = createVectorRenderer(canvas);
+    renderer.resize(1280, 720, 1);
+
+    // Default MapFocusTarget is SYSTEM and round-trips cleanly across all 4 targets
+    expect(renderer.getMapFocus?.()).toBe("SYSTEM");
+    for (const focus of ["EARTH", "SHIP", "MOON", "SYSTEM"] as const) {
+      renderer.setMapFocus?.(focus);
+      expect(renderer.getMapFocus?.()).toBe(focus);
+    }
+
+    const cisSnap = makePhase1CislunarSnapshot({
+      stackConfig: "CSM_LM_DOCKED",
+      engineIgnited: true,
+    });
+    renderer.updateSnapshot(cisSnap);
+
+    // 1. Flight / Chase View -> executes Scaled-Space Backdrop + DEPTH_BUFFER_BIT clear + local passes!
+    mockGl.clearHistory.length = 0;
+    renderer.setCameraMode("CHASE_ORBIT");
+    renderer.render(1000);
+    const DEPTH_ONLY = mockGl.gl.DEPTH_BUFFER_BIT;
+    expect(mockGl.clearHistory.filter((m) => m === DEPTH_ONLY).length).toBeGreaterThanOrEqual(1);
+
+    // 2. Map View (`FREE_ORBIT`) -> unified real-scale depth pass (no mid-frame depth-only clear!)
+    mockGl.clearHistory.length = 0;
+    renderer.setCameraMode("FREE_ORBIT");
+    renderer.setMapFocus?.("MOON");
+    renderer.render(1016);
+    expect(mockGl.clearHistory.filter((m) => m === DEPTH_ONLY).length).toBe(0);
+    expect(renderer.getMapFocus?.()).toBe("MOON");
+
+    renderer.dispose();
+  });
+
+  it("Phase A review regressions: real-scale atmosphere shell clearance at 185 km LEO / 122 km pre-EI / 15 km DOI, isolated ENU FREE_ORBIT distanceM, and non-focused body near-plane protection", () => {
+    // 1. [Sev-1] Real-scale atmosphere outerRadiusM stays below 185.2 km LEO & 15.2 km DOI,
+    //    and AtmospherePipeline uses depth-tested icosphere at 185 km LEO vs sky triangle at 122 km pre-EI!
+    const mockGl = makeMockWebGL2Context();
+    const atmo = new AtmospherePipeline(mockGl.gl);
+    const viewMat = mat4LookAtCameraRelative([0, 0, -100], [0, 1, 0]);
+    const projMat = mat4Perspective(46 * DEG_TO_RAD, 16 / 9, 14_000, 800_000_000);
+    const vpMat = mat4Multiply(projMat, viewMat);
+
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    const stubCtx: SceneContext = {
+      gl: { STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8 } as unknown as WebGL2RenderingContext,
+      linePipeline: {
+        createLineBuffer: () =>
+          ({
+            segmentCount: 0,
+            upload(b: LineSegmentBatch) {
+              (this as { segmentCount: number }).segmentCount = b.segmentCount;
+            },
+            dispose: () => {},
+          }) as unknown as GpuLineBuffer,
+        createSolidMesh: (data: { indices: Uint32Array }) =>
+          ({
+            indexCount: data.indices.length,
+            silhouetteEdgeCount: 12,
+            upload(next: { indices: Uint32Array }) {
+              (this as { indexCount: number }).indexCount = next.indices.length;
+            },
+            dispose: () => {},
+          }) as unknown as GpuSolidMesh,
+      } as unknown as LinePipeline,
+    };
+
+    const cisScene = new CislunarScene();
+    cisScene.initGpu(stubCtx);
+    const camCtrl = new CameraController();
+    camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    const leoSnap = makePhase1CislunarSnapshot({
+      positionEciM: [EARTH_RADIUS + 185_200, 0, 0],
+      stackConfig: "SIVB_STACK",
+    });
+    camCtrl.setMode("CHASE_ORBIT");
+    camCtrl.update(leoSnap, 1 / 60);
+    drawLists.reset();
+    cisScene.prepareFrame(
+      stubCtx,
+      leoSnap,
+      camCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vpMat,
+      1000,
+      drawLists
+    );
+    expect(drawLists.backdropAtmosphereCount).toBe(2);
+    const earthAtmo = drawLists.backdropAtmospheres[0];
+    const moonAtmo = drawLists.backdropAtmospheres[1];
+    expect(earthAtmo.outerRadiusM).toBeCloseTo(EARTH_RADIUS * 1.022, 0);
+    expect(earthAtmo.outerRadiusM - EARTH_RADIUS).toBeLessThan(185_200);
+    expect(moonAtmo.outerRadiusM).toBeCloseTo(MOON_RADIUS * 1.008, 0);
+    expect(moonAtmo.outerRadiusM - MOON_RADIUS).toBeLessThan(15_240);
+
+    // 185.2 km LEO -> bounded depth-tested 3D icosphere (drawElements), NOT fullscreen sky triangle!
+    const elemBeforeLeo = mockGl.drawElementsCalls;
+    const arrBeforeLeo = mockGl.drawArraysCalls;
+    atmo.draw(
+      {
+        ...earthAtmo,
+        centerCamRel: [0, 0, -(EARTH_RADIUS + 185_200)],
+      },
+      vpMat,
+      viewMat,
+      projMat,
+      800_000_000
+    );
+    expect(mockGl.drawElementsCalls).toBe(elemBeforeLeo + 1);
+    expect(mockGl.drawArraysCalls).toBe(arrBeforeLeo);
+
+    // 122 km pre-EI approach -> gracefully uses fullscreen sky triangle (drawArrays)!
+    const elemBeforeEi = mockGl.drawElementsCalls;
+    const arrBeforeEi = mockGl.drawArraysCalls;
+    atmo.draw(
+      {
+        ...earthAtmo,
+        centerCamRel: [0, 0, -(EARTH_RADIUS + 122_000)],
+      },
+      vpMat,
+      viewMat,
+      projMat,
+      800_000_000
+    );
+    expect(mockGl.drawArraysCalls).toBe(arrBeforeEi + 1);
+    expect(mockGl.drawElementsCalls).toBe(elemBeforeEi);
+
+    cisScene.dispose();
+    atmo.dispose();
+
+    // 2. [Sev-2] Zooming to 3,500,000 km in ECI TRANSEARTH_COAST FREE_ORBIT must NOT corrupt
+    //    EARTH_RECOVERY_ENU starting distanceM (480 m) or wind past its 2,500 km clamp!
+    const reentryCtrl = new CameraController();
+    reentryCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    reentryCtrl.setMode("FREE_ORBIT");
+    const eciCoastSnap = makeMockReentrySnapshot({
+      phase: "TRANSEARTH_COAST",
+      recoveryEnu: false,
+      positionM: [180_000_000, -25_000_000, 0],
+    });
+    reentryCtrl.update(eciCoastSnap, 1 / 60);
+    for (let i = 0; i < 20; i++) {
+      reentryCtrl.zoom(2.0);
+    }
+    for (let i = 0; i < 60; i++) {
+      reentryCtrl.update(eciCoastSnap, 0.1);
+    }
+    expect(reentryCtrl.getCameraState().distanceM).toBeGreaterThan(3_000_000_000);
+
+    // Cross Entry Interface into EARTH_RECOVERY_ENU -> starts cleanly at ~480 m, NOT 2,500 km!
+    const entryEnuSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      positionM: [-180_000, 12_000, 56_000],
+      velocityMps: [6_400, -120, -520],
+    });
+    reentryCtrl.update(entryEnuSnap, 1 / 60);
+    expect(reentryCtrl.getCameraState().distanceM).toBeCloseTo(480, 0);
+
+    // Zooming out in EARTH_RECOVERY_ENU clamps strictly to 2,500 km (no dead-zone wind-up!)
+    for (let i = 0; i < 30; i++) {
+      reentryCtrl.zoom(2.0);
+    }
+    for (let i = 0; i < 40; i++) {
+      reentryCtrl.update(entryEnuSnap, 0.1);
+    }
+    expect(reentryCtrl.getCameraState().distanceM).toBeCloseTo(2_500_000, -2);
+    // Single 0.5x zoom-in immediately responds (proves p.distanceM didn't wind past 2,500 km)
+    reentryCtrl.zoom(0.5);
+    for (let i = 0; i < 40; i++) {
+      reentryCtrl.update(entryEnuSnap, 0.1);
+    }
+    expect(reentryCtrl.getCameraState().distanceM).toBeLessThan(1_500_000);
+
+    // 3. [Sev-2] ECI FREE_ORBIT near clip plane caps to <= 0.35 * minBodySurfaceClearanceM
+    //    so orbiting close behind a non-focused planet never slices open its front hemisphere!
+    const mapNearCtrl = new CameraController();
+    mapNearCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    mapNearCtrl.setMode("FREE_ORBIT");
+    mapNearCtrl.setMapFocus("MOON");
+    const moonFocusSnap = makePhase1CislunarSnapshot({
+      positionEciM: [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0],
+      stackConfig: "CSM_LM_DOCKED",
+    });
+    mapNearCtrl.update(moonFocusSnap, 1 / 60);
+    // Orbit around Moon to place camera on the Earth-Moon axis (az = -pi/2 -> total az = pi, el = 0)
+    // and zoom out to ~391,800 km so camera sits just ~1,000 km behind Earth's surface while targeting Moon!
+    mapNearCtrl.orbit(-Math.PI * 0.5, -0.62);
+    const defaultMoonDist = computeFramedDistanceM(MOON_RADIUS * 2.2, 50, 16 / 9, 0.32, 0.56, 0.84);
+    const desiredDist = EARTH_MOON_DISTANCE_M + EARTH_RADIUS + 1_000_000;
+    mapNearCtrl.zoom(desiredDist / defaultMoonDist);
+    for (let i = 0; i < 120; i++) {
+      mapNearCtrl.update(moonFocusSnap, 0.1);
+    }
+    const camSt = mapNearCtrl.getCameraState();
+    const camEci: Vec3 = [
+      moonFocusSnap.vehicle.positionEnuM[0] + camSt.positionEnuM[0],
+      moonFocusSnap.vehicle.positionEnuM[1] + camSt.positionEnuM[1],
+      moonFocusSnap.vehicle.positionEnuM[2] + camSt.positionEnuM[2],
+    ];
+    const earthSurfaceClearance = vec3Length(camEci) - EARTH_RADIUS;
+    expect(earthSurfaceClearance).toBeGreaterThan(EARTH_RADIUS * 0.07); // strictly outside 1.08*R_E
+    expect(earthSurfaceClearance).toBeLessThan(2_000_000); // ~1,000 km behind Earth while targeting Moon 392,000 km away
+    const [cappedNear, mapFar] = mapNearCtrl.computeNearFar();
+    // Uncapped near would be ~391,800 km * 0.004 = ~1,567 km (> 1,000 km Earth clearance -> slices Earth!)
+    // Capped near MUST be strictly <= 0.35 * earthSurfaceClearance so Earth's front hemisphere stays intact!
+    expect(cappedNear).toBeLessThanOrEqual(earthSurfaceClearance * 0.35 + 1);
+    expect(cappedNear).toBeLessThan(earthSurfaceClearance);
+    expect(cappedNear).toBeGreaterThanOrEqual(1_000);
+    expect(cappedNear).toBeLessThan(mapFar);
   });
 });

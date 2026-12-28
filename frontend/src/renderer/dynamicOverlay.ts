@@ -13,6 +13,9 @@
 
 import {
   DEG_TO_RAD,
+  EARTH_MU,
+  EARTH_RADIUS,
+  MOON_MU,
   MOON_ORBIT_OMEGA_RAD_S,
   MOON_RADIUS,
   type CameraMode,
@@ -1463,9 +1466,177 @@ function buildLunarDescentDynamicOverlays(
 const LUNAR_SOI_RING_RADIUS_M = 66_183_000;
 
 /**
+ * Push a crisp KSP-style camera-facing tactical target reticle around a distant
+ * real-scale celestial body in `MAP` (`FREE_ORBIT`) view when its true apparent
+ * screen diameter falls below `28 px`, smoothly fading to `0` alpha across
+ * `pxDiam 14 -> 28` so close-up views show pure unobstructed real-scale globes.
+ */
+export function pushKspMapBodyMarker(
+  batch: LineSegmentBatch,
+  bodyPosCamRel: Vec3,
+  trueRadiusM: number,
+  camDistToBodyM: number,
+  fovRad: number,
+  viewportHeightPx: number,
+  color: Rgba
+): void {
+  if (
+    !Number.isFinite(camDistToBodyM) ||
+    camDistToBodyM <= trueRadiusM * 1.05 ||
+    !Number.isFinite(fovRad) ||
+    fovRad <= 1e-4 ||
+    !Number.isFinite(viewportHeightPx) ||
+    viewportHeightPx <= 1
+  ) {
+    return;
+  }
+
+  const tanHalfFov = Math.tan(fovRad * 0.5);
+  if (tanHalfFov <= 1e-5) {
+    return;
+  }
+
+  const pxDiam = ((2 * trueRadiusM) / camDistToBodyM / (2 * tanHalfFov)) * viewportHeightPx;
+  if (pxDiam >= 28) {
+    return;
+  }
+
+  const fade = clamp((28 - pxDiam) / 14, 0, 1);
+  if (fade <= 1e-3) {
+    return;
+  }
+
+  // Camera-facing orthonormal basis (camera sits at [0, 0, 0])
+  const invD = 1 / camDistToBodyM;
+  const toCamX = -bodyPosCamRel[0] * invD;
+  const toCamY = -bodyPosCamRel[1] * invD;
+  const toCamZ = -bodyPosCamRel[2] * invD;
+  const toCam: Vec3 = [toCamX, toCamY, toCamZ];
+  const ref: Vec3 = Math.abs(toCamZ) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const u = vec3Normalize(vec3Cross(ref, toCam));
+  const v = vec3Cross(toCam, u);
+
+  // Bias slightly toward camera along the exact camera-to-body ray (zero screen shift!)
+  // so the reticle is never depth-occluded by the solid globe surface.
+  const frontBiasM = Math.min(camDistToBodyM * 0.02, trueRadiusM * 1.25);
+  const drawDistM = camDistToBodyM - frontBiasM;
+  const worldPerPx = (2 * drawDistM * tanHalfFov) / viewportHeightPx;
+  const circleR = 22 * worldPerPx;
+  const tickInner = 17.5 * worldPerPx;
+  const tickOuter = 27.5 * worldPerPx;
+
+  const cx = bodyPosCamRel[0] + toCamX * frontBiasM;
+  const cy = bodyPosCamRel[1] + toCamY * frontBiasM;
+  const cz = bodyPosCamRel[2] + toCamZ * frontBiasM;
+  const center: Vec3 = [cx, cy, cz];
+
+  const circleCol = withAlpha(color, color[3] * 0.68 * fade);
+  const tickCol = withAlpha(color, color[3] * 0.88 * fade);
+  batch.pushCircle(center, u, v, circleR, 32, circleCol, 1.15, 0.34 * fade);
+
+  for (const [du, dv] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const) {
+    const p0: Vec3 = [
+      cx + (u[0] * du + v[0] * dv) * tickInner,
+      cy + (u[1] * du + v[1] * dv) * tickInner,
+      cz + (u[2] * du + v[2] * dv) * tickInner,
+    ];
+    const p1: Vec3 = [
+      cx + (u[0] * du + v[0] * dv) * tickOuter,
+      cy + (u[1] * du + v[1] * dv) * tickOuter,
+      cz + (u[2] * du + v[2] * dv) * tickOuter,
+    ];
+    batch.pushSegment(p0, p1, tickCol, 1.3, 0.42 * fade);
+  }
+}
+
+/**
+ * Push a crisp 360-degree real-scale closed Keplerian/circular parking or lunar
+ * orbit around `bodyCenterCamRel`, guaranteed strictly outside `bodyRadiusM`.
+ */
+function pushClosedRealScaleOrbit(
+  batch: LineSegmentBatch,
+  bodyCenterCamRel: Vec3,
+  relPosM: Vec3,
+  relVelMps: Vec3,
+  mu: number,
+  bodyRadiusM: number,
+  color: Rgba
+): void {
+  const rMag = vec3Length(relPosM);
+  if (!Number.isFinite(rMag) || rMag <= bodyRadiusM * 1.001) {
+    return;
+  }
+
+  const h = vec3Cross(relPosM, relVelMps);
+  const hMag = vec3Length(h);
+  const rHat = vec3Normalize(relPosM, [1, 0, 0]);
+  const hHat = hMag > 1e5 ? vec3Scale(h, 1 / hMag) : ([0, 0, 1] as Vec3);
+
+  const segs = 96;
+  const pts: Vec3[] = [];
+
+  if (hMag > 1e5 && mu > 0) {
+    // Specific eccentricity vector: e = (v x h) / mu - r / |r|
+    const vCrossH = vec3Cross(relVelMps, h);
+    const eVec: Vec3 = [
+      vCrossH[0] / mu - rHat[0],
+      vCrossH[1] / mu - rHat[1],
+      vCrossH[2] / mu - rHat[2],
+    ];
+    const ecc = vec3Length(eVec);
+    const semiLatus = (hMag * hMag) / mu;
+    const rPeri = semiLatus / (1 + ecc);
+    const rApo = ecc < 0.99 ? semiLatus / (1 - ecc) : Number.POSITIVE_INFINITY;
+
+    if (
+      Number.isFinite(ecc) &&
+      ecc < 0.72 &&
+      Number.isFinite(rPeri) &&
+      rPeri > bodyRadiusM * 1.002 &&
+      rApo < bodyRadiusM * 25
+    ) {
+      const pHat = ecc > 1e-4 ? vec3Scale(eVec, 1 / ecc) : rHat;
+      const qHat = vec3Normalize(vec3Cross(hHat, pHat), [0, 1, 0]);
+      for (let i = 0; i <= segs; i++) {
+        const theta = (i / segs) * Math.PI * 2;
+        const c = Math.cos(theta);
+        const s = Math.sin(theta);
+        const rad = semiLatus / (1 + ecc * c);
+        pts.push([
+          bodyCenterCamRel[0] + pHat[0] * (rad * c) + qHat[0] * (rad * s),
+          bodyCenterCamRel[1] + pHat[1] * (rad * c) + qHat[1] * (rad * s),
+          bodyCenterCamRel[2] + pHat[2] * (rad * c) + qHat[2] * (rad * s),
+        ]);
+      }
+      batch.pushPolyline(pts, color, 1.55, 0.55, false);
+      return;
+    }
+  }
+
+  // Clean circular real-scale fallback strictly at the spacecraft's actual radius
+  const e2 = vec3Normalize(vec3Cross(hHat, rHat), [0, 1, 0]);
+  for (let i = 0; i <= segs; i++) {
+    const theta = (i / segs) * Math.PI * 2;
+    const c = Math.cos(theta) * rMag;
+    const s = Math.sin(theta) * rMag;
+    pts.push([
+      bodyCenterCamRel[0] + rHat[0] * c + e2[0] * s,
+      bodyCenterCamRel[1] + rHat[1] * c + e2[1] * s,
+      bodyCenterCamRel[2] + rHat[2] * c + e2[2] * s,
+    ]);
+  }
+  batch.pushPolyline(pts, color, 1.55, 0.55, false);
+}
+
+/**
  * Push a crisp glowing tactical spacecraft beacon (3D wireframe octahedron diamond
  * + 3-axis crosshair) at `cgRel` so Apollo 11 remains unmistakably legible across
- * wide orbital and 2-body Earth–Moon zoom-out views (`camDistM > 50 km`).
+ * real-scale Map / System views (`2,000 km .. 3,500,000 km`).
  */
 function pushSpacecraftTacticalBeacon(
   batch: LineSegmentBatch,
@@ -1474,7 +1645,7 @@ function pushSpacecraftTacticalBeacon(
   nowMs: number
 ): void {
   const pulse = 1 + 0.1 * Math.sin(nowMs * 0.001 * 3.8);
-  const dSize = clamp(camDistM * 0.016, 40, 6_000_000) * pulse;
+  const dSize = clamp(camDistM * 0.016, 40, 24_000_000) * pulse;
   // Bias beacon slightly toward camera along the exact camera-to-vehicle ray (zero screen shift!)
   // so its 3D diamond back vertices stay cleanly in front of planetary limb surfaces in orbital views.
   const biasFrac = camDistM > 1 ? Math.min(0.02, (dSize * 1.15) / camDistM) : 0;
@@ -1579,10 +1750,11 @@ function buildCislunarDynamicOverlays(
     pushCislunarPlumes(plumeBatch, snapshot, cameraPosRelM, nowMs);
   }
 
-  // 1b. Wide orbital / 2-body overview tactical spacecraft beacon & Lunar SOI ring
-  if (cameraMode !== "COCKPIT_LPD" && camDistFromVehM > 50_000) {
+  // 1b. KSP MAP (`FREE_ORBIT`) tactical spacecraft beacon, Lunar SOI ring & closed parking/lunar orbits
+  //     Strictly omitted in Flight / Chase views (`cameraMode !== "FREE_ORBIT"`)!
+  if (cameraMode === "FREE_ORBIT") {
     pushSpacecraftTacticalBeacon(batch, cgRel, camDistFromVehM, nowMs);
-    if (overlays.terrainContours && cislunar && camDistFromVehM > 10_000_000) {
+    if (overlays.terrainContours && cislunar) {
       const m = cislunar.moonPositionEciM;
       pushLunarSoiRing(batch, [
         m[0] - combinedOriginEci[0],
@@ -1590,10 +1762,51 @@ function buildCislunarDynamicOverlays(
         m[2] - combinedOriginEci[2],
       ]);
     }
+    if (overlays.predictedPath || overlays.trajectoryRibbon) {
+      if (snapshot.phase === "EARTH_ORBIT") {
+        const earthCenterRel: Vec3 = [
+          -combinedOriginEci[0],
+          -combinedOriginEci[1],
+          -combinedOriginEci[2],
+        ];
+        pushClosedRealScaleOrbit(
+          batch,
+          earthCenterRel,
+          originEci,
+          vehicle.velocityEnuMps,
+          EARTH_MU,
+          EARTH_RADIUS,
+          PALETTE.earthParkingOrbit
+        );
+      } else if (
+        cislunar &&
+        (snapshot.phase === "LUNAR_ORBIT" ||
+          snapshot.phase === "LM_UNDOCKING" ||
+          snapshot.phase === "DOI_BURN")
+      ) {
+        const m = cislunar.moonPositionEciM;
+        const moonCenterRel: Vec3 = [
+          m[0] - combinedOriginEci[0],
+          m[1] - combinedOriginEci[1],
+          m[2] - combinedOriginEci[2],
+        ];
+        const relPosMoon = vec3Sub(originEci, m);
+        const relVelMoon = vec3Sub(vehicle.velocityEnuMps, cislunar.moonVelocityEciMps);
+        pushClosedRealScaleOrbit(
+          batch,
+          moonCenterRel,
+          relPosMoon,
+          relVelMoon,
+          MOON_MU,
+          MOON_RADIUS,
+          PALETTE.earthParkingOrbit
+        );
+      }
+    }
   }
 
-  // 2. CG triad & dominant-body flight vectors (suppressed > 100 km so they never clutter 2-body overview)
-  if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD" && camDistFromVehM <= 100_000) {
+  // 2. CG triad & dominant-body flight vectors (local Flight / Chase views only)
+  if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD" && cameraMode !== "FREE_ORBIT") {
     const isMoonDom = cislunar?.dominantBody === "MOON";
     const relVel: Vec3 =
       isMoonDom && cislunar
@@ -2373,10 +2586,11 @@ function buildReentryDynamicOverlays(
       );
     }
 
-    // 1b. Wide orbital / 2-body overview tactical spacecraft beacon & Lunar SOI ring
-    if (cameraMode !== "COCKPIT_LPD" && camDistFromVehM > 50_000) {
+    // 1b. KSP MAP (`FREE_ORBIT`) tactical spacecraft beacon, Lunar SOI ring & closed lunar orbit
+    //     Strictly omitted in Flight / Chase views (`cameraMode !== "FREE_ORBIT"`)!
+    if (cameraMode === "FREE_ORBIT") {
       pushSpacecraftTacticalBeacon(batch, cgRel, camDistFromVehM, nowMs);
-      if (overlays.terrainContours && cislunar && camDistFromVehM > 10_000_000) {
+      if (overlays.terrainContours && cislunar) {
         const m = cislunar.moonPositionEciM;
         pushLunarSoiRing(batch, [
           m[0] - combinedOriginEci[0],
@@ -2384,10 +2598,33 @@ function buildReentryDynamicOverlays(
           m[2] - combinedOriginEci[2],
         ]);
       }
+      if (
+        (overlays.predictedPath || overlays.trajectoryRibbon) &&
+        cislunar &&
+        snapshot.phase === "LM_JETTISON"
+      ) {
+        const m = cislunar.moonPositionEciM;
+        const moonCenterRel: Vec3 = [
+          m[0] - combinedOriginEci[0],
+          m[1] - combinedOriginEci[1],
+          m[2] - combinedOriginEci[2],
+        ];
+        const relPosMoon = vec3Sub(vPos, m);
+        const relVelMoon = vec3Sub(vehicle.velocityEnuMps, cislunar.moonVelocityEciMps);
+        pushClosedRealScaleOrbit(
+          batch,
+          moonCenterRel,
+          relPosMoon,
+          relVelMoon,
+          MOON_MU,
+          MOON_RADIUS,
+          PALETTE.earthParkingOrbit
+        );
+      }
     }
 
-    // 2. CG triad, velocity, commanded acceleration, dominant-body gravity & SPS axis (close-up only)
-    if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD" && camDistFromVehM <= 100_000) {
+    // 2. CG triad, velocity, commanded acceleration, dominant-body gravity & SPS axis (Flight / Chase only)
+    if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD" && cameraMode !== "FREE_ORBIT") {
       const isMoonNear =
         cislunar !== undefined && vec3Length(vec3Sub(vPos, cislunar.moonPositionEciM)) < 66_000_000;
       const relVel: Vec3 =

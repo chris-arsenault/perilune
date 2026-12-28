@@ -19,6 +19,7 @@ import {
   type CameraMode,
   type CameraState,
   type GraphicsSettings,
+  type MapFocusTarget,
   type ObservatorySnapshot,
   type RenderOverlayFlags,
   type TerrainPatchMeta,
@@ -251,6 +252,130 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       ctx.enable(ctx.BLEND);
       ctx.blendFunc(ctx.SRC_ALPHA, ctx.ONE);
       linePipeline.drawStarfield(viewProjMat, dpr);
+    }
+
+    // =========================================================================
+    // KSP DUAL-LAYER SCALED-SPACE BACKDROP PASS (real-scale Earth & Moon behind
+    // local spacecraft, followed by depth-buffer clear for crisp local 0.25m..250km)
+    // =========================================================================
+    if (drawLists.hasBackdrop) {
+      // Backdrop Pass 1: Lit Dark Technical Surfaces / Depth Occluders
+      ctx.enable(ctx.DEPTH_TEST);
+      ctx.depthFunc(ctx.LEQUAL);
+      ctx.depthMask(true);
+      ctx.disable(ctx.BLEND);
+      ctx.disable(ctx.CULL_FACE);
+      ctx.enable(ctx.POLYGON_OFFSET_FILL);
+      ctx.polygonOffset(1.4, 2.0);
+
+      surfaceDrawOpts.baseColor = PALETTE.voidBg;
+      surfaceDrawOpts.lighting = drawLists.lighting;
+      surfaceDrawOpts.graphics = graphics;
+
+      for (let i = 0; i < drawLists.backdropOccluderCount; i++) {
+        const slot = drawLists.backdropOccluders[i];
+        if (slot.mesh) {
+          surfaceDrawOpts.mvp = slot.mvp;
+          surfaceDrawOpts.modelMat = slot.modelMat;
+          surfaceDrawOpts.surfaceKind = slot.surfaceKind;
+          surfaceDrawOpts.rimColor = slot.rimColor;
+          surfaceDrawOpts.rimIntensity = slot.rimIntensity;
+          surfaceDrawOpts.terrainOriginEnu = slot.terrainOriginEnu;
+          linePipeline.drawSolidSurface(slot.mesh, surfaceDrawOpts);
+        }
+      }
+      ctx.disable(ctx.POLYGON_OFFSET_FILL);
+
+      // Backdrop Pass 1b: Analytical Ray-Marched Earth & Moon Atmospheres
+      if (graphics.rayMarchedAtmosphere && drawLists.backdropAtmosphereCount > 0) {
+        ctx.enable(ctx.DEPTH_TEST);
+        ctx.depthFunc(ctx.LEQUAL);
+        ctx.depthMask(false);
+        ctx.enable(ctx.BLEND);
+        ctx.blendFunc(ctx.SRC_ALPHA, ctx.ONE);
+        for (let i = 0; i < drawLists.backdropAtmosphereCount; i++) {
+          atmospherePipeline.draw(
+            drawLists.backdropAtmospheres[i],
+            drawLists.backdropViewProjMat,
+            viewMat,
+            drawLists.backdropProjMat,
+            drawLists.backdropFarPlaneM
+          );
+        }
+        ctx.disable(ctx.CULL_FACE);
+      }
+
+      // Backdrop Pass 2: X-Ray Back-Edges (DEPTH_TEST = GREATER)
+      ctx.enable(ctx.DEPTH_TEST);
+      ctx.depthFunc(ctx.GREATER);
+      ctx.depthMask(false);
+      ctx.enable(ctx.BLEND);
+      ctx.blendFunc(ctx.SRC_ALPHA, ctx.ONE_MINUS_SRC_ALPHA);
+
+      drawOpts.widthPxRes = fbWidth;
+      drawOpts.heightPxRes = fbHeight;
+      drawOpts.dpr = dpr;
+      drawOpts.bloomOnly = false;
+
+      for (let i = 0; i < drawLists.backdropXrayLineCount; i++) {
+        const slot = drawLists.backdropXrayLines[i];
+        if (!slot.buffer) {
+          continue;
+        }
+        drawOpts.mvp = slot.mvp;
+        drawOpts.widthScale = slot.widthScale;
+        drawOpts.distanceTaper = slot.distanceTaper;
+        drawOpts.alphaScale = slot.alphaScale;
+        drawOpts.colorOverride = slot.colorOverride;
+        drawOpts.colorOverrideMix = slot.colorOverrideMix;
+        linePipeline.drawLines(slot.buffer, drawOpts);
+      }
+
+      // Backdrop Pass 3: Front Primary Crisp Edges (DEPTH_TEST = LEQUAL)
+      ctx.depthFunc(ctx.LEQUAL);
+      ctx.depthMask(false);
+      ctx.blendFunc(ctx.SRC_ALPHA, ctx.ONE_MINUS_SRC_ALPHA);
+
+      drawOpts.widthScale = 1.0;
+      drawOpts.alphaScale = 1.0;
+      drawOpts.colorOverride = undefined;
+      drawOpts.colorOverrideMix = 0.0;
+      drawOpts.bloomOnly = false;
+
+      for (let i = 0; i < drawLists.backdropFrontLineCount; i++) {
+        const slot = drawLists.backdropFrontLines[i];
+        if (!slot.buffer) {
+          continue;
+        }
+        drawOpts.mvp = slot.mvp;
+        drawOpts.distanceTaper = slot.distanceTaper;
+        linePipeline.drawLines(slot.buffer, drawOpts);
+      }
+
+      // Backdrop Pass 3a: View-Dependent GPU Silhouette Contours
+      if (graphics.silhouetteContours) {
+        silhouetteDrawOpts.widthPxRes = fbWidth;
+        silhouetteDrawOpts.heightPxRes = fbHeight;
+        silhouetteDrawOpts.dpr = dpr;
+        for (let i = 0; i < drawLists.backdropOccluderCount; i++) {
+          const slot = drawLists.backdropOccluders[i];
+          if (!slot.drawSilhouette || !slot.mesh || slot.mesh.silhouetteEdgeCount === 0) {
+            continue;
+          }
+          silhouetteDrawOpts.mvp = slot.mvp;
+          silhouetteDrawOpts.modelMat = slot.modelMat;
+          silhouetteDrawOpts.color = slot.silhouetteColor;
+          silhouetteDrawOpts.widthPx = slot.silhouetteWidthPx;
+          silhouetteDrawOpts.distanceTaper = 0;
+          linePipeline.drawSilhouettes(slot.mesh, silhouetteDrawOpts);
+        }
+      }
+
+      // Clear ONLY depth buffer so local spacecraft Passes 1-3 render cleanly ON TOP
+      // with full 24-bit precision across local near = 0.25 m .. far = 250 km!
+      ctx.depthMask(true);
+      ctx.clearDepth(1.0);
+      ctx.clear(ctx.DEPTH_BUFFER_BIT);
     }
 
     // =========================================================================
@@ -523,6 +648,12 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     camera.setMode(mode);
   };
 
+  const setMapFocus = (focus: MapFocusTarget): void => {
+    camera.setMapFocus(focus);
+  };
+
+  const getMapFocus = (): MapFocusTarget => camera.getMapFocus();
+
   const orbitCamera = (deltaAzimuthRad: number, deltaElevationRad: number): void => {
     camera.orbit(deltaAzimuthRad, deltaElevationRad);
   };
@@ -577,6 +708,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     drawLists.reset();
     drawLists.graphics = graphics;
     drawLists.lighting.timeSec = nowMs * 0.001;
+    drawLists.setCameraFrame(viewMat, fbWidth / fbHeight, cssHeight);
     scene.prepareFrame(
       sharedGpu.sceneCtx,
       snapshot,
@@ -606,6 +738,8 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     updateSnapshot,
     setTerrainMeta,
     setCameraMode,
+    setMapFocus,
+    getMapFocus,
     orbitCamera,
     zoomCamera,
     setOverlays,

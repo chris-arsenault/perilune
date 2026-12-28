@@ -1726,8 +1726,8 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: `Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-track stage-adaptive Voltaflora soundtrack.`,
-      howToRead: `Music crossfades automatically across all ${SOUNDTRACK_TRACK_COUNT} mission cues spanning Saturn V Launch, Cislunar Coast & LOI, Lunar Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Pacific Splashdown.`,
+      what: `Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-track live real-time Voltaflora WebAssembly synth soundtrack.`,
+      howToRead: `Voltaflora synthesizes all ${SOUNDTRACK_TRACK_COUNT} mission cues live from bundled .vf patches—modulating filter cutoff, tape warmth, shimmer space, percussion, and tempo in real time with thrust, Max-Q, plasma blackout, and orbital coasts.`,
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked
@@ -1736,7 +1736,7 @@ export function buildAudioPopup(
       means: soundState.muted
         ? "All music and cockpit sound effects are silenced. Click to unmute."
         : soundState.unlocked
-          ? `Audio active — currently scoring the ${soundState.activeStage} mission phase.`
+          ? `Audio active — currently synthesizing the ${soundState.activeStage} mission phase.`
           : "Browsers require one click to unlock Web Audio. Click to enable audio.",
       tone: soundState.muted ? "muted" : "emerald",
     };
@@ -1747,7 +1747,7 @@ export function buildAudioPopup(
       category: "TRANSPORT",
       title: "STAGE-REACTIVE SOUNDTRACK",
       badge: { label: soundState.musicEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-      what: `Toggles the ${SOUNDTRACK_TRACK_COUNT}-track Voltaflora mission soundtrack spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with smooth equal-power crossfades.`,
+      what: `Toggles the ${SOUNDTRACK_TRACK_COUNT}-track live Voltaflora WebAssembly synth soundtrack spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with dynamic telemetry modulation and smooth dip-swaps.`,
       howToRead:
         "Independent from cockpit SFX — mute music while keeping DSKY beeps and thruster audio.",
       now: soundState.musicEnabled ? `ON (${soundState.activeTrackTitle})` : "OFF",

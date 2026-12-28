@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { createSynth, type Synth, type SynthOptions } from "voltaflora/engine";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CISLUNAR_LOI_STAGE,
   CM_REENTRY_SPEC,
@@ -20,8 +21,12 @@ import {
 } from "../contracts";
 import {
   PeriluneSoundEngine,
+  SOUNDTRACK_DOCUMENTS,
   SOUNDTRACK_TRACKS,
+  TRACK_ADAPTIVE_PROFILES,
+  computeAdaptiveSynthParams,
   phaseToSoundtrackStage,
+  selectTrackForSnapshot,
   type SoundtrackTrackId,
 } from "./soundEngine";
 
@@ -231,9 +236,9 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     const tracks = Object.values(SOUNDTRACK_TRACKS);
     expect(tracks).toHaveLength(13);
     for (const track of tracks) {
-      expect(track.url.startsWith("./audio/")).toBe(true);
-      expect(track.url.endsWith(".mp3")).toBe(true);
       expect(track.sourceDoc.endsWith(".vf.txt")).toBe(true);
+      expect(SOUNDTRACK_DOCUMENTS[track.id]).toContain("Voltaflora project 1");
+      expect(TRACK_ADAPTIVE_PROFILES[track.id].bpm).toBe(track.bpm);
       expect(track.phases.length).toBeGreaterThan(0);
       expect(track.bpm).toBeGreaterThanOrEqual(60);
     }
@@ -241,7 +246,6 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["ascent-liftoff"]).toMatchObject({
       id: "ascent-liftoff",
       title: "Tranquility Liftoff",
-      url: "./audio/ascent-liftoff.mp3",
       sourceDoc: "ascent-liftoff.vf.txt",
       primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
       bpm: 88,
@@ -249,7 +253,6 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["ascent-rendezvous"]).toMatchObject({
       id: "ascent-rendezvous",
       title: "Columbia Rendezvous",
-      url: "./audio/ascent-rendezvous.mp3",
       sourceDoc: "ascent-rendezvous.vf.txt",
       primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
       bpm: 70,
@@ -257,7 +260,6 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["return-reentry"]).toMatchObject({
       id: "return-reentry",
       title: "Homeward Plasma",
-      url: "./audio/return-reentry.mp3",
       sourceDoc: "return-reentry.vf.txt",
       primaryStage: "TEI_REENTRY_SPLASHDOWN",
       bpm: 84,
@@ -265,7 +267,6 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["return-splashdown"]).toMatchObject({
       id: "return-splashdown",
       title: "Pacific Homecoming",
-      url: "./audio/return-splashdown.mp3",
       sourceDoc: "return-splashdown.vf.txt",
       primaryStage: "TEI_REENTRY_SPLASHDOWN",
       bpm: 66,
@@ -430,7 +431,6 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["cislunar-coast"]).toMatchObject({
       id: "cislunar-coast",
       title: "Translunar Drift",
-      url: "./audio/cislunar-coast.mp3",
       sourceDoc: "cislunar-coast.vf.txt",
       primaryStage: "CISLUNAR_LOI",
       bpm: 66,
@@ -438,7 +438,6 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["cislunar-loi"]).toMatchObject({
       id: "cislunar-loi",
       title: "Far Side Capture",
-      url: "./audio/cislunar-loi.mp3",
       sourceDoc: "cislunar-loi.vf.txt",
       primaryStage: "CISLUNAR_LOI",
       bpm: 82,
@@ -1681,5 +1680,552 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(smJettSpy).not.toHaveBeenCalled();
     expect(blackoutStartSpy).not.toHaveBeenCalled();
     engine.dispose();
+  });
+});
+
+interface MockParam {
+  value: number;
+  setValueAtTime: ReturnType<typeof vi.fn>;
+  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+  setTargetAtTime: ReturnType<typeof vi.fn>;
+  cancelScheduledValues: ReturnType<typeof vi.fn>;
+}
+
+function makeMockAudioParam(initial = 0): MockParam {
+  return {
+    value: initial,
+    setValueAtTime: vi.fn(),
+    linearRampToValueAtTime: vi.fn(),
+    exponentialRampToValueAtTime: vi.fn(),
+    setTargetAtTime: vi.fn(),
+    cancelScheduledValues: vi.fn(),
+  };
+}
+
+function makeMockAudioContext() {
+  const createdGains: Array<{ gain: MockParam; connect: ReturnType<typeof vi.fn> }> = [];
+  const ctx = {
+    state: "running" as AudioContextState,
+    sampleRate: 48_000,
+    currentTime: 0,
+    destination: { kind: "destination" } as unknown as AudioDestinationNode,
+    resume: vi.fn(async () => {
+      ctx.state = "running";
+    }),
+    close: vi.fn(async () => {
+      ctx.state = "closed";
+    }),
+    createGain: vi.fn(() => {
+      const node = {
+        gain: makeMockAudioParam(1),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      createdGains.push(node);
+      return node;
+    }),
+    createBuffer: vi.fn((_ch: number, len: number) => ({
+      getChannelData: () => new Float32Array(len),
+    })),
+    createBufferSource: vi.fn(() => ({
+      buffer: null,
+      loop: false,
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    })),
+    createBiquadFilter: vi.fn(() => ({
+      type: "lowpass",
+      frequency: makeMockAudioParam(440),
+      Q: makeMockAudioParam(1),
+      connect: vi.fn(),
+    })),
+    createOscillator: vi.fn(() => ({
+      type: "sine",
+      frequency: makeMockAudioParam(440),
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    })),
+  };
+  return { ctx: ctx as unknown as AudioContext, raw: ctx, createdGains };
+}
+
+function makeMockSynth(): {
+  synth: Synth;
+  play: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+  dispose: ReturnType<typeof vi.fn>;
+  set: ReturnType<typeof vi.fn>;
+  load: ReturnType<typeof vi.fn>;
+  setTempo: ReturnType<typeof vi.fn>;
+} {
+  const play = vi.fn(async () => undefined);
+  const stop = vi.fn();
+  const dispose = vi.fn();
+  const set = vi.fn();
+  const load = vi.fn();
+  const setTempo = vi.fn();
+  const synth = {
+    play,
+    stop,
+    dispose,
+    set,
+    load,
+    setTempo,
+    setTranspose: vi.fn(),
+    setLoop: vi.fn(),
+    instrument: vi.fn(),
+    drums: { set: vi.fn(), setPattern: vi.fn() },
+    fx: vi.fn(),
+    sequence: { set: vi.fn() },
+  } as unknown as Synth;
+  return { synth, play, stop, dispose, set, load, setTempo };
+}
+
+describe("Voltaflora real engine document & adaptive knob validation", () => {
+  it("parses all 13 bundled .vf.txt documents through real createSynth and validates adaptive knobs across calm, intense, blackout, and NaN telemetry", () => {
+    const trackIds = Object.keys(SOUNDTRACK_TRACKS) as SoundtrackTrackId[];
+    expect(trackIds).toHaveLength(13);
+
+    const calmCoast = makeAudioTestSnapshot(
+      120_000,
+      "TRANSLUNAR_COAST",
+      undefined,
+      CISLUNAR_LOI_STAGE,
+      makeCislunarAudioState({ stackConfig: "CSM_LM_DOCKED", lmDocked: true })
+    );
+    const intenseLaunch = makeAudioTestSnapshot(
+      82,
+      "S1C_BOOST",
+      {
+        ...makeLaunchAudioState(1),
+        engineThrustN: 34_000_000,
+        aero: { ...makeLaunchAudioState(1).aero, dynamicPressurePa: 34_000 },
+      },
+      LAUNCH_TLI_STAGE
+    );
+    const terminalAlarm = makeAudioTestSnapshot(
+      620,
+      "P66_TERMINAL",
+      undefined,
+      POWERED_DESCENT_STAGE
+    );
+    terminalAlarm.vehicle.dps.ignited = true;
+    terminalAlarm.vehicle.dps.throttleActual = 0.88;
+    terminalAlarm.agc.dsky.alarmCode = 0o1202;
+    terminalAlarm.agc.dsky.alarmCount = 1;
+
+    const reentryClear = makeAudioTestSnapshot(
+      702_300,
+      "ENTRY_PLASMA",
+      undefined,
+      TEI_REENTRY_SPLASHDOWN_STAGE,
+      undefined,
+      1,
+      undefined,
+      undefined,
+      makeReentryAudioState({
+        smJettisoned: true,
+        plasmaIntensity: 0.92,
+        gLoad: 6.4,
+        dynamicPressurePa: 25_000,
+        commBlackout: false,
+      })
+    );
+    const reentryBlackout = makeAudioTestSnapshot(
+      702_310,
+      "ENTRY_PLASMA",
+      undefined,
+      TEI_REENTRY_SPLASHDOWN_STAGE,
+      undefined,
+      1,
+      undefined,
+      undefined,
+      makeReentryAudioState({
+        smJettisoned: true,
+        plasmaIntensity: 0.92,
+        gLoad: 6.4,
+        dynamicPressurePa: 25_000,
+        commBlackout: true,
+      })
+    );
+    const lunarFarSide = makeAudioTestSnapshot(
+      272_000,
+      "LOI_BURN",
+      undefined,
+      CISLUNAR_LOI_STAGE,
+      makeCislunarAudioState({
+        stackConfig: "CSM_LM_DOCKED",
+        lmDocked: true,
+        activeEngine: "SPS",
+        engineIgnited: true,
+        engineThrustN: 91_188,
+        losBehindMoon: true,
+      })
+    );
+    const degenerateNan = makeAudioTestSnapshot(
+      50,
+      "S1C_BOOST",
+      {
+        ...makeLaunchAudioState(1),
+        engineThrustN: Number.NaN,
+        aero: { ...makeLaunchAudioState(1).aero, dynamicPressurePa: Number.POSITIVE_INFINITY },
+      },
+      LAUNCH_TLI_STAGE
+    );
+
+    const testSnapshots = [
+      calmCoast,
+      intenseLaunch,
+      terminalAlarm,
+      reentryClear,
+      reentryBlackout,
+      lunarFarSide,
+      degenerateNan,
+    ];
+
+    for (const trackId of trackIds) {
+      const doc = SOUNDTRACK_DOCUMENTS[trackId];
+      const profile = TRACK_ADAPTIVE_PROFILES[trackId];
+      const synth = createSynth({ document: doc });
+
+      try {
+        for (const snap of testSnapshots) {
+          const { knobs, tempoBpm } = computeAdaptiveSynthParams(trackId, snap);
+
+          expect(Number.isInteger(tempoBpm)).toBe(true);
+          expect(tempoBpm).toBeGreaterThanOrEqual(profile.bpm - 3);
+          expect(tempoBpm).toBeLessThanOrEqual(profile.bpm + 3);
+
+          if (profile.hasDrums) {
+            expect("strips.DrumsVol" in knobs).toBe(true);
+          } else {
+            expect("strips.DrumsVol" in knobs).toBe(false);
+          }
+
+          for (const value of Object.values(knobs)) {
+            expect(Number.isFinite(value)).toBe(true);
+            expect(value).toBeGreaterThanOrEqual(0.04);
+            expect(value).toBeLessThanOrEqual(0.96);
+          }
+
+          // Real Voltaflora knob & tempo validation — throws on unknown or automated knobs
+          expect(() => synth.set(knobs, { fade: 0.4 })).not.toThrow();
+          expect(() => synth.setTempo(tempoBpm, { quantize: "bar" })).not.toThrow();
+        }
+
+        // Verify blackout noticeably darkens lp.Cutoff vs clear reentry plasma
+        const clearParams = computeAdaptiveSynthParams(trackId, reentryClear);
+        const blackoutParams = computeAdaptiveSynthParams(trackId, reentryBlackout);
+        expect(blackoutParams.knobs["lp.Cutoff"]).toBeLessThan(
+          clearParams.knobs["lp.Cutoff"] - 0.15
+        );
+
+        // Verify coast opens shimmer reverb (summer.AVol) relative to intense burn
+        const coastParams = computeAdaptiveSynthParams(trackId, calmCoast);
+        const launchParams = computeAdaptiveSynthParams(trackId, intenseLaunch);
+        expect(coastParams.knobs["summer.AVol"]).toBeGreaterThan(launchParams.knobs["summer.AVol"]);
+      } finally {
+        synth.dispose();
+      }
+    }
+  });
+});
+
+describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
+  const originalWindow = globalThis.window;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      Object.defineProperty(globalThis, "window", {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  function installMockWindowAudioContext() {
+    const mock = makeMockAudioContext();
+    class FakeAudioContext {
+      constructor() {
+        return mock.ctx;
+      }
+    }
+    Object.defineProperty(globalThis, "window", {
+      value: { AudioContext: FakeAudioContext },
+      configurable: true,
+      writable: true,
+    });
+    return mock;
+  }
+
+  it("shares AudioContext + musicGain, boots pending stage track on unlock, handles load/stop/play/mute, throttles adaptive modulation, and disposes synth before closing context", () => {
+    const audioMock = installMockWindowAudioContext();
+    const synthMock = makeMockSynth();
+    const factoryOpts: SynthOptions[] = [];
+    const synthFactory = vi.fn((opts: SynthOptions) => {
+      factoryOpts.push(opts);
+      return synthMock.synth;
+    });
+
+    let fakeNowMs = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => fakeNowMs);
+
+    const engine = new PeriluneSoundEngine({ synthFactory });
+
+    // Queue a non-default stage track BEFORE unlock()
+    const coastSnap = makeAudioTestSnapshot(
+      120_000,
+      "TRANSLUNAR_COAST",
+      undefined,
+      CISLUNAR_LOI_STAGE,
+      makeCislunarAudioState({ stackConfig: "CSM_LM_DOCKED", lmDocked: true })
+    );
+    expect(selectTrackForSnapshot(coastSnap)).toBe("cislunar-coast");
+    engine.updateFromSnapshot(coastSnap);
+    expect(synthFactory).not.toHaveBeenCalled();
+
+    // First user gesture unlocks AudioContext and lazily boots Voltaflora with queued track
+    engine.unlock();
+    expect(synthFactory).toHaveBeenCalledTimes(1);
+    expect(factoryOpts[0].document).toBe(SOUNDTRACK_DOCUMENTS["cislunar-coast"]);
+    expect(factoryOpts[0].context).toBe(audioMock.ctx);
+    // createdGains: [0]=master, [1]=musicGain, [2]=sfxGain, ...
+    expect(factoryOpts[0].destination).toBe(audioMock.createdGains[1]);
+    expect(synthMock.play).toHaveBeenCalledTimes(1);
+    expect(synthMock.play).toHaveBeenCalledWith({ fade: 0.45 });
+
+    // On drumless cislunar-coast, any adaptive synth.set must omit strips.DrumsVol
+    for (const [knobs] of synthMock.set.mock.calls) {
+      expect("strips.DrumsVol" in (knobs as Record<string, number>)).toBe(false);
+    }
+
+    // Switch stage track -> calls synth.load with exact .vf.txt document & fade: 2.2
+    fakeNowMs = 2000;
+    const reentryClearSnap = makeAudioTestSnapshot(
+      702_300,
+      "ENTRY_PLASMA",
+      undefined,
+      TEI_REENTRY_SPLASHDOWN_STAGE,
+      undefined,
+      1,
+      undefined,
+      undefined,
+      makeReentryAudioState({
+        smJettisoned: true,
+        plasmaIntensity: 0.9,
+        gLoad: 6.2,
+        dynamicPressurePa: 22_000,
+        commBlackout: false,
+      })
+    );
+    engine.updateFromSnapshot(reentryClearSnap);
+    expect(synthMock.load).toHaveBeenCalledTimes(1);
+    expect(synthMock.load).toHaveBeenCalledWith(SOUNDTRACK_DOCUMENTS["return-reentry"], {
+      fade: 2.2,
+    });
+
+    // During the swap commit window (< fade/2 + 120ms = 1220ms), adaptive modulation is deferred
+    synthMock.set.mockClear();
+    fakeNowMs = 2400;
+    const reentryBlackoutSnap = makeAudioTestSnapshot(
+      702_302,
+      "ENTRY_PLASMA",
+      undefined,
+      TEI_REENTRY_SPLASHDOWN_STAGE,
+      undefined,
+      1,
+      undefined,
+      undefined,
+      makeReentryAudioState({
+        smJettisoned: true,
+        plasmaIntensity: 0.9,
+        gLoad: 6.2,
+        dynamicPressurePa: 22_000,
+        commBlackout: true,
+      })
+    );
+    engine.updateFromSnapshot(reentryBlackoutSnap);
+    expect(synthMock.set).not.toHaveBeenCalled();
+
+    // Once past the swap commit window (>= 3220ms), adaptive modulation applies cleanly from baseline
+    fakeNowMs = 3300;
+    engine.updateFromSnapshot(reentryBlackoutSnap);
+    expect(synthMock.set).toHaveBeenCalledTimes(1);
+    const [blackoutKnobs, blackoutOpts] = synthMock.set.mock.calls[0] as [
+      Record<string, number>,
+      { fade?: number },
+    ];
+    expect(blackoutOpts).toEqual({ fade: 0.45 });
+    expect(blackoutKnobs["lp.Cutoff"]).toBeLessThan(
+      TRACK_ADAPTIVE_PROFILES["return-reentry"].lpCutoff - 0.1
+    );
+    expect("strips.DrumsVol" in blackoutKnobs).toBe(true);
+
+    // Within < 250ms throttle window, another snapshot does NOT call synth.set
+    fakeNowMs = 3400;
+    engine.updateFromSnapshot(reentryClearSnap);
+    expect(synthMock.set).toHaveBeenCalledTimes(1);
+
+    // After >= 250ms with identical blackout snapshot (delta < 0.012), skips synth.set
+    fakeNowMs = 3700;
+    engine.updateFromSnapshot(reentryBlackoutSnap);
+    expect(synthMock.set).toHaveBeenCalledTimes(1);
+
+    // setMusicEnabled(false) stops synth; switching tracks while stopped uses { fade: 0 } on resume
+    engine.setMusicEnabled(false);
+    expect(synthMock.stop).toHaveBeenCalledWith({ fade: 0.35 });
+    fakeNowMs = 4000;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_600,
+        "SPLASHDOWN",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          splashedDown: true,
+        })
+      )
+    );
+    expect(synthMock.load).toHaveBeenCalledTimes(1);
+    engine.setMusicEnabled(true);
+    expect(synthMock.load).toHaveBeenCalledTimes(2);
+    expect(synthMock.load).toHaveBeenLastCalledWith(SOUNDTRACK_DOCUMENTS["return-splashdown"], {
+      fade: 0,
+    });
+    expect(synthMock.play).toHaveBeenCalledTimes(2);
+    expect(synthMock.play).toHaveBeenLastCalledWith({ fade: 0.45 });
+
+    // setMuted(true) stops synth; setMuted(false) resumes play
+    engine.setMuted(true);
+    expect(synthMock.stop).toHaveBeenCalledTimes(2);
+    engine.setMuted(false);
+    expect(synthMock.play).toHaveBeenCalledTimes(3);
+
+    // dispose() disposes Voltaflora synth BEFORE closing the host-owned AudioContext
+    const callOrder: string[] = [];
+    synthMock.dispose.mockImplementation(() => callOrder.push("synth.dispose"));
+    audioMock.raw.close.mockImplementation(async () => {
+      callOrder.push("ctx.close");
+    });
+    engine.dispose();
+    expect(callOrder).toEqual(["synth.dispose", "ctx.close"]);
+  });
+
+  it("ignores stale play() rejections across rapid play -> stop -> play without breaking subsequent stop()", async () => {
+    installMockWindowAudioContext();
+    const synthMock = makeMockSynth();
+
+    let rejectFirstPlay!: (err: Error) => void;
+    const firstPlayPromise = new Promise<void>((_resolve, reject) => {
+      rejectFirstPlay = reject;
+    });
+    synthMock.play.mockReturnValueOnce(firstPlayPromise).mockResolvedValueOnce(undefined);
+
+    const engine = new PeriluneSoundEngine({ synthFactory: () => synthMock.synth });
+
+    // Play #1 starts (pending)
+    engine.unlock();
+    expect(synthMock.play).toHaveBeenCalledTimes(1);
+
+    // Rapid stop -> play #2 supersedes play #1
+    engine.setMusicEnabled(false);
+    expect(synthMock.stop).toHaveBeenCalledTimes(1);
+    engine.setMusicEnabled(true);
+    expect(synthMock.play).toHaveBeenCalledTimes(2);
+
+    // Stale play #1 rejects AFTER play #2 succeeded — must NOT clobber musicPlaying or dispose synth
+    rejectFirstPlay(new Error("Stale interrupted play"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(synthMock.dispose).not.toHaveBeenCalled();
+
+    // Subsequent stop() still fires because musicPlaying remained true
+    engine.setMusicEnabled(false);
+    expect(synthMock.stop).toHaveBeenCalledTimes(2);
+    engine.dispose();
+  });
+
+  it("falls back gracefully when AudioWorklet/createSynth fails, stops retry storms, and guards post-dispose resume()", async () => {
+    const audioMock = installMockWindowAudioContext();
+
+    // Case 1: createSynth throws synchronously (e.g. stripped browser)
+    const engine1 = new PeriluneSoundEngine({
+      synthFactory: () => {
+        throw new Error("AudioWorklet unsupported");
+      },
+    });
+    expect(() => engine1.unlock()).not.toThrow();
+    expect(engine1.getState().unlocked).toBe(true);
+    // Procedural DSKY SFX still runs cleanly through AudioContext
+    const oscCallsBefore = audioMock.raw.createOscillator.mock.calls.length;
+    expect(() => engine1.playDskyKey("ENTR")).not.toThrow();
+    expect(audioMock.raw.createOscillator.mock.calls.length).toBeGreaterThan(oscCallsBefore);
+    engine1.dispose();
+
+    // Case 2: synth.play() rejects asynchronously on a running AudioContext -> sets synthFailed,
+    // disposes failed synth, and prevents repeated retries on subsequent unlock() gestures
+    const rejectingSynth = makeMockSynth();
+    rejectingSynth.play.mockRejectedValue(new Error("AudioWorklet requires HTTPS"));
+    const failingFactory = vi.fn(() => rejectingSynth.synth);
+    const engine2 = new PeriluneSoundEngine({ synthFactory: failingFactory });
+    expect(() => engine2.unlock()).not.toThrow();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejectingSynth.dispose).toHaveBeenCalledTimes(1);
+    expect(rejectingSynth.play).toHaveBeenCalledTimes(1);
+
+    // Subsequent gesture unlocks do NOT retry synthFactory or synth.play(), while SFX keep working
+    engine2.unlock();
+    engine2.unlock();
+    expect(failingFactory).toHaveBeenCalledTimes(1);
+    expect(rejectingSynth.play).toHaveBeenCalledTimes(1);
+    const oscBefore2 = audioMock.raw.createOscillator.mock.calls.length;
+    expect(() => engine2.playDskyKey("PRO")).not.toThrow();
+    expect(audioMock.raw.createOscillator.mock.calls.length).toBeGreaterThan(oscBefore2);
+    engine2.dispose();
+
+    // Case 3: dispose() while suspended AudioContext.resume() is pending does not boot synth
+    const suspendedMock = makeMockAudioContext();
+    suspendedMock.raw.state = "suspended";
+    let resolveResume!: () => void;
+    suspendedMock.raw.resume.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = () => {
+            suspendedMock.raw.state = "running";
+            resolve();
+          };
+        })
+    );
+    class SuspendedAudioContext {
+      constructor() {
+        return suspendedMock.ctx;
+      }
+    }
+    Object.defineProperty(globalThis, "window", {
+      value: { AudioContext: SuspendedAudioContext },
+      configurable: true,
+      writable: true,
+    });
+    const postDisposeFactory = vi.fn(() => makeMockSynth().synth);
+    const engine3 = new PeriluneSoundEngine({ synthFactory: postDisposeFactory });
+    engine3.unlock();
+    engine3.dispose();
+    resolveResume();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postDisposeFactory).not.toHaveBeenCalled();
   });
 });

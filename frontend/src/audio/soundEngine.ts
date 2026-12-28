@@ -1,51 +1,52 @@
 /**
- * Perilune Procedural Web Audio SFX & Stage-Reactive Voltaflora Soundtrack Engine.
+ * Perilune Procedural Web Audio SFX & Live Adaptive Voltaflora Soundtrack Engine.
  *
- * - Plays 13 stage-tagged, soothing-to-exciting Voltaflora soundtrack loops with smooth
- *   equal-power crossfades across all 5 Apollo 11 mission stages and flight phases:
+ * - Synthesizes 13 stage-tagged, soothing-to-exciting Voltaflora 1 patches live in
+ *   real time via `voltaflora/engine` (WebAssembly AudioWorklet DSP) with smooth
+ *   dip-swaps and continuous telemetry-driven modulation (thrust, Max-Q, reentry
+ *   plasma/comm blackout, orbital coasts) across all 5 Apollo 11 mission stages:
  *   - Saturn V Launch (`LAUNCH_TLI`):
- *     - `./audio/launch-ascent.mp3` ("Cape Ignition" — LC-39A liftoff & Max-Q)
- *     - `./audio/launch-climb.mp3` ("Upper Atmosphere" — S-II, S-IVB & TLI vacuum boost)
- *     - `./audio/launch-orbit.mp3` ("Earth Horizon" — 185 km Earth Parking Orbit)
+ *     - `launch-ascent.vf.txt` ("Cape Ignition" — LC-39A liftoff & Max-Q)
+ *     - `launch-climb.vf.txt` ("Upper Atmosphere" — S-II, S-IVB & TLI vacuum boost)
+ *     - `launch-orbit.vf.txt` ("Earth Horizon" — 185 km Earth Parking Orbit)
  *   - Cislunar Coast & LOI (`CISLUNAR_LOI`):
- *     - `./audio/cislunar-coast.mp3` ("Translunar Drift" — TD&E, 73h/60h coasts, MCC & LM sep)
- *     - `./audio/cislunar-loi.mp3` ("Far Side Capture" — LOI-1 burn, Lunar Orbit & DOI)
+ *     - `cislunar-coast.vf.txt` ("Translunar Drift" — TD&E, 73h/60h coasts, MCC & LM sep)
+ *     - `cislunar-loi.vf.txt` ("Far Side Capture" — LOI-1 burn, Lunar Orbit & DOI)
  *   - Lunar Powered Descent (`POWERED_DESCENT`):
- *     - `./audio/descent-braking.mp3` ("Perilune Horizon" — P63 Braking)
- *     - `./audio/descent-approach.mp3` ("High Gate Descent" — P64 Approach)
- *     - `./audio/descent-terminal.mp3` ("Low Gate Hover" — P65/P66 Terminal & shared ABORT cue)
- *     - `./audio/descent-tranquility.mp3` ("Statio Tranquillitatis" — P68 Touchdown & Surface Stay)
+ *     - `descent-braking.vf.txt` ("Perilune Horizon" — P63 Braking)
+ *     - `descent-approach.vf.txt` ("High Gate Descent" — P64 Approach)
+ *     - `descent-terminal.vf.txt` ("Low Gate Hover" — P65/P66 Terminal & shared ABORT cue)
+ *     - `descent-tranquility.vf.txt` ("Statio Tranquillitatis" — P68 Touchdown & Surface Stay)
  *   - Lunar Ascent & Rendezvous (`LUNAR_ASCENT_RENDEZVOUS`):
- *     - `./audio/ascent-liftoff.mp3` ("Tranquility Liftoff" — P12 Ascent, CSI, CDH & 26.6° TPI)
- *     - `./audio/ascent-rendezvous.mp3` ("Columbia Rendezvous" — Coelliptic orbit, TPF & hard dock)
+ *     - `ascent-liftoff.vf.txt` ("Tranquility Liftoff" — P12 Ascent, CSI, CDH & 26.6° TPI)
+ *     - `ascent-rendezvous.vf.txt` ("Columbia Rendezvous" — Coelliptic orbit, TPF & hard dock)
  *   - TEI, Reentry & Splashdown (`TEI_REENTRY_SPLASHDOWN`):
- *     - `./audio/return-reentry.mp3` ("Homeward Plasma" — TEI, MCC-5, SM Jettison, EI & Plasma)
- *     - `./audio/return-splashdown.mp3` ("Pacific Homecoming" — Drogues, 3× Mains & Splashdown)
+ *     - `return-reentry.vf.txt` ("Homeward Plasma" — TEI, MCC-5, SM Jettison, EI & Plasma)
+ *     - `return-splashdown.vf.txt` ("Pacific Homecoming" — Drogues, 3× Mains & Splashdown)
  * - Synthesizes authentic boops & beeps (DSKY keypad tones, radar lock chirp, phase chimes,
  *   1202/1201 caution warble, Contact Light chime, staging clunks, docking latch chime, SECO
  *   chime, SM jettison, blackout static/AOS, chute canopy blooms) and physical shudders
  *   (F-1/J-2 launch & TLI roar, AJ10-137 SPS vacuum hum, Max-Q aerodynamic buffet, DPS/APS
  *   sub-bass, RCS puffs, hypersonic plasma roar, honeycomb-strut touchdown & Pacific splashdown).
- * - Gracefully handles browser autoplay restrictions by unlocking `AudioContext` on the
- *   first user pointer/keyboard gesture.
+ * - Gracefully handles browser autoplay restrictions and AudioWorklet unavailability
+ *   without affecting procedural Web Audio SFX.
  */
 
+import { createSynth, type Synth, type SynthOptions } from "voltaflora/engine";
 import type { DskyKey, GuidancePhase, MissionStageId, ObservatorySnapshot } from "../contracts";
+import {
+  SOUNDTRACK_DOCUMENTS,
+  TRACK_ADAPTIVE_PROFILES,
+  type SoundtrackTrackId,
+  type TrackAdaptiveProfile,
+} from "./trackDocuments";
 
-export type SoundtrackTrackId =
-  | "launch-ascent"
-  | "launch-climb"
-  | "launch-orbit"
-  | "cislunar-coast"
-  | "cislunar-loi"
-  | "descent-braking"
-  | "descent-approach"
-  | "descent-terminal"
-  | "descent-tranquility"
-  | "ascent-liftoff"
-  | "ascent-rendezvous"
-  | "return-reentry"
-  | "return-splashdown";
+export {
+  SOUNDTRACK_DOCUMENTS,
+  TRACK_ADAPTIVE_PROFILES,
+  type SoundtrackTrackId,
+  type TrackAdaptiveProfile,
+};
 
 /** Alias preserved for UI/state consumers. */
 export type SoundtrackStageId = SoundtrackTrackId;
@@ -53,8 +54,7 @@ export type SoundtrackStageId = SoundtrackTrackId;
 export interface SoundtrackMeta {
   readonly id: SoundtrackTrackId;
   readonly title: string;
-  readonly url: string;
-  /** Corresponding Voltaflora authoring source in `src/audio/tracks/`. */
+  /** Bundled Voltaflora 1 authoring source in `src/audio/tracks/`. */
   readonly sourceDoc: string;
   /** Primary mission stage this track was composed for. */
   readonly primaryStage: MissionStageId;
@@ -70,7 +70,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "launch-ascent": {
     id: "launch-ascent",
     title: "Cape Ignition",
-    url: "./audio/launch-ascent.mp3",
     sourceDoc: "launch-ascent.vf.txt",
     primaryStage: "LAUNCH_TLI",
     phases: ["PRE_LAUNCH", "S1C_BOOST"],
@@ -80,7 +79,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "launch-climb": {
     id: "launch-climb",
     title: "Upper Atmosphere",
-    url: "./audio/launch-climb.mp3",
     sourceDoc: "launch-climb.vf.txt",
     primaryStage: "LAUNCH_TLI",
     phases: ["S2_BOOST", "S4B_BOOST", "TLI_BURN"],
@@ -91,7 +89,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "launch-orbit": {
     id: "launch-orbit",
     title: "Earth Horizon",
-    url: "./audio/launch-orbit.mp3",
     sourceDoc: "launch-orbit.vf.txt",
     primaryStage: "LAUNCH_TLI",
     phases: ["EARTH_ORBIT"],
@@ -101,7 +98,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "cislunar-coast": {
     id: "cislunar-coast",
     title: "Translunar Drift",
-    url: "./audio/cislunar-coast.mp3",
     sourceDoc: "cislunar-coast.vf.txt",
     primaryStage: "CISLUNAR_LOI",
     phases: [
@@ -119,7 +115,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "cislunar-loi": {
     id: "cislunar-loi",
     title: "Far Side Capture",
-    url: "./audio/cislunar-loi.mp3",
     sourceDoc: "cislunar-loi.vf.txt",
     primaryStage: "CISLUNAR_LOI",
     phases: ["LOI_BURN", "LUNAR_ORBIT", "DOI_BURN"],
@@ -129,38 +124,34 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "descent-braking": {
     id: "descent-braking",
     title: "Perilune Horizon",
-    url: "./audio/descent-braking.mp3",
     sourceDoc: "descent-braking.vf.txt",
     primaryStage: "POWERED_DESCENT",
     phases: ["PRE_PDI", "P63_BRAKING"],
     mood: "Soothing deep-space braking drift — P63 Powered Descent",
-    bpm: 74,
+    bpm: 72,
   },
   "descent-approach": {
     id: "descent-approach",
     title: "High Gate Descent",
-    url: "./audio/descent-approach.mp3",
     sourceDoc: "descent-approach.vf.txt",
     primaryStage: "POWERED_DESCENT",
     phases: ["P64_APPROACH"],
     mood: "Steady focused pulse — P64 pitchover & visual approach",
-    bpm: 84,
+    bpm: 82,
   },
   "descent-terminal": {
     id: "descent-terminal",
     title: "Low Gate Hover",
-    url: "./audio/descent-terminal.mp3",
     sourceDoc: "descent-terminal.vf.txt",
     primaryStage: "POWERED_DESCENT",
     phases: ["P65_AUTO_LAND", "P66_TERMINAL", "ABORT"],
     reusableFor: ["LAUNCH_TLI:ABORT"],
     mood: "Focused tactile tension — P65/P66 final hover & cross-stage abort cue",
-    bpm: 94,
+    bpm: 92,
   },
   "descent-tranquility": {
     id: "descent-tranquility",
     title: "Statio Tranquillitatis",
-    url: "./audio/descent-tranquility.mp3",
     sourceDoc: "descent-tranquility.vf.txt",
     primaryStage: "POWERED_DESCENT",
     phases: ["P68_LANDED", "SURFACE_STAY"],
@@ -171,7 +162,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "ascent-liftoff": {
     id: "ascent-liftoff",
     title: "Tranquility Liftoff",
-    url: "./audio/ascent-liftoff.mp3",
     sourceDoc: "ascent-liftoff.vf.txt",
     primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
     phases: ["ASCENT_BURN", "CSI_BURN", "CDH_BURN", "TPI_BURN"],
@@ -181,7 +171,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "ascent-rendezvous": {
     id: "ascent-rendezvous",
     title: "Columbia Rendezvous",
-    url: "./audio/ascent-rendezvous.mp3",
     sourceDoc: "ascent-rendezvous.vf.txt",
     primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
     phases: ["ASCENT_ORBIT", "TPF_BRAKING", "LUNAR_DOCKING", "DOCKED_LUNAR_ORBIT"],
@@ -191,7 +180,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "return-reentry": {
     id: "return-reentry",
     title: "Homeward Plasma",
-    url: "./audio/return-reentry.mp3",
     sourceDoc: "return-reentry.vf.txt",
     primaryStage: "TEI_REENTRY_SPLASHDOWN",
     phases: ["TEI_BURN", "MCC_RETURN_BURN", "SM_JETTISON", "ENTRY_INTERFACE", "ENTRY_PLASMA"],
@@ -201,7 +189,6 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
   "return-splashdown": {
     id: "return-splashdown",
     title: "Pacific Homecoming",
-    url: "./audio/return-splashdown.mp3",
     sourceDoc: "return-splashdown.vf.txt",
     primaryStage: "TEI_REENTRY_SPLASHDOWN",
     phases: ["DROGUE_DEPLOY", "MAIN_CHUTES", "SPLASHDOWN"],
@@ -225,6 +212,195 @@ export function phaseToSoundtrackStage(phase: GuidancePhase): SoundtrackTrackId 
   return PHASE_TO_TRACK.get(phase) ?? "descent-braking";
 }
 
+/** Select the appropriate Voltaflora soundtrack track for a telemetry snapshot. */
+export function selectTrackForSnapshot(snapshot: ObservatorySnapshot): SoundtrackTrackId {
+  return phaseToSoundtrackStage(snapshot.phase);
+}
+
+export interface AdaptiveSynthParams {
+  readonly knobs: Record<string, number>;
+  readonly tempoBpm: number;
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function clampKnob(value: number): number {
+  if (!Number.isFinite(value)) return 0.5;
+  return Math.max(0.04, Math.min(0.96, value));
+}
+
+/**
+ * Pure telemetry-to-Voltaflora adaptive parameter mapper.
+ *
+ * Smoothly modulates verified normalized knobs (`lp.Cutoff`, `tape.Drive`,
+ * `summer.AVol`, and `strips.DrumsVol` on rhythmic tracks) plus a subtle ±3 BPM
+ * tempo drift around each track's authored starting sound — keeping the score
+ * mostly soothing while rising cleanly with thrust, Max-Q, plasma heating,
+ * terminal hover, and radio blackout.
+ */
+export function computeAdaptiveSynthParams(
+  trackId: SoundtrackTrackId,
+  snapshot: ObservatorySnapshot
+): AdaptiveSynthParams {
+  const profile = TRACK_ADAPTIVE_PROFILES[trackId];
+
+  // Active propulsion drive (0..1) across Saturn V, Cislunar J-2/SPS, LM DPS, APS & Return SPS
+  let propulsionDrive = 0;
+  if (snapshot.launch) {
+    const thrustN = Number.isFinite(snapshot.launch.engineThrustN)
+      ? Math.max(0, snapshot.launch.engineThrustN)
+      : 0;
+    if (thrustN > 500) {
+      propulsionDrive = Math.max(propulsionDrive, clamp01(Math.pow(thrustN / 34_000_000, 0.42)));
+    }
+  }
+  if (snapshot.cislunar && snapshot.cislunar.engineIgnited) {
+    const thrustN = Number.isFinite(snapshot.cislunar.engineThrustN)
+      ? Math.max(0, snapshot.cislunar.engineThrustN)
+      : 0;
+    if (thrustN > 50) {
+      const refN = snapshot.cislunar.activeEngine === "J2_TLI" ? 1_023_000 : 91_188;
+      propulsionDrive = Math.max(propulsionDrive, clamp01(Math.pow(thrustN / refN, 0.5)));
+    }
+  }
+  if (snapshot.ascent && snapshot.ascent.apsIgnited) {
+    const thrustN = Number.isFinite(snapshot.ascent.apsThrustN)
+      ? Math.max(0, snapshot.ascent.apsThrustN)
+      : 0;
+    if (thrustN > 50) {
+      propulsionDrive = Math.max(propulsionDrive, clamp01(Math.pow(thrustN / 15_570, 0.5)));
+    }
+  }
+  if (snapshot.reentry && !snapshot.reentry.smJettisoned && snapshot.reentry.spsIgnited) {
+    const thrustN = Number.isFinite(snapshot.reentry.spsThrustN)
+      ? Math.max(0, snapshot.reentry.spsThrustN)
+      : 0;
+    if (thrustN > 50) {
+      propulsionDrive = Math.max(propulsionDrive, clamp01(Math.pow(thrustN / 91_188, 0.5)));
+    }
+  }
+  if (snapshot.vehicle?.dps?.ignited) {
+    propulsionDrive = Math.max(propulsionDrive, clamp01(snapshot.vehicle.dps.throttleActual));
+  }
+
+  // Max-Q dynamic pressure drive (0..1)
+  const launchQPa = Number.isFinite(snapshot.launch?.aero?.dynamicPressurePa)
+    ? Math.max(0, snapshot.launch!.aero.dynamicPressurePa)
+    : 0;
+  const reentryQPa = Number.isFinite(snapshot.reentry?.dynamicPressurePa)
+    ? Math.max(0, snapshot.reentry!.dynamicPressurePa)
+    : 0;
+  const maxQDrive = Math.max(clamp01(launchQPa / 35_000), clamp01(reentryQPa / 28_000));
+
+  // Hypersonic reentry plasma & g-load drive (0..1)
+  const plasmaDrive = clamp01(snapshot.reentry?.plasmaIntensity ?? 0);
+  const gLoadRaw = Number.isFinite(snapshot.reentry?.gLoad) ? snapshot.reentry!.gLoad : 0;
+  const gLoadDrive = clamp01((gLoadRaw - 1.2) / 6.0);
+  const reentryDrive = Math.max(plasmaDrive, gLoadDrive * 0.85);
+
+  // Terminal descent & active AGC alarm tension (0..1)
+  const terminalDrive =
+    snapshot.phase === "ABORT"
+      ? 0.75
+      : snapshot.phase === "P65_AUTO_LAND" || snapshot.phase === "P66_TERMINAL"
+        ? 0.55
+        : 0;
+  const alarmDrive =
+    snapshot.agc?.dsky?.alarmCode !== null && snapshot.agc?.dsky?.alarmCode !== undefined
+      ? 0.65
+      : 0;
+
+  const intensity = clamp01(
+    Math.max(
+      propulsionDrive * 0.85,
+      maxQDrive * 0.78,
+      reentryDrive * 0.92,
+      terminalDrive,
+      alarmDrive
+    ) +
+      0.12 * maxQDrive * propulsionDrive +
+      0.15 * alarmDrive
+  );
+
+  // Spaciousness (0..1) opens shimmer reverb in orbital/cislunar coasts & serene phases
+  let baseSpace: number;
+  switch (snapshot.phase) {
+    case "TRANSLUNAR_COAST":
+    case "TRANSEARTH_COAST":
+      baseSpace = 1.0;
+      break;
+    case "P68_LANDED":
+    case "SURFACE_STAY":
+      baseSpace = 0.95;
+      break;
+    case "SPLASHDOWN":
+    case "MAIN_CHUTES":
+      baseSpace = 0.9;
+      break;
+    case "EARTH_ORBIT":
+      baseSpace = 0.85;
+      break;
+    case "LUNAR_ORBIT":
+      baseSpace = 0.8;
+      break;
+    case "TDE_DOCKING":
+    case "LM_UNDOCKING":
+    case "LM_JETTISON":
+    case "ASCENT_ORBIT":
+    case "DOCKED_LUNAR_ORBIT":
+      baseSpace = 0.75;
+      break;
+    case "PRE_LAUNCH":
+    case "PRE_PDI":
+      baseSpace = 0.4;
+      break;
+    default:
+      baseSpace = Math.max(0.05, 0.35 - intensity * 0.3);
+      break;
+  }
+  const spaciousness = clamp01(baseSpace * (1 - 0.45 * propulsionDrive));
+
+  // Radio blackout (1.0 during S-band plasma ionization blackout, 0.55 behind the Moon)
+  const blackout = snapshot.reentry?.commBlackout
+    ? 1.0
+    : snapshot.cislunar?.losBehindMoon
+      ? 0.55
+      : 0.0;
+
+  const knobs: Record<string, number> = {
+    "lp.Cutoff": clampKnob(
+      profile.lpCutoff + 0.11 * (intensity - 0.35) - 0.045 * spaciousness - 0.22 * blackout
+    ),
+    "tape.Drive": clampKnob(profile.tapeDrive + 0.14 * (intensity - 0.25) - 0.04 * spaciousness),
+    "summer.AVol": clampKnob(
+      profile.summerAVol + 0.065 * (spaciousness - 0.45) - 0.055 * intensity
+    ),
+  };
+
+  if (profile.hasDrums) {
+    const preLaunchPullback = snapshot.phase === "PRE_LAUNCH" ? 0.1 : 0;
+    knobs["strips.DrumsVol"] = clampKnob(
+      profile.drumsVol + 0.08 * (intensity - 0.35) - 0.12 * spaciousness - preLaunchPullback
+    );
+  }
+
+  const rawDeltaBpm = Math.round((intensity - 0.45) * 5.0 - spaciousness * 1.5);
+  const deltaBpm = Math.max(-3, Math.min(3, rawDeltaBpm));
+  const tempoBpm = Math.max(35, Math.min(250, Math.round(profile.bpm + deltaBpm)));
+
+  return { knobs, tempoBpm };
+}
+
+export type SynthFactory = (options: SynthOptions) => Synth;
+
+export interface PeriluneSoundEngineOptions {
+  /** Optional synth factory injection for deterministic headless unit tests. */
+  synthFactory?: SynthFactory;
+}
+
 export interface SoundEngineState {
   muted: boolean;
   unlocked: boolean;
@@ -234,15 +410,12 @@ export interface SoundEngineState {
   activeTrackTitle: string;
 }
 
-interface TrackDeck {
-  id: SoundtrackStageId;
-  audio: HTMLAudioElement;
-  gain: GainNode | null;
-  started: boolean;
-  currentGain: number;
-}
-
-const CROSSFADE_SEC = 2.8;
+const TRACK_SWAP_FADE_SEC = 2.2;
+const MUSIC_FADE_IN_SEC = 0.45;
+const MUSIC_FADE_OUT_SEC = 0.35;
+const ADAPTIVE_KNOB_FADE_SEC = 0.45;
+const ADAPTIVE_MOD_INTERVAL_MS = 250;
+const KNOB_CHANGE_THRESHOLD = 0.012;
 const MUSIC_BASE_GAIN = 0.44;
 const SFX_BASE_GAIN = 0.56;
 
@@ -306,13 +479,28 @@ export class PeriluneSoundEngine {
   private plasmaGain: GainNode | null = null;
   private whiteNoiseBuf: AudioBuffer | null = null;
 
-  private decks = new Map<SoundtrackStageId, TrackDeck>();
+  private readonly synthFactory: SynthFactory;
+  private synth: Synth | null = null;
+  private synthFailed = false;
+  private loadedTrack: SoundtrackTrackId | null = null;
+  private musicPlaying = false;
+  private playSeq = 0;
+  private swapCommitGuardUntilMs = 0;
+  private lastAdaptiveModMs = 0;
+  private lastAppliedKnobs: Record<string, number> | null = null;
+  private lastAppliedTempoBpm: number | null = null;
+  private latestSnapshot: ObservatorySnapshot | null = null;
+
   private activeStage: SoundtrackStageId = "launch-ascent";
   private muted = false;
   private musicEnabled = true;
   private sfxEnabled = true;
   private unlocked = false;
   private disposed = false;
+
+  public constructor(options?: PeriluneSoundEngineOptions) {
+    this.synthFactory = options?.synthFactory ?? createSynth;
+  }
 
   // Snapshot edge detectors for procedural SFX triggers
   private prevStageId: MissionStageId | null = null;
@@ -394,6 +582,7 @@ export class PeriluneSoundEngine {
       void this.ctx
         .resume()
         .then(() => {
+          if (this.disposed) return;
           this.unlocked = true;
           this.syncSoundtrackPlayback();
           this.emitState();
@@ -511,71 +700,163 @@ export class PeriluneSoundEngine {
     this.plasmaGain = plasmaGain;
   }
 
-  private ensureTrackDeck(stage: SoundtrackStageId): TrackDeck | null {
-    if (this.disposed || typeof Audio === "undefined") return null;
-    const existing = this.decks.get(stage);
-    if (existing) return existing;
-
-    const meta = SOUNDTRACK_TRACKS[stage];
-    const audio = new Audio(meta.url);
-    audio.loop = true;
-    audio.preload = "auto";
-    audio.crossOrigin = "anonymous";
-
-    let gain: GainNode | null = null;
-    if (this.ctx && this.musicGain) {
-      try {
-        const src = this.ctx.createMediaElementSource(audio);
-        gain = this.ctx.createGain();
-        gain.gain.value = 0;
-        src.connect(gain);
-        gain.connect(this.musicGain);
-      } catch {
-        // Fallback to direct HTMLAudioElement volume if media-element source fails
-        audio.volume = 0;
-      }
-    } else {
-      audio.volume = 0;
-    }
-
-    const deck: TrackDeck = {
-      id: stage,
-      audio,
-      gain,
-      started: false,
-      currentGain: 0,
+  private baselineKnobsFor(trackId: SoundtrackTrackId): Record<string, number> {
+    const profile = TRACK_ADAPTIVE_PROFILES[trackId];
+    const knobs: Record<string, number> = {
+      "lp.Cutoff": profile.lpCutoff,
+      "tape.Drive": profile.tapeDrive,
+      "summer.AVol": profile.summerAVol,
     };
-    this.decks.set(stage, deck);
-    return deck;
+    if (profile.hasDrums) {
+      knobs["strips.DrumsVol"] = profile.drumsVol;
+    }
+    return knobs;
+  }
+
+  private ensureSynth(): Synth | null {
+    if (this.disposed || this.synthFailed || !this.ctx || !this.musicGain) return null;
+    if (this.synth) return this.synth;
+
+    try {
+      const trackId = this.activeStage;
+      const synth = this.synthFactory({
+        document: SOUNDTRACK_DOCUMENTS[trackId],
+        context: this.ctx,
+        destination: this.musicGain,
+        onStatusChange: (_running, error) => {
+          if (error) {
+            this.musicPlaying = false;
+          }
+        },
+      });
+      this.synth = synth;
+      this.loadedTrack = trackId;
+      this.lastAppliedKnobs = this.baselineKnobsFor(trackId);
+      this.lastAppliedTempoBpm = TRACK_ADAPTIVE_PROFILES[trackId].bpm;
+      this.lastAdaptiveModMs = 0;
+      return synth;
+    } catch {
+      this.synthFailed = true;
+      this.synth = null;
+      return null;
+    }
   }
 
   private syncSoundtrackPlayback(): void {
     if (this.disposed || !this.unlocked) return;
 
-    const now = this.ctx ? this.ctx.currentTime : 0;
     const shouldPlayMusic = !this.muted && this.musicEnabled;
 
     if (shouldPlayMusic) {
-      const targetDeck = this.ensureTrackDeck(this.activeStage);
-      if (targetDeck && !targetDeck.started) {
-        targetDeck.started = true;
-        void targetDeck.audio.play().catch(() => {
-          targetDeck.started = false;
-        });
+      const synth = this.ensureSynth();
+      if (!synth) return;
+
+      if (this.loadedTrack !== this.activeStage) {
+        const nextTrack = this.activeStage;
+        const swapFade = this.musicPlaying ? TRACK_SWAP_FADE_SEC : 0;
+        try {
+          synth.load(SOUNDTRACK_DOCUMENTS[nextTrack], { fade: swapFade });
+        } catch {
+          this.musicPlaying = false;
+          return;
+        }
+        this.loadedTrack = nextTrack;
+        this.lastAppliedKnobs = this.baselineKnobsFor(nextTrack);
+        this.lastAppliedTempoBpm = TRACK_ADAPTIVE_PROFILES[nextTrack].bpm;
+        this.lastAdaptiveModMs = 0;
+        this.swapCommitGuardUntilMs =
+          swapFade > 0 ? performance.now() + (swapFade * 1000) / 2 + 120 : 0;
+      }
+
+      if (!this.musicPlaying) {
+        this.musicPlaying = true;
+        const seq = ++this.playSeq;
+        const handlePlayFailure = () => {
+          if (this.disposed || seq !== this.playSeq) return;
+          this.musicPlaying = false;
+          if (this.ctx?.state === "running" || !this.ctx?.audioWorklet) {
+            this.synthFailed = true;
+            if (this.synth) {
+              try {
+                this.synth.dispose();
+              } catch {
+                // Ignore teardown errors from failed AudioWorklet
+              }
+              this.synth = null;
+            }
+            this.loadedTrack = null;
+          }
+        };
+        try {
+          void Promise.resolve(synth.play({ fade: MUSIC_FADE_IN_SEC })).catch(handlePlayFailure);
+        } catch {
+          handlePlayFailure();
+        }
+      }
+
+      if (this.latestSnapshot) {
+        this.applyAdaptiveModulation(this.latestSnapshot);
+      }
+      return;
+    }
+
+    if (this.synth && this.musicPlaying) {
+      ++this.playSeq;
+      this.musicPlaying = false;
+      try {
+        this.synth.stop({ fade: MUSIC_FADE_OUT_SEC });
+      } catch {
+        // Ignore engine stop errors during teardown
+      }
+    }
+  }
+
+  private applyAdaptiveModulation(snapshot: ObservatorySnapshot): void {
+    if (this.disposed || !this.synth || !this.musicPlaying) return;
+    if (this.loadedTrack !== this.activeStage) return;
+
+    const nowMs = performance.now();
+    if (nowMs < this.swapCommitGuardUntilMs) {
+      return;
+    }
+    if (this.lastAdaptiveModMs > 0 && nowMs - this.lastAdaptiveModMs < ADAPTIVE_MOD_INTERVAL_MS) {
+      return;
+    }
+
+    const { knobs, tempoBpm } = computeAdaptiveSynthParams(this.activeStage, snapshot);
+    const prevKnobs = this.lastAppliedKnobs;
+    let knobsChanged = prevKnobs === null;
+    if (!knobsChanged && prevKnobs) {
+      for (const [key, value] of Object.entries(knobs)) {
+        const prev = prevKnobs[key];
+        if (prev === undefined || Math.abs(value - prev) >= KNOB_CHANGE_THRESHOLD) {
+          knobsChanged = true;
+          break;
+        }
       }
     }
 
-    for (const deck of this.decks.values()) {
-      const target = shouldPlayMusic && deck.id === this.activeStage ? 1 : 0;
-      deck.currentGain = target;
-      if (deck.gain && this.ctx) {
-        deck.gain.gain.cancelScheduledValues(now);
-        deck.gain.gain.setTargetAtTime(target, now, CROSSFADE_SEC / 3);
-      } else {
-        deck.audio.volume = target * MUSIC_BASE_GAIN;
+    const tempoChanged = this.lastAppliedTempoBpm === null || tempoBpm !== this.lastAppliedTempoBpm;
+
+    if (!knobsChanged && !tempoChanged) return;
+
+    this.lastAdaptiveModMs = nowMs;
+
+    if (knobsChanged) {
+      try {
+        this.synth.set(knobs, { fade: ADAPTIVE_KNOB_FADE_SEC });
+        this.lastAppliedKnobs = { ...knobs };
+      } catch {
+        // Never allow synth modulation errors to interrupt the simulation loop
       }
-      if (target > 0 && deck.audio.paused) {
-        void deck.audio.play().catch(() => undefined);
+    }
+
+    if (tempoChanged) {
+      try {
+        this.synth.setTempo(tempoBpm, { quantize: "bar" });
+        this.lastAppliedTempoBpm = tempoBpm;
+      } catch {
+        // Never allow tempo errors to interrupt the simulation loop
       }
     }
   }
@@ -1520,12 +1801,15 @@ export class PeriluneSoundEngine {
         ? mission.missionElapsedSec
         : -1;
 
-    // 1. Update active soundtrack stage
-    const desiredStage = phaseToSoundtrackStage(snapshot.phase);
+    // 1. Update active soundtrack stage and apply throttled live Voltaflora modulation
+    this.latestSnapshot = snapshot;
+    const desiredStage = selectTrackForSnapshot(snapshot);
     if (desiredStage !== this.activeStage) {
       this.activeStage = desiredStage;
       this.syncSoundtrackPlayback();
       this.emitState();
+    } else {
+      this.applyAdaptiveModulation(snapshot);
     }
 
     // 2. Continuous main engine shudder (Saturn V F-1/J-2 + Max-Q, Cislunar J-2/SPS, or LM DPS)
@@ -1805,11 +2089,22 @@ export class PeriluneSoundEngine {
     this.disposed = true;
     this.listeners.clear();
 
-    for (const deck of this.decks.values()) {
-      deck.audio.pause();
-      deck.audio.src = "";
+    ++this.playSeq;
+    this.swapCommitGuardUntilMs = 0;
+    this.musicPlaying = false;
+    this.loadedTrack = null;
+    this.lastAppliedKnobs = null;
+    this.lastAppliedTempoBpm = null;
+    this.latestSnapshot = null;
+
+    if (this.synth) {
+      try {
+        this.synth.dispose();
+      } catch {
+        // Ignore teardown errors from AudioWorklet
+      }
+      this.synth = null;
     }
-    this.decks.clear();
 
     try {
       this.dpsNoiseSrc?.stop();

@@ -1,9 +1,17 @@
 export {
   PeriluneSoundEngine,
+  SOUNDTRACK_DOCUMENTS,
   SOUNDTRACK_TRACKS,
+  TRACK_ADAPTIVE_PROFILES,
+  computeAdaptiveSynthParams,
   phaseToSoundtrackStage,
+  selectTrackForSnapshot,
+  type AdaptiveSynthParams,
+  type PeriluneSoundEngineOptions,
   type SoundEngineState,
   type SoundtrackMeta,
   type SoundtrackStageId,
   type SoundtrackTrackId,
+  type SynthFactory,
+  type TrackAdaptiveProfile,
 } from "./soundEngine";

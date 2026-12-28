@@ -5779,7 +5779,9 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       activeTrackTitle: "Homeward Plasma",
     });
     expect(audioPopup.what).toContain("13-track");
+    expect(audioPopup.what).toContain("Voltaflora WebAssembly synth");
     expect(audioPopup.howToRead).toContain("13 mission cues");
+    expect(audioPopup.howToRead).toContain(".vf patches");
     expect(
       buildAudioPopup("BGM", {
         muted: false,

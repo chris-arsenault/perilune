@@ -5658,7 +5658,7 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
     const onCmd = vi.fn();
     act(() => {
       root.render(
-        <ObservatoryPopupProvider>
+        <ObservatoryPopupProvider openDelayMs={0}>
           <ControlPanel
             operationMode="MANUAL"
             controlMode="PGNS_ATT_HOLD"
@@ -5676,8 +5676,18 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
     const engStopBtn = container.querySelector(
       '[data-testid="btn-engine-stop"]'
     ) as HTMLButtonElement;
-    expect(engStopBtn.disabled).toBe(true);
+    expect(engStopBtn.disabled).toBe(false);
+    expect(engStopBtn.getAttribute("aria-disabled")).toBe("true");
     expect(engStopBtn.textContent).toBe("NO MAIN ENG");
+    act(() => {
+      engStopBtn.click();
+    });
+    expect(onCmd).not.toHaveBeenCalled();
+    act(() => {
+      engStopBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const noMainEngPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(noMainEngPopup?.textContent).toContain("NO MAIN ENGINE (SM JETTISONED)");
     expect(
       buildManualActionPopup("ENGINE_STOP", "PGNS_ATT_HOLD", "TEI_REENTRY_SPLASHDOWN", true).title
     ).toContain("NO MAIN ENGINE");

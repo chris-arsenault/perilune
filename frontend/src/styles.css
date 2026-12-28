@@ -1162,7 +1162,8 @@ body,
 }
 
 .obs-btn.obs-btn--disabled,
-.obs-btn:disabled {
+.obs-btn:disabled,
+.obs-btn[aria-disabled="true"] {
   opacity: 0.45;
   cursor: not-allowed;
   color: var(--line-dim);
@@ -2993,7 +2994,7 @@ body,
   color: var(--accent-amber);
 }
 
-@container obs-viewport-center (max-width: 890px) {
+@container obs-viewport-center (max-width: 960px) {
   .obs-fs-cell {
     padding: 4px 6px;
   }
@@ -3059,7 +3060,7 @@ body,
   }
 }
 
-@container obs-viewport-center (max-width: 360px) {
+@container obs-viewport-center (max-width: 390px) {
   .obs-flight-stats {
     display: none;
   }

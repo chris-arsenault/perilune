@@ -502,8 +502,12 @@ export function ControlPanel({
             <button
               type="button"
               className={`obs-btn obs-btn--xxs ${smJettisoned ? "obs-btn--disabled" : "obs-btn--crimson"}`}
-              disabled={smJettisoned}
-              onClick={() => onCommand({ type: "ENGINE_STOP" })}
+              aria-disabled={smJettisoned || undefined}
+              onClick={() => {
+                if (!smJettisoned) {
+                  onCommand({ type: "ENGINE_STOP" });
+                }
+              }}
               data-testid="btn-engine-stop"
               {...explain(
                 "btn-eng-stop",

@@ -3,7 +3,7 @@ import { decodeSigned7, encodeControlModeBits } from "./agcInterfaceBase";
 import { FlightRecorder } from "./flightRecorder";
 import { FIXED_TICK_SEC, MissionSimulation } from "./missionSimulation";
 import { createStageController, listRegisteredStages } from "./stageDirector";
-import { computeAutoTimeScale } from "./timeWarp";
+import { computeAutoTimeScale, computeContinuousAutoTimeScale } from "./timeWarp";
 
 describe("MissionSimulation commands and time warp", () => {
   it("supports STEP_SINGLE_CYCLE, DSKY V37E 66E, PRO, 3-digit OPR ERR, HANDRUPT LPD/ROD, and ENGINE_STOP", () => {
@@ -354,5 +354,70 @@ describe("MissionSimulation commands and time warp", () => {
     expect(encodeControlModeBits("PGNS_ATT_HOLD")).toBe(1);
     expect(encodeControlModeBits("P66_ROD")).toBe(2);
     expect(encodeControlModeBits("MANUAL_DIRECT")).toBe(3);
+  });
+
+  it("ramps EPO coast auto time warp smoothly 1x (8 s hold) -> 8x -> 32x -> 64x cap after Handoff 1", () => {
+    // 1. Direct policy verification across epoCoastElapsedSec even when missionTimeSec ~ 720 s
+    const baseVeh = new MissionSimulation("FINAL_HOVER").getSnapshot().vehicle;
+    const epoVeh = { ...baseVeh, missionTimeSec: 720 };
+    const evalWarp = (epoCoastElapsedSec: number, timeToNextEventSec = 4_800): number =>
+      computeContinuousAutoTimeScale({
+        activeLeg: "CISLUNAR",
+        vehicle: epoVeh,
+        phase: "EARTH_ORBIT",
+        alarmCode: null,
+        epoCoastElapsedSec,
+        timeToNextEventSec,
+      });
+
+    expect(evalWarp(0)).toBe(1);
+    expect(evalWarp(7.5)).toBe(1);
+    expect(evalWarp(8.5)).toBe(8);
+    expect(evalWarp(23.5)).toBe(8);
+    expect(evalWarp(24.5)).toBe(32);
+    expect(evalWarp(119.5)).toBe(32);
+    expect(evalWarp(125)).toBe(64);
+    // Deceleration approaching TLI ignition
+    expect(evalWarp(2_000, 500)).toBe(32);
+    expect(evalWarp(2_000, 150)).toBe(8);
+    expect(evalWarp(2_000, 40)).toBe(1);
+
+    // 2. End-to-end UnifiedMissionSimulation Handoff 1 (ORBIT_INSERT -> EPO_COAST) verification:
+    //    must start EPO coast at 1x (NEVER jumping to 64x or 256x on frame 1!) and ramp cleanly.
+    const ctrl = createStageController("LAUNCH_TLI", "ORBIT_INSERT");
+    ctrl.handleCommand({ type: "SET_PAUSED", paused: false });
+    let snap = ctrl.getSnapshot();
+    for (let i = 0; i < 600 && snap.mission?.activeLeg !== "CISLUNAR"; i++) {
+      snap = ctrl.step(0.5);
+    }
+    expect(snap.mission?.activeLeg).toBe("CISLUNAR");
+    expect(snap.phase).toBe("EARTH_ORBIT");
+    // Frame 1 right after Handoff 1 holds 1x (never 64x or 256x!)
+    expect(snap.timeScale).toBe(1);
+
+    // Still 1x at ~5 s into EPO coast
+    for (let i = 0; i < 10; i++) {
+      snap = ctrl.step(0.5);
+    }
+    expect(snap.phase).toBe("EARTH_ORBIT");
+    expect(snap.timeScale).toBe(1);
+
+    // Past 8 s hold -> ramps to 8x
+    for (let i = 0; i < 10; i++) {
+      snap = ctrl.step(0.5);
+    }
+    expect(snap.timeScale).toBe(8);
+
+    // Past 24 s -> ramps to 32x
+    for (let i = 0; i < 32; i++) {
+      snap = ctrl.step(0.5);
+    }
+    expect(snap.timeScale).toBe(32);
+
+    // Past 120 s -> caps cleanly at 64x (never 256x!)
+    for (let i = 0; i < 10; i++) {
+      snap = ctrl.step(12);
+    }
+    expect(snap.timeScale).toBe(64);
   });
 });

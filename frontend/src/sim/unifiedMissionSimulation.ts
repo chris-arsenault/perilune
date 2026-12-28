@@ -948,6 +948,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private activeSpsManeuver: SpsManeuverState | null = null;
   private loi1CaptureChecked = false;
   private loi2PrevVr = Number.POSITIVE_INFINITY;
+  private epoCoastElapsedSec = 0;
   private loi2CoastElapsedSec = 0;
   private doiTriggerLonRad: number | null = null;
   private doiWindowSec: number | null = null;
@@ -1125,6 +1126,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.activeSpsManeuver = null;
     this.loi1CaptureChecked = false;
     this.loi2PrevVr = Number.POSITIVE_INFINITY;
+    this.epoCoastElapsedSec = 0;
     this.loi2CoastElapsedSec = 0;
     this.doiTriggerLonRad = null;
     this.doiWindowSec = null;
@@ -1609,6 +1611,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         cislunar,
         phase,
         alarmCode,
+        epoCoastElapsedSec: this.epoCoastElapsedSec,
         timeToNextEventSec: this.estimateTimeToNextCislunarEventSec(),
         doiBurnActive: this.cislunarMode === "DOI_BURN" || this.doiDpsIgnited,
       });
@@ -2047,6 +2050,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.handoffCount += 1;
     this.activeLeg = "CISLUNAR";
     this.cislunarMode = "EPO_COAST";
+    this.epoCoastElapsedSec = 0;
     this.isDynamicContinuousCislunar = true;
     this.spsCompletionDone = tliPlan.s4bMarginSufficient;
     this.mcc2ScheduledTimeSec = tliPlan.tTliIgnSec + 26 * 3600;
@@ -2274,6 +2278,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarStep = result;
 
     if (isEpo) {
+      this.epoCoastElapsedSec += hSec;
       // Keep S-IVB stack oriented prograde during high-warp EPO coast (APS attitude hold)
       const qPrograde = buildCislunarAttitude(result.state.velocityEnuMps, this.moonPlane.basisZ);
       this.cislunarPhysics.setAttitude(qPrograde, ZERO_VEC3);
@@ -2393,6 +2398,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     // Standard 40 Hz closed-loop LVDC + COLOSSUS-249-CISLUNAR stepping
     const isEpoCoast = this.cislunarMode === "EPO_COAST";
+    if (isEpoCoast) {
+      this.epoCoastElapsedSec += dtSec;
+    }
     if (isEpoCoast && this.tliPlan) {
       const tToTli = this.tliPlan.tTliIgnSec - this.cislunarStep.state.missionTimeSec;
       if (tToTli <= 10.0) {

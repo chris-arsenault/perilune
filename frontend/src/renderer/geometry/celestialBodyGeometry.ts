@@ -472,6 +472,26 @@ export function computeAngularPreservingBodyProxy(
   }
   const angularClamped = effectiveAlpha !== rawAlpha;
 
+  if (effectiveAlpha > rawAlpha + 1e-9) {
+    // Body is visually inflated by `minAngularRadiusRad` (schematic 2-body Earth-Moon overview):
+    // push the proxy center behind the true orbital plane along the exact same camera-to-body ray
+    // so the inflated front hemisphere clears the entire visual disk around the true body center,
+    // preserving exact screen-space center & angular radius without depth-culling spacecraft,
+    // tactical beacons, or near-planet trajectory arcs!
+    const inflatedAtTrue = dTrue * effectiveAlpha;
+    const requiredFrontM = dTrue + Math.max(trueRadiusM * 2.0, inflatedAtTrue * 1.15);
+    const pushedCenterM = Math.min(
+      farPlaneM * 0.72,
+      requiredFrontM / Math.max(1e-4, 1 - effectiveAlpha)
+    );
+    const dProxy = Math.max(dTrue, pushedCenterM);
+    const ratio = dProxy / dTrue;
+    outCenter[0] = dx * ratio;
+    outCenter[1] = dy * ratio;
+    outCenter[2] = dz * ratio;
+    return dProxy * effectiveAlpha;
+  }
+
   const nearSafeMaxM = Math.max(nearPlaneM, 0.05) * 800;
   const clearanceCenterM = Math.max(0, minSurfaceClearanceM) / Math.max(1e-4, 1 - effectiveAlpha);
   const maxProxyM = Math.min(farPlaneM * 0.72, Math.max(nearSafeMaxM, clearanceCenterM));

@@ -419,17 +419,14 @@ export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInp
   const c = input.cislunar;
 
   if (phase === "EARTH_ORBIT") {
-    // EPO coast waiting for dynamic TLI ignition window: gentle 1x (8 s hold) -> 32x -> 64x cap
+    // EPO coast waiting for dynamic TLI ignition window:
+    // gentle 1x (8 s hold) -> 8x (8..24 s) -> 32x (24..120 s) -> 64x cap,
+    // decelerating 32x -> 8x -> 1x approaching TLI ignition
     if (tEvent === null || tEvent <= 45) return 1;
     const epoElapsed = input.epoCoastElapsedSec ?? vehicle.missionTimeSec;
     if (epoElapsed < 8) return 1;
-    if (tEvent <= 180) return 8;
-    if (
-      tEvent <= 600 ||
-      (input.epoCoastElapsedSec !== undefined && input.epoCoastElapsedSec < 24)
-    ) {
-      return 32;
-    }
+    if (tEvent <= 180 || epoElapsed < 24) return 8;
+    if (tEvent <= 600 || epoElapsed < 120) return 32;
     return 64;
   }
 

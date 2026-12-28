@@ -2991,8 +2991,10 @@ describe("Stage 3 Phase 3 — CSM-107 Geometry, Dual-Body Earth–Moon, Cislunar
     const farState = camCtrl.getCameraState();
     const [nearFar, farFar] = camCtrl.computeNearFar();
     expect(farState.distanceM).toBeGreaterThan(300_000_000);
-    expect(nearFar).toBeLessThanOrEqual(50_000);
+    expect(nearFar).toBeGreaterThan(50_000);
+    expect(nearFar).toBeLessThanOrEqual(20_000_000);
     expect(farFar).toBeGreaterThan(10_000_000_000);
+    expect(farFar / nearFar).toBeLessThan(6_000);
     expect(nearFar).toBeLessThan(farFar);
   });
 
@@ -5985,7 +5987,9 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
 
     // 2. Wide 2-body 384,400 km overview (~1,250,000 km camera distance):
     //    minAngularRadiusRad keeps both Earth (0.055 rad) and Moon (0.024 rad) cleanly legible
-    //    with Earth visually > 2x larger than Moon, while preserving unscaled 3D positions!
+    //    with Earth visually > 2x larger than Moon, while pushing inflated schematic globes BEHIND
+    //    the orbital plane along the exact same camera-to-body ray so spacecraft, tactical beacons,
+    //    and near-planet trajectory arcs are NEVER swallowed by Pass 1 solid occluders!
     const overviewFar = 50_000_000_000;
     const overviewClearance = 2_500_000_000;
     const earthOverviewCamRel: Vec3 = [-192_200_000, 1_020_000_000, -720_000_000];
@@ -5998,7 +6002,7 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       EARTH_RADIUS,
       overviewFar,
       earthOut,
-      50_000,
+      15_000_000,
       overviewClearance,
       0.2,
       0.055
@@ -6008,23 +6012,153 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
       MOON_RADIUS,
       overviewFar,
       moonOut,
-      50_000,
+      15_000_000,
       overviewClearance,
       0.2,
       0.024
     );
 
+    const earthTrueD = vec3Length(earthOverviewCamRel);
+    const moonTrueD = vec3Length(moonOverviewCamRel);
     const earthD = vec3Length(earthOut);
     const moonD = vec3Length(moonOut);
-    // Exact unscaled 3D positions along the 384,400 km trajectory
-    expect(earthOut[0]).toBe(earthOverviewCamRel[0]);
-    expect(moonOut[0]).toBe(moonOverviewCamRel[0]);
+    // Exact same camera-to-body ray (identical screen-space center!)
+    const earthRayCos = vec3Dot(earthOut, earthOverviewCamRel) / (earthD * earthTrueD);
+    const moonRayCos = vec3Dot(moonOut, moonOverviewCamRel) / (moonD * moonTrueD);
+    expect(earthRayCos).toBeCloseTo(1, 10);
+    expect(moonRayCos).toBeCloseTo(1, 10);
+    // Inflated front hemispheres sit strictly BEHIND the true orbital plane & inflated visual disk
+    // so spacecraft, beacons, and near-planet arcs (<= 76,200 km Earth / <= 33,200 km Moon) stay unoccluded!
+    expect(earthD - earthR).toBeGreaterThan(earthTrueD + 76_200_000);
+    expect(moonD - moonR).toBeGreaterThan(moonTrueD + 33_200_000);
     // Both legible with natural Earth > Moon visual ratio (~2.3:1)
-    expect(earthR / earthD).toBeGreaterThanOrEqual(Math.sin(0.055) - 1e-6);
-    expect(moonR / moonD).toBeGreaterThanOrEqual(Math.sin(0.024) - 1e-6);
+    expect(earthR / earthD).toBeCloseTo(Math.sin(0.055), 8);
+    expect(moonR / moonD).toBeCloseTo(Math.sin(0.024), 8);
     expect(earthR / earthD).toBeGreaterThan((moonR / moonD) * 2.0);
-    // Non-overlapping across the 384,400 km corridor
-    expect(earthR + moonR).toBeLessThan(EARTH_MOON_DISTANCE_M * 0.5);
+    // Still well inside far plane
+    expect(earthD + earthR).toBeLessThan(overviewFar * 0.8);
+    expect(moonD + moonR).toBeLessThan(overviewFar * 0.8);
+
+    // 3. 24-bit Float32 depth separation in 2-body overview (near scaled above 350,000 km -> zero z-fighting!)
+    const [nearOv, farOv] = getCameraStageProfile("CISLUNAR_LOI").computeNearFar(
+      "FREE_ORBIT",
+      1_250_000_000
+    );
+    expect(nearOv).toBeGreaterThan(10_000_000);
+    expect(nearOv).toBeLessThan(100_000_000);
+    expect(farOv / nearOv).toBeLessThan(4_000);
+
+    const projOv = mat4Perspective(50 * DEG_TO_RAD, 16 / 9, nearOv, farOv);
+    const projectDepthF32 = (viewZ: number): number => {
+      const zF32 = Math.fround(viewZ);
+      const clipZ = Math.fround(Math.fround(projOv[10] * zF32) + projOv[14]);
+      const clipW = Math.fround(projOv[11] * zF32);
+      return Math.fround(clipZ / clipW);
+    };
+    const moonFrontZ = projectDepthF32(-(moonD - moonR));
+    const moonOccZ = projectDepthF32(-(moonD - moonR * 0.996));
+    const moonBackZ = projectDepthF32(-(moonD + moonR));
+    expect(moonFrontZ).toBeLessThan(moonOccZ);
+    expect(moonOccZ).toBeLessThan(moonBackZ);
+    expect(moonBackZ).toBeLessThan(1.0);
+  });
+
+  it("clampOutsideEarthAndMoonEci transitions continuously across relDist = 50 km -> 500 km with zero step pop", () => {
+    const cislunarProfile = getCameraStageProfile("CISLUNAR_LOI");
+    const leoPos: Vec3 = [EARTH_RADIUS + 185_200, 0, 0];
+    const leoSnap = makeCislunarOverviewSnap({
+      positionEciM: leoPos,
+      phase: "EARTH_ORBIT",
+      timeScale: 1,
+    });
+
+    // Sweep relDist across the 50 km boundary along tangent +Y direction (where camera sits at ~185 km alt)
+    const belowRel: [number, number, number] = [-10_000, 48_900, 0]; // relDist ~ 49.9 km
+    const aboveRel: [number, number, number] = [-10_000, 49_200, 0]; // relDist ~ 50.2 km
+    const cBelow = cislunarProfile.clampAboveSurface(
+      belowRel,
+      0,
+      TRANQUILITY_TERRAIN_META,
+      leoSnap
+    );
+    const cAbove = cislunarProfile.clampAboveSurface(
+      aboveRel,
+      0,
+      TRANQUILITY_TERRAIN_META,
+      leoSnap
+    );
+    // 300 m camera move across relDist = 50 km must NOT cause a ~197 km jump!
+    expect(vec3Length(vec3Sub(cAbove, cBelow))).toBeLessThan(1_000);
+  });
+
+  it("CHASE_ORBIT maintains independent close-up and high-warp zoom factors across timeScale >= 32 <-> < 32", () => {
+    const camCtrl = new CameraController();
+    camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    camCtrl.setMode("CHASE_ORBIT");
+
+    const epoPos: Vec3 = [EARTH_RADIUS + 185_200, 0, 0];
+    const epo1x = makeCislunarOverviewSnap({
+      positionEciM: epoPos,
+      phase: "TLI_BURN",
+      timeScale: 1,
+      stackConfig: "SIVB_STACK",
+    });
+    const epo64x = makeCislunarOverviewSnap({
+      positionEciM: epoPos,
+      phase: "EARTH_ORBIT",
+      timeScale: 64,
+      stackConfig: "SIVB_STACK",
+    });
+
+    // 1. Zoom far out manually at 1x close-up (zoomFactor >> 1)
+    camCtrl.update(epo1x, 1 / 60);
+    for (let i = 0; i < 12; i++) {
+      camCtrl.zoom(2.0);
+    }
+    for (let i = 0; i < 30; i++) {
+      camCtrl.update(epo1x, 0.1);
+    }
+    expect(camCtrl.getCameraState().distanceM).toBeGreaterThan(50_000);
+
+    // 2. Engage 64x high-warp -> high-warp zoom starts cleanly at 1.0x (NOT flung to maxDistM!)
+    for (let i = 0; i < 45; i++) {
+      camCtrl.update(epo64x, 0.1);
+    }
+    const expectedEpoDist = computeFramedDistanceM(
+      EARTH_RADIUS * 1.45,
+      46,
+      16 / 9,
+      0.36,
+      0.56,
+      0.84
+    );
+    expect(camCtrl.getCameraState().distanceM).toBeGreaterThan(expectedEpoDist * 0.85);
+    expect(camCtrl.getCameraState().distanceM).toBeLessThan(expectedEpoDist * 1.15);
+
+    // 3. Zoom way in during 64x high-warp -> dropping back to 1x must NOT trap camera at 6 m inside S-IVB!
+    for (let i = 0; i < 6; i++) {
+      camCtrl.zoom(0.5);
+    }
+    for (let i = 0; i < 20; i++) {
+      camCtrl.update(epo64x, 0.1);
+    }
+    expect(camCtrl.getCameraState().distanceM).toBeLessThan(expectedEpoDist * 0.2);
+
+    // Reset fresh close-up zoomFactor test: fresh controller zoomed in during 64x returns to clean 1.0x S-IVB framing at 1x!
+    const freshCtrl = new CameraController();
+    freshCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    freshCtrl.setMode("CHASE_ORBIT");
+    freshCtrl.update(epo64x, 1 / 60);
+    for (let i = 0; i < 8; i++) {
+      freshCtrl.zoom(0.5); // slams highWarpZoomFactor to 0.05 floor
+    }
+    freshCtrl.update(epo64x, 0.1);
+    // Drop back to 1x TLI burn: close-up zoomFactor is still untouched at 1.0 -> full S-IVB framing!
+    for (let i = 0; i < 50; i++) {
+      freshCtrl.update(epo1x, 0.1);
+    }
+    const expectedSivbDist = computeFramedDistanceM(22, 46, 16 / 9, 0.36, 0.56, 0.84);
+    expect(freshCtrl.getCameraState().distanceM).toBeCloseTo(expectedSivbDist, 0);
   });
 
   it("CISLUNAR_LOI and TEI_REENTRY_SPLASHDOWN clampAboveSurface prevent camera eye from penetrating Earth or Moon spheres", () => {

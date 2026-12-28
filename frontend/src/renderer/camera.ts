@@ -71,8 +71,10 @@ export interface ModeOrbitParams {
   azimuthRad: number;
   elevationRad: number;
   distanceM: number;
-  /** Multiplicative user zoom factor applied to bounding-sphere auto-framing in `CHASE_ORBIT` (default 1.0). */
+  /** Multiplicative user zoom factor applied to bounding-sphere auto-framing in `CHASE_ORBIT` / `FREE_ORBIT` (default 1.0). */
   zoomFactor?: number;
+  /** Independent multiplicative user zoom factor for high-warp ECI orbital/2-body chase framing (default 1.0). */
+  highWarpZoomFactor?: number;
   fovDeg: number;
   minDistM: number;
   maxDistM: number;
@@ -263,10 +265,14 @@ function clampOutsideEarthAndMoonEci(
     originEci[2] - moonPosEci[2]
   );
 
-  const earthSafeR =
-    relDist > 50_000
-      ? EARTH_RADIUS * 1.06 + extra
-      : Math.min(EARTH_RADIUS * 1.06, Math.max(EARTH_RADIUS * 1.005, vehEarthDist - 5_000)) + extra;
+  // Smooth continuous ramp from close-up safe floor to full 1.06*R across 50 km -> 500 km
+  // so 1x <-> 64x and manual zooms never suffer a step pop at 50 km!
+  const wideBlend = clamp((relDist - 50_000) / 450_000, 0, 1);
+  const closeEarthSafeR = Math.min(
+    EARTH_RADIUS * 1.06,
+    Math.max(EARTH_RADIUS * 1.005, vehEarthDist - 5_000)
+  );
+  const earthSafeR = closeEarthSafeR + (EARTH_RADIUS * 1.06 - closeEarthSafeR) * wideBlend + extra;
   const earthDist = Math.hypot(cx, cy, cz);
   if (earthDist < earthSafeR) {
     if (earthDist > 1e-3) {
@@ -288,10 +294,11 @@ function clampOutsideEarthAndMoonEci(
   const mx = cx - moonPosEci[0];
   const my = cy - moonPosEci[1];
   const mz = cz - moonPosEci[2];
-  const moonSafeR =
-    relDist > 50_000
-      ? MOON_RADIUS * 1.06 + extra
-      : Math.min(MOON_RADIUS * 1.06, Math.max(MOON_RADIUS * 1.004, vehMoonDist - 2_000)) + extra;
+  const closeMoonSafeR = Math.min(
+    MOON_RADIUS * 1.06,
+    Math.max(MOON_RADIUS * 1.004, vehMoonDist - 2_000)
+  );
+  const moonSafeR = closeMoonSafeR + (MOON_RADIUS * 1.06 - closeMoonSafeR) * wideBlend + extra;
   const moonDist = Math.hypot(mx, my, mz);
   if (moonDist < moonSafeR) {
     if (moonDist > 1e-3) {
@@ -331,7 +338,8 @@ function computeEciTwoBodyOverviewPose(
   snapshot: ObservatorySnapshot | null,
   vp: CameraViewportMetrics,
   azOffsetRad: number,
-  elOffsetRad: number
+  elOffsetRad: number,
+  zoomOverride?: number
 ): CameraDesiredPose {
   const earthRelX = -originEci[0];
   const earthRelY = -originEci[1];
@@ -354,7 +362,7 @@ function computeEciTwoBodyOverviewPose(
     vp.clearWidthRatio,
     vp.clearHeightRatio
   );
-  const effDist = clamp(overviewDist * (p.zoomFactor ?? 1), p.minDistM, p.maxDistM);
+  const effDist = clamp(overviewDist * (zoomOverride ?? p.zoomFactor ?? 1), p.minDistM, p.maxDistM);
   const az = baselineAz - Math.PI * 0.5 + (p.azimuthRad + azOffsetRad);
   const el = clamp(p.elevationRad + elOffsetRad, p.minElRad, p.maxElRad);
   const offset = computeEnuOrbitOffset(az, el, effDist);
@@ -388,6 +396,7 @@ function computeEciHighWarpChasePose(
 ): CameraDesiredPose {
   const baselineAz = Math.atan2(moonPosEci[1], moonPosEci[0]);
   const userAzDelta = p.azimuthRad - defaultChaseAzRad;
+  const highWarpZoom = clamp(p.highWarpZoomFactor ?? 1, 0.05, 4.0);
 
   if (earthDistanceM < 25_000_000) {
     // Case A: Earth Parking Orbit / near-Earth high-warp coast
@@ -400,7 +409,7 @@ function computeEciHighWarpChasePose(
       vp.clearWidthRatio,
       vp.clearHeightRatio
     );
-    const effDist = clamp(baseDist * (p.zoomFactor ?? 1), p.minDistM, p.maxDistM);
+    const effDist = clamp(baseDist * highWarpZoom, p.minDistM, p.maxDistM);
     const az = baselineAz - Math.PI * 0.5 + userAzDelta;
     const el = clamp(p.elevationRad + 0.24, p.minElRad, p.maxElRad);
     const pos = clampOutsideEarthAndMoonEci(
@@ -433,7 +442,7 @@ function computeEciHighWarpChasePose(
       vp.clearWidthRatio,
       vp.clearHeightRatio
     );
-    const effDist = clamp(baseDist * (p.zoomFactor ?? 1), p.minDistM, p.maxDistM);
+    const effDist = clamp(baseDist * highWarpZoom, p.minDistM, p.maxDistM);
     const az = baselineAz - Math.PI * 0.5 + userAzDelta;
     const el = clamp(p.elevationRad + 0.24, p.minElRad, p.maxElRad);
     const pos = clampOutsideEarthAndMoonEci(
@@ -459,8 +468,34 @@ function computeEciHighWarpChasePose(
     snapshot,
     vp,
     -defaultChaseAzRad,
-    0.34
+    0.34,
+    highWarpZoom
   );
+}
+
+/**
+ * Compute optimal `[near, far]` clip planes for deep-space ECI stages (`CISLUNAR_LOI` and
+ * `TEI_REENTRY_SPLASHDOWN`):
+ * - Below `350,000 km`, keeps `near <= 50 km` so nearby spacecraft, Earth, and Moon never clip.
+ * - Above `350,000 km` (2-body Earth-Moon overview), smoothly scales `near` up to
+ *   `min(activeDistanceM * 0.012, 20,000 km)` so `far / near` stays ~`3,300–5,000:1` with crisp
+ *   24-bit depth buffer separation (zero occluder z-fighting or back-hemisphere limb bleed!).
+ */
+function computeCislunarNearFar(mode: CameraMode, activeDistanceM: number): [number, number] {
+  const far = Math.max(120_000_000, activeDistanceM * 40);
+  if (mode === "COCKPIT_LPD") {
+    return [0.2, far];
+  }
+  if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
+    return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
+  }
+  let near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
+  if (activeDistanceM > 350_000_000) {
+    const t = clamp((activeDistanceM - 350_000_000) / 350_000_000, 0, 1);
+    const wideNear = clamp(activeDistanceM * 0.012, 50_000, 20_000_000);
+    near = 50_000 + (wideNear - 50_000) * t;
+  }
+  return [near, far];
 }
 
 /** Compute far clip plane scaled dynamically from `activeDistanceM` and body radius. */
@@ -1164,15 +1199,7 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
   },
 
   computeNearFar(mode, activeDistanceM): [number, number] {
-    const far = Math.max(120_000_000, activeDistanceM * 40);
-    if (mode === "COCKPIT_LPD") {
-      return [0.2, far];
-    }
-    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
-      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
-    }
-    const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
-    return [near, far];
+    return computeCislunarNearFar(mode, activeDistanceM);
   },
 };
 
@@ -2008,15 +2035,7 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
   },
 
   computeNearFar(mode, activeDistanceM): [number, number] {
-    const far = Math.max(120_000_000, activeDistanceM * 40);
-    if (mode === "COCKPIT_LPD") {
-      return [0.2, far];
-    }
-    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
-      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
-    }
-    const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
-    return [near, far];
+    return computeCislunarNearFar(mode, activeDistanceM);
   },
 };
 
@@ -2096,6 +2115,8 @@ export class CameraController {
   };
   /** Most recent active vehicle bounding radius (m), used to bound zoomFactor accurately. */
   private lastBoundingRadiusM: number | null = null;
+  /** True when `CHASE_ORBIT` is currently in ECI high-warp orbital/2-body auto-framing (`timeScale >= 32`). */
+  private isHighWarpChaseActive = false;
 
   private get activeProfile(): CameraStageProfile {
     return getCameraStageProfile(this.stageId);
@@ -2142,6 +2163,7 @@ export class CameraController {
       return;
     }
     this.mode = mode;
+    this.isHighWarpChaseActive = false;
     // Snap cleanly on mode switch so cockpit / surface views never fly through terrain
     this.hasInitializedPosition = false;
   }
@@ -2184,6 +2206,10 @@ export class CameraController {
       return;
     }
     if (this.mode === "CHASE_ORBIT") {
+      if (this.isHighWarpChaseActive) {
+        p.highWarpZoomFactor = clamp((p.highWarpZoomFactor ?? 1) * factor, 0.05, 4.0);
+        return;
+      }
       const refRadius =
         this.lastBoundingRadiusM ?? this.activeProfile.getVehicleBoundingRadiusM(null);
       const baseDist = Math.max(
@@ -2258,6 +2284,21 @@ export class CameraController {
 
     const profile = this.activeProfile;
     const params = this.activeParams[this.mode];
+    const isReentryRecoveryEnu =
+      this.stageId === "TEI_REENTRY_SPLASHDOWN" &&
+      (snapshot?.stage?.frame?.id === "EARTH_RECOVERY_ENU" ||
+        (snapshot?.stage?.frame?.id !== "EARTH_INERTIAL" &&
+          (snapshot?.phase === "ENTRY_INTERFACE" ||
+            snapshot?.phase === "ENTRY_PLASMA" ||
+            snapshot?.phase === "DROGUE_DEPLOY" ||
+            snapshot?.phase === "MAIN_CHUTES" ||
+            snapshot?.phase === "SPLASHDOWN")));
+    this.isHighWarpChaseActive =
+      this.mode === "CHASE_ORBIT" &&
+      snapshot !== null &&
+      snapshot.timeScale >= 32 &&
+      (this.stageId === "CISLUNAR_LOI" ||
+        (this.stageId === "TEI_REENTRY_SPLASHDOWN" && !isReentryRecoveryEnu));
     const boundingRadiusM = profile.getVehicleBoundingRadiusM(snapshot);
     this.lastBoundingRadiusM = boundingRadiusM;
     const baseFramedDist = computeFramedDistanceM(

@@ -1084,17 +1084,22 @@ function pushSpacecraftTacticalBeacon(
 ): void {
   const pulse = 1 + 0.1 * Math.sin(nowMs * 0.001 * 3.8);
   const dSize = clamp(camDistM * 0.016, 40, 6_000_000) * pulse;
-  const cx = cgRel[0];
-  const cy = cgRel[1];
-  const cz = cgRel[2];
+  // Bias beacon slightly toward camera along the exact camera-to-vehicle ray (zero screen shift!)
+  // so its 3D diamond back vertices stay cleanly in front of planetary limb surfaces in orbital views.
+  const biasFrac = camDistM > 1 ? Math.min(0.02, (dSize * 1.15) / camDistM) : 0;
+  const scale = 1 - biasFrac;
+  const cx = cgRel[0] * scale;
+  const cy = cgRel[1] * scale;
+  const cz = cgRel[2] * scale;
+  const r = dSize * scale;
 
-  const top: Vec3 = [cx, cy, cz + dSize];
-  const bot: Vec3 = [cx, cy, cz - dSize];
+  const top: Vec3 = [cx, cy, cz + r];
+  const bot: Vec3 = [cx, cy, cz - r];
   const ring: Vec3[] = [
-    [cx + dSize, cy, cz],
-    [cx, cy + dSize, cz],
-    [cx - dSize, cy, cz],
-    [cx, cy - dSize, cz],
+    [cx + r, cy, cz],
+    [cx, cy + r, cz],
+    [cx - r, cy, cz],
+    [cx, cy - r, cz],
   ];
   batch.pushPolyline(ring, PALETTE.csmDockingCyan, 1.85, 0.92, true);
   for (let k = 0; k < 4; k++) {
@@ -1103,8 +1108,8 @@ function pushSpacecraftTacticalBeacon(
   }
 
   // Crisp glowing crosshair arms extending outward from the beacon diamond
-  const inner = dSize * 1.18;
-  const outer = dSize * 1.85;
+  const inner = r * 1.18;
+  const outer = r * 1.85;
   batch.pushSegment([cx + inner, cy, cz], [cx + outer, cy, cz], PALETTE.lpdActiveMark, 1.5, 0.78);
   batch.pushSegment([cx - inner, cy, cz], [cx - outer, cy, cz], PALETTE.lpdActiveMark, 1.5, 0.78);
   batch.pushSegment([cx, cy + inner, cz], [cx, cy + outer, cz], PALETTE.lpdActiveMark, 1.5, 0.78);

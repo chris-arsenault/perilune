@@ -7,14 +7,17 @@ import {
   isAscentStageSnapshot,
   isCislunarStageSnapshot,
   isLaunchStageSnapshot,
+  isReentryStageSnapshot,
 } from "../dynamicOverlay";
 import { CislunarScene } from "./cislunarScene";
+import { CmReentryScene } from "./cmReentryScene";
 import { LunarAscentScene } from "./lunarAscentScene";
 import { LunarDescentScene } from "./lunarDescentScene";
 import { SaturnLaunchScene } from "./saturnLaunchScene";
 import type { SceneDriver } from "./types";
 
 export { CislunarScene } from "./cislunarScene";
+export { CmReentryScene } from "./cmReentryScene";
 export { LunarAscentScene } from "./lunarAscentScene";
 export { LunarDescentScene } from "./lunarDescentScene";
 export { SaturnLaunchScene } from "./saturnLaunchScene";
@@ -36,6 +39,7 @@ const SCENE_DRIVER_FACTORIES: Readonly<Partial<Record<MissionStageId, () => Scen
   LAUNCH_TLI: () => new SaturnLaunchScene(),
   CISLUNAR_LOI: () => new CislunarScene(),
   LUNAR_ASCENT_RENDEZVOUS: () => new LunarAscentScene(),
+  TEI_REENTRY_SPLASHDOWN: () => new CmReentryScene(),
 };
 
 /** Resolve the active `MissionStageId` for a telemetry snapshot (null defaults to `POWERED_DESCENT`). */
@@ -45,6 +49,9 @@ export function resolveSceneStageId(snapshot: ObservatorySnapshot | null): Missi
   }
   if (snapshot.stage?.id) {
     return snapshot.stage.id;
+  }
+  if (isReentryStageSnapshot(snapshot)) {
+    return "TEI_REENTRY_SPLASHDOWN";
   }
   if (isAscentStageSnapshot(snapshot)) {
     return "LUNAR_ASCENT_RENDEZVOUS";

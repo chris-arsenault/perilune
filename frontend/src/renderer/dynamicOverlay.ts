@@ -23,6 +23,11 @@ import {
   type Vec3,
 } from "../contracts";
 import {
+  CM_REENTRY_GEOMETRY_CONSTANTS,
+  pushReentryRcsPlumes,
+  pushReentrySpsPlume,
+} from "./geometry/cmReentryGeometry";
+import {
   CSM_GEOMETRY_CONSTANTS,
   isCsmCompanion,
   isLmCompanion,
@@ -306,6 +311,17 @@ export function isAscentStageSnapshot(snapshot: ObservatorySnapshot | null | und
     return snapshot.stage.id === "LUNAR_ASCENT_RENDEZVOUS";
   }
   return snapshot.ascent !== undefined;
+}
+
+/** True when `snapshot` represents Apollo 11 Stage 5: TEI, Reentry & Splashdown (`TEI_REENTRY_SPLASHDOWN`). */
+export function isReentryStageSnapshot(snapshot: ObservatorySnapshot | null | undefined): boolean {
+  if (!snapshot) {
+    return false;
+  }
+  if (snapshot.stage?.id) {
+    return snapshot.stage.id === "TEI_REENTRY_SPLASHDOWN";
+  }
+  return snapshot.reentry !== undefined;
 }
 
 /** Default overlay toggle state (all signature Chimera overlays enabled). */
@@ -1785,46 +1801,330 @@ function buildLunarAscentDynamicOverlays(
 }
 
 /**
- * Generic orbital/spacecraft dynamic overlay builder shared by future stages
- * (`TEI_REENTRY_SPLASHDOWN`) until dedicated stage-specific instrumentation is added.
+ * Stage 5: TEI, Reentry & Splashdown (`TEI_REENTRY_SPLASHDOWN`) dynamic overlays
+ * supporting BOTH coordinate frames:
+ * - `EARTH_INERTIAL` (`LM_JETTISON`, `TEI_BURN`, `TRANSEARTH_COAST`, `MCC_RETURN_BURN`,
+ *   `SM_JETTISON`): Float64 vehicle-relative origin shifting, live AJ10-137 SPS vacuum
+ *   plume + 16-jet SM RCS / 12-jet CM RCS plumes, transearth trajectory ribbon, and
+ *   predicted 3-body return arc!
+ * - `EARTH_RECOVERY_ENU` (`ENTRY_INTERFACE`, `ENTRY_PLASMA`, `DROGUE_DEPLOY`,
+ *   `MAIN_CHUTES`, `SPLASHDOWN`): 12-jet CM-RCS plumes, atmospheric entry trajectory
+ *   ribbon, predicted glide arc, live CMC lift/bank-angle vector indicator, velocity &
+ *   local gravity vectors, and USS Hornet (`CV-12`) recovery beacon vector!
  */
-function buildGenericOrbitalDynamicOverlays(
+function buildReentryDynamicOverlays(
   batch: LineSegmentBatch,
-  _plumeBatch: LineSegmentBatch,
+  plumeBatch: LineSegmentBatch,
   snapshot: ObservatorySnapshot,
-  cameraPosEnuM: Vec3,
+  cameraPosM: Vec3,
   cameraMode: CameraMode,
-  overlays: RenderOverlayFlags
+  overlays: RenderOverlayFlags,
+  _terrainMeta: TerrainPatchMeta,
+  nowMs: number
 ): void {
-  const { vehicle, klumpp } = snapshot;
+  const { vehicle, klumpp, reentry, cislunar } = snapshot;
   const vPos = vehicle.positionEnuM;
+  const att = vehicle.attitude;
+  const isRecoveryEnu =
+    snapshot.stage?.frame?.id === "EARTH_RECOVERY_ENU" ||
+    (snapshot.stage?.frame?.id !== "EARTH_INERTIAL" &&
+      (snapshot.phase === "ENTRY_INTERFACE" ||
+        snapshot.phase === "ENTRY_PLASMA" ||
+        snapshot.phase === "DROGUE_DEPLOY" ||
+        snapshot.phase === "MAIN_CHUTES" ||
+        snapshot.phase === "SPLASHDOWN"));
+  const isCmSolo = isRecoveryEnu || reentry?.smJettisoned === true;
+  const rawCg = vehicle.mass.cgBodyM;
+  const safeCg: Vec3 =
+    isCmSolo && Math.hypot(rawCg[0], rawCg[1], rawCg[2]) > 2.0 ? [0, 0, 0] : rawCg;
 
+  // =========================================================================
+  // FRAME A: `EARTH_INERTIAL` (TEI -> TRANSEARTH COAST -> MCC -> SM_JETTISON)
+  // =========================================================================
+  if (!isRecoveryEnu) {
+    const cgRel: Vec3 = [-cameraPosM[0], -cameraPosM[1], -cameraPosM[2]];
+    const cgRot = quatRotateVec3(att, safeCg);
+    const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
+    const combinedOriginEci: Vec3 = [
+      vPos[0] + cameraPosM[0],
+      vPos[1] + cameraPosM[1],
+      vPos[2] + cameraPosM[2],
+    ];
+
+    // 1. Live AJ10-137 SPS vacuum plume + 16-jet SM RCS / 12-jet CM RCS plumes
+    if (overlays.thrustAndRcsPlumes) {
+      if (reentry?.spsIgnited && !reentry.smJettisoned) {
+        const spsFrac = reentry.spsThrustN > 0 ? clamp(reentry.spsThrustN / 91_190, 0.3, 1) : 1;
+        pushReentrySpsPlume(plumeBatch, structOriginVehRel, att, cameraPosM, spsFrac, nowMs);
+      }
+      pushReentryRcsPlumes(
+        plumeBatch,
+        vehicle.rcsJets,
+        structOriginVehRel,
+        att,
+        cameraPosM,
+        isCmSolo,
+        nowMs
+      );
+    }
+
+    // 2. CG triad, velocity, commanded acceleration, dominant-body gravity & SPS axis
+    if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
+      const isMoonNear =
+        cislunar !== undefined && vec3Length(vec3Sub(vPos, cislunar.moonPositionEciM)) < 66_000_000;
+      const relVel: Vec3 =
+        isMoonNear && cislunar
+          ? vec3Sub(vehicle.velocityEnuMps, cislunar.moonVelocityEciMps)
+          : vehicle.velocityEnuMps;
+      const localUp: Vec3 =
+        isMoonNear && cislunar
+          ? vec3Normalize(vec3Sub(vPos, cislunar.moonPositionEciM), GLOBAL_UP_ENU)
+          : vec3Normalize(vPos, GLOBAL_UP_ENU);
+
+      pushFlightVectors(
+        batch,
+        cgRel,
+        relVel,
+        klumpp.commandedAccelEnuMps2,
+        localUp,
+        isCmSolo ? LUNAR_VECTOR_CONFIG : CISLUNAR_VECTOR_CONFIG
+      );
+
+      if (reentry?.spsIgnited && !reentry.smJettisoned) {
+        const thrustAxis = vec3Normalize(quatRotateVec3(att, [0, 0, 1]));
+        batch.pushDashedPolyline(
+          [cgRel, vec3Add(cgRel, vec3Scale(thrustAxis, 24))],
+          PALETTE.spsPlumeInner,
+          1.5,
+          0.55,
+          2.2,
+          1.6
+        );
+      }
+    }
+
+    // 3. Transearth trajectory history ribbon (Float64 vehicle-relative)
+    if (overlays.trajectoryRibbon && snapshot.trajectoryHistoryEnuM.length >= 2) {
+      const count = snapshot.trajectoryHistoryEnuM.length;
+      const p0 = snapshot.trajectoryHistoryEnuM[0];
+      let prevRel: Vec3 = [
+        p0[0] - combinedOriginEci[0],
+        p0[1] - combinedOriginEci[1],
+        p0[2] - combinedOriginEci[2],
+      ];
+      for (let i = 1; i < count; i++) {
+        const pt = snapshot.trajectoryHistoryEnuM[i];
+        const curRel: Vec3 = [
+          pt[0] - combinedOriginEci[0],
+          pt[1] - combinedOriginEci[1],
+          pt[2] - combinedOriginEci[2],
+        ];
+        const t = i / (count - 1);
+        const col: Rgba = [
+          PALETTE.trajHistoryStart[0] * (1 - t) + PALETTE.trajHistoryEnd[0] * t,
+          PALETTE.trajHistoryStart[1] * (1 - t) + PALETTE.trajHistoryEnd[1] * t,
+          PALETTE.trajHistoryStart[2] * (1 - t) + PALETTE.trajHistoryEnd[2] * t,
+          PALETTE.trajHistoryStart[3] * (1 - t) + PALETTE.trajHistoryEnd[3] * t,
+        ];
+        batch.pushSegment(
+          prevRel,
+          curRel,
+          col,
+          CISLUNAR_RIBBON_STYLE.baseWidthPx + CISLUNAR_RIBBON_STYLE.widthGainPx * t,
+          t > CISLUNAR_RIBBON_STYLE.glowThresholdT ? CISLUNAR_RIBBON_STYLE.glowWeight : 0
+        );
+        prevRel = curRel;
+      }
+      batch.pushSegment(
+        prevRel,
+        cgRel,
+        PALETTE.trajHistoryEnd,
+        CISLUNAR_RIBBON_STYLE.liveWidthPx,
+        CISLUNAR_RIBBON_STYLE.liveGlowWeight
+      );
+    }
+
+    // 4. Predicted 3-body return arc (Float64 vehicle-relative)
+    if (overlays.predictedPath && snapshot.predictedTrajectoryEnuM.length >= 2) {
+      pushPredictedTrajectory(
+        batch,
+        snapshot.predictedTrajectoryEnuM,
+        combinedOriginEci,
+        CISLUNAR_PREDICTED_DASH
+      );
+    }
+
+    // 5. Command Module window COAS reticle in `COCKPIT_LPD`
+    if (overlays.lpdReticle && cameraMode === "COCKPIT_LPD") {
+      const eyeBody = isCmSolo
+        ? CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowEyeBodyM
+        : CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM;
+      const centerBody: Vec3 = [eyeBody[0], eyeBody[1], eyeBody[2] + 0.72];
+      const centerRel = bodyPointToCamRel(centerBody, structOriginVehRel, att, cameraPosM);
+      const uEci = vec3Normalize(quatRotateVec3(att, [0, 1, 0]));
+      const vEci = vec3Normalize(quatRotateVec3(att, [1, 0, 0]));
+      batch.pushCircle(centerRel, uEci, vEci, 0.048, 16, PALETTE.lpdScale, 1.35, 0.55);
+      batch.pushCircle(centerRel, uEci, vEci, 0.016, 12, PALETTE.lpdActiveMark, 1.4, 0.75);
+    }
+    return;
+  }
+
+  // =========================================================================
+  // FRAME B: `EARTH_RECOVERY_ENU` (ENTRY_INTERFACE -> PLASMA -> CHUTES -> SPLASHDOWN)
+  // =========================================================================
+  const structPos = lmStructuralOriginEnu(vPos, att, safeCg);
+  const cgRel = worldToCameraRelative(vPos, cameraPosM);
+  const localUp = evaluateEarthLocalUpEnu(vPos);
+
+  // 1. 12-Jet CM-RCS Entry Attitude Control Plumes
+  if (overlays.thrustAndRcsPlumes) {
+    pushReentryRcsPlumes(plumeBatch, vehicle.rcsJets, structPos, att, cameraPosM, true, nowMs);
+  }
+
+  // 2. Velocity Vector, Gravity Vector, Live CMC Lift/Bank Indicator & USS Hornet Bearing
   if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
-    const cgRel = worldToCameraRelative(vPos, cameraPosEnuM);
     pushFlightVectors(
       batch,
       cgRel,
       vehicle.velocityEnuMps,
       klumpp.commandedAccelEnuMps2,
-      GLOBAL_UP_ENU,
+      localUp,
       LUNAR_VECTOR_CONFIG
     );
+
+    // Live CMC Bank-Angle & Aerodynamic Lift Vector Indicator during lifting entry!
+    const speed = vec3Length(vehicle.velocityEnuMps);
+    if (reentry && !reentry.splashedDown && reentry.liftToDrag > 0.01 && speed > 20) {
+      const vHat = vec3Scale(vehicle.velocityEnuMps, 1 / speed);
+      const uDotV = localUp[0] * vHat[0] + localUp[1] * vHat[1] + localUp[2] * vHat[2];
+      const lUpRaw: Vec3 = [
+        localUp[0] - vHat[0] * uDotV,
+        localUp[1] - vHat[1] * uDotV,
+        localUp[2] - vHat[2] * uDotV,
+      ];
+      const lUp = vec3Normalize(lUpRaw, localUp);
+      const lRight = vec3Normalize(vec3Cross(vHat, lUp), [0, -1, 0]);
+
+      const bankRad = reentry.bankAngleDeg * DEG_TO_RAD;
+      const cmdBankRad = reentry.commandedBankAngleDeg * DEG_TO_RAD;
+      const liftDir = vec3Normalize(
+        vec3Add(vec3Scale(lUp, Math.cos(bankRad)), vec3Scale(lRight, Math.sin(bankRad))),
+        lUp
+      );
+      const cmdLiftDir = vec3Normalize(
+        vec3Add(vec3Scale(lUp, Math.cos(cmdBankRad)), vec3Scale(lRight, Math.sin(cmdBankRad))),
+        lUp
+      );
+      const liftLen = clamp(4.5 + reentry.gLoad * 1.3, 4.8, 12.5);
+
+      // Actual aerodynamic lift vector (gold-amber)
+      batch.pushArrow(
+        cgRel,
+        vec3Add(cgRel, vec3Scale(liftDir, liftLen)),
+        PALETTE.vecReentryLift,
+        2.15,
+        0.72
+      );
+      // Roll-plane bank reference ring perpendicular to velocity vector
+      batch.pushCircle(
+        cgRel,
+        lUp,
+        lRight,
+        3.6,
+        24,
+        withAlpha(PALETTE.vecReentryLift, 0.35),
+        1.0,
+        0.22
+      );
+      // CMC commanded bank direction cue (dashed cyan)
+      batch.pushDashedPolyline(
+        [cgRel, vec3Add(cgRel, vec3Scale(cmdLiftDir, liftLen * 0.92))],
+        PALETTE.csmDockingCyan,
+        1.35,
+        0.48,
+        0.75,
+        0.55
+      );
+    }
   }
+
+  // 3. USS Hornet (CV-12) Pacific Recovery Zone Vector Cue
+  if ((overlays.radarBeams || overlays.predictedPath) && cameraMode !== "COCKPIT_LPD") {
+    const hornetWorld = CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM;
+    const hornetRel = worldToCameraRelative(hornetWorld, cameraPosM);
+    const toHornet = vec3Sub(hornetRel, cgRel);
+    const hornetRange = vec3Length(toHornet);
+    if (hornetRange > 15 && hornetRange < 350_000) {
+      const cueDir = vec3Scale(toHornet, 1 / hornetRange);
+      const cueLen = Math.min(hornetRange, clamp(hornetRange * 0.25, 10, 40));
+      batch.pushArrow(
+        cgRel,
+        vec3Add(cgRel, vec3Scale(cueDir, cueLen)),
+        PALETTE.hornetBeacon,
+        1.45,
+        0.55,
+        0.2
+      );
+      if (hornetRange < 25_000) {
+        const dashLen = clamp(hornetRange * 0.03, 4.0, 250);
+        batch.pushDashedPolyline(
+          [cgRel, hornetRel],
+          withAlpha(PALETTE.hornetBeacon, 0.45),
+          1.1,
+          0.32,
+          dashLen,
+          dashLen * 0.85
+        );
+      }
+    }
+  }
+
+  // 4. Atmospheric entry trajectory history ribbon
   if (overlays.trajectoryRibbon) {
     pushTrajectoryRibbon(
       batch,
       snapshot.trajectoryHistoryEnuM,
       vPos,
-      cameraPosEnuM,
+      cameraPosM,
       LUNAR_RIBBON_STYLE
     );
   }
+
+  // 5. Forward predicted atmospheric glide arc
   if (overlays.predictedPath) {
     pushPredictedTrajectory(
       batch,
       snapshot.predictedTrajectoryEnuM,
-      cameraPosEnuM,
+      cameraPosM,
       LAUNCH_PREDICTED_DASH
+    );
+  }
+
+  // 6. CM Window Entry Horizon / Bank Reticle in `COCKPIT_LPD` mode
+  if (overlays.lpdReticle && cameraMode === "COCKPIT_LPD") {
+    const eyeBody = CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowEyeBodyM;
+    const lookAxis = vec3Normalize([0.84, 0.12, 0.52]);
+    const rightBody = vec3Normalize(vec3Cross(lookAxis, [0, 0, 1]), [0, 1, 0]);
+    const upBody = vec3Cross(rightBody, lookAxis);
+    const centerBody = vec3Add(eyeBody, vec3Scale(lookAxis, 0.68));
+    const centerRel = bodyPointToCamRel(centerBody, structPos, att, cameraPosM);
+    const uEnu = vec3Normalize(quatRotateVec3(att, rightBody));
+    const vEnu = vec3Normalize(quatRotateVec3(att, upBody));
+
+    batch.pushCircle(centerRel, uEnu, vEnu, 0.045, 16, PALETTE.lpdScale, 1.3, 0.5);
+    batch.pushSegment(
+      vec3Add(centerRel, vec3Scale(uEnu, -0.095)),
+      vec3Add(centerRel, vec3Scale(uEnu, 0.095)),
+      PALETTE.lpdScale,
+      1.25,
+      0.45
+    );
+    batch.pushSegment(
+      vec3Add(centerRel, vec3Scale(vEnu, -0.065)),
+      vec3Add(centerRel, vec3Scale(vEnu, 0.065)),
+      PALETTE.lpdScale,
+      1.2,
+      0.4
     );
   }
 }
@@ -1835,7 +2135,7 @@ export const STAGE_OVERLAY_BUILDERS: Readonly<Record<MissionStageId, StageOverla
   POWERED_DESCENT: buildLunarDescentDynamicOverlays,
   CISLUNAR_LOI: buildCislunarDynamicOverlays,
   LUNAR_ASCENT_RENDEZVOUS: buildLunarAscentDynamicOverlays,
-  TEI_REENTRY_SPLASHDOWN: buildGenericOrbitalDynamicOverlays,
+  TEI_REENTRY_SPLASHDOWN: buildReentryDynamicOverlays,
 };
 
 /**
@@ -1854,13 +2154,15 @@ export function buildDynamicOverlays(
 ): void {
   const stageId: MissionStageId = snapshot.stage?.id
     ? snapshot.stage.id
-    : isAscentStageSnapshot(snapshot)
-      ? "LUNAR_ASCENT_RENDEZVOUS"
-      : isCislunarStageSnapshot(snapshot)
-        ? "CISLUNAR_LOI"
-        : isLaunchStageSnapshot(snapshot)
-          ? "LAUNCH_TLI"
-          : "POWERED_DESCENT";
+    : isReentryStageSnapshot(snapshot)
+      ? "TEI_REENTRY_SPLASHDOWN"
+      : isAscentStageSnapshot(snapshot)
+        ? "LUNAR_ASCENT_RENDEZVOUS"
+        : isCislunarStageSnapshot(snapshot)
+          ? "CISLUNAR_LOI"
+          : isLaunchStageSnapshot(snapshot)
+            ? "LAUNCH_TLI"
+            : "POWERED_DESCENT";
   const builder = STAGE_OVERLAY_BUILDERS[stageId] ?? buildLunarDescentDynamicOverlays;
   builder(batch, plumeBatch, snapshot, cameraPosEnuM, cameraMode, overlays, terrainMeta, nowMs);
 }

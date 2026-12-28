@@ -166,6 +166,31 @@ export const PALETTE = {
   // Cislunar Navigation Overlays
   periluneMarker: hexToRgba("#32f59a", 0.98),
   dockingSightline: hexToRgba("#38e8ff", 0.86),
+
+  // Stage 5: CM-107 AVCOAT Heat Shield, Hypersonic Plasma Bow Shock & Wake
+  cmHeatShieldCold: hexToRgba("#c98a4a", 0.92),
+  cmHeatShieldWarm: hexToRgba("#ff8b2c", 0.96),
+  cmHeatShieldHot: hexToRgba("#fff3cc", 1.0),
+  plasmaBowAmber: hexToRgba("#ff962e", 0.88),
+  plasmaBowCrimson: hexToRgba("#ff4638", 0.92),
+  plasmaBowWhite: hexToRgba("#fff6e0", 1.0),
+  plasmaWakeViolet: hexToRgba("#c86bff", 0.72),
+
+  // Stage 5: Earth Landing System (ELS) Parachutes (Drogues & 25.4 m Ringsails)
+  chuteRiser: hexToRgba("#c8dcf5", 0.86),
+  chuteDrogue: hexToRgba("#ff9442", 0.94),
+  chuteMainOrange: hexToRgba("#ff6633", 0.96),
+  chuteMainWhite: hexToRgba("#f0f7ff", 0.96),
+
+  // Stage 5: Pacific Ocean Recovery Grid & USS Hornet (CV-12)
+  pacificOceanNear: hexToRgba("#2984ba", 0.72),
+  pacificOceanFar: hexToRgba("#123052", 0.28),
+  pacificWaveCrest: hexToRgba("#47c6eb", 0.64),
+  hornetHull: hexToRgba("#8da8cc", 0.92),
+  hornetDeck: hexToRgba("#d8e8ff", 0.96),
+  hornetDeckAccent: hexToRgba("#ffb84d", 0.92),
+  hornetBeacon: hexToRgba("#32f59a", 0.96),
+  vecReentryLift: hexToRgba("#ffbe3b", 0.98),
 } as const;
 
 /** Precomputed RGB 3-tuples for Pass 2 X-Ray color overrides (zero per-frame allocations). */

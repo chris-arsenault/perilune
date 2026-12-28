@@ -18,6 +18,7 @@ export {
   isAscentStageSnapshot,
   isCislunarStageSnapshot,
   isLaunchStageSnapshot,
+  isReentryStageSnapshot,
   pushCgTriad,
   pushFlightVectors,
   pushPredictedTrajectory,
@@ -35,6 +36,19 @@ export {
   pushCelestialLimbRing,
   type CelestialBodyGeometry,
 } from "./geometry/celestialBodyGeometry";
+export {
+  CM_REENTRY_GEOMETRY_CONSTANTS,
+  appendPacificAtmosphericHorizon,
+  buildCmSoloGeometry,
+  buildPacificRecoveryGeometry,
+  buildSmOnlyGeometry,
+  getCachedPacificRecoveryGeometry,
+  pushElsParachutes,
+  pushEntryPlasmaBowShock,
+  pushReentryRcsPlumes,
+  pushReentrySpsPlume,
+  type PacificRecoveryGeometry,
+} from "./geometry/cmReentryGeometry";
 export {
   CSM_GEOMETRY_CONSTANTS,
   buildCsmStaticGeometry,

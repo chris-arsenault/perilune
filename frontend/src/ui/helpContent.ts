@@ -243,7 +243,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "ALT",
-            text: "Height. Above sea level during launch, above the ground below during the landing. On the way to the Moon it is measured from whichever of the Earth and Moon has the stronger hold.",
+            text: "Height. Above sea level during launch and Pacific reentry, above the terrain below during lunar landing, and above whichever body (Earth or Moon) dominates during cislunar/return spaceflight.",
           },
           { term: "DNR", text: "Launch only: how far the rocket has travelled from the pad." },
           {
@@ -256,16 +256,16 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
             text: "Lunar Ascent & Rendezvous only: slant range and closing rate to CSM-107 Columbia tracked by the Rendezvous Radar.",
           },
           {
-            term: "HRNT / G-LD / ENT",
-            text: "Return & Reentry only: surface range to USS Hornet (CV-12), sensed atmospheric deceleration G-load, AVCOAT heat-shield temperature, Mach number, and chute sink rate.",
+            term: "ERTH / HRNT / G-LD / SINK",
+            text: "Return & Reentry only: distance to Earth during Transearth Coast (ERTH), surface range to USS Hornet CV-12 (HRNT), sensed atmospheric deceleration G-load (G-LD), AVCOAT heat-shield temperature & comm blackout, Mach number, and chute sink rate (SINK).",
           },
           {
             term: "THR",
-            text: "Engine thrust. TWR compares it with the vehicle's weight: above 1, a vehicle pointing straight up can climb. VGO, on the way to the Moon, is the change of speed the burn still has to make.",
+            text: "Engine thrust. TWR compares it with the vehicle's weight: above 1, a vehicle pointing straight up can climb. VGO, on cislunar and return burns, is the change of speed the burn still has to make.",
           },
           {
-            term: "FUEL",
-            text: "Propellant left in the current stage. ΔV is how much that fuel could still change the vehicle's speed.",
+            term: "FUEL / RCS",
+            text: "Propellant left in the current stage, plus ΔV it can still produce. After Service Module jettison in Stage 5, this cell switches to CM-107's 12-jet RCS propellant reserve.",
           },
           {
             term: "ORB",
@@ -284,11 +284,11 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "PLAY / PAUSE", text: "Freezes the computer and the spacecraft together." },
           {
             term: "Speed",
-            text: "Runs the flight slower or faster than real life. The long coast to the Moon can run up to 4,096 times faster.",
+            text: "Runs the flight slower or faster than real life. Multi-day Translunar and Transearth Coasts can run up to 4,096×, and multi-hour lunar rendezvous orbits up to 256×, clamping automatically near Entry Interface and major burns.",
           },
           {
             term: "AUTO speed",
-            text: "Hurries through the quiet stretches and slows down when something is about to happen.",
+            text: "Hurries through the quiet stretches (up to 4,096× across deep space and 256× in lunar rendezvous) and slows back down to 1×–16× before staging, burns, alarms, docking, landing, Entry Interface, and splashdown.",
           },
           {
             term: "STEP 1 CYC",
@@ -331,9 +331,42 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         ],
       },
       {
-        heading: "Shortcut buttons",
+        heading: "Shortcut buttons (MANUAL mode)",
         paragraphs: [
-          "The buttons under the keypad type common sequences for you. In the landing, RR OVERLOAD deliberately overworks the computer so you can cause a program alarm yourself.",
+          "Switch the top bar to MANUAL to reveal stage-specific shortcut macro buttons directly beneath the keypad — each types a paced 7-key Apollo command sequence for you. During Lunar Descent, RR OVERLOAD deliberately overworks the computer so you can trigger and observe a live 1202/1201 program alarm.",
+        ],
+      },
+      {
+        heading: "5-Stage Programs & Nouns Cheat Sheet",
+        terms: [
+          {
+            term: "P11 / P15",
+            text: "CMC Colossus Launch & TLI Monitor while IBM LVDC steers Saturn V (and CMC BACKUP in MANUAL).",
+          },
+          {
+            term: "P20 / P30 / P40",
+            text: "Universal Tracking (TD&E / lunar orbit), External ΔV targeting, and main-engine burns (MCC-2, LOI-1, DOI, TEI, MCC-5).",
+          },
+          {
+            term: "P63 – P68 (Descent)",
+            text: "Luminary Powered Descent: P63 Braking, P64 Approach, P65 Auto Land, P66 Manual ROD, P68 Touchdown.",
+          },
+          {
+            term: "P12 / P32 – P35 (Ascent)",
+            text: "Luminary Lunar Ascent (P12) and Coelliptic Rendezvous: P32 CSI, P33 CDH, P34 26.6° TPI, P35 TPF braking & docking.",
+          },
+          {
+            term: "P61 – P67 (Return)",
+            text: "Colossus Atmospheric Entry: P61 Prep, P62 SM Jettison, P63 400,000 ft Entry Init, P64 Lifting Entry Guidance, P67 Final Phase.",
+          },
+          {
+            term: "N40 / N62 / N68",
+            text: "N40 burn monitor (TGO, Vgo); N62 velocity, altitude rate & altitude; N68 lunar landing slant range, TGO & speed.",
+          },
+          {
+            term: "N64 / N67 / N76 / N81",
+            text: "N64 Approach LPD or Entry G-load/Vi/range; N67 splashdown target & range to Hornet; N76 P12 lunar ascent monitor; N81 ΔV & rendezvous range.",
+          },
         ],
       },
     ],
@@ -368,7 +401,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "AUTO and MANUAL",
         paragraphs: [
           "In AUTO, the flight computer flies while a scripted AutomatedCrew presses real DSKY keys across all five legs (V16/V06 N62 during launch, V16 N40/N62 during cislunar flight, V16 N68 plus KEY REL alarm recovery during landing, V16 N76 / V16 N81 during lunar ascent & rendezvous, and V16 N40 / V16 N64 during TEI & atmospheric entry). The stick on screen moves to show what the active autopilot is doing.",
-          "In MANUAL, the stick is yours. Drag it, or use the keyboard. In the landing you also control how fast you come down. The computer still helps, as it did for Neil Armstrong: you ask for a turn, and it works out which thrusters to fire.",
+          "In MANUAL, the stick is yours — drag it or use the keyboard. During Saturn V launch and S-IVB TLI, MANUAL transfers steering from IBM LVDC to Block II CMC BACKUP. During Lunar Descent, you fly P66 Rate-of-Descent with ±1 ft/s clicks while the AGC regulates the throttleable DPS. During Lunar Ascent, the RS-18 APS is fixed-thrust and non-throttleable — you steer with the 16-jet LM RCS (plus ENG STOP). During Earth Reentry after Service Module jettison, there is no main engine: A/D (or left/right stick) rolls CM-107's offset-CG lifting bank angle via the 12-jet CM-RCS to steer range and peak G-load.",
         ],
       },
       {
@@ -424,16 +457,15 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "DAP & GUIDANCE",
         paragraphs: [
-          "DAP is the Digital Autopilot, the part of the software that keeps the vehicle pointing the right way.",
-          "The three square plots show how it decides. Across is how far off the vehicle is pointing, and up is how fast it is turning. The middle is perfect. When the dot strays past a line, the autopilot acts to push it back.",
-          "Below the plots are the guidance targets: where the computer is trying to go and the thrust it wants. The last part shows its sensors, including the radar during the landing.",
+          "DAP is the Digital Autopilot, the part of the software that keeps the vehicle pointing the right way. The three square phase-plane plots show angle error across and angular rate up; whenever the dot crosses a switching line, the autopilot fires thrusters or gimbals to push it back.",
+          "Below the plots, the guidance panel adapts to each mission leg: IBM LVDC / ST-124M IGM steering & IU discretes during Launch and TLI, Klumpp landing guidance & 4-beam Landing Radar during Descent, P12 / P32–P35 Coelliptic Rendezvous & Rendezvous Radar during Lunar Ascent, and CMC P61–P67 lifting bank-angle guidance & Entry Interface (-6.48°) corridor predictions during Earth Return.",
         ],
       },
       {
         heading: "VEHICLE & 6-DOF",
         paragraphs: [
-          "This is the physical truth: weight, balance, fuel, engines and landing legs. 6-DOF means six degrees of freedom, the three ways to move and the three ways to turn.",
-          "Compare it with the other panels to see what the computer believes against what is really happening. The event log at the bottom lists what has happened so far.",
+          "This is the physical truth: 6-DOF mass, center of gravity, engines, RCS thruster matrices, and stage-specific hardware — Saturn V Max-Q aero & staging, CSM/LM TD&E docking, LM landing struts, Ascent Stage pyrotechnic separation, and CM-107's glowing AVCOAT heat shield, S-band comm blackout, and Earth Landing System (2× drogues & 3× Ringsail main chutes).",
+          "At the bottom of every vehicle view, the Continuous Mission panel tracks the 5-leg progress strip, exact frame handoffs, the T+0 carried propellant tree across every tank in the stack, and the chronological event log.",
         ],
       },
     ],
@@ -449,14 +481,18 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "1 to 5", text: "Choose a camera." },
           { term: "[ and ]", text: "Show or hide the left and right panels." },
           { term: "W and S", text: "Pitch, in MANUAL." },
-          { term: "A and D", text: "Roll, in MANUAL." },
+          {
+            term: "A and D",
+            text: "Roll in MANUAL (and roll CM-107's lifting bank angle during hypersonic reentry).",
+          },
           { term: "Q and E", text: "Yaw, in MANUAL." },
         ],
       },
       {
         heading: "Sound",
         paragraphs: [
-          "Browsers keep a page silent until you click or press something. After that you can switch music and effects separately, or mute everything.",
+          "Perilune pairs a 13-track stage-adaptive Voltaflora soundtrack spanning all five Apollo 11 legs with procedural Web Audio SFX: DSKY keypad tones, 1202/1201 caution warbles, F-1/J-2/SPS/DPS/APS engine shudders, RCS puffs, staging, docking latches, hypersonic plasma roar, S-band blackout static/AOS, drogue & main parachute blooms, and Pacific splashdown.",
+          "Browsers keep a page silent until you click or press something. After that you can toggle music (BGM) and effects (SFX) separately, or mute everything.",
         ],
       },
     ],

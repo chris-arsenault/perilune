@@ -88,6 +88,18 @@ function formatDockStatus(
   return { label: "DOCKED", toneClass: "obs-txt-cyan" };
 }
 
+const MISSION_LEGS: readonly {
+  readonly id: MissionContinuityTelemetry["activeLeg"];
+  readonly label: string;
+  readonly accentClass: string;
+}[] = [
+  { id: "LAUNCH", label: "LAUNCH", accentClass: "is-leg-launch" },
+  { id: "CISLUNAR", label: "CISLUNAR", accentClass: "is-leg-cislunar" },
+  { id: "DESCENT", label: "DESCENT", accentClass: "is-leg-descent" },
+  { id: "ASCENT", label: "ASCENT", accentClass: "is-leg-ascent" },
+  { id: "RETURN", label: "RETURN", accentClass: "is-leg-return" },
+];
+
 export function MissionContinuitySection({
   mission,
   cislunar = null,
@@ -96,6 +108,7 @@ export function MissionContinuitySection({
 }: MissionContinuitySectionProps) {
   const explain = useExplain();
   const { propellants } = mission;
+  const activeLegIdx = MISSION_LEGS.findIndex((leg) => leg.id === mission.activeLeg);
   const gear = formatGearStatus(propellants.lmGearDeployFrac);
   const dock = formatDockStatus(mission, cislunar, ascent, reentry);
   const lmStaged = Boolean(propellants.lmStaged || ascent?.staged);
@@ -200,6 +213,40 @@ export function MissionContinuitySection({
             {mission.continuousMission ? "FULL" : "CKPT"} · {mission.activeLeg}
           </span>
         </header>
+
+        <div
+          className="obs-mission-legs"
+          role="list"
+          aria-label="5-Leg Apollo 11 Mission Progress"
+          data-testid="mission-leg-progress"
+          {...explain(
+            "mission-leg-progress",
+            () => buildMissionContinuityOverviewPopup(mission),
+            "left"
+          )}
+        >
+          {MISSION_LEGS.map((leg, idx) => {
+            const state =
+              idx < activeLegIdx ? "done" : idx === activeLegIdx ? "active" : "upcoming";
+            const stateClass =
+              state === "done"
+                ? "is-done"
+                : state === "active"
+                  ? `is-active ${leg.accentClass}`
+                  : "is-upcoming";
+            return (
+              <span
+                key={leg.id}
+                role="listitem"
+                className={`obs-mission-leg ${stateClass}`}
+                data-testid={`mission-leg-${leg.id.toLowerCase()}`}
+                data-leg-state={state}
+              >
+                {leg.label}
+              </span>
+            );
+          })}
+        </div>
 
         <div className="obs-kv-group">
           <div

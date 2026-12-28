@@ -258,7 +258,7 @@ export function buildAgcExecPopup(
           ? "Near CPU saturation — Executive Overflow (1202/1201) imminent or active!"
           : load >= 65
             ? "Elevated Executive load — RR SLEW or heavy guidance computation active."
-            : "Comfortable cycle headroom for SERVICER, Klumpp guidance, and DAP.",
+            : "Comfortable cycle headroom for active navigation, guidance, and DAP tasks.",
       tone,
     };
   }
@@ -273,7 +273,7 @@ export function buildAgcExecPopup(
       category: "AGC CORE",
       title: "EXECUTIVE CORE SETS",
       badge: { label: `${agc.coreSetsUsed}/${agc.coreSetsMax}`, tone },
-      what: "Fixed pool of 8 priority job control blocks in erasable RAM used by Luminary's cooperative multitasking Executive.",
+      what: "Fixed pool of 8 priority job control blocks in erasable RAM used by the Block II AGC cooperative multitasking Executive.",
       howToRead:
         "If all 8 Core Sets fill up when a new job is requested, the AGC raises Program Alarm 1202 and executes a BAILOUT warm restart.",
       now: `${agc.coreSetsUsed} of ${agc.coreSetsMax} Core Sets occupied`,
@@ -306,7 +306,7 @@ export function buildAgcExecPopup(
       category: "AGC CORE",
       title: "BAILOUT WARM RESTARTS",
       badge: { label: String(agc.restartCount), tone },
-      what: "Count of automatic Luminary restart recoveries executed since scenario start.",
+      what: "Count of automatic AGC warm restart recoveries executed since scenario start.",
       howToRead:
         "Apollo's restart architecture preserves guidance state vectors and timer cadence, resuming critical flight control in milliseconds.",
       now: `${agc.restartCount} restart(s) recorded`,
@@ -324,7 +324,7 @@ export function buildAgcExecPopup(
       category: "AGC CORE",
       title: "LAST RECORDED PROGRAM ALARM",
       badge: { label: oct, tone: has ? "crimson" : "emerald" },
-      what: "Most recent 4-digit octal fault code latched into Luminary's FAILREG alarm register.",
+      what: "Most recent 4-digit octal fault code latched into the AGC's FAILREG alarm register.",
       howToRead: "0o1202 = Core Set overflow; 0o1201 = VAC overflow; NONE = clean run.",
       now: oct,
       means: has
@@ -382,7 +382,7 @@ export function buildAgcTracePopup(
     badge: { label: agc.currentRoutine, tone: "cyan" },
     what: "Maps the Block II CPU's current Bank:Offset address directly back to the original `.agc` assembly label and engineering comment.",
     howToRead:
-      "Use STEP 1 CYC (.) in the top bar to walk line-by-line through Luminary's assembly logic.",
+      "Use STEP 1 CYC (.) in the top bar to walk line-by-line through the flight software's assembly logic.",
     now: loc
       ? `${formatOctal(loc.bank, 2)}:${formatOctal(loc.offset, 4)} ${loc.label || ""}`.trim()
       : "UNMAPPED",
@@ -434,13 +434,13 @@ const CHANNEL_DOCS: Record<
         : "All CH11 discrete lamps dark.",
   },
   [AgcChannelIds.CHAN_GIMBAL_CMD]: {
-    title: "CH12 — DPS TRIM GIMBAL DRIVE",
-    what: "Discrete drive bits slewing the Descent Engine's slow ±6° pitch/roll trim actuators to track Eagle's shifting CG.",
-    read: "Lit violet bits indicate positive or negative trim gimbal actuator drive pulses.",
+    title: "CH12 — ENGINE GIMBAL / PROPULSION CMD",
+    what: "Discrete drive bits slewing engine trim/TVC gimbal actuators (or commanding SPS/J-2 ignition & PTC flags in cislunar/return modes).",
+    read: "Lit violet bits indicate active gimbal drive pulses or propulsion discrete commands.",
     decode: (v) =>
       v !== 0
-        ? `Actively driving DPS trim gimbal motors (mask 0o${formatOctal(v, 5)}).`
-        : "DPS trim gimbal holding steady.",
+        ? `Active gimbal/propulsion command word 0o${formatOctal(v, 5)}.`
+        : "Engine gimbal & propulsion command bus holding steady.",
   },
   [AgcChannelIds.CHAN_RADAR_CTRL]: {
     title: "CH13 — LANDING RADAR CONTROL",
@@ -538,7 +538,7 @@ const COUNTER_DOCS: Record<string, { what: string; read: string }> = {
   },
   CDUX: {
     what: "Coupling Data Unit X — 15-bit digital encoder for the IMU Outer Gimbal angle.",
-    read: "Updated automatically by hardware counter pulses as Eagle rotates.",
+    read: "Updated automatically by hardware counter pulses as the spacecraft rotates.",
   },
   CDUY: {
     what: "Coupling Data Unit Y — 15-bit digital encoder for the IMU Inner Gimbal angle.",
@@ -550,15 +550,15 @@ const COUNTER_DOCS: Record<string, { what: string; read: string }> = {
   },
   PIPAX: {
     what: "Pulsed Integrating Pendulous Accelerometer X counter — accumulates ΔV pulses along inertial X.",
-    read: "Read and zeroed by SERVICER every cycle to integrate velocity.",
+    read: "Read and zeroed by navigation routines every cycle to integrate sensed velocity.",
   },
   PIPAY: {
     what: "PIPA Y accelerometer counter — accumulates ΔV pulses along inertial Y.",
-    read: "Directly measures non-gravitational thrust acceleration.",
+    read: "Directly measures non-gravitational thrust and aerodynamic drag acceleration.",
   },
   PIPAZ: {
     what: "PIPA Z accelerometer counter — accumulates ΔV pulses along inertial Z.",
-    read: "Integrated with lunar gravity in NAVINT to track altitude & velocity.",
+    read: "Integrated with local gravity in navigation to track position and velocity.",
   },
   RNRAD: {
     what: "Landing Radar slant-range counter register loaded directly from the radar altimeter.",
@@ -620,13 +620,13 @@ export function buildDapFlagPopup(
         label: dap.wideDeadband ? "WIDE DB" : "TIGHT DB",
         tone: dap.wideDeadband ? "amber" : "cyan",
       },
-      what: "Sets how far Eagle's attitude error (e) may drift before the Digital Autopilot fires RCS thrusters to correct it.",
+      what: "Sets how far the spacecraft's attitude error (e) may drift before the Digital Autopilot fires RCS thrusters to correct it.",
       howToRead:
-        "TIGHT DB (~0.3°–1°) gives crisp powered-descent steering; WIDE DB (~5°) saves RCS propellant during coasting.",
+        "TIGHT DB (~0.3°–1°) gives crisp powered-burn and entry steering; WIDE DB (~5°) saves RCS propellant during coasting.",
       now: dap.wideDeadband ? "WIDE DEADBAND" : "TIGHT DEADBAND",
       means: dap.wideDeadband
         ? "Conserving RCS propellant with a wider free-drift corridor."
-        : "Holding tight attitude precision for powered descent thrust vectoring.",
+        : "Holding tight attitude precision for active thrust vectoring or lifting entry bank control.",
       tone: dap.wideDeadband ? "amber" : "cyan",
     };
   }
@@ -1388,12 +1388,12 @@ export function buildEventLogPopup(count: number): PopupContent {
     category: "MISSION",
     title: "CHRONOLOGICAL MISSION EVENT LOG",
     badge: { label: `${count} EVENTS`, tone: "cyan" },
-    what: "Timestamped audit trail of major milestones, AGC phase shifts, radar locks, program alarms, and touchdown events.",
+    what: "Timestamped audit trail of major milestones, staging, AGC phase shifts, radar locks, program alarms, touchdown, docking, and splashdown events.",
     howToRead: "Newest events appear at the top with MET timestamp and severity color coding.",
     now: `${count} event(s) logged`,
     means:
       count > 0
-        ? "Scroll inside the log to review every milestone and alarm from PDI onward."
+        ? "Scroll inside the log to review every recorded milestone and alarm since scenario start."
         : "Events will populate automatically as the mission progresses.",
     tone: "cyan",
   };
@@ -1714,7 +1714,7 @@ export function buildCsmRcsJetPopup(jet: RcsJetState, cmMode = false): PopupCont
   if (cmMode) {
     return {
       category: "VEHICLE",
-      title: `CM-RCS THRUSTER ${jet.id} (RING ${jet.quad})`,
+      title: `CM-RCS THRUSTER ${jet.id} (CM-Q${jet.quad})`,
       badge: { label: jet.firing ? "FIRING" : "IDLE", tone: jet.firing ? "amber" : "muted" },
       what: "One of 12 CM-107 Command Module 414 N (93 lbf) Aerojet SE-8 hypergolic entry thrusters arranged in two redundant 6-jet aft rings for hypersonic lifting bank control and attitude damping.",
       howToRead:

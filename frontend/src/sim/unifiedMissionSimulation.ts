@@ -63,8 +63,10 @@ import {
   convertLunarOrbitToLmInitial,
   createApollo11InclinedMoonPlane,
   createAscentRendezvousPresetState,
+  createInitialCmRcsJets,
   createInitialFullPropellantTree,
   createInitialRcsJets,
+  createInitialSmRcsJets,
   createReturnRecoverySiteFromEntryEci,
   createTeiPresetInitialCondition,
   DPS_ISP_MAX_SEC,
@@ -134,6 +136,7 @@ import {
 } from "../physics";
 import {
   AGC_PIPA_PULSE_MPS,
+  AgcChannelIds,
   CISLUNAR_LOI_STAGE,
   CM_REENTRY_SPEC,
   CSM_SPEC,
@@ -7164,6 +7167,27 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const propMassKg = this.returnSmJettisoned ? this.returnCmRcsPropKg : this.propTree.spsPropKg;
     const totalMassKg = dryMassKg + propMassKg;
     const cdu = computeCduGimbalAngles(csm.attitude);
+    const baseJets = this.returnSmJettisoned
+      ? createInitialCmRcsJets()
+      : createInitialSmRcsJets("CSM_FREE_TDE");
+    const nominalJetThrustN = this.returnSmJettisoned
+      ? CM_REENTRY_SPEC.cmRcsJetThrustN
+      : CSM_SPEC.smRcsJetThrustN;
+    const hasRcsProp = this.returnSmJettisoned
+      ? this.returnCmRcsPropKg > 1e-6
+      : this.propTree.smRcsPropKg > 1e-6;
+    const ch5 = this.cislunarComputer.cpu.getChannel(AgcChannelIds.CHAN_PYJETS);
+    const ch6 = this.cislunarComputer.cpu.getChannel(AgcChannelIds.CHAN_ROLLJETS);
+    const rcsJets: RcsJetState[] = baseJets.map((jet) => {
+      const chWord = jet.channel === AgcChannelIds.CHAN_ROLLJETS ? ch6 : ch5;
+      const firing = hasRcsProp && (chWord & jet.bitMask) !== 0;
+      return {
+        ...jet,
+        firing,
+        thrustN: firing ? nominalJetThrustN : 0,
+        dutyCycle: firing ? 1 : 0,
+      };
+    });
 
     return {
       missionTimeSec: this.returnTimeSec,
@@ -7205,7 +7229,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lowLevelLight: false,
       },
       dps: IDLE_DPS_STATE,
-      rcsJets: [],
+      rcsJets,
       legs: [],
       imu: {
         gimbalAnglesRad: cdu.gimbalAnglesRad,

@@ -111,7 +111,13 @@ export function PhoneShell(props: PhoneShellProps) {
         )}
 
         <div className="obs-phone-clear">{openPanel === null && props.scaleBar}</div>
-        {snapshot?.activeCrewCallout && <CrewBanner callout={snapshot.activeCrewCallout} />}
+        {snapshot?.activeCrewCallout && (
+          <CrewBanner
+            callout={snapshot.activeCrewCallout}
+            stageId={props.activeStage}
+            commBlackout={Boolean(snapshot.reentry?.commBlackout)}
+          />
+        )}
         <PhoneTransport {...props} />
       </div>
 

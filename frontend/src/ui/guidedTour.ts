@@ -127,7 +127,7 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: ".obs-phone-sheet",
     title: "Guidance and vehicle",
-    text: GUIDANCE_TEXT,
+    text: `${GUIDANCE_TEXT} Switch to VEHICLE for mass, fuel, heat shield, chutes, and the event log.`,
     phonePanel: "MORE",
   },
   {

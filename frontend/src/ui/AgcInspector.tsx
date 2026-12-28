@@ -235,7 +235,7 @@ export function AgcInspector({ agc, agcCyclesPerStep }: AgcInspectorProps) {
       </section>
 
       {/* Executive Health & WAITLIST */}
-      <section className="obs-subpanel" aria-label="Luminary Executive Health and WAITLIST">
+      <section className="obs-subpanel" aria-label="AGC Executive Health and WAITLIST">
         <header className="obs-subpanel-header">
           <span className="obs-subhead">EXECUTIVE &amp; WAITLIST</span>
           <span className={`obs-badge obs-badge--${routineTone(agc.currentRoutine)}`}>

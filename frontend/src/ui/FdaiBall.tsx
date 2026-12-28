@@ -4,7 +4,9 @@ import {
   IDENTITY_QUAT,
   RAD_TO_DEG,
   type ImuState,
+  type MissionStageId,
   type Quat,
+  type ReferenceFrameDescriptor,
   type Vec3,
 } from "../contracts";
 import { formatRadAsDeg, formatSigned, safeFinite } from "./format";
@@ -16,6 +18,14 @@ export interface FdaiBallProps {
   eulerAnglesRad: Vec3 | null;
   imu: ImuState | null;
   attitudeErrorDeg: Vec3 | null;
+  stageId?: MissionStageId;
+  frame?: ReferenceFrameDescriptor;
+}
+
+function getFdaiFrameTag(frame?: ReferenceFrameDescriptor): "ECI" | "MCI" | "ENU" {
+  if (frame?.id === "EARTH_INERTIAL") return "ECI";
+  if (frame?.id === "MOON_INERTIAL") return "MCI";
+  return "ENU";
 }
 
 const CX = 90;
@@ -142,9 +152,17 @@ function clampUnit(val: number): number {
   return Math.max(-1, Math.min(1, safeFinite(val, 0)));
 }
 
-export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: FdaiBallProps) {
+export function FdaiBall({
+  attitude,
+  eulerAnglesRad,
+  imu,
+  attitudeErrorDeg,
+  stageId = "POWERED_DESCENT",
+  frame,
+}: FdaiBallProps) {
   const clipId = `fdai-sphere-clip-${useId()}`;
   const explain = useExplain();
+  const frameTag = getFdaiFrameTag(frame);
   const q: Quat = attitude ?? IDENTITY_QUAT;
   const gimbal = imu?.gimbalAnglesRad ?? [0, 0, 0];
   const bodyRates = imu?.bodyRatesRadPerSec ?? [0, 0, 0];
@@ -207,7 +225,7 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
           aria-label="Flight Director Attitude Indicator wireframe sphere"
           {...explain(
             "fdai-sphere",
-            () => buildFdaiSpherePopup(euler, errDeg, imu, gimbalLock),
+            () => buildFdaiSpherePopup(euler, errDeg, imu, gimbalLock, stageId, frameTag),
             "right"
           )}
         >
@@ -369,11 +387,13 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
             className="obs-kv-group"
             {...explain(
               "fdai-euler",
-              () => buildFdaiMetricsPopup("EULER", euler, errDeg, imu),
+              () => buildFdaiMetricsPopup("EULER", euler, errDeg, imu, stageId, frameTag),
               "right"
             )}
           >
-            <span className="obs-subhead">EULER (ENU)</span>
+            <span className="obs-subhead" data-testid="fdai-euler-subhead">
+              EULER ({frameTag})
+            </span>
             <div className="obs-kv">
               <span>ROLL</span>
               <span className="obs-val">{formatRadAsDeg(euler[0])}</span>
@@ -392,7 +412,7 @@ export function FdaiBall({ attitude, eulerAnglesRad, imu, attitudeErrorDeg }: Fd
             className="obs-kv-group"
             {...explain(
               "fdai-err-rate",
-              () => buildFdaiMetricsPopup("ERR_RATE", euler, errDeg, imu),
+              () => buildFdaiMetricsPopup("ERR_RATE", euler, errDeg, imu, stageId, frameTag),
               "right"
             )}
           >

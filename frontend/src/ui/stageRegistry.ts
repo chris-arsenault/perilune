@@ -996,7 +996,7 @@ const LAUNCH_META: StageUiMeta = {
     stageActiveMeans:
       "Simulating 3-stage Saturn V ascent with real atmosphere, wind shear, Max-Q aerodynamics, TVC gimbals, and Earth orbit insertion.",
     stageStandbyMeans:
-      "Click to launch Saturn V SA-506 from Kennedy Space Center Pad 39A on the primary continuous LC-39A → Moon mission (FULL_MISSION).",
+      "Click to launch Saturn V SA-506 from Kennedy Space Center Pad 39A on the primary continuous LC-39A → Moon → Pacific Splashdown mission (FULL_MISSION).",
     computerTitle: "IBM LVDC + CMC COLOSSUS",
     romWhat:
       "During Saturn V launch, IBM's Instrument Unit LVDC steers all 3 stages (S-IC tilt program, S-II/S-IVB IGM) and commands staging in AUTO, while the emulated Block II CMC (COLOSSUS-249-PERILUNE) executes real opcodes in P11 Ascent Monitor on its own IMU.",
@@ -1056,7 +1056,7 @@ const CISLUNAR_META: StageUiMeta = {
   defaultPreset: getDefaultPresetForStage("CISLUNAR_LOI"),
   defaultPhase: "TLI_BURN",
   brandTitle: "PERILUNE // CSM-107 COLUMBIA",
-  stageAccentClass: "is-active-cislunar is-active",
+  stageAccentClass: "is-active-cislunar",
   vehicleShortName: "CSM",
   vehicleFullName: "CSM-107 Columbia",
   surfaceLabel: "EARTH / MOON",

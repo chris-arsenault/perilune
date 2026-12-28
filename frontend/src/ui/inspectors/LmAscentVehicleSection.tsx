@@ -113,7 +113,7 @@ export function LmAscentVehicleSection({
             }`}
             data-testid="ascent-staged-badge"
           >
-            {ascent.staged ? "STAGED · DESCENT LEFT BEHIND" : "MATED ON PAD"}
+            {ascent.staged ? "STAGED · SOLO" : "MATED ON PAD"}
           </span>
         </header>
 

@@ -432,7 +432,7 @@ export function CsmVehicleSection({
                       className={`obs-rcs-jet ${jet.firing ? "is-firing" : ""}`}
                       {...explain(`csm-jet-${jet.id}`, () => buildCsmRcsJetPopup(jet), "left")}
                     >
-                      <span className="obs-rcs-jet-id">{jet.id.replace(/^Q\d-/, "")}</span>
+                      <span className="obs-rcs-jet-id">{jet.id.replace(/^(?:SM-)?Q\d-/, "")}</span>
                       <span className="obs-rcs-jet-pulses">{jet.pulseCount}</span>
                     </div>
                   ))}

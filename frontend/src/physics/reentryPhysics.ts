@@ -913,6 +913,22 @@ function evaluatePacificWindEnuMps(altitudeM: number): Vec3 {
 // 6-DOF CM-107 Atmospheric Entry, Parachute & Splashdown Physics Engine
 // ---------------------------------------------------------------------------
 
+/** Build quiescent 12-jet CM-RCS (414 N SE-8) thruster state list for coast/pre-entry telemetry. */
+export function createInitialCmRcsJets(): RcsJetState[] {
+  return CM_RCS_JET_DEFS.map((def) => ({
+    id: def.id,
+    quad: def.quad,
+    positionBodyM: def.positionBodyM,
+    forceDirBody: def.forceDirBody,
+    thrustN: 0,
+    firing: false,
+    dutyCycle: 0,
+    pulseCount: 0,
+    channel: def.channel,
+    bitMask: def.bitMask,
+  }));
+}
+
 export class CmReentryPhysicsEngine {
   private perturbations: PerturbationConfig;
   private recoverySite: RecoverySiteFrame;

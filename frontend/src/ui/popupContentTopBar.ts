@@ -1,4 +1,4 @@
-import type { SoundEngineState } from "../audio";
+import { SOUNDTRACK_TRACKS, type SoundEngineState } from "../audio";
 import type {
   AscentRendezvousTelemetry,
   CameraMode,
@@ -1493,14 +1493,14 @@ export function buildTransportPopup(
         label: autoWarp ? `AUTO ${timeScale}×` : "MANUAL",
         tone: autoWarp ? "cyan" : "muted",
       },
-      what: "Automatically speeds up during long steady burns and multi-day cislunar coast stretches (up to 4096×) while smoothly slowing to 1×–2× near staging, docking, alarms, LOI-1, and landing.",
+      what: "Automatically speeds up during long steady burns, multi-hour lunar rendezvous orbits (up to 256×), and multi-day Translunar & Transearth coasts (up to 4096×) while smoothly clamping back to 1×–16× near staging, TD&E/lunar docking, alarms, LOI-1, landing, TEI, Entry Interface, and Pacific splashdown.",
       howToRead:
         "Clicking any fixed speed switches to fixed warp; click AUTO anytime to re-engage adaptive pacing.",
       now: autoWarp ? `ACTIVE — CURRENTLY ${timeScale}×` : `OFF — FIXED AT ${timeScale}×`,
       means: autoWarp
         ? timeScale >= 4
           ? "Cruise segment with no imminent mission event — accelerating time smoothly."
-          : "Approaching a staging event, alarm, phase transition, or landing — automatically slowed for clear observation."
+          : "Approaching a staging event, alarm, phase transition, burn, landing, or atmospheric entry — automatically slowed for clear observation."
         : "Time warp is locked to your manual speed selection.",
       tone: autoWarp ? "cyan" : "muted",
     };
@@ -1517,6 +1517,8 @@ export function buildTransportPopup(
     tone: "crimson",
   };
 }
+
+const SOUNDTRACK_TRACK_COUNT = Object.keys(SOUNDTRACK_TRACKS).length;
 
 export function buildTimeScalePopup(
   scale: number,
@@ -1535,10 +1537,10 @@ export function buildTimeScalePopup(
     what: "Locks the simulation rate to a fixed multiple of real time while preserving deterministic physics and bit-exact AGC/CMC execution.",
     howToRead:
       scale > 256
-        ? "High-warp multipliers (64×–4096×) smoothly traverse the 73-hour Earth–Moon translunar coast using the 3-body RK4 coast integrator."
+        ? "High-warp multipliers (64×–4096×) smoothly traverse the 73-hour Translunar and 60-hour Transearth coasts using the 3-body RK4 coast integrator, clamping automatically before Entry Interface & major burns."
         : scale > 16
           ? "Medium-high warp multipliers (64×–256×) smoothly fast-forward multi-hour lunar coelliptic rendezvous orbits between CSI, CDH, and TPI."
-          : "0.25× gives slow-motion inspection; 1× is real time; 8×–16× fast-forwards powered burns cleanly.",
+          : "0.25× gives slow-motion inspection; 1× is real time; 8×–16× fast-forwards powered burns and atmospheric reentry cleanly.",
     now: isManualMatch
       ? `LOCKED AT ${scale}×`
       : isAutoMatch
@@ -1563,9 +1565,8 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a 9-track stage-adaptive Voltaflora soundtrack.",
-      howToRead:
-        "Music crossfades automatically across all 9 mission cues spanning Saturn V Launch, Cislunar Coast & LOI, Lunar Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Pacific Splashdown.",
+      what: `Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-track stage-adaptive Voltaflora soundtrack.`,
+      howToRead: `Music crossfades automatically across all ${SOUNDTRACK_TRACK_COUNT} mission cues spanning Saturn V Launch, Cislunar Coast & LOI, Lunar Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Pacific Splashdown.`,
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked
@@ -1585,7 +1586,7 @@ export function buildAudioPopup(
       category: "TRANSPORT",
       title: "STAGE-REACTIVE SOUNDTRACK",
       badge: { label: soundState.musicEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-      what: "Toggles the 9-track Voltaflora mission soundtrack spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with smooth equal-power crossfades.",
+      what: `Toggles the ${SOUNDTRACK_TRACK_COUNT}-track Voltaflora mission soundtrack spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with smooth equal-power crossfades.`,
       howToRead:
         "Independent from cockpit SFX — mute music while keeping DSKY beeps and thruster audio.",
       now: soundState.musicEnabled ? `ON (${soundState.activeTrackTitle})` : "OFF",
@@ -2573,22 +2574,33 @@ export function buildScaleBarPopup(
   };
 }
 
-export function buildCrewBannerPopup(callout: CrewTapeEvent | null): PopupContent {
+export function buildCrewBannerPopup(
+  callout: CrewTapeEvent | null,
+  stageId?: MissionStageId,
+  commBlackout = false
+): PopupContent {
+  const isBlackout = !callout && stageId === "TEI_REENTRY_SPLASHDOWN" && commBlackout;
   return {
     category: "MISSION",
     title: "APOLLO 11 AIR-TO-GROUND VOICE LOOP",
     badge: {
-      label: callout ? callout.speaker : "STANDBY",
-      tone: callout?.highlight ? "amber" : "cyan",
+      label: callout ? callout.speaker : isBlackout ? "BLACKOUT" : "STANDBY",
+      tone: isBlackout ? "crimson" : callout?.highlight ? "amber" : "cyan",
     },
-    what: "Synchronized historical Apollo 11 radio callouts between Neil Armstrong (CDR), Buzz Aldrin (LMP), Charlie Duke (CAPCOM), and Flight Control (GUIDO).",
+    what: "Synchronized historical Apollo 11 voice callouts across all 5 mission legs between Neil Armstrong (CDR), Buzz Aldrin (LMP), Michael Collins (CMP), CAPCOM, GUIDO, and Flight Director (FLIGHT).",
     howToRead:
-      "Callouts trigger automatically as the simulation crosses matching mission phases, alarms (1202/1201), radar lock, and landing events.",
-    now: callout ? `${callout.getLabel} · ${callout.speaker}` : "CHANNEL OPEN — STANDBY",
+      "Callouts trigger automatically as the mission crosses matching flight phases, staging, 1202/1201 alarms, radar locks, lunar touchdown, rendezvous docking, S-band plasma blackout, and Pacific splashdown.",
+    now: callout
+      ? `${callout.getLabel} · ${callout.speaker}`
+      : isBlackout
+        ? "S-BAND PLASMA IONIZATION — LOS"
+        : "CHANNEL OPEN — STANDBY",
     means: callout
       ? `Latest historical transmission: “${callout.text}”`
-      : "No active transmission right now; callouts will appear at key mission milestones.",
-    tone: callout?.highlight ? "amber" : "cyan",
+      : isBlackout
+        ? "Ionized hypersonic bow-shock plasma blocks S-band radio contact with Houston until deceleration drops below ~Mach 10."
+        : "No active transmission right now; callouts will appear automatically at key mission milestones.",
+    tone: isBlackout ? "crimson" : callout?.highlight ? "amber" : "cyan",
   };
 }
 

@@ -1,24 +1,31 @@
 /**
  * Perilune Procedural Web Audio SFX & Stage-Reactive Voltaflora Soundtrack Engine.
  *
- * - Plays 9 stage-tagged, soothing-to-exciting Voltaflora soundtrack loops with smooth
- *   equal-power crossfades across mission stages and flight phases:
+ * - Plays 13 stage-tagged, soothing-to-exciting Voltaflora soundtrack loops with smooth
+ *   equal-power crossfades across all 5 Apollo 11 mission stages and flight phases:
  *   - Saturn V Launch (`LAUNCH_TLI`):
  *     - `./audio/launch-ascent.mp3` ("Cape Ignition" — LC-39A liftoff & Max-Q)
  *     - `./audio/launch-climb.mp3` ("Upper Atmosphere" — S-II, S-IVB & TLI vacuum boost)
  *     - `./audio/launch-orbit.mp3` ("Earth Horizon" — 185 km Earth Parking Orbit)
  *   - Cislunar Coast & LOI (`CISLUNAR_LOI`):
- *     - `./audio/cislunar-coast.mp3` ("Translunar Drift" — TD&E, 73h coast & MCC)
- *     - `./audio/cislunar-loi.mp3` ("Far Side Capture" — LOI-1 burn & Lunar Orbit)
+ *     - `./audio/cislunar-coast.mp3` ("Translunar Drift" — TD&E, 73h/60h coasts, MCC & LM sep)
+ *     - `./audio/cislunar-loi.mp3` ("Far Side Capture" — LOI-1 burn, Lunar Orbit & DOI)
  *   - Lunar Powered Descent (`POWERED_DESCENT`):
  *     - `./audio/descent-braking.mp3` ("Perilune Horizon" — P63 Braking)
  *     - `./audio/descent-approach.mp3` ("High Gate Descent" — P64 Approach)
  *     - `./audio/descent-terminal.mp3` ("Low Gate Hover" — P65/P66 Terminal & shared ABORT cue)
- *     - `./audio/descent-tranquility.mp3` ("Statio Tranquillitatis" — P68 Touchdown)
+ *     - `./audio/descent-tranquility.mp3` ("Statio Tranquillitatis" — P68 Touchdown & Surface Stay)
+ *   - Lunar Ascent & Rendezvous (`LUNAR_ASCENT_RENDEZVOUS`):
+ *     - `./audio/ascent-liftoff.mp3` ("Tranquility Liftoff" — P12 Ascent, CSI, CDH & 26.6° TPI)
+ *     - `./audio/ascent-rendezvous.mp3` ("Columbia Rendezvous" — Coelliptic orbit, TPF & hard dock)
+ *   - TEI, Reentry & Splashdown (`TEI_REENTRY_SPLASHDOWN`):
+ *     - `./audio/return-reentry.mp3` ("Homeward Plasma" — TEI, MCC-5, SM Jettison, EI & Plasma)
+ *     - `./audio/return-splashdown.mp3` ("Pacific Homecoming" — Drogues, 3× Mains & Splashdown)
  * - Synthesizes authentic boops & beeps (DSKY keypad tones, radar lock chirp, phase chimes,
  *   1202/1201 caution warble, Contact Light chime, staging clunks, docking latch chime, SECO
- *   chime) and physical shudders (F-1/J-2 launch & TLI roar, AJ10-137 SPS vacuum hum, Max-Q
- *   aerodynamic buffet, DPS sub-bass, RCS puffs, and damped honeycomb-strut touchdown thud).
+ *   chime, SM jettison, blackout static/AOS, chute canopy blooms) and physical shudders
+ *   (F-1/J-2 launch & TLI roar, AJ10-137 SPS vacuum hum, Max-Q aerodynamic buffet, DPS/APS
+ *   sub-bass, RCS puffs, hypersonic plasma roar, honeycomb-strut touchdown & Pacific splashdown).
  * - Gracefully handles browser autoplay restrictions by unlocking `AudioContext` on the
  *   first user pointer/keyboard gesture.
  */
@@ -34,7 +41,11 @@ export type SoundtrackTrackId =
   | "descent-braking"
   | "descent-approach"
   | "descent-terminal"
-  | "descent-tranquility";
+  | "descent-tranquility"
+  | "ascent-liftoff"
+  | "ascent-rendezvous"
+  | "return-reentry"
+  | "return-splashdown";
 
 /** Alias preserved for UI/state consumers. */
 export type SoundtrackStageId = SoundtrackTrackId;
@@ -72,8 +83,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/launch-climb.mp3",
     sourceDoc: "launch-climb.vf.txt",
     primaryStage: "LAUNCH_TLI",
-    phases: ["S2_BOOST", "S4B_BOOST", "TLI_BURN", "ASCENT_BURN"],
-    reusableFor: ["TLI", "LUNAR_ASCENT"],
+    phases: ["S2_BOOST", "S4B_BOOST", "TLI_BURN"],
+    reusableFor: ["TLI"],
     mood: "Soaring high-altitude shimmer — S-II & S-IVB vacuum climb",
     bpm: 86,
   },
@@ -83,8 +94,7 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/launch-orbit.mp3",
     sourceDoc: "launch-orbit.vf.txt",
     primaryStage: "LAUNCH_TLI",
-    phases: ["EARTH_ORBIT", "DOCKED_LUNAR_ORBIT"],
-    reusableFor: ["RENDEZVOUS_DOCKING"],
+    phases: ["EARTH_ORBIT"],
     mood: "Luminous weightless ambient — 185 km Earth Parking Orbit",
     bpm: 68,
   },
@@ -99,16 +109,11 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
       "TRANSLUNAR_COAST",
       "MCC_BURN",
       "LM_UNDOCKING",
-      "TPI_BURN",
-      "TPF_BRAKING",
-      "LUNAR_DOCKING",
       "LM_JETTISON",
       "TRANSEARTH_COAST",
-      "MCC_RETURN_BURN",
-      "SM_JETTISON",
     ],
-    reusableFor: ["RENDEZVOUS_DOCKING"],
-    mood: "Deep-space cislunar drift — TD&E & 73h coast",
+    reusableFor: ["TRANSEARTH_COAST"],
+    mood: "Deep-space cislunar drift — TD&E, 73h Translunar & 60h Transearth coasts",
     bpm: 66,
   },
   "cislunar-loi": {
@@ -117,17 +122,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/cislunar-loi.mp3",
     sourceDoc: "cislunar-loi.vf.txt",
     primaryStage: "CISLUNAR_LOI",
-    phases: [
-      "LOI_BURN",
-      "LUNAR_ORBIT",
-      "DOI_BURN",
-      "ASCENT_ORBIT",
-      "CSI_BURN",
-      "CDH_BURN",
-      "TEI_BURN",
-    ],
-    reusableFor: ["TEI"],
-    mood: "Focused retrograde lunar capture — LOI-1 & Lunar Orbit",
+    phases: ["LOI_BURN", "LUNAR_ORBIT", "DOI_BURN"],
+    mood: "Focused retrograde lunar capture — LOI-1, Lunar Orbit & DOI",
     bpm: 82,
   },
   "descent-braking": {
@@ -136,7 +132,7 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/descent-braking.mp3",
     sourceDoc: "descent-braking.vf.txt",
     primaryStage: "POWERED_DESCENT",
-    phases: ["PRE_PDI", "P63_BRAKING", "ENTRY_INTERFACE"],
+    phases: ["PRE_PDI", "P63_BRAKING"],
     mood: "Soothing deep-space braking drift — P63 Powered Descent",
     bpm: 74,
   },
@@ -146,7 +142,7 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/descent-approach.mp3",
     sourceDoc: "descent-approach.vf.txt",
     primaryStage: "POWERED_DESCENT",
-    phases: ["P64_APPROACH", "DROGUE_DEPLOY", "MAIN_CHUTES"],
+    phases: ["P64_APPROACH"],
     mood: "Steady focused pulse — P64 pitchover & visual approach",
     bpm: 84,
   },
@@ -156,8 +152,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/descent-terminal.mp3",
     sourceDoc: "descent-terminal.vf.txt",
     primaryStage: "POWERED_DESCENT",
-    phases: ["P65_AUTO_LAND", "P66_TERMINAL", "ABORT", "ENTRY_PLASMA"],
-    reusableFor: ["LAUNCH_TLI:ABORT", "ENTRY_SPLASHDOWN"],
+    phases: ["P65_AUTO_LAND", "P66_TERMINAL", "ABORT"],
+    reusableFor: ["LAUNCH_TLI:ABORT"],
     mood: "Focused tactile tension — P65/P66 final hover & cross-stage abort cue",
     bpm: 94,
   },
@@ -167,9 +163,50 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     url: "./audio/descent-tranquility.mp3",
     sourceDoc: "descent-tranquility.vf.txt",
     primaryStage: "POWERED_DESCENT",
-    phases: ["P68_LANDED", "SURFACE_STAY", "SPLASHDOWN"],
-    mood: "Serene luminous stillness — Sea of Tranquility touchdown",
+    phases: ["P68_LANDED", "SURFACE_STAY"],
+    reusableFor: ["SURFACE_STAY"],
+    mood: "Serene luminous stillness — Sea of Tranquility touchdown & surface stay",
     bpm: 64,
+  },
+  "ascent-liftoff": {
+    id: "ascent-liftoff",
+    title: "Tranquility Liftoff",
+    url: "./audio/ascent-liftoff.mp3",
+    sourceDoc: "ascent-liftoff.vf.txt",
+    primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
+    phases: ["ASCENT_BURN", "CSI_BURN", "CDH_BURN", "TPI_BURN"],
+    mood: "Propulsive lunar liftoff & rendezvous burns — P12 Ascent, CSI, CDH & 26.6° TPI",
+    bpm: 88,
+  },
+  "ascent-rendezvous": {
+    id: "ascent-rendezvous",
+    title: "Columbia Rendezvous",
+    url: "./audio/ascent-rendezvous.mp3",
+    sourceDoc: "ascent-rendezvous.vf.txt",
+    primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
+    phases: ["ASCENT_ORBIT", "TPF_BRAKING", "LUNAR_DOCKING", "DOCKED_LUNAR_ORBIT"],
+    mood: "Weightless lunar-orbit closing shimmer — coelliptic coast, TPF & hard dock",
+    bpm: 70,
+  },
+  "return-reentry": {
+    id: "return-reentry",
+    title: "Homeward Plasma",
+    url: "./audio/return-reentry.mp3",
+    sourceDoc: "return-reentry.vf.txt",
+    primaryStage: "TEI_REENTRY_SPLASHDOWN",
+    phases: ["TEI_BURN", "MCC_RETURN_BURN", "SM_JETTISON", "ENTRY_INTERFACE", "ENTRY_PLASMA"],
+    mood: "Driving trans-earth escape & hypersonic plasma tension — TEI, SM Sep & Entry",
+    bpm: 84,
+  },
+  "return-splashdown": {
+    id: "return-splashdown",
+    title: "Pacific Homecoming",
+    url: "./audio/return-splashdown.mp3",
+    sourceDoc: "return-splashdown.vf.txt",
+    primaryStage: "TEI_REENTRY_SPLASHDOWN",
+    phases: ["DROGUE_DEPLOY", "MAIN_CHUTES", "SPLASHDOWN"],
+    mood: "Warm triumphant Pacific recovery — drogues, 3× Ringsails & splashdown",
+    bpm: 66,
   },
 };
 
@@ -183,7 +220,7 @@ const PHASE_TO_TRACK: ReadonlyMap<GuidancePhase, SoundtrackTrackId> = (() => {
   return map;
 })();
 
-/** Map Apollo 11 flight phase (Launch or Powered Descent) to its stage-tagged Voltaflora track. */
+/** Map any Apollo 11 flight phase across all 5 mission stages to its Voltaflora track. */
 export function phaseToSoundtrackStage(phase: GuidancePhase): SoundtrackTrackId {
   return PHASE_TO_TRACK.get(phase) ?? "descent-braking";
 }

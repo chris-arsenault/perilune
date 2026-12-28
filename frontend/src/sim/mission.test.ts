@@ -293,10 +293,24 @@ describe("MissionSimulation commands and time warp", () => {
     expect(reentryCtrl.stage.flightComputer).toBe("CMC_COLOSSUS");
     expect(reentryCtrl.stage.maxTimeScale).toBe(4096);
     expect(reentryCtrl.terrainMeta).not.toBeNull();
-    expect(reentryCtrl.getSnapshot().reentry).toBeDefined();
-    expect(reentryCtrl.getSnapshot().cislunar).toBeDefined();
-    expect(reentryCtrl.getSnapshot().vehicle.dps.ignited).toBe(false);
-    expect(reentryCtrl.getSnapshot().mission?.activeLeg).toBe("RETURN");
+    const teiSnap = reentryCtrl.getSnapshot();
+    expect(teiSnap.reentry).toBeDefined();
+    expect(teiSnap.cislunar).toBeDefined();
+    expect(teiSnap.vehicle.dps.ignited).toBe(false);
+    expect(teiSnap.mission?.activeLeg).toBe("RETURN");
+    // Stage 5 ECI populates 16-jet SM-RCS before SM jettison and 12-jet CM-RCS after SM jettison
+    expect(teiSnap.vehicle.rcsJets).toHaveLength(16);
+    expect(teiSnap.vehicle.rcsJets[0]?.id).toMatch(/^SM-Q1-/);
+
+    const smJettCtrl = createStageController("TEI_REENTRY_SPLASHDOWN", "SM_JETTISON");
+    smJettCtrl.handleCommand({ type: "SET_PAUSED", paused: false });
+    let smJettSnap = smJettCtrl.getSnapshot();
+    for (let i = 0; i < 40 && !smJettSnap.reentry?.smJettisoned; i++) {
+      smJettSnap = smJettCtrl.step(0.5);
+    }
+    expect(smJettSnap.reentry?.smJettisoned).toBe(true);
+    expect(smJettSnap.vehicle.rcsJets).toHaveLength(12);
+    expect(smJettSnap.vehicle.rcsJets[0]?.id).toMatch(/^CM-/);
   });
 
   it("enforces bounded event ring buffer and 2x trajectory compaction in FlightRecorder", () => {

@@ -250,7 +250,11 @@ export function DskyPanel({
           >
             <div
               className="obs-dsky-pair"
-              {...explain("dsky-verb", () => buildDskyDisplayPopup("VERB", state), "right")}
+              {...explain(
+                "dsky-verb",
+                () => buildDskyDisplayPopup("VERB", state, stageId),
+                "right"
+              )}
             >
               <span className="obs-dsky-pair-label">VERB</span>
               <span className="obs-dsky-digits obs-dsky-digits--2" data-testid="dsky-verb">
@@ -259,7 +263,11 @@ export function DskyPanel({
             </div>
             <div
               className="obs-dsky-pair"
-              {...explain("dsky-noun", () => buildDskyDisplayPopup("NOUN", state), "right")}
+              {...explain(
+                "dsky-noun",
+                () => buildDskyDisplayPopup("NOUN", state, stageId),
+                "right"
+              )}
             >
               <span className="obs-dsky-pair-label">NOUN</span>
               <span className="obs-dsky-digits obs-dsky-digits--2" data-testid="dsky-noun">
@@ -279,7 +287,11 @@ export function DskyPanel({
               <div
                 key={id}
                 className="obs-dsky-reg-row"
-                {...explain(`dsky-${id}`, () => buildDskyDisplayPopup(label, state), "right")}
+                {...explain(
+                  `dsky-${id}`,
+                  () => buildDskyDisplayPopup(label, state, stageId),
+                  "right"
+                )}
               >
                 <span className="obs-dsky-reg-tag">{label}</span>
                 <span className="obs-dsky-sign" data-testid={`dsky-${id}-sign`}>

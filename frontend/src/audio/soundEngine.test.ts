@@ -229,7 +229,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(phaseToSoundtrackStage("P68_LANDED")).toBe("descent-tranquility");
 
     const tracks = Object.values(SOUNDTRACK_TRACKS);
-    expect(tracks).toHaveLength(9);
+    expect(tracks).toHaveLength(13);
     for (const track of tracks) {
       expect(track.url.startsWith("./audio/")).toBe(true);
       expect(track.url.endsWith(".mp3")).toBe(true);
@@ -237,6 +237,39 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       expect(track.phases.length).toBeGreaterThan(0);
       expect(track.bpm).toBeGreaterThanOrEqual(60);
     }
+
+    expect(SOUNDTRACK_TRACKS["ascent-liftoff"]).toMatchObject({
+      id: "ascent-liftoff",
+      title: "Tranquility Liftoff",
+      url: "./audio/ascent-liftoff.mp3",
+      sourceDoc: "ascent-liftoff.vf.txt",
+      primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
+      bpm: 88,
+    });
+    expect(SOUNDTRACK_TRACKS["ascent-rendezvous"]).toMatchObject({
+      id: "ascent-rendezvous",
+      title: "Columbia Rendezvous",
+      url: "./audio/ascent-rendezvous.mp3",
+      sourceDoc: "ascent-rendezvous.vf.txt",
+      primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
+      bpm: 70,
+    });
+    expect(SOUNDTRACK_TRACKS["return-reentry"]).toMatchObject({
+      id: "return-reentry",
+      title: "Homeward Plasma",
+      url: "./audio/return-reentry.mp3",
+      sourceDoc: "return-reentry.vf.txt",
+      primaryStage: "TEI_REENTRY_SPLASHDOWN",
+      bpm: 84,
+    });
+    expect(SOUNDTRACK_TRACKS["return-splashdown"]).toMatchObject({
+      id: "return-splashdown",
+      title: "Pacific Homecoming",
+      url: "./audio/return-splashdown.mp3",
+      sourceDoc: "return-splashdown.vf.txt",
+      primaryStage: "TEI_REENTRY_SPLASHDOWN",
+      bpm: 66,
+    });
   });
 
   it("handles mute, music, sfx toggles and dispose cleanly in headless Node", () => {
@@ -346,24 +379,24 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       ABORT: "descent-terminal",
       P68_LANDED: "descent-tranquility",
       SURFACE_STAY: "descent-tranquility",
-      ASCENT_BURN: "launch-climb",
-      ASCENT_ORBIT: "cislunar-loi",
-      CSI_BURN: "cislunar-loi",
-      CDH_BURN: "cislunar-loi",
-      TPI_BURN: "cislunar-coast",
-      TPF_BRAKING: "cislunar-coast",
-      LUNAR_DOCKING: "cislunar-coast",
-      DOCKED_LUNAR_ORBIT: "launch-orbit",
+      ASCENT_BURN: "ascent-liftoff",
+      ASCENT_ORBIT: "ascent-rendezvous",
+      CSI_BURN: "ascent-liftoff",
+      CDH_BURN: "ascent-liftoff",
+      TPI_BURN: "ascent-liftoff",
+      TPF_BRAKING: "ascent-rendezvous",
+      LUNAR_DOCKING: "ascent-rendezvous",
+      DOCKED_LUNAR_ORBIT: "ascent-rendezvous",
       LM_JETTISON: "cislunar-coast",
-      TEI_BURN: "cislunar-loi",
+      TEI_BURN: "return-reentry",
       TRANSEARTH_COAST: "cislunar-coast",
-      MCC_RETURN_BURN: "cislunar-coast",
-      SM_JETTISON: "cislunar-coast",
-      ENTRY_INTERFACE: "descent-braking",
-      ENTRY_PLASMA: "descent-terminal",
-      DROGUE_DEPLOY: "descent-approach",
-      MAIN_CHUTES: "descent-approach",
-      SPLASHDOWN: "descent-tranquility",
+      MCC_RETURN_BURN: "return-reentry",
+      SM_JETTISON: "return-reentry",
+      ENTRY_INTERFACE: "return-reentry",
+      ENTRY_PLASMA: "return-reentry",
+      DROGUE_DEPLOY: "return-splashdown",
+      MAIN_CHUTES: "return-splashdown",
+      SPLASHDOWN: "return-splashdown",
     };
     for (const [phase, expectedTrack] of Object.entries(expectedPhaseMap) as [
       GuidancePhase,
@@ -935,7 +968,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("launch-climb");
+    expect(engine.getState().activeStage).toBe("ascent-liftoff");
     expect(stagingSpy).toHaveBeenCalledTimes(1);
 
     // 4. Orbit insertion & coelliptic sequence -> ASCENT_ORBIT / CSI_BURN / CDH_BURN
@@ -954,7 +987,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         makeAscentAudioState({ staged: true, apsIgnited: false, apsThrustN: 0 })
       )
     );
-    expect(engine.getState().activeStage).toBe("cislunar-loi");
+    expect(engine.getState().activeStage).toBe("ascent-rendezvous");
     expect(stagingSpy).toHaveBeenCalledTimes(1);
 
     // 5. TPI_BURN with Rendezvous Radar lock acquiring (false -> true)
@@ -979,7 +1012,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("cislunar-coast");
+    expect(engine.getState().activeStage).toBe("ascent-liftoff");
     expect(rrLockSpy).toHaveBeenCalledTimes(1);
 
     // 6. Hard dock capture with CSM-107 Columbia -> DOCKED_LUNAR_ORBIT
@@ -1004,7 +1037,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("launch-orbit");
+    expect(engine.getState().activeStage).toBe("ascent-rendezvous");
     expect(dockSpy).toHaveBeenCalledTimes(1);
 
     // 7. Reset / preset jump to LUNAR_DOCKING (simTime jumps backwards) must NOT trigger spurious SFX
@@ -1155,7 +1188,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("launch-climb");
+    expect(engine.getState().activeStage).toBe("ascent-liftoff");
     expect(stagingSpy).toHaveBeenCalledTimes(1);
 
     engine.dispose();
@@ -1163,15 +1196,15 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
 
   it("maps all 10 Stage 5 Return/Reentry phases and fires SM jettison, comm blackout, drogue, main chutes, and splashdown SFX across continuous handoffs while suppressing reset glitches", () => {
     expect(phaseToSoundtrackStage("LM_JETTISON")).toBe("cislunar-coast");
-    expect(phaseToSoundtrackStage("TEI_BURN")).toBe("cislunar-loi");
+    expect(phaseToSoundtrackStage("TEI_BURN")).toBe("return-reentry");
     expect(phaseToSoundtrackStage("TRANSEARTH_COAST")).toBe("cislunar-coast");
-    expect(phaseToSoundtrackStage("MCC_RETURN_BURN")).toBe("cislunar-coast");
-    expect(phaseToSoundtrackStage("SM_JETTISON")).toBe("cislunar-coast");
-    expect(phaseToSoundtrackStage("ENTRY_INTERFACE")).toBe("descent-braking");
-    expect(phaseToSoundtrackStage("ENTRY_PLASMA")).toBe("descent-terminal");
-    expect(phaseToSoundtrackStage("DROGUE_DEPLOY")).toBe("descent-approach");
-    expect(phaseToSoundtrackStage("MAIN_CHUTES")).toBe("descent-approach");
-    expect(phaseToSoundtrackStage("SPLASHDOWN")).toBe("descent-tranquility");
+    expect(phaseToSoundtrackStage("MCC_RETURN_BURN")).toBe("return-reentry");
+    expect(phaseToSoundtrackStage("SM_JETTISON")).toBe("return-reentry");
+    expect(phaseToSoundtrackStage("ENTRY_INTERFACE")).toBe("return-reentry");
+    expect(phaseToSoundtrackStage("ENTRY_PLASMA")).toBe("return-reentry");
+    expect(phaseToSoundtrackStage("DROGUE_DEPLOY")).toBe("return-splashdown");
+    expect(phaseToSoundtrackStage("MAIN_CHUTES")).toBe("return-splashdown");
+    expect(phaseToSoundtrackStage("SPLASHDOWN")).toBe("return-splashdown");
 
     const engine = new PeriluneSoundEngine();
     const smJettSpy = vi.spyOn(engine, "playSmJettison");
@@ -1272,7 +1305,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("cislunar-loi");
+    expect(engine.getState().activeStage).toBe("return-reentry");
 
     // 4. SM_JETTISON triggers playSmJettison once
     engine.updateFromSnapshot(
@@ -1315,7 +1348,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("descent-braking");
+    expect(engine.getState().activeStage).toBe("return-reentry");
     expect(phaseSpy).toHaveBeenCalledWith("ENTRY_INTERFACE");
 
     // 6. ENTRY_PLASMA enters S-band comm blackout (false -> true)
@@ -1345,7 +1378,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("descent-terminal");
+    expect(engine.getState().activeStage).toBe("return-reentry");
     expect(blackoutStartSpy).toHaveBeenCalledTimes(1);
     expect(blackoutEndSpy).not.toHaveBeenCalled();
 
@@ -1374,7 +1407,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("descent-approach");
+    expect(engine.getState().activeStage).toBe("return-splashdown");
     expect(blackoutEndSpy).toHaveBeenCalledTimes(1);
     expect(drogueSpy).toHaveBeenCalledTimes(1);
 
@@ -1429,7 +1462,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("descent-tranquility");
+    expect(engine.getState().activeStage).toBe("return-splashdown");
     expect(splashSpy).toHaveBeenCalledTimes(1);
 
     // 10. Preset jump / reset to ENTRY_INTERFACE must NOT trigger spurious SFX

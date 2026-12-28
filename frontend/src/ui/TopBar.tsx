@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { SoundEngineState } from "../audio";
-import type {
-  AscentRendezvousTelemetry,
-  CameraMode,
-  CislunarTelemetry,
-  GuidancePhase,
-  LaunchVehicleTelemetry,
-  MissionStageId,
-  ObservatorySnapshot,
-  OperationMode,
-  ReentryTelemetry,
-  RenderOverlayFlags,
-  SimCommand,
-  SimScenarioPreset,
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  type AscentRendezvousTelemetry,
+  type CameraMode,
+  type CislunarTelemetry,
+  type GraphicsSettings,
+  type GuidancePhase,
+  type LaunchVehicleTelemetry,
+  type MissionStageId,
+  type ObservatorySnapshot,
+  type OperationMode,
+  type ReentryTelemetry,
+  type RenderOverlayFlags,
+  type SimCommand,
+  type SimScenarioPreset,
 } from "../contracts";
 import {
   formatGet,
@@ -22,6 +24,12 @@ import {
   formatTouchdownStatus,
   safeFinite,
 } from "./format";
+import {
+  GRAPHICS_SETTING_ITEMS,
+  countEnabledGraphicsSettings,
+  getGraphicsPresetMode,
+  type GraphicsPresetChoice,
+} from "./graphicsSettings";
 import { formatHudDistance } from "./orbitalStats";
 import {
   MISSION_STAGES,
@@ -46,6 +54,9 @@ import {
   buildContactLightPopup,
   buildContinuousMissionBadgePopup,
   buildDockTogglePopup,
+  buildGraphicsButtonPopup,
+  buildGraphicsItemPopup,
+  buildGraphicsPresetPopup,
   buildHelpButtonPopup,
   buildLaunchGLoadPopup,
   buildLaunchStageBadgePopup,
@@ -76,6 +87,7 @@ export interface TopBarProps {
   soundState: SoundEngineState;
   cameraMode: CameraMode;
   overlays: RenderOverlayFlags;
+  graphics?: GraphicsSettings;
   leftDockOpen: boolean;
   rightDockOpen: boolean;
   onCommand: (command: SimCommand) => void;
@@ -87,6 +99,8 @@ export interface TopBarProps {
   onToggleSfx: () => void;
   onCameraModeChange: (mode: CameraMode) => void;
   onToggleOverlay: (key: keyof RenderOverlayFlags) => void;
+  onToggleGraphics?: (key: keyof GraphicsSettings) => void;
+  onSelectGraphicsPreset?: (preset: GraphicsPresetChoice) => void;
   onToggleLeftDock: () => void;
   onToggleRightDock: () => void;
   onOpenHelp: () => void;
@@ -204,6 +218,7 @@ export function TopBar({
   soundState,
   cameraMode,
   overlays,
+  graphics = DEFAULT_GRAPHICS_SETTINGS,
   leftDockOpen,
   rightDockOpen,
   onCommand,
@@ -215,26 +230,35 @@ export function TopBar({
   onToggleSfx,
   onCameraModeChange,
   onToggleOverlay,
+  onToggleGraphics,
+  onSelectGraphicsPreset,
   onToggleLeftDock,
   onToggleRightDock,
   onOpenHelp,
 }: TopBarProps) {
-  const [overlayOpen, setOverlayOpen] = useState(false);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [openPopover, setOpenPopover] = useState<"layers" | "graphics" | null>(null);
+  const layersPopoverRef = useRef<HTMLDivElement | null>(null);
+  const graphicsPopoverRef = useRef<HTMLDivElement | null>(null);
   const explain = useExplain();
 
+  const overlayOpen = openPopover === "layers";
+  const graphicsOpen = openPopover === "graphics";
+
   useEffect(() => {
-    if (!overlayOpen) {
+    if (openPopover === null) {
       return;
     }
     const handleOutside = (event: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
-        setOverlayOpen(false);
+      const target = event.target as Node;
+      const inLayers = layersPopoverRef.current?.contains(target) ?? false;
+      const inGraphics = graphicsPopoverRef.current?.contains(target) ?? false;
+      if (!inLayers && !inGraphics) {
+        setOpenPopover(null);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOverlayOpen(false);
+        setOpenPopover(null);
       }
     };
     document.addEventListener("mousedown", handleOutside);
@@ -243,7 +267,7 @@ export function TopBar({
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [overlayOpen]);
+  }, [openPopover]);
 
   const paused = snapshot?.paused ?? true;
   const timeScale = snapshot?.timeScale ?? 1;
@@ -276,6 +300,10 @@ export function TopBar({
     (acc, item) => acc + (overlays[item.key] ? 1 : 0),
     0
   );
+  const enabledGraphicsCount = countEnabledGraphicsSettings(graphics);
+  const graphicsMode = getGraphicsPresetMode(graphics);
+  const graphicsBadgeTone =
+    graphicsMode === "ULTRA" ? "emerald" : graphicsMode === "CLASSIC" ? "amber" : "cyan";
 
   const touchdownTone = touchdownStatusTone(touchdownStatus);
   const phaseTone = guidancePhaseTone(phase);
@@ -657,11 +685,11 @@ export function TopBar({
             ))}
           </div>
 
-          <div className="obs-popover-anchor" ref={popoverRef}>
+          <div className="obs-popover-anchor" ref={layersPopoverRef}>
             <button
               type="button"
-              className={`obs-btn ${overlayOpen ? "is-active" : ""}`}
-              onClick={() => setOverlayOpen((prev) => !prev)}
+              className={`obs-btn obs-btn--layers ${overlayOpen ? "is-active" : ""}`}
+              onClick={() => setOpenPopover((prev) => (prev === "layers" ? null : "layers"))}
               aria-expanded={overlayOpen}
               aria-haspopup="dialog"
               {...explain(
@@ -696,6 +724,105 @@ export function TopBar({
                         <span className="obs-check-indicator" aria-hidden="true" />
                         <span className="obs-check-label">{item.label}</span>
                       </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="obs-popover-anchor" ref={graphicsPopoverRef}>
+            <button
+              type="button"
+              className={`obs-btn obs-btn--gfx obs-btn--gfx-${graphicsMode.toLowerCase()} ${graphicsOpen ? "is-active" : ""}`}
+              onClick={() => setOpenPopover((prev) => (prev === "graphics" ? null : "graphics"))}
+              aria-expanded={graphicsOpen}
+              aria-haspopup="dialog"
+              data-testid="btn-graphics"
+              {...explain(
+                "graphics-btn",
+                () => buildGraphicsButtonPopup(graphics, graphicsOpen),
+                graphicsOpen ? "left" : "bottom"
+              )}
+            >
+              GFX {enabledGraphicsCount}/{GRAPHICS_SETTING_ITEMS.length}
+            </button>
+            {graphicsOpen && (
+              <div
+                className="obs-popover obs-gfx-popover"
+                role="dialog"
+                aria-label="Render Engine Graphics Settings"
+                data-testid="graphics-popover"
+              >
+                <div className="obs-gfx-header">
+                  <span className="obs-popover-title">RENDER ENGINE · GFX</span>
+                  <span
+                    className={`obs-gfx-badge obs-gfx-badge--${graphicsBadgeTone}`}
+                    data-testid="gfx-mode-badge"
+                  >
+                    {graphicsMode}
+                  </span>
+                </div>
+
+                <div className="obs-gfx-preset-row" role="group" aria-label="Graphics A/B Presets">
+                  <button
+                    type="button"
+                    className={`obs-btn obs-btn--xs obs-gfx-preset-btn ${graphicsMode === "ULTRA" ? "obs-btn--emerald is-selected" : ""}`}
+                    aria-pressed={graphicsMode === "ULTRA"}
+                    onClick={() => onSelectGraphicsPreset?.("ULTRA")}
+                    data-testid="btn-gfx-ultra"
+                    {...explain(
+                      "gfx-preset-ultra",
+                      () => buildGraphicsPresetPopup("ULTRA", graphicsMode),
+                      "left"
+                    )}
+                  >
+                    ULTRA (ALL ON)
+                  </button>
+                  <button
+                    type="button"
+                    className={`obs-btn obs-btn--xs obs-gfx-preset-btn ${graphicsMode === "CLASSIC" ? "obs-btn--amber is-selected" : ""}`}
+                    aria-pressed={graphicsMode === "CLASSIC"}
+                    onClick={() => onSelectGraphicsPreset?.("CLASSIC")}
+                    data-testid="btn-gfx-classic"
+                    {...explain(
+                      "gfx-preset-classic",
+                      () => buildGraphicsPresetPopup("CLASSIC", graphicsMode),
+                      "left"
+                    )}
+                  >
+                    CLASSIC (WIREFRAME)
+                  </button>
+                </div>
+
+                <div
+                  className="obs-popover-list obs-gfx-list"
+                  role="group"
+                  aria-label="Graphics Feature Toggles"
+                >
+                  {GRAPHICS_SETTING_ITEMS.map((item) => {
+                    const enabled = graphics[item.key];
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        className={`obs-gfx-item ${enabled ? "is-on" : ""}`}
+                        onClick={() => onToggleGraphics?.(item.key)}
+                        data-testid={`gfx-toggle-${item.key}`}
+                        {...explain(
+                          `gfx-${item.key}`,
+                          () => buildGraphicsItemPopup(item.key, enabled),
+                          "left"
+                        )}
+                      >
+                        <span className="obs-gfx-led" aria-hidden="true" />
+                        <span className="obs-gfx-item-body">
+                          <span className="obs-gfx-item-label">{item.label}</span>
+                          <span className="obs-gfx-item-sub">{item.subtitle}</span>
+                        </span>
+                      </button>
                     );
                   })}
                 </div>

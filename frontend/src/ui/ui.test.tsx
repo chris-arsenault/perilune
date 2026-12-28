@@ -7,8 +7,10 @@ import { App } from "../App";
 import {
   AgcChannelIds,
   CISLUNAR_LOI_STAGE,
+  CLASSIC_GRAPHICS_SETTINGS,
   CM_REENTRY_SPEC,
   CSM_SPEC,
+  DEFAULT_GRAPHICS_SETTINGS,
   EARTH_BODY,
   EARTH_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_KSC_FRAME_DESCRIPTOR,
@@ -35,6 +37,7 @@ import {
   type CislunarTelemetry,
   type DapPhasePlaneState,
   type DskyState,
+  type GraphicsSettings,
   type KlumppState,
   type LaunchVehicleTelemetry,
   type LvdcSnapshot,
@@ -57,10 +60,21 @@ import { FlightStatsBar } from "./FlightStatsBar";
 import { GuidanceInspector } from "./GuidanceInspector";
 import { PHONE_TOUR } from "./guidedTour";
 import { ObservatoryPopupProvider } from "./ObservatoryPopup";
+import { PhoneShell } from "./PhoneShell";
 import { ScaleBar } from "./ScaleBar";
 import { SCALE_STEPS_M, computeScaleBar, formatScaleReferencePlane } from "./scaleBarMath";
+import { TopBar } from "./TopBar";
 import { VehicleInspector } from "./VehicleInspector";
 import { ViewportCanvas } from "./ViewportCanvas";
+import {
+  GRAPHICS_SETTING_ITEMS,
+  GRAPHICS_STORAGE_KEY,
+  countEnabledGraphicsSettings,
+  getGraphicsPresetMode,
+  loadGraphicsSettings,
+  saveGraphicsSettings,
+} from "./graphicsSettings";
+import { HELP_SECTIONS } from "./helpContent";
 import {
   agc15ToSigned,
   decodeAgc16,
@@ -96,6 +110,9 @@ import {
   buildCrewBannerPopup,
   buildDockTogglePopup,
   buildFlightStatPopup,
+  buildGraphicsButtonPopup,
+  buildGraphicsItemPopup,
+  buildGraphicsPresetPopup,
   buildOperationModePopup,
   buildPhasePopup,
   buildReentryCommBadgePopup,
@@ -5783,5 +5800,386 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
     expect(STAGE_UI_META.LAUNCH_TLI.popupCopy.stageStandbyMeans).toContain("Pacific Splashdown");
     const phoneMoreStep = PHONE_TOUR.find((s) => s.phonePanel === "MORE");
     expect(phoneMoreStep?.text).toContain("Switch to VEHICLE");
+  });
+});
+
+describe("Interactive GFX Settings UI (Phase 4)", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    hideIntroPermanently();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    window.localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("loadGraphicsSettings, saveGraphicsSettings, countEnabledGraphicsSettings & getGraphicsPresetMode handle ULTRA, CLASSIC, CUSTOM and partial localStorage migration", () => {
+    // Empty localStorage -> all 8 enabled (ULTRA)
+    const defaults = loadGraphicsSettings();
+    expect(defaults).toEqual(DEFAULT_GRAPHICS_SETTINGS);
+    expect(countEnabledGraphicsSettings(defaults)).toBe(8);
+    expect(getGraphicsPresetMode(defaults)).toBe("ULTRA");
+
+    // Save CLASSIC (all 8 disabled) and reload
+    saveGraphicsSettings({ ...CLASSIC_GRAPHICS_SETTINGS });
+    const classicLoaded = loadGraphicsSettings();
+    expect(classicLoaded).toEqual(CLASSIC_GRAPHICS_SETTINGS);
+    expect(countEnabledGraphicsSettings(classicLoaded)).toBe(0);
+    expect(getGraphicsPresetMode(classicLoaded)).toBe("CLASSIC");
+
+    // Partial localStorage migration: missing/new keys MUST default to true
+    window.localStorage.setItem(
+      GRAPHICS_STORAGE_KEY,
+      JSON.stringify({
+        litSurfaces: false,
+        hdrFilmicBloom: false,
+        rayMarchedAtmosphere: "invalid-type",
+      })
+    );
+    const migrated = loadGraphicsSettings();
+    expect(migrated.litSurfaces).toBe(false);
+    expect(migrated.hdrFilmicBloom).toBe(false);
+    expect(migrated.rayMarchedAtmosphere).toBe(true);
+    expect(migrated.dynamicLighting).toBe(true);
+    expect(migrated.rayTracedShadows).toBe(true);
+    expect(migrated.volumetricPlumes).toBe(true);
+    expect(migrated.silhouetteContours).toBe(true);
+    expect(migrated.proceduralSurfaceFx).toBe(true);
+    expect(countEnabledGraphicsSettings(migrated)).toBe(6);
+    expect(getGraphicsPresetMode(migrated)).toBe("CUSTOM");
+
+    // Corrupted JSON falls back cleanly to all 8 true
+    window.localStorage.setItem(GRAPHICS_STORAGE_KEY, "{not-valid-json");
+    expect(loadGraphicsSettings()).toEqual(DEFAULT_GRAPHICS_SETTINGS);
+  });
+
+  it("TopBar renders GFX 8/8, toggles presets CLASSIC <-> ULTRA and individual features, closes mutually with LAYERS, and opens Observatory popups on hover", () => {
+    let currentGraphics: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
+    const onToggleGraphics = vi.fn((key: keyof GraphicsSettings) => {
+      currentGraphics = { ...currentGraphics, [key]: !currentGraphics[key] };
+    });
+    const onSelectGraphicsPreset = vi.fn((preset: "ULTRA" | "CLASSIC") => {
+      currentGraphics =
+        preset === "ULTRA" ? { ...DEFAULT_GRAPHICS_SETTINGS } : { ...CLASSIC_GRAPHICS_SETTINGS };
+    });
+
+    const renderTopBar = () => {
+      act(() => {
+        root.render(
+          <ObservatoryPopupProvider openDelayMs={0}>
+            <TopBar
+              romName="COLOSSUS-249-SATURN"
+              romVersion="1.0"
+              snapshot={makeMockSnapshot()}
+              activeStage="LAUNCH_TLI"
+              activePreset="FULL_MISSION"
+              operationMode="AUTO"
+              soundState={{
+                muted: true,
+                unlocked: false,
+                musicEnabled: true,
+                sfxEnabled: true,
+                activeStage: "launch-ascent",
+                activeTrackTitle: "Saturn Ignition",
+              }}
+              cameraMode="CHASE_ORBIT"
+              overlays={createDefaultOverlayFlags()}
+              graphics={currentGraphics}
+              leftDockOpen={true}
+              rightDockOpen={true}
+              onCommand={vi.fn()}
+              onSelectStage={vi.fn()}
+              onSelectPreset={vi.fn()}
+              onOperationModeChange={vi.fn()}
+              onToggleMute={vi.fn()}
+              onToggleMusic={vi.fn()}
+              onToggleSfx={vi.fn()}
+              onCameraModeChange={vi.fn()}
+              onToggleOverlay={vi.fn()}
+              onToggleGraphics={onToggleGraphics}
+              onSelectGraphicsPreset={onSelectGraphicsPreset}
+              onToggleLeftDock={vi.fn()}
+              onToggleRightDock={vi.fn()}
+              onOpenHelp={vi.fn()}
+            />
+          </ObservatoryPopupProvider>
+        );
+      });
+    };
+
+    renderTopBar();
+
+    const gfxBtn = container.querySelector('[data-testid="btn-graphics"]') as HTMLButtonElement;
+    expect(gfxBtn).not.toBeNull();
+    expect(gfxBtn.textContent).toBe("GFX 8/8");
+    expect(container.querySelector('[data-testid="graphics-popover"]')).toBeNull();
+
+    // Hovering GFX button opens Observatory popup
+    act(() => {
+      gfxBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const btnPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(btnPopup?.textContent).toContain("CHIMERA HD ENGINE (GFX)");
+    expect(btnPopup?.textContent).toContain("ULTRA · 8/8");
+
+    // Open GFX popover on click
+    act(() => {
+      gfxBtn.click();
+    });
+    const popover = container.querySelector('[data-testid="graphics-popover"]');
+    expect(popover).not.toBeNull();
+    expect(popover?.textContent).toContain("RENDER ENGINE · GFX");
+    expect(container.querySelector('[data-testid="gfx-mode-badge"]')?.textContent).toBe("ULTRA");
+
+    // All 8 individual toggle rows present
+    for (const item of GRAPHICS_SETTING_ITEMS) {
+      const row = container.querySelector(`[data-testid="gfx-toggle-${item.key}"]`);
+      expect(row).not.toBeNull();
+      expect(row?.getAttribute("aria-checked")).toBe("true");
+    }
+
+    // Hovering an individual feature row opens its Observatory popup with GPU technique & showcase
+    const atmoToggle = container.querySelector(
+      '[data-testid="gfx-toggle-rayMarchedAtmosphere"]'
+    ) as HTMLButtonElement;
+    act(() => {
+      atmoToggle.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const itemPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(itemPopup?.textContent).toContain("ATMOSPHERE");
+    expect(itemPopup?.textContent).toContain("Rayleigh/Mie");
+    expect(itemPopup?.textContent).toContain("Cislunar 2-Body");
+
+    // Click CLASSIC (WIREFRAME) -> switches to GFX 0/8
+    const classicBtn = container.querySelector(
+      '[data-testid="btn-gfx-classic"]'
+    ) as HTMLButtonElement;
+    act(() => {
+      classicBtn.click();
+    });
+    expect(onSelectGraphicsPreset).toHaveBeenCalledWith("CLASSIC");
+    renderTopBar();
+    expect(gfxBtn.textContent).toBe("GFX 0/8");
+    expect(container.querySelector('[data-testid="gfx-mode-badge"]')?.textContent).toBe("CLASSIC");
+
+    // Toggle individual feature -> CUSTOM 1/8
+    const bloomToggle = container.querySelector(
+      '[data-testid="gfx-toggle-hdrFilmicBloom"]'
+    ) as HTMLButtonElement;
+    act(() => {
+      bloomToggle.click();
+    });
+    expect(onToggleGraphics).toHaveBeenCalledWith("hdrFilmicBloom");
+    renderTopBar();
+    expect(gfxBtn.textContent).toBe("GFX 1/8");
+    expect(container.querySelector('[data-testid="gfx-mode-badge"]')?.textContent).toBe("CUSTOM");
+    expect(bloomToggle.getAttribute("aria-checked")).toBe("true");
+
+    // Click ULTRA (ALL ON) -> back to GFX 8/8
+    const ultraBtn = container.querySelector('[data-testid="btn-gfx-ultra"]') as HTMLButtonElement;
+    act(() => {
+      ultraBtn.click();
+    });
+    expect(onSelectGraphicsPreset).toHaveBeenCalledWith("ULTRA");
+    renderTopBar();
+    expect(gfxBtn.textContent).toBe("GFX 8/8");
+
+    // Opening LAYERS closes GFX mutually, and opening GFX closes LAYERS mutually
+    const layersBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith("LAYERS")
+    ) as HTMLButtonElement;
+    act(() => {
+      layersBtn.click();
+    });
+    expect(container.querySelector('[data-testid="graphics-popover"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Vector Overlay Layers"]')).not.toBeNull();
+
+    act(() => {
+      gfxBtn.click();
+    });
+    expect(container.querySelector('[aria-label="Vector Overlay Layers"]')).toBeNull();
+    expect(container.querySelector('[data-testid="graphics-popover"]')).not.toBeNull();
+
+    // Escape closes GFX popover
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(container.querySelector('[data-testid="graphics-popover"]')).toBeNull();
+  });
+
+  it("App wires GFX toggles, CLASSIC/ULTRA presets, and localStorage persistence directly into VectorRendererHandle.setGraphicsSettings", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    // Renderer initialized with default ULTRA graphics settings
+    expect(mockRenderer.setGraphicsSettings).toHaveBeenCalledWith(DEFAULT_GRAPHICS_SETTINGS);
+
+    // Open GFX popover and flip to CLASSIC
+    const gfxBtn = container.querySelector('[data-testid="btn-graphics"]') as HTMLButtonElement;
+    expect(gfxBtn.textContent).toBe("GFX 8/8");
+    act(() => {
+      gfxBtn.click();
+    });
+
+    act(() => {
+      (container.querySelector('[data-testid="btn-gfx-classic"]') as HTMLButtonElement).click();
+    });
+    expect(gfxBtn.textContent).toBe("GFX 0/8");
+    expect(mockRenderer.setGraphicsSettings).toHaveBeenLastCalledWith(CLASSIC_GRAPHICS_SETTINGS);
+    expect(loadGraphicsSettings()).toEqual(CLASSIC_GRAPHICS_SETTINGS);
+
+    // Enable rayMarchedAtmosphere and hdrFilmicBloom individually
+    act(() => {
+      (
+        container.querySelector(
+          '[data-testid="gfx-toggle-rayMarchedAtmosphere"]'
+        ) as HTMLButtonElement
+      ).click();
+    });
+    act(() => {
+      (
+        container.querySelector('[data-testid="gfx-toggle-hdrFilmicBloom"]') as HTMLButtonElement
+      ).click();
+    });
+    const expectedCustom: GraphicsSettings = {
+      ...CLASSIC_GRAPHICS_SETTINGS,
+      rayMarchedAtmosphere: true,
+      hdrFilmicBloom: true,
+    };
+    expect(gfxBtn.textContent).toBe("GFX 2/8");
+    expect(mockRenderer.setGraphicsSettings).toHaveBeenLastCalledWith(expectedCustom);
+    expect(loadGraphicsSettings()).toEqual(expectedCustom);
+
+    // Flip back to ULTRA
+    act(() => {
+      (container.querySelector('[data-testid="btn-gfx-ultra"]') as HTMLButtonElement).click();
+    });
+    expect(gfxBtn.textContent).toBe("GFX 8/8");
+    expect(mockRenderer.setGraphicsSettings).toHaveBeenLastCalledWith(DEFAULT_GRAPHICS_SETTINGS);
+    expect(loadGraphicsSettings()).toEqual(DEFAULT_GRAPHICS_SETTINGS);
+  });
+
+  it("PhoneShell renders GRAPHICS ENGINE A/B presets and all 8 toggles cleanly inside the MORE sheet", () => {
+    let currentGraphics: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
+    const onToggleGraphics = vi.fn((key: keyof GraphicsSettings) => {
+      currentGraphics = { ...currentGraphics, [key]: !currentGraphics[key] };
+    });
+    const onSelectGraphicsPreset = vi.fn((preset: "ULTRA" | "CLASSIC") => {
+      currentGraphics =
+        preset === "ULTRA" ? { ...DEFAULT_GRAPHICS_SETTINGS } : { ...CLASSIC_GRAPHICS_SETTINGS };
+    });
+
+    const renderPhone = () => {
+      act(() => {
+        root.render(
+          <ObservatoryPopupProvider openDelayMs={0}>
+            <PhoneShell
+              romName="COLOSSUS-249-SATURN"
+              snapshot={makeMockSnapshot()}
+              activeStage="LAUNCH_TLI"
+              activePreset="FULL_MISSION"
+              operationMode="AUTO"
+              soundState={{
+                muted: true,
+                unlocked: false,
+                musicEnabled: true,
+                sfxEnabled: true,
+                activeStage: "launch-ascent",
+                activeTrackTitle: "Saturn Ignition",
+              }}
+              cameraMode="CHASE_ORBIT"
+              overlays={createDefaultOverlayFlags()}
+              graphics={currentGraphics}
+              workerError={null}
+              openPanel="MORE"
+              onOpenPanel={vi.fn()}
+              onDismissError={vi.fn()}
+              onOpenHelp={vi.fn()}
+              onCommand={vi.fn()}
+              onSelectStage={vi.fn()}
+              onSelectPreset={vi.fn()}
+              onOperationModeChange={vi.fn()}
+              onToggleMute={vi.fn()}
+              onToggleMusic={vi.fn()}
+              onToggleSfx={vi.fn()}
+              onCameraModeChange={vi.fn()}
+              onToggleOverlay={vi.fn()}
+              onToggleGraphics={onToggleGraphics}
+              onSelectGraphicsPreset={onSelectGraphicsPreset}
+              flightStats={<div />}
+              scaleBar={<div />}
+              dsky={<div />}
+              attitude={<div />}
+              controls={<div />}
+              agc={<div />}
+              guidance={<div data-testid="mock-guidance" />}
+              vehicle={<div data-testid="mock-vehicle" />}
+            />
+          </ObservatoryPopupProvider>
+        );
+      });
+    };
+
+    renderPhone();
+
+    const gfxSection = container.querySelector('[data-testid="phone-graphics-section"]');
+    expect(gfxSection).not.toBeNull();
+    expect(gfxSection?.textContent).toContain("GRAPHICS ENGINE");
+    expect(container.querySelector('[data-testid="gfx-mode-badge"]')?.textContent).toBe(
+      "ULTRA 8/8"
+    );
+
+    // All 8 toggles rendered in MORE sheet
+    for (const item of GRAPHICS_SETTING_ITEMS) {
+      const pill = container.querySelector(`[data-testid="gfx-toggle-${item.key}"]`);
+      expect(pill).not.toBeNull();
+      expect(pill?.textContent).toContain(item.label);
+      expect(pill?.getAttribute("aria-checked")).toBe("true");
+    }
+
+    // Click CLASSIC preset on PhoneShell
+    act(() => {
+      (container.querySelector('[data-testid="btn-gfx-classic"]') as HTMLButtonElement).click();
+    });
+    expect(onSelectGraphicsPreset).toHaveBeenCalledWith("CLASSIC");
+    renderPhone();
+    expect(container.querySelector('[data-testid="gfx-mode-badge"]')?.textContent).toBe(
+      "CLASSIC 0/8"
+    );
+
+    // Toggle volumetricPlumes on PhoneShell
+    act(() => {
+      (
+        container.querySelector('[data-testid="gfx-toggle-volumetricPlumes"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(onToggleGraphics).toHaveBeenCalledWith("volumetricPlumes");
+    renderPhone();
+    expect(container.querySelector('[data-testid="gfx-mode-badge"]')?.textContent).toBe(
+      "CUSTOM 1/8"
+    );
+
+    // Verify popup builders & help documentation for Chimera HD GFX
+    expect(buildGraphicsButtonPopup(DEFAULT_GRAPHICS_SETTINGS).badge?.label).toBe("ULTRA · 8/8");
+    expect(buildGraphicsPresetPopup("CLASSIC", "ULTRA").title).toContain("CLASSIC");
+    expect(buildGraphicsItemPopup("hdrFilmicBloom", true).howToRead).toContain("RGBA16F");
+    const gfxHelp = HELP_SECTIONS.find((s) => s.id === "graphics");
+    expect(gfxHelp).toBeDefined();
+    expect(gfxHelp?.blocks[0]?.terms?.length).toBe(8);
   });
 });

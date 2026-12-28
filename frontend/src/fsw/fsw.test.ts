@@ -401,6 +401,9 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     cpu.setInputCounter(AgcAddr.RNRAD, toAgc15(615)); // R1: Range = 61.5 km (100 m LSB)
     cpu.setInputCounter(AgcAddr.RADARVEL, toAgc15(-142)); // R2: Range rate = -14.2 m/s (0.1 m/s LSB)
     cpu.setInputCounter(AgcAddr.OPTX, toAgc15(266)); // R3: Elev = 26.6 deg (0.1 deg LSB)
+    // Assert active-low RANGE_GOOD & VEL_GOOD on Channel 0o33 and verify RADARBLD updates RADAR_LOCKF
+    // while skipping Landing Radar CH13 Doppler mux strobing during Stage 4 (PROG_ID <= 62)
+    cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, 0o77777 & ~0o00003);
     cpu.advanceMcts(40_000);
 
     const n81 = cpu.dsky.getState();
@@ -412,6 +415,10 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(n81.r2.digits).toBe("00142");
     expect(n81.r3.digits).toBe("00266");
     expect(n81.lamps.oprErr).toBe(false);
+    expect(n81.lamps.alt).toBe(false);
+    expect(n81.lamps.vel).toBe(false);
+    expect(e[FSW_ERASABLE.RADAR_LOCKF]).toBe(0o00003);
+    expect(cpu.getChannel(AgcChannelIds.CHAN_RADAR_CTRL) & RADAR_CTRL_BITS.MUX_MASK).toBe(0);
     expect(fromAgc15(e[FSW_ERASABLE.RESTART_CNT])).toBe(0);
   });
 });

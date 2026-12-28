@@ -14,9 +14,13 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
     expect(snap.ascent).toBeDefined();
     expect(snap.ascent!.staged).toBe(false);
     expect(snap.ascent!.apsIgnited).toBe(false);
+    expect(snap.ascent!.apsIspSec).toBe(311);
     expect(snap.vehicle.dps.ignited).toBe(false);
     expect(snap.mission!.activeLeg).toBe("ASCENT");
     expect(snap.mission!.ascentWindowSec).not.toBeNull();
+    // ascentWindowSec must be emitted in GET (~124:22:00 GET = 447,720 s), not missionTimeSec
+    expect(snap.mission!.ascentWindowSec!).toBeGreaterThan(447_600);
+    expect(snap.mission!.ascentWindowSec!).toBeLessThan(447_900);
 
     const initialApsKg = snap.ascent!.apsPropellantKg;
     const initialRcsKg = snap.mission!.propellants.lmRcsPropKg;
@@ -33,6 +37,8 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
     let sawTpfBraking = false;
     let sawLunarDocking = false;
     let sawCrewKeypress = false;
+    const seenDskyProgs = new Set<string>([snap.agc.dsky.prog]);
+    const seenDskyNouns = new Set<string>([snap.agc.dsky.noun]);
 
     const maxIterations = 25_000;
     for (let iter = 0; iter < maxIterations; iter++) {
@@ -42,12 +48,16 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
       const a = snap.ascent!;
       const m = snap.mission!;
 
-      // Shared Stage 4 contract: DPS is ALWAYS idle; no propellant refills!
+      // Shared Stage 4 contract: DPS is ALWAYS idle; APS Isp constant; no propellant refills!
       expect(snap.vehicle.dps.ignited).toBe(false);
+      expect(a.apsIspSec).toBe(311);
       expect(a.apsPropellantKg).toBeLessThanOrEqual(prevApsKg + 1e-6);
       expect(m.propellants.lmRcsPropKg).toBeLessThanOrEqual(prevRcsKg + 1e-6);
       prevApsKg = a.apsPropellantKg;
       prevRcsKg = m.propellants.lmRcsPropKg;
+
+      seenDskyProgs.add(snap.agc.dsky.prog);
+      seenDskyNouns.add(snap.agc.dsky.noun);
 
       if (snap.crew.lastKeypress?.by === "CREW") {
         sawCrewKeypress = true;
@@ -71,6 +81,8 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
         sawHandoff3Mci = true;
         expect(snap.stage.frame.id).toBe("MOON_INERTIAL");
         expect(a.descentStagePosEnuM).toBeNull();
+        expect(snap.vehicle.radar.powered).toBe(false);
+        expect(snap.vehicle.radar.rangeLock).toBe(false);
         expect(snap.companionBodies?.some((b) => b.id === "csm-columbia")).toBe(true);
       }
 
@@ -112,6 +124,15 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
     expect(sawLunarDocking).toBe(true);
     expect(sawCrewKeypress).toBe(true);
 
+    // Authentic LGC DSKY major-mode & monitor noun transitions keyed by AutomatedCrew
+    expect(seenDskyProgs.has("12")).toBe(true);
+    expect(seenDskyProgs.has("32")).toBe(true);
+    expect(seenDskyProgs.has("33")).toBe(true);
+    expect(seenDskyProgs.has("34")).toBe(true);
+    expect(seenDskyProgs.has("35")).toBe(true);
+    expect(seenDskyNouns.has("76")).toBe(true);
+    expect(seenDskyNouns.has("81")).toBe(true);
+
     // Final hard-dock verification
     expect(snap.stage.id).toBe("LUNAR_ASCENT_RENDEZVOUS");
     expect(snap.stage.frame.id).toBe("MOON_INERTIAL");
@@ -127,8 +148,11 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
     expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
     expect(snap.vehicle.dps.ignited).toBe(false);
 
-    // Verify ENGINE_STOP & MANUAL safety during ASCENT_LIFTOFF
+    // Verify ENGINE_STOP & MANUAL safety during ASCENT_LIFTOFF (plus frame-0 P12 VGO/TGO)
     const liftoffSim = new UnifiedMissionSimulation("ASCENT_LIFTOFF");
+    const liftoffInit = liftoffSim.getSnapshot();
+    expect(liftoffInit.ascent!.velocityToGoMps).toBeGreaterThan(1_500);
+    expect(liftoffInit.ascent!.timeToCutoffSec).toBeGreaterThan(350);
     const burnSnap = liftoffSim.step(2.0);
     expect(burnSnap.phase).toBe("ASCENT_BURN");
     expect(burnSnap.ascent!.apsIgnited).toBe(true);
@@ -150,6 +174,43 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
     expect(manualSnap.crew.operationMode).toBe("MANUAL");
     expect(manualSnap.crew.stick.pitch).toBe(0.6);
     expect(manualSnap.ascent!.apsIgnited).toBe(false);
+
+    // Verify orbital MANUAL ACA attitude integration, ENGINE_STOP, and AUTO -> MANUAL -> AUTO resumeDynamic
+    const csiSim = new UnifiedMissionSimulation("CSI_BURN");
+    const csiBefore = csiSim.step(1.0);
+    expect(csiBefore.phase).toBe("CSI_BURN");
+    expect(csiBefore.vehicle.rcsJets.some((j) => j.firing)).toBe(true);
+    csiSim.handleCommand({ type: "ENGINE_STOP" });
+    const csiStopped = csiSim.step(0.5);
+    expect(csiStopped.phase).toBe("ASCENT_ORBIT");
+    expect(csiStopped.vehicle.rcsJets.every((j) => !j.firing)).toBe(true);
+
+    const dockManualSim = new UnifiedMissionSimulation("LUNAR_DOCKING");
+    dockManualSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    const attBefore = dockManualSim.getSnapshot().vehicle.attitude;
+    dockManualSim.handleCommand({
+      type: "SET_MANUAL_INPUT",
+      input: { pitchRateCmd: 1.0, rollRateCmd: 0, yawRateCmd: 0, throttleOverride: 0 },
+    });
+    const dockManualSnap = dockManualSim.step(2.0);
+    expect(dockManualSnap.vehicle.rcsJets.every((j) => !j.firing)).toBe(true);
+    const dotBeforeAfter = Math.abs(
+      attBefore[0] * dockManualSnap.vehicle.attitude[0] +
+        attBefore[1] * dockManualSnap.vehicle.attitude[1] +
+        attBefore[2] * dockManualSnap.vehicle.attitude[2] +
+        attBefore[3] * dockManualSnap.vehicle.attitude[3]
+    );
+    expect(dotBeforeAfter).toBeLessThan(0.995);
+
+    // AUTO -> MANUAL -> AUTO resumeDynamic preserves upcoming Stage 4 DSKY procedures
+    const resumeSim = new UnifiedMissionSimulation("ASCENT_FULL");
+    resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    resumeSim.step(0.5);
+    resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    const afterResume = resumeSim.step(5.0);
+    expect(afterResume.crew.lastKeypress?.by).toBe("CREW");
+    expect(afterResume.agc.dsky.prog).toBe("12");
+    expect(afterResume.agc.dsky.noun).toBe("76");
   }, 120_000);
 
   it("flies LUNAR_DOCKING preset cleanly to DOCKED_LUNAR_ORBIT and instantiates all 5 Stage 4 presets via StageDirector", async () => {

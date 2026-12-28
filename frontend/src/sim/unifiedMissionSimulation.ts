@@ -86,6 +86,8 @@ import {
   NOMINAL_LOI_DV_MPS,
   NOMINAL_TLI_DV_MPS,
   quatConj,
+  quatDerivative,
+  quatInvRotateVec,
   quatMul,
   quatNormalize,
   quatRotateVec,
@@ -573,17 +575,32 @@ function predictAscentOrbitalArcMci(
 
 function makeAscentTranslationRcsJets(
   template: readonly RcsJetState[],
-  thrustN: number
+  thrustN: number,
+  thrustDirBody: Vec3 = [0, 0, 1]
 ): RcsJetState[] {
   const firing = thrustN > 1;
-  const perJetN = firing ? thrustN / 4 : 0;
+  if (!firing) {
+    return template.map((jet) => ({
+      ...jet,
+      firing: false,
+      dutyCycle: 0,
+      thrustN: 0,
+    }));
+  }
+  const dirUnit = vecNormalize(thrustDirBody, [0, 0, 1]);
+  const alignedCount = template.reduce(
+    (count, jet) => count + (vecDot(jet.forceDirBody, dirUnit) > 0.35 ? 1 : 0),
+    0
+  );
+  const activeCount = Math.max(1, alignedCount);
   return template.map((jet) => {
-    const active = firing && jet.forceDirBody[2] > 0.5;
+    const proj = vecDot(jet.forceDirBody, dirUnit);
+    const active = proj > 0.35;
     return {
       ...jet,
       firing: active,
-      dutyCycle: active ? 1 : 0,
-      thrustN: active ? perJetN : 0,
+      dutyCycle: active ? clamp(proj, 0.25, 1) : 0,
+      thrustN: active ? thrustN / activeCount : 0,
     };
   });
 }
@@ -673,8 +690,8 @@ function buildLunarOrbitDoiInitialCondition(moonPlane: MoonOrbitPlane): {
 // ---------------------------------------------------------------------------
 
 /**
- * Seamless zero-reset continuous Apollo 11 mission controller spanning all 3 legs
- * (`LAUNCH` -> `CISLUNAR` -> `DESCENT`) through one `MissionStageController` interface.
+ * Seamless zero-reset continuous Apollo 11 mission controller spanning all 4 legs
+ * (`LAUNCH` -> `CISLUNAR` -> `DESCENT` -> `ASCENT`) through one `MissionStageController` interface.
  */
 export class UnifiedMissionSimulation extends BaseStageSimulation {
   public readonly terrainMeta: TerrainPatchMeta = getTerrainMeta();
@@ -806,12 +823,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private surfaceStayElapsedSec = 0;
   private ascentPitchoverLogged = false;
   private ascentEngineStopLogged = false;
+  private ascentApsDepletedLogged = false;
   private ascentOrbitLm: AscentOrbitBodyMci | null = null;
   private ascentOrbitCsm: AscentOrbitBodyMci | null = null;
   private ascentOrbitTimeSec = 0;
   private ascentOrbitGetSec = 0;
   private ascentRcsBurn: AscentRcsBurnState | null = null;
   private ascentRcsThrustN = 0;
+  private ascentRcsDirMci: Vec3 = ZERO_VEC3;
   private ascentRcsTemplate: RcsJetState[] = createInitialRcsJets();
   private ascentCoastElapsedSec = 0;
   private ascentCoastPrevVr = 0;
@@ -1305,6 +1324,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         phase,
         alarmCode,
         surfaceStayElapsedSec: this.surfaceStayElapsedSec,
+        ascentCoastElapsedSec: this.ascentCoastElapsedSec,
         timeToNextEventSec: ascent.nextManeuverEtaSec,
       });
       return;
@@ -3371,7 +3391,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       tliWindowSec: this.tliPlan ? this.tliPlan.tTliIgnSec : null,
       mcc2DeltaVMps: this.mcc2DeltaVMps,
       doiWindowSec: this.doiWindowSec,
-      ascentWindowSec: this.liftoffWindowPlan ? this.liftoffWindowPlan.tLiftoffSec : null,
+      ascentWindowSec: this.liftoffWindowPlan
+        ? this.liftoffWindowPlan.tLiftoffSec + (vehicle.getSec - vehicle.missionTimeSec)
+        : null,
     };
   }
 
@@ -3697,12 +3719,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.surfaceStayElapsedSec = 0;
     this.ascentPitchoverLogged = false;
     this.ascentEngineStopLogged = false;
+    this.ascentApsDepletedLogged = false;
     this.ascentOrbitLm = null;
     this.ascentOrbitCsm = null;
     this.ascentOrbitTimeSec = 0;
     this.ascentOrbitGetSec = 0;
     this.ascentRcsBurn = null;
     this.ascentRcsThrustN = 0;
+    this.ascentRcsDirMci = ZERO_VEC3;
     this.ascentRcsTemplate = createInitialRcsJets();
     this.ascentCoastElapsedSec = 0;
     this.ascentCoastPrevVr = 0;
@@ -3815,6 +3839,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           orbitPlaneNormalMci: csmH,
           orbitPlaneNormalEnuAtLiftoff: orbitNormalEnu,
         };
+        this.ascentSteering = computeP12AscentSteering(
+          ascState.positionEnuM,
+          ascState.velocityEnuMps,
+          ascState.mass.totalMassKg,
+          this.ascentStep.burnElapsedSec,
+          { targetOrbitNormalEnu: orbitNormalEnu }
+        );
+        this.ascentLastDesiredAttEnuOrMci = this.ascentSteering.commandedAttitude;
         this.ascentCrew.scheduleProcedure({
           id: "ascent-liftoff-n76",
           missionTimeSec: ascState.missionTimeSec + 1.0,
@@ -3996,6 +4028,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.activeLeg = "ASCENT";
     this.ascentMode = "SURFACE_STAY";
     this.surfaceStayElapsedSec = 0;
+    this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
+    this.descentComputer.switches = {
+      ...this.descentComputer.switches,
+      controlMode: LUNAR_ASCENT_RENDEZVOUS_STAGE.defaultControlMode[this.operationMode],
+    };
 
     // Schedule real DSKY keystrokes on existing booted LGC (zero erasable RAM writes!)
     this.ascentCrew.resetDynamic(tCur);
@@ -4026,6 +4063,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.timeScale <= 16 || this.ascentRcsBurn !== null) return null;
 
     if (this.ascentMode === "SURFACE_STAY" && this.liftoffWindowPlan) {
+      if (this.surfaceStayElapsedSec < 8) return null;
       const dist =
         this.liftoffWindowPlan.tLiftoffSec -
         ASCENT_STAY_EXIT_BEFORE_LIFTOFF_SEC -
@@ -4045,8 +4083,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.ascentMode === "COAST_TO_TPI" ||
       this.ascentMode === "COAST_TO_TPF"
     ) {
+      if (this.ascentCoastElapsedSec < 8) return null;
       const eta = this.estimateAscentNextEventEtaSec();
-      if (eta !== null && eta > ASCENT_COAST_EXIT_LEAD_SEC) {
+      if (eta !== null && eta > ASCENT_COAST_EXIT_LEAD_SEC + 1e-6) {
         return {
           budgetSec: Math.min(remaining, eta - ASCENT_COAST_EXIT_LEAD_SEC),
           maxSubstepSec: HIGH_WARP_ORBIT_SUBSTEP_SEC,
@@ -4119,6 +4158,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.ascentOrbitGetSec += hSec;
     this.ascentCoastElapsedSec += hSec;
     this.ascentRcsThrustN = 0;
+    this.ascentRcsDirMci = ZERO_VEC3;
     this.ascentLastDesiredAttEnuOrMci = lm.attMci;
 
     this.evaluateAscentOrbitCoastTransitions();
@@ -4353,18 +4393,22 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.descentComputer.recordTelemetry(mctsAdvanced);
     this.eventRecorder.recordPosition(res.state.positionEnuM);
 
-    // Check P12 insertion cutoff -> zero-reset Handoff 3 (MOON_TRANQUILITY_ENU -> MOON_INERTIAL)
+    // Check P12 insertion cutoff or APS dry-out -> zero-reset Handoff 3 (MOON_TRANQUILITY_ENU -> MOON_INERTIAL)
     if (steer.cutoff && this.operationMode === "AUTO" && !engineStop) {
-      this.ascentStep = this.ascentPhysics.step(0.025, {
-        fireStagingBolts: true,
-        apsArmed: true,
-        apsIgnited: false,
-        rcsChannel5: 0,
-        rcsChannel6: 0,
-      });
-      this.propTree.lmApsPropKg = this.ascentStep.apsPropellantKg;
-      this.propTree.lmRcsPropKg = this.ascentStep.rcsPropellantKg;
       this.performHandoff3AscentToLunarOrbit();
+    } else if (res.apsPropellantKg <= 1e-4 && !steer.cutoff) {
+      if (!this.ascentApsDepletedLogged) {
+        this.ascentApsDepletedLogged = true;
+        this.recordEvent(
+          "PROP",
+          "warn",
+          "APS PROPELLANT DEPLETED",
+          `RS-18 APS propellant exhausted at alt ${(res.state.altitudeM / 1000).toFixed(2)} km; terminating powered ascent.`
+        );
+      }
+      if (res.state.altitudeM > 1_000) {
+        this.performHandoff3AscentToLunarOrbit();
+      }
     }
 
     return mctsAdvanced;
@@ -4390,6 +4434,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.ascentLastDesiredAttEnuOrMci = handed.attitudeMci;
     this.ascentCoastElapsedSec = 0;
     this.ascentRcsThrustN = 0;
+    this.ascentRcsDirMci = ZERO_VEC3;
     this.ascentRcsBurn = null;
 
     const orbit = computeLunarOrbitalElementsMci(
@@ -4425,6 +4470,24 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
   }
 
+  private integrateManualOrbitalAttitude(lm: AscentOrbitBodyMci, dtSec: number): void {
+    const { input } = this.descentComputer.switches;
+    const maxRateRadPerSec = 10 * DEG_TO_RAD;
+    const omegaBody: Vec3 = [
+      clamp(input.rollRateCmd, -1, 1) * maxRateRadPerSec,
+      clamp(input.pitchRateCmd, -1, 1) * maxRateRadPerSec,
+      clamp(input.yawRateCmd, -1, 1) * maxRateRadPerSec,
+    ];
+    lm.omegaBody = omegaBody;
+    const qDot = quatDerivative(lm.attMci, omegaBody);
+    lm.attMci = quatNormalize([
+      lm.attMci[0] + qDot[0] * dtSec,
+      lm.attMci[1] + qDot[1] * dtSec,
+      lm.attMci[2] + qDot[2] * dtSec,
+      lm.attMci[3] + qDot[3] * dtSec,
+    ]);
+  }
+
   private stepAscentOrbitCoastTick(dtSec: number): number {
     const lm = this.ascentOrbitLm!;
     const csm = this.ascentOrbitCsm!;
@@ -4449,7 +4512,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
     lm.posMci = nextLm.posMciM;
     lm.velMci = nextLm.velMciMps;
-    lm.attMci = buildCislunarAttitude(lm.velMci, this.moonPlane.basisZ);
+    if (this.operationMode === "MANUAL") {
+      this.integrateManualOrbitalAttitude(lm, dtSec);
+    } else {
+      lm.omegaBody = ZERO_VEC3;
+      lm.attMci = buildCislunarAttitude(lm.velMci, this.moonPlane.basisZ);
+    }
     csm.posMci = nextCsm.posMciM;
     csm.velMci = nextCsm.velMciMps;
     csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
@@ -4458,6 +4526,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.ascentOrbitGetSec += dtSec;
     this.ascentCoastElapsedSec += dtSec;
     this.ascentRcsThrustN = 0;
+    this.ascentRcsDirMci = ZERO_VEC3;
     this.ascentLastDesiredAttEnuOrMci = lm.attMci;
 
     this.evaluateAscentOrbitCoastTransitions();
@@ -4474,7 +4543,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private evaluateAscentOrbitCoastTransitions(): void {
     const lm = this.ascentOrbitLm!;
     const csm = this.ascentOrbitCsm!;
-    const engineStop = this.descentComputer.switches.input.engineStop;
+    const autoReady =
+      this.operationMode === "AUTO" && !this.descentComputer.switches.input.engineStop;
 
     if (this.ascentMode === "COAST_TO_CSI") {
       const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
@@ -4483,7 +4553,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.ascentCoastElapsedSec >= 300 &&
         ((this.ascentCoastPrevVr > 0 && curVr <= 0) || this.ascentCoastElapsedSec >= 4_200);
       this.ascentCoastPrevVr = curVr;
-      if (reachedApolune && !engineStop) {
+      if (reachedApolune && autoReady) {
         this.ascentMode = "CSI_BURN";
         this.beginCsiBurn();
       }
@@ -4500,7 +4570,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           (this.ascentCdhTargetTimeSec !== null &&
             this.ascentOrbitTimeSec >= this.ascentCdhTargetTimeSec));
       this.ascentCoastPrevVr = curVr;
-      if (reachedCdh && !engineStop) {
+      if (reachedCdh && autoReady) {
         this.ascentMode = "CDH_BURN";
         this.beginCdhBurn();
       }
@@ -4520,7 +4590,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         geom.csmPhaseAngleDeg < 10 &&
         geom.csmElevationDeg >= LM_ASCENT_SPEC.tpiElevationDeg &&
         geom.csmElevationDeg <= 45;
-      if (tpiWindow && !engineStop) {
+      if (tpiWindow && autoReady) {
         this.ascentMode = "TPI_BURN";
         this.beginTpiBurn(geom.csmElevationDeg);
       }
@@ -4548,13 +4618,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         return;
       }
 
-      if (!this.ascentMc1Done && tRem <= 1_200 && !engineStop) {
+      if (!this.ascentMc1Done && tRem <= 1_200 && autoReady) {
         this.ascentMc1Done = true;
         this.beginMidcourseTrim("MC-1", tRem);
         return;
       }
 
-      if (!this.ascentMc2Done && tRem <= 400 && !engineStop) {
+      if (!this.ascentMc2Done && tRem <= 400 && autoReady) {
         this.ascentMc2Done = true;
         this.beginMidcourseTrim("MC-2", tRem);
       }
@@ -4706,11 +4776,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const dvRem = Math.max(0, burn.targetDvMps - burn.dvDoneMps);
 
     let thrustN = 0;
+    let burnDirMci = burn.dirMci;
     if (!engineStop && this.propTree.lmRcsPropKg > 1e-4 && dvRem > 1e-4) {
       if (this.operationMode === "MANUAL") {
         const manualFrac =
           input.throttleOverride !== null ? clamp(input.throttleOverride, 0, 1) : 0;
         thrustN = manualFrac > 0.1 ? LM_RCS_4JET_TRANSLATION_THRUST_N * manualFrac : 0;
+        burnDirMci = vecNormalize(quatRotateVec(lm.attMci, [0, 0, 1]), burn.dirMci);
       } else {
         const maxAccel = LM_RCS_4JET_TRANSLATION_THRUST_N / massBefore;
         const neededAccel = dvRem / dtSec;
@@ -4720,10 +4792,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     const dm = thrustN > 0 ? Math.min(this.propTree.lmRcsPropKg, (thrustN / veRcs) * dtSec) : 0;
+    const effThrustN = dtSec > 0 ? (dm * veRcs) / dtSec : 0;
     const massMid = massBefore - 0.5 * dm;
     const thrustAccel =
-      thrustN > 0 ? vecScale(burn.dirMci, thrustN / Math.max(massMid, 500)) : ZERO_VEC3;
-    this.ascentRcsThrustN = thrustN;
+      effThrustN > 0 ? vecScale(burnDirMci, effThrustN / Math.max(massMid, 500)) : ZERO_VEC3;
+    this.ascentRcsThrustN = effThrustN;
+    this.ascentRcsDirMci = effThrustN > 0 ? burnDirMci : ZERO_VEC3;
 
     const nextLm = stepMciOrbitalBody(
       lm.posMci,
@@ -4745,7 +4819,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
     lm.posMci = nextLm.posMciM;
     lm.velMci = nextLm.velMciMps;
-    lm.attMci = buildCislunarAttitude(burn.dirMci, this.moonPlane.basisZ);
+    if (this.operationMode === "MANUAL") {
+      this.integrateManualOrbitalAttitude(lm, dtSec);
+    } else {
+      lm.omegaBody = ZERO_VEC3;
+      lm.attMci = buildCislunarAttitude(burn.dirMci, this.moonPlane.basisZ);
+    }
     csm.posMci = nextCsm.posMciM;
     csm.velMci = nextCsm.velMciMps;
     csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
@@ -4764,12 +4843,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     const done =
-      engineStop ||
-      this.propTree.lmRcsPropKg <= 1e-4 ||
-      (this.operationMode === "AUTO" && burn.dvDoneMps >= burn.targetDvMps - 0.005);
+      engineStop || this.propTree.lmRcsPropKg <= 1e-4 || burn.dvDoneMps >= burn.targetDvMps - 0.005;
 
     if (done) {
       this.ascentRcsThrustN = 0;
+      this.ascentRcsDirMci = ZERO_VEC3;
       this.ascentRcsBurn = null;
       this.ascentCoastElapsedSec = 0;
       const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
@@ -4851,8 +4929,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const veRcs = LM_ASCENT_SPEC.rcsIspVacSec * STANDARD_G0;
 
     let thrustN = 0;
-    let thrustAccel: Vec3 = ZERO_VEC3;
     const uLos = vecNormalize(vecSub(csm.posMci, lm.posMci), vecNormalize(csm.velMci));
+    let thrustDirMci: Vec3 = uLos;
 
     if (!engineStop && this.propTree.lmRcsPropKg > 1e-4) {
       if (this.operationMode === "MANUAL") {
@@ -4860,20 +4938,24 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           input.throttleOverride !== null ? clamp(input.throttleOverride, 0, 1) : 0;
         if (manualFrac > 0.1) {
           thrustN = LM_RCS_4JET_TRANSLATION_THRUST_N * manualFrac;
-          thrustAccel = vecScale(uLos, thrustN / massBefore);
+          thrustDirMci = vecNormalize(quatRotateVec(lm.attMci, [0, 0, 1]), uLos);
         }
       } else if (tpf.deltaVMagMps > 0.008) {
         const maxAccel = LM_RCS_4JET_TRANSLATION_THRUST_N / massBefore;
         const desiredAccel = tpf.deltaVMagMps / dtSec;
         const appliedAccel = Math.min(maxAccel, desiredAccel);
         thrustN = appliedAccel * massBefore;
-        const uDir = vecNormalize(tpf.deltaVMciMps, uLos);
-        thrustAccel = vecScale(uDir, appliedAccel);
+        thrustDirMci = vecNormalize(tpf.deltaVMciMps, uLos);
       }
     }
 
     const dm = thrustN > 0 ? Math.min(this.propTree.lmRcsPropKg, (thrustN / veRcs) * dtSec) : 0;
-    this.ascentRcsThrustN = thrustN;
+    const effThrustN = dtSec > 0 ? (dm * veRcs) / dtSec : 0;
+    const massMid = massBefore - 0.5 * dm;
+    const thrustAccel =
+      effThrustN > 0 ? vecScale(thrustDirMci, effThrustN / Math.max(massMid, 500)) : ZERO_VEC3;
+    this.ascentRcsThrustN = effThrustN;
+    this.ascentRcsDirMci = effThrustN > 0 ? thrustDirMci : ZERO_VEC3;
     if (dm > 0) {
       this.propTree.lmRcsPropKg = Math.max(0, this.propTree.lmRcsPropKg - dm);
     }
@@ -4902,8 +4984,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     csm.velMci = nextCsm.velMciMps;
 
     const uLosAfter = vecNormalize(vecSub(csm.posMci, lm.posMci), uLos);
-    // Nose-to-drogue alignment: Eagle +Z points toward Columbia; Columbia +Z CM nose probe points toward Eagle!
-    lm.attMci = buildCislunarAttitude(uLosAfter, this.moonPlane.basisZ);
+    // Nose-to-drogue alignment in AUTO; ACA manual stick rate integration in MANUAL
+    if (this.operationMode === "MANUAL") {
+      this.integrateManualOrbitalAttitude(lm, dtSec);
+    } else {
+      lm.omegaBody = ZERO_VEC3;
+      lm.attMci = buildCislunarAttitude(uLosAfter, this.moonPlane.basisZ);
+    }
     csm.attMci =
       this.ascentMode === "LUNAR_DOCKING"
         ? buildCislunarAttitude(vecScale(uLosAfter, -1), this.moonPlane.basisZ)
@@ -4923,6 +5010,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.ascentDocked = true;
       this.ascentMode = "DOCKED_LUNAR_ORBIT";
       this.ascentRcsThrustN = 0;
+      this.ascentRcsDirMci = ZERO_VEC3;
       const offsetVec = vecSub(csm.posMci, lm.posMci);
       this.ascentDockedOffsetMci =
         vecNorm(offsetVec) >= 0.05 ? offsetVec : vecScale(uLosAfter, 0.5);
@@ -4974,6 +5062,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.ascentOrbitTimeSec += dtSec;
     this.ascentOrbitGetSec += dtSec;
     this.ascentRcsThrustN = 0;
+    this.ascentRcsDirMci = ZERO_VEC3;
     this.ascentLastDesiredAttEnuOrMci = lm.attMci;
 
     const veh = this.buildAscentOrbitVehicleState();
@@ -5192,7 +5281,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       staged,
       apsIgnited,
       apsThrustN,
-      apsIspSec: apsIgnited ? APS_ISP_VAC_SEC : 0,
+      apsIspSec: APS_ISP_VAC_SEC,
       apsPropellantKg: apsPropKg,
       apsPropellantInitialKg: apsInitKg,
       apsPropellantPct: apsPct,
@@ -5248,7 +5337,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       100
     );
     const rangeToCsm = vecDistance(lm.posMci, csm.posMci);
-    const rcsJets = makeAscentTranslationRcsJets(this.ascentRcsTemplate, this.ascentRcsThrustN);
+    const thrustDirBody =
+      this.ascentRcsThrustN > 1 && vecNorm(this.ascentRcsDirMci) > 1e-6
+        ? quatInvRotateVec(lm.attMci, this.ascentRcsDirMci)
+        : ([0, 0, 1] as Vec3);
+    const rcsJets = makeAscentTranslationRcsJets(
+      this.ascentRcsTemplate,
+      this.ascentRcsThrustN,
+      thrustDirBody
+    );
 
     return {
       missionTimeSec: this.ascentOrbitTimeSec,
@@ -5291,16 +5388,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         bodyRatesRadPerSec: lm.omegaBody,
       },
       radar: {
-        powered: true,
+        powered: false,
         antennaPosition: 2,
-        rangeLock: rangeToCsm <= 740_000,
-        velocityLock: rangeToCsm <= 740_000,
-        altitudeM: elems.altitudeM,
-        slantRangeM: rangeToCsm,
-        velocityBodyMps: ZERO_VEC3,
+        rangeLock: false,
+        velocityLock: false,
+        altitudeM: null,
+        slantRangeM: null,
+        velocityBodyMps: null,
         beams: [],
-        dataGood: rangeToCsm <= 740_000,
-        signalStrength: rangeToCsm <= 740_000 ? 1 : 0,
+        dataGood: false,
+        signalStrength: 0,
       },
       contactLight: false,
       touchdownStatus: "IN_FLIGHT",

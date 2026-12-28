@@ -1819,6 +1819,12 @@ RADARBLD_SUB:
         READ    CHAN_RADAR_DATA
         TS      M_TMP8                  # Save active-low radar status flags
 
+        # Stage 4 (P12/P32-P35: PROG_ID <= 62): Landing Radar stayed on Descent Stage.
+        # Mirror Rendezvous Radar lock flags into RADAR_LOCKF and skip LR nav blending & CH13 mux!
+        CA      PROG_ID
+        AD      NM_PROG62
+        BZMF    RAD_S4_LOCK
+
         # A. Check RANGE_GOOD (bit 0 = 0 => locked)
         MASK    N_BIT0
         BZF     RAD_RNG_OK
@@ -2015,6 +2021,22 @@ RAD_VEL_OK:
         MP      N_K512
         DAS     NAV_VZ
 
+RAD_S4_LOCK:
+        CA      M_TMP8
+        MASK    N_BIT0
+        BZF     RAD_S4_R
+        TCF     RAD_S4_VCHK
+RAD_S4_R:
+        CA      N_BIT0
+        ADS     RADAR_LOCKF
+RAD_S4_VCHK:
+        CA      M_TMP8
+        MASK    N_BIT1
+        BZF     RAD_S4_V
+        TCF     RAD_DONE
+RAD_S4_V:
+        CA      N_BIT1
+        ADS     RADAR_LOCKF
 RAD_DONE:
         QXCH    M_RET1
         RETURN
@@ -2052,6 +2074,7 @@ N_CENTRIF_K:    DEC     2462            # 2048^2 / 1,745,000 * 1024
 N_DM_K:         DEC     12              # 2.95 kg/tick at THROT=4095 -> 4095*12/16384 = 3 kg
 N_DRY_MASS:     DEC     6850            # Minimum mass estimate clamp (kg)
 NM_DRY_MASS:    DEC     -6850
+NM_PROG62:      DEC     -62
 N_BIT0:         OCT     00001
 N_BIT1:         OCT     00002
 N_BIT2:         OCT     00004

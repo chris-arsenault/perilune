@@ -191,7 +191,8 @@ export function computeAscentAutoTimeScale(
   phase: GuidancePhase,
   alarmCode: number | null = null,
   surfaceStayElapsedSec = 0,
-  timeToNextEventSec: number | null = null
+  timeToNextEventSec: number | null = null,
+  ascentCoastElapsedSec = 0
 ): number {
   if (
     alarmCode !== null ||
@@ -227,6 +228,7 @@ export function computeAscentAutoTimeScale(
 
   if (phase === "ASCENT_ORBIT") {
     if (ascent.activeManeuver !== "NONE") return 1;
+    if (ascentCoastElapsedSec < 8) return 1;
     if (eta === null || eta <= 30) return 1;
     if (eta <= 120) return 32;
     if (eta <= 400) return 64;
@@ -251,6 +253,8 @@ export interface ContinuousAutoTimeScaleInput {
   readonly descentElapsedSec?: number;
   /** Elapsed time in `SURFACE_STAY` during Leg 4 (`ASCENT`, s). */
   readonly surfaceStayElapsedSec?: number;
+  /** Elapsed time in the current orbital coast during Leg 4 (`ASCENT_ORBIT`, s). */
+  readonly ascentCoastElapsedSec?: number;
   /** Remaining time to next upcoming maneuver/event window (TLI, MCC-2, LOI-2, Undocking, DOI, PDI, Liftoff, CSI/CDH/TPI/TPF, s). */
   readonly timeToNextEventSec?: number | null;
   /** True when the DOI DPS engine is actively burning (holds `1x` during burn, ramps up during 59 min transfer coast). */
@@ -289,7 +293,8 @@ export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInp
       phase,
       alarmCode,
       input.surfaceStayElapsedSec ?? 0,
-      input.timeToNextEventSec ?? null
+      input.timeToNextEventSec ?? null,
+      input.ascentCoastElapsedSec ?? 0
     );
   }
 

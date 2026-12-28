@@ -119,10 +119,13 @@ describe("Splash screen", () => {
 });
 
 describe("Help", () => {
-  it("opens from the ? button, changes topic, and leads to the tour", () => {
+  it("opens from the ? button, changes topic, documents Stage 4 ASCENT, and leads to the tour", () => {
     openApp();
     press("splash-ok");
     press("btn-help");
+    press("help-topic-missions");
+    expect(find("help-content")?.textContent).toContain("ASCENT");
+    expect(find("help-content")?.textContent).toContain("TPI RNDZ");
     press("help-topic-alarm");
     expect(find("help-content")?.textContent).toContain("alarm 1202");
     press("help-tour");

@@ -12,7 +12,6 @@ import { SOUNDTRACK_TRACKS, type SoundtrackStageId } from "../audio";
 import {
   DEFAULT_STAGE_ID,
   EARTH_KSC_FRAME_DESCRIPTOR,
-  MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   getDefaultPresetForStage,
   getStageDescriptor,
   type CameraMode,
@@ -77,6 +76,7 @@ export interface StageCapabilities {
   readonly hasAero: boolean;
   readonly hasLaunchStaging: boolean;
   readonly hasCislunar: boolean;
+  readonly hasAscent: boolean;
   readonly hasContactProbes: boolean;
   readonly hasRrOverload: boolean;
   readonly manualControlModes: readonly ControlMode[];
@@ -273,6 +273,70 @@ const CISLUNAR_DSKY_MACROS: readonly StageDskyMacro[] = [
   KEY_REL_MACRO,
 ];
 
+const ASCENT_DSKY_MACROS: readonly StageDskyMacro[] = [
+  {
+    id: "V16N76",
+    label: "V16 N76",
+    testId: "dsky-macro-v16n76",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "1", "6", "NOUN", "7", "6", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 16 NOUN 76 (ASCENT MONITOR)",
+      badgeLabel: "N76 P12",
+      badgeTone: "cyan",
+      what: "Types the paced 7-key Apollo 11 Lunar Ascent sequence (V-1-6-N-7-6-E) through CH15 to monitor P12 Powered Ascent telemetry: Horizontal Velocity, Radial Velocity, and Altitude.",
+      howToRead:
+        "Watch R1 (horizontal inertial velocity toward ~1,686 m/s), R2 (radial climb rate toward +9.8 m/s), and R3 (altitude toward 18.3 km) as RS-18 APS drives Eagle into lunar orbit.",
+      now: "READY — 7-KEY SEQUENCE",
+      means: "Click to monitor live LGC P12 Lunar Ascent telemetry via genuine DSKY keystrokes.",
+      tone: "cyan",
+    },
+  },
+  {
+    id: "V16N81",
+    label: "V16 N81",
+    testId: "dsky-macro-v16n81",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "1", "6", "NOUN", "8", "1", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 16 NOUN 81 (RENDEZVOUS MONITOR)",
+      badgeLabel: "N81 RNDZ",
+      badgeTone: "emerald",
+      what: "Types the paced 7-key Apollo 11 Rendezvous sequence (V-1-6-N-8-1-E) through CH15 to monitor CSI/CDH/TPI/TPF ΔV and CSM-107 Columbia rendezvous tracking parameters.",
+      howToRead:
+        "Tracks active rendezvous burn components and line-of-sight closure onto CSM-107 Columbia in lunar orbit.",
+      now: "READY — 7-KEY SEQUENCE",
+      means: "Click to monitor live Coelliptic Rendezvous telemetry via genuine DSKY keystrokes.",
+      tone: "emerald",
+    },
+  },
+  {
+    id: "V37E12E",
+    label: "V37E 12E",
+    testId: "dsky-macro-v37e12e",
+    action: {
+      type: "KEY_SEQUENCE",
+      keys: ["VERB", "3", "7", "ENTR", "1", "2", "ENTR"],
+    },
+    popup: {
+      title: "MACRO: VERB 37 ENTR 12 ENTR (P12 ASCENT)",
+      badgeLabel: "P12",
+      badgeTone: "amber",
+      what: "Types the paced 7-key Apollo program change sequence (V-3-7-E-1-2-E) through CH15 to select Block II LGC Luminary Program 12 (Powered Ascent Insertion).",
+      howToRead:
+        "PROG updates to 12 while Luminary sequences pyrotechnic staging, vertical rise, pitchover, and RS-18 APS insertion cutoff.",
+      now: "READY — 7-KEY SEQUENCE",
+      means: "Click to command LGC Program 12 Powered Ascent via genuine DSKY keystrokes.",
+      tone: "amber",
+    },
+  },
+  KEY_REL_MACRO,
+];
+
 const DESCENT_DSKY_MACROS: readonly StageDskyMacro[] = [
   {
     id: "V37E66E",
@@ -422,6 +486,49 @@ const CISLUNAR_CAMERAS: readonly StageCameraMeta[] = [
   },
 ];
 
+const ASCENT_CAMERAS: readonly StageCameraMeta[] = [
+  {
+    mode: "CHASE_ORBIT",
+    label: "CHASE",
+    keyHint: "1",
+    title: "LM-5 ASCENT STAGE CHASE CAMERA",
+    what: "External tracking camera anchored to LM-5 Eagle's Ascent Stage with smooth orbital pan and zoom from Tranquility Base staging through hard dock with Columbia.",
+    read: "Drag anywhere on the 3D viewport to inspect the staged Ascent Stage, fixed RS-18 APS bell, 16-jet RCS quads, and Rendezvous Radar dish.",
+  },
+  {
+    mode: "COCKPIT_LPD",
+    label: "OVHD WIN",
+    keyHint: "2",
+    title: "OVERHEAD RENDEZVOUS WINDOW (COAS)",
+    what: "Looks upward through the Commander's overhead rendezvous docking window aligned with the Crewman Optical Alignment Sight (COAS) toward CSM-107 Columbia.",
+    read: "Ideal during TPI intercept, TPF braking, and final docking to watch Columbia's docking probe center inside the overhead sight.",
+  },
+  {
+    mode: "SURFACE_TRACK",
+    label: "SURFACE",
+    keyHint: "3",
+    title: "TRANQUILITY BASE / DESCENT STAGE TRACKER",
+    what: "Fixed camera positioned near the left-behind LM-5 Descent Stage at Statio Tranquillitatis looking upward to watch the Ascent Stage fire off the pad.",
+    read: "Best for watching pyrotechnic staging, RS-18 ignition blast, and vertical rise away from the octagonal Descent Stage.",
+  },
+  {
+    mode: "RADAR_BEAM",
+    label: "RR / DOCK",
+    keyHint: "4",
+    title: "RENDEZVOUS RADAR & DOCKING CORRIDOR",
+    what: "Tactical tracking view framing the line-of-sight corridor between LM-5 Eagle's Rendezvous Radar dish and CSM-107 Columbia.",
+    read: "Watch the RR transponder lock line and relative closure geometry during the 26.6° TPI burn, braking gates, and final latch capture.",
+  },
+  {
+    mode: "FREE_ORBIT",
+    label: "ORBIT",
+    keyHint: "5",
+    title: "LUNAR RENDEZVOUS ORBITAL OVERVIEW",
+    what: "Wide selenocentric orbital overview showing Eagle's ascent/coelliptic orbit, Columbia's 110 km circular orbit, and the 130° TPI Lambert transfer arc.",
+    read: "Zoom out to observe the 27.8 km coelliptic catch-up geometry and watch Eagle overtake Columbia from below.",
+  },
+];
+
 const DESCENT_CAMERAS: readonly StageCameraMeta[] = [
   {
     mode: "CHASE_ORBIT",
@@ -555,6 +662,63 @@ const CISLUNAR_OVERLAYS: readonly StageOverlayMeta[] = [
   },
 ];
 
+const ASCENT_OVERLAYS: readonly StageOverlayMeta[] = [
+  {
+    key: "terrainContours",
+    label: "Lunar Surface & Horizon",
+    what: "Draws the Mare Tranquillitatis terrain contour grid around the left-behind Descent Stage and the curved lunar orbital horizon.",
+    read: "Use surface contours at liftoff to judge vertical rise clearance and orbital altitude climb.",
+  },
+  {
+    key: "craterLabels",
+    label: "Tranquility Base Marker",
+    what: "Marks Statio Tranquillitatis and nearby Mare Tranquillitatis landmarks below Eagle's ascent ground track.",
+    read: "Helps orient the westward retrograde ascent azimuth away from the historic landing site.",
+  },
+  {
+    key: "radarBeams",
+    label: "Rendezvous Radar LOS Beam",
+    what: "Projects the steerable LM Rendezvous Radar line-of-sight tracking vector from Eagle's top dish toward CSM-107 Columbia's transponder.",
+    read: "Illuminates bright emerald when transponder range and range-rate lock is active.",
+  },
+  {
+    key: "velocityVectors",
+    label: "Vel / Burn Vectors",
+    what: "Draws 3D arrows showing Eagle's velocity and commanded P12 ascent or CSI/CDH/TPI/TPF rendezvous burn vectors.",
+    read: "Verify prograde alignment for CSI/CDH, elevation-lofted alignment for TPI, and retrograde braking during TPF.",
+  },
+  {
+    key: "thrustAndRcsPlumes",
+    label: "RS-18 APS & 16-Jet RCS",
+    what: "Renders the fixed 15.57 kN RS-18 Ascent Engine vacuum exhaust plume and live 16-jet Marquardt R-4D RCS attitude & translation pulses.",
+    read: "Watch APS hold steady fixed thrust through orbit insertion while RCS quads damp CG offset and drive CSI–Docking maneuvers.",
+  },
+  {
+    key: "trajectoryRibbon",
+    label: "Ascent & Rendezvous Ribbon",
+    what: "Traces Eagle's 3D trajectory from Tranquility Base liftoff through insertion orbit, coelliptic catch-up, and Columbia intercept.",
+    read: "Compare Eagle's ascending path against Columbia's 110 km circular lunar orbit.",
+  },
+  {
+    key: "predictedPath",
+    label: "Coelliptic / TPI Arc",
+    what: "Projects Eagle's forward osculating lunar orbit and Lambert terminal intercept arc toward CSM-107 Columbia.",
+    read: "Shows perilune/apolune expansion during P12/CSI/CDH and exact intercept closure during TPI.",
+  },
+  {
+    key: "starfield",
+    label: "Inertial Starfield",
+    what: "Renders the deep-space inertial star backdrop occluded cleanly behind the Moon's curved limb.",
+    read: "Provides attitude reference during P12 pitchover, orbital coast, and nose-to-nose docking alignment.",
+  },
+  {
+    key: "bloomGlow",
+    label: "HDR Vector Bloom",
+    what: "Applies HDR phosphor vector bloom to bright telemetry hairlines, RS-18 APS / RCS plumes, and radar lock vectors.",
+    read: "Disable for ultra-crisp raw hairlines or slightly lower GPU fill-rate on integrated graphics.",
+  },
+];
+
 const DESCENT_OVERLAYS: readonly StageOverlayMeta[] = [
   {
     key: "terrainContours",
@@ -647,6 +811,7 @@ const LAUNCH_META: StageUiMeta = {
     hasAero: true,
     hasLaunchStaging: true,
     hasCislunar: false,
+    hasAscent: false,
     hasContactProbes: false,
     hasRrOverload: false,
     manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -747,6 +912,7 @@ const CISLUNAR_META: StageUiMeta = {
     hasAero: false,
     hasLaunchStaging: false,
     hasCislunar: true,
+    hasAscent: false,
     hasContactProbes: false,
     hasRrOverload: false,
     manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -844,6 +1010,7 @@ const DESCENT_META: StageUiMeta = {
     hasAero: false,
     hasLaunchStaging: false,
     hasCislunar: false,
+    hasAscent: false,
     hasContactProbes: true,
     hasRrOverload: true,
     manualControlModes: ["P66_ROD", "PGNS_ATT_HOLD", "MANUAL_DIRECT"],
@@ -923,17 +1090,102 @@ const DESCENT_META: StageUiMeta = {
   },
 };
 
-const ASCENT_PLACEHOLDER_DESCRIPTOR: MissionStageDescriptor = {
-  id: "LUNAR_ASCENT_RENDEZVOUS",
-  label: "Apollo 11 Lunar Ascent & Rendezvous",
-  shortLabel: "ASCENT",
-  primaryBody: "MOON",
-  frame: MOON_TRANQUILITY_FRAME_DESCRIPTOR,
-  activeVehicle: "LM_EAGLE_ASCENT",
-  flightComputer: "LGC_LUMINARY",
-  presets: ["PDI_FULL"],
-  maxTimeScale: 16,
-  defaultControlMode: { AUTO: "PGNS_AUTO", MANUAL: "PGNS_ATT_HOLD" },
+const ASCENT_META: StageUiMeta = {
+  descriptor: getStageDescriptor("LUNAR_ASCENT_RENDEZVOUS"),
+  selectable: true,
+  defaultPreset: getDefaultPresetForStage("LUNAR_ASCENT_RENDEZVOUS"),
+  defaultPhase: "SURFACE_STAY",
+  brandTitle: "PERILUNE // LM-5 ASCENT",
+  stageAccentClass: "is-active-ascent",
+  vehicleShortName: "LM ASCENT",
+  vehicleFullName: "LM-5 Eagle Ascent Stage",
+  surfaceLabel: "LUNAR SURF",
+  surfaceName: "the lunar surface",
+  siteStandbyLabel: "CSM-107",
+  altitudeStandbyLabel: "LUNAR ALT",
+  initialSoundTrackId: "descent-tranquility",
+  initialSoundTrackTitle: SOUNDTRACK_TRACKS["descent-tranquility"].title,
+  capabilities: {
+    hasLandingRadar: false,
+    hasLpd: false,
+    hasRod: false,
+    hasDpsThrottle: false,
+    hasAero: false,
+    hasLaunchStaging: false,
+    hasCislunar: false,
+    hasAscent: true,
+    hasContactProbes: false,
+    hasRrOverload: false,
+    manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
+    availablePerturbations: ["j2Gravity", "coriolisAndCentrifugal", "cgShiftWithBurn"],
+    dskyMacros: ASCENT_DSKY_MACROS,
+  },
+  cameras: ASCENT_CAMERAS,
+  overlays: ASCENT_OVERLAYS,
+  popupCopy: {
+    stageTitle: "STAGE: LUNAR ASCENT & RENDEZVOUS",
+    stageTone: "emerald",
+    stageWhat:
+      "Switches the Observatory to July 21, 1969 — LM-5 Eagle's Ascent Stage blasting off the left-behind Descent Stage at Tranquility Base, climbing into lunar orbit via P12 Powered Ascent, and executing Coelliptic Rendezvous (CSI → CDH → TPI 26.6° → TPF) to hard-dock with CSM-107 Columbia.",
+    stageActiveNow: "LUNAR ASCENT & RENDEZVOUS ACTIVE",
+    stageStandbyNow: "STANDBY — CLICK FOR LUNAR LIFTOFF & DOCKING",
+    stageActiveMeans:
+      "Simulating LM-5 Eagle Ascent Stage 6-DOF flight with pyrotechnic staging, fixed 15.57 kN RS-18 APS, 16-jet LM RCS, Rendezvous Radar tracking, and CSM-107 Columbia orbital docking.",
+    stageStandbyMeans:
+      "Click to jump to Tranquility Base ready for the live CSM-107 Columbia liftoff window (ASCENT_FULL).",
+    computerTitle: "BLOCK II LGC LUMINARY (P12 / P32–P35)",
+    romWhat:
+      "Identifies the Block II Lunar Guidance Computer (LGC LUMINARY-099-PERILUNE) executing 100% primary closed-loop guidance across P12 Powered Ascent and P32–P35 Coelliptic Rendezvous on the opcode emulator.",
+    romActiveMeans:
+      "Block II LGC Luminary is 100% primary across P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI (26.6°), and P35 TPF / Docking, driving the RS-18 APS and 16-jet RCS through hardware I/O channels.",
+    autoWhat:
+      "Lets Block II LGC Luminary fly 100% primary ascent & coelliptic rendezvous guidance (P12 → P32 → P33 → P34 → P35) while scripted AutomatedCrew enters real DSKY sequences (V16 N76, V16 N81, KEY REL).",
+    autoMeans:
+      "LGC Luminary is flying lunar liftoff, coelliptic catch-up, and Columbia docking hands-off while AutomatedCrew keys the DSKY.",
+    manualWhat:
+      "Hands attitude and cutoff authority to manual pilot override (AutomatedCrew yields DSKY control to you) so your stick, keyboard, and DSKY inputs command Eagle's 16-jet LM RCS directly.",
+    manualMeans:
+      "Manual override active — your stick, keyboard, and DSKY inputs command Eagle's Ascent Stage attitude through the LGC hand-controller channel.",
+    manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",
+    getWhat:
+      "Official Apollo 11 Ground Elapsed Time counting hours:minutes:seconds since Saturn V liftoff on July 16, 1969 (Lunar Liftoff occurred at 124:22:00 GET; Hard Dock at ~128:03 GET).",
+    getRead:
+      "Matches Apollo 11 Lunar Ascent milestones: 124:22:00 Liftoff (P12), ~124:29 Orbit Insertion, ~125:19 CSI, ~126:17 CDH, ~127:03 TPI (26.6°), ~128:03 Hard Dock with Columbia.",
+    metWhat:
+      "Ascent & Rendezvous elapsed timer measured relative to the Stage 4 start / lunar liftoff epoch.",
+    metRead:
+      "Tracks the ~7 min 14 s RS-18 APS powered ascent burn and the ~3.5-hour coelliptic rendezvous sequence (warpable up to 256×).",
+    metZeroMeans:
+      "On Statio Tranquillitatis awaiting the live CSM-107 Columbia overflight liftoff window.",
+    metCompletePhase: "DOCKED_LUNAR_ORBIT",
+    metCompletePrefix: "Hard dock with CSM-107 Columbia confirmed at",
+    metRunningSuffix: "seconds elapsed in Lunar Ascent & Rendezvous.",
+    agcTabWhat:
+      "Exposes the live Block II LGC Luminary internals during Lunar Ascent & Rendezvous: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
+    agcTabRead:
+      "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Luminary steers P12 powered ascent and P32–P35 rendezvous.",
+    guidanceTabTitle: "LGC P12 ASCENT & P32–P35 RENDEZVOUS GUIDANCE",
+    guidanceTabWhat:
+      "Visualizes the 3-axis LM Ascent DAP phase planes, Block II LGC P12 / P32–P35 active & upcoming maneuver targets, IMU gimbals, and Rendezvous Radar lock telemetry.",
+    guidanceTabRead:
+      "Track active program progression (P12 → P32 CSI → P33 CDH → P34 TPI → P35 TPF), VGO / TGO countdowns, and CSM-107 radar lock.",
+    guidanceTabMeans:
+      "Currently displaying live LM Ascent DAP phase planes, P12 / P32–P35 rendezvous guidance, and IMU / Rendezvous Radar sensors.",
+    vehicleTabWhat:
+      "Shows LM-5 Eagle Ascent Stage pyrotechnic staging status, fixed 15.57 kN RS-18 APS propulsion & propellant, Rendezvous Radar CSM-107 track (range, rate, elevation, phase, Δh, lunar orbit), 16-jet LM RCS, and mission continuity.",
+    vehicleTabRead:
+      "Watch the Descent Stage left behind at staging, track APS propellant depletion during P12, and monitor Columbia's 26.6° elevation rise for TPI.",
+    vehicleTabMeans:
+      "Currently displaying live 6-DOF LM-5 Ascent Stage staging, RS-18 APS propulsion, Rendezvous Radar track, and 16-jet RCS telemetry.",
+    controlAutoNote:
+      "LGC Luminary steering P12 Ascent & P32–P35 Rendezvous with AutomatedCrew on DSKY. Switch to MANUAL to grab stick.",
+    engineStopTitle: "RS-18 APS ENGINE CUTOFF",
+    engineStopWhat:
+      "Master cockpit cutoff button that immediately shuts down the non-throttleable 15.57 kN RS-18 Ascent Propulsion System engine.",
+    engineStopRead:
+      "The RS-18 APS has fixed thrust and no throttle — cutting it off early during P12 ascent leaves Eagle suborbital!",
+    engineStopMeans: "Click to command immediate RS-18 APS shutdown.",
+  },
 };
 
 const REENTRY_PLACEHOLDER_DESCRIPTOR: MissionStageDescriptor = {
@@ -951,27 +1203,15 @@ const REENTRY_PLACEHOLDER_DESCRIPTOR: MissionStageDescriptor = {
 
 /**
  * Canonical UI metadata & capability registry indexed by `MissionStageId`.
- * Implemented stages (`LAUNCH_TLI`, `CISLUNAR_LOI`, `POWERED_DESCENT`) are backed directly by
- * `getStageDescriptor` / `getDefaultPresetForStage` from `../contracts` in chronological order.
+ * Implemented stages (`LAUNCH_TLI`, `CISLUNAR_LOI`, `POWERED_DESCENT`, `LUNAR_ASCENT_RENDEZVOUS`)
+ * are backed directly by `getStageDescriptor` / `getDefaultPresetForStage` from `../contracts`
+ * in chronological order.
  */
 export const STAGE_UI_META: Readonly<Record<MissionStageId, StageUiMeta>> = {
   LAUNCH_TLI: LAUNCH_META,
   CISLUNAR_LOI: CISLUNAR_META,
   POWERED_DESCENT: DESCENT_META,
-  LUNAR_ASCENT_RENDEZVOUS: {
-    ...DESCENT_META,
-    descriptor: ASCENT_PLACEHOLDER_DESCRIPTOR,
-    selectable: false,
-    brandTitle: "PERILUNE // LM-5 EAGLE ASCENT",
-    capabilities: {
-      ...DESCENT_META.capabilities,
-      hasLandingRadar: false,
-      hasLpd: false,
-      hasRod: false,
-      hasDpsThrottle: false,
-      hasContactProbes: false,
-    },
-  },
+  LUNAR_ASCENT_RENDEZVOUS: ASCENT_META,
   TEI_REENTRY_SPLASHDOWN: {
     ...LAUNCH_META,
     descriptor: REENTRY_PLACEHOLDER_DESCRIPTOR,

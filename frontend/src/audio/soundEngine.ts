@@ -268,6 +268,9 @@ export class PeriluneSoundEngine {
   private prevLmDocked = false;
   private prevLmUndocked = false;
   private prevGearLocked = false;
+  private prevAscentStaged = false;
+  private prevAscentRadarLocked = false;
+  private prevAscentDocked = false;
   private prevHandoffCount: number | null = null;
   private prevMissionElapsedSec = -1;
   private prevRadarGood = false;
@@ -596,7 +599,10 @@ export class PeriluneSoundEngine {
     const now = ctx.currentTime;
 
     const notes =
-      phase === "P68_LANDED" || phase === "EARTH_ORBIT" || phase === "LUNAR_ORBIT"
+      phase === "P68_LANDED" ||
+      phase === "EARTH_ORBIT" ||
+      phase === "LUNAR_ORBIT" ||
+      phase === "DOCKED_LUNAR_ORBIT"
         ? [587.33, 880.0, 1174.66]
         : phase === "ABORT"
           ? [622.25, 466.16]
@@ -792,6 +798,78 @@ export class PeriluneSoundEngine {
       env.connect(out);
       osc.start(t0);
       osc.stop(t0 + 0.28);
+    });
+  }
+
+  /** Play authentic pyrotechnic staging clunk when LM-5 Ascent Stage separates from Descent Stage. */
+  public playAscentStaging(): void {
+    if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    // Sharp pyrotechnic interstage bolt & guillotine snap
+    this.triggerClick(ctx, out, now, 0.24);
+
+    // Damped hollow lunar-module cabin clunk
+    const clunk = ctx.createOscillator();
+    clunk.type = "triangle";
+    clunk.frequency.setValueAtTime(145, now);
+    clunk.frequency.exponentialRampToValueAtTime(42, now + 0.19);
+
+    const clunkEnv = ctx.createGain();
+    clunkEnv.gain.setValueAtTime(0.0001, now);
+    clunkEnv.gain.linearRampToValueAtTime(0.24, now + 0.005);
+    clunkEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    clunk.connect(clunkEnv);
+    clunkEnv.connect(out);
+    clunk.start(now);
+    clunk.stop(now + 0.24);
+
+    // Brief pyrotechnic shear burst
+    const src = ctx.createBufferSource();
+    src.buffer = this.whiteNoiseBuf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(780, now);
+    bp.frequency.exponentialRampToValueAtTime(220, now + 0.16);
+    bp.Q.value = 1.4;
+
+    const nEnv = ctx.createGain();
+    nEnv.gain.setValueAtTime(0.0001, now);
+    nEnv.gain.linearRampToValueAtTime(0.18, now + 0.006);
+    nEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+
+    src.connect(bp);
+    bp.connect(nEnv);
+    nEnv.connect(out);
+    src.start(now, 0, 0.2);
+  }
+
+  /** Play crisp 3-step X-band transponder lock chirp when Rendezvous Radar locks onto CSM-107 Columbia. */
+  public playRendezvousRadarLock(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    [880.0, 1174.66, 1396.91].forEach((freq, i) => {
+      const t0 = now + i * 0.05;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.08, t0 + 0.005);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.07);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.08);
     });
   }
 
@@ -992,6 +1070,9 @@ export class PeriluneSoundEngine {
     // NOT resets, so audio crossfades smoothly across LAUNCH -> CISLUNAR -> DESCENT without glitches.
     const launchStage = snapshot.launch?.activeStage ?? null;
     const lmDocked = Boolean(snapshot.cislunar?.lmDocked);
+    const ascentStaged = Boolean(snapshot.ascent?.staged);
+    const ascentRadarLocked = Boolean(snapshot.ascent?.radarLocked);
+    const ascentDocked = Boolean(snapshot.ascent?.docked);
     const mission = snapshot.mission ?? null;
     const lmUndocked = Boolean(mission?.propellants.lmUndocked);
     const gearLocked = (mission?.propellants.lmGearDeployFrac ?? 0) >= 0.999;
@@ -1002,7 +1083,9 @@ export class PeriluneSoundEngine {
         ? "LAUNCH_TLI"
         : snapshot.cislunar
           ? "CISLUNAR_LOI"
-          : "POWERED_DESCENT");
+          : snapshot.ascent
+            ? "LUNAR_ASCENT_RENDEZVOUS"
+            : "POWERED_DESCENT");
     const safeTimeScale =
       Number.isFinite(snapshot.timeScale) && snapshot.timeScale > 0 ? snapshot.timeScale : 1;
     const effectiveScale = Math.max(safeTimeScale, this.prevTimeScale);
@@ -1108,6 +1191,20 @@ export class PeriluneSoundEngine {
             this.dpsSubOsc1?.frequency.setTargetAtTime(42, now, 0.12);
           }
         }
+      } else if (snapshot.ascent) {
+        const ascent = snapshot.ascent;
+        const safeThrustN = Number.isFinite(ascent.apsThrustN) ? Math.max(0, ascent.apsThrustN) : 0;
+        const apsBurning = !snapshot.paused && Boolean(ascent.apsIgnited) && safeThrustN > 50;
+        if (!apsBurning) {
+          this.dpsGain.gain.setTargetAtTime(0, now, 0.06);
+        } else {
+          // Fixed 15.57 kN RS-18 hypergolic Ascent Engine rumble (non-throttleable)
+          const drive = Math.min(1, Math.pow(safeThrustN / 15_570, 0.5));
+          this.dpsGain.gain.setTargetAtTime(0.05 + 0.19 * drive, now, 0.06);
+          this.dpsNoiseFilter.frequency.setTargetAtTime(110 + 115 * drive, now, 0.07);
+          this.dpsShudderLfoGain.gain.setTargetAtTime(12 + 20 * drive, now, 0.09);
+          this.dpsSubOsc1?.frequency.setTargetAtTime(44, now, 0.1);
+        }
       } else {
         const throttle =
           !snapshot.paused && snapshot.vehicle.dps.ignited
@@ -1150,9 +1247,19 @@ export class PeriluneSoundEngine {
         this.playPhaseTransition(snapshot.phase);
       }
 
-      // CSM/LM probe-and-drogue hard-dock capture latch chime
-      if (lmDocked && !this.prevLmDocked) {
+      // CSM/LM probe-and-drogue hard-dock capture latch chime (TD&E or Lunar Orbit)
+      if ((lmDocked && !this.prevLmDocked) || (ascentDocked && !this.prevAscentDocked)) {
         this.playDockingLatch();
+      }
+
+      // Stage 4 LM-5 Ascent Stage pyrotechnic staging clunk
+      if (ascentStaged && !this.prevAscentStaged) {
+        this.playAscentStaging();
+      }
+
+      // Stage 4 LM Rendezvous Radar lock chirp on CSM-107 Columbia
+      if (ascentRadarLocked && !this.prevAscentRadarLocked) {
+        this.playRendezvousRadarLock();
       }
 
       // Lunar-orbit LM-5 Eagle undocking latch-release cue
@@ -1204,6 +1311,9 @@ export class PeriluneSoundEngine {
     this.prevLmDocked = lmDocked;
     this.prevLmUndocked = lmUndocked;
     this.prevGearLocked = gearLocked;
+    this.prevAscentStaged = ascentStaged;
+    this.prevAscentRadarLocked = ascentRadarLocked;
+    this.prevAscentDocked = ascentDocked;
     this.prevHandoffCount = handoffCount;
     this.prevRadarGood = snapshot.vehicle.radar.dataGood;
     this.prevContactLight = snapshot.vehicle.contactLight;

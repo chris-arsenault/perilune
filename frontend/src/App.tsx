@@ -6,6 +6,7 @@ import {
   DEFAULT_PERTURBATIONS,
   DEFAULT_STAGE_ID,
   LAUNCH_TLI_STAGE,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
   TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
@@ -154,6 +155,7 @@ const STAGE_DESCRIPTOR_LIST = [
   LAUNCH_TLI_STAGE,
   CISLUNAR_LOI_STAGE,
   POWERED_DESCENT_STAGE,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
 ] as const;
 
 function findStageForPreset(preset: SimScenarioPreset): MissionStageId | null {
@@ -292,7 +294,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             setActivePreset((prev) =>
               prev === "FULL_MISSION" ||
               (prev === "LUNAR_ORBIT_DOI" &&
-                (stage.id === "CISLUNAR_LOI" || stage.id === "POWERED_DESCENT")) ||
+                (stage.id === "CISLUNAR_LOI" ||
+                  stage.id === "POWERED_DESCENT" ||
+                  stage.id === "LUNAR_ASCENT_RENDEZVOUS")) ||
               stage.presets.includes(prev)
                 ? prev
                 : (stage.presets[0] ?? prev)
@@ -338,11 +342,17 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.mission?.activeLeg !== prev.mission?.activeLeg ||
             snap.mission?.handoffCount !== prev.mission?.handoffCount ||
             snap.mission?.propellants.lmUndocked !== prev.mission?.propellants.lmUndocked ||
+            snap.mission?.propellants.lmStaged !== prev.mission?.propellants.lmStaged ||
             snap.launch?.activeStage !== prev.launch?.activeStage ||
             snap.cislunar?.stackConfig !== prev.cislunar?.stackConfig ||
             snap.cislunar?.dominantBody !== prev.cislunar?.dominantBody ||
             snap.cislunar?.losBehindMoon !== prev.cislunar?.losBehindMoon ||
             snap.cislunar?.lmDocked !== prev.cislunar?.lmDocked ||
+            snap.ascent?.staged !== prev.ascent?.staged ||
+            snap.ascent?.apsIgnited !== prev.ascent?.apsIgnited ||
+            snap.ascent?.radarLocked !== prev.ascent?.radarLocked ||
+            snap.ascent?.docked !== prev.ascent?.docked ||
+            snap.ascent?.activeManeuver !== prev.ascent?.activeManeuver ||
             snap.lvdc?.authority !== prev.lvdc?.authority ||
             snap.lvdc?.mode !== prev.lvdc?.mode ||
             snap.controlMode !== prev.controlMode ||
@@ -656,6 +666,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const activeCislunar = activeStageMeta.capabilities.hasCislunar
     ? (snapshot?.cislunar ?? null)
     : null;
+  const activeAscent = activeStageMeta.capabilities.hasAscent ? (snapshot?.ascent ?? null) : null;
   const activeLvdc =
     (activeStageMeta.capabilities.hasAero || activeStageMeta.capabilities.hasCislunar) &&
     snapshot?.stage.id === activeStage
@@ -666,7 +677,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       ? snapshot.stage.activeVehicle
       : activeStageMeta.descriptor.activeVehicle;
   const effectiveTerrainMeta =
-    terrainMeta ?? (activeStage === "POWERED_DESCENT" ? TRANQUILITY_TERRAIN_META : null);
+    terrainMeta ??
+    (activeStage === "POWERED_DESCENT" || activeStage === "LUNAR_ASCENT_RENDEZVOUS"
+      ? TRANQUILITY_TERRAIN_META
+      : null);
   const effectiveRomName =
     romName !== null && (romStageId === null || romStageId === activeStage)
       ? romName
@@ -724,6 +738,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       frame={snapshot?.stage?.frame}
       launch={activeLaunch}
       cislunar={activeCislunar}
+      ascent={activeAscent}
       stageId={activeStage}
       phase={snapshot?.phase}
     />
@@ -750,6 +765,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       stageId={activeStage}
       launch={activeLaunch}
       cislunar={activeCislunar}
+      ascent={activeAscent}
       lvdc={activeLvdc}
       mission={snapshot?.mission ?? null}
     />
@@ -759,8 +775,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       vehicle={snapshot?.vehicle ?? null}
       events={snapshot?.events ?? []}
       activeVehicle={activeVehicle}
+      stageId={activeStage}
       launch={activeLaunch}
       cislunar={activeCislunar}
+      ascent={activeAscent}
       lvdc={activeLvdc}
       mission={snapshot?.mission ?? null}
     />

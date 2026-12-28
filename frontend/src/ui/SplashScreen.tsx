@@ -27,10 +27,12 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
         <p>
           Perilune flies the full unbroken mission with zero resets: Saturn V liftoff, Earth orbit,
           TLI, docking, three days of cislunar coast, lunar orbit, Eagle undocking &amp; gear
-          deployment, and Tranquility Base touchdown. IBM&apos;s Instrument Unit LVDC steers Saturn
-          V boost and S-IVB TLI while an emulated Block II Apollo Guidance Computer monitors, backs
-          up, and takes full primary command from TD&amp;E through landing. Jump straight to any
-          milestone checkpoint anytime, or take the controls yourself.
+          deployment, Tranquility Base touchdown, lunar liftoff leaving the Descent Stage behind,
+          and coelliptic rendezvous docking with CSM-107 Columbia. IBM&apos;s Instrument Unit LVDC
+          steers Saturn V boost and S-IVB TLI while an emulated Block II Apollo Guidance Computer
+          monitors, backs up, and takes full primary command from TD&amp;E through landing and lunar
+          orbit docking. Jump straight to any milestone checkpoint anytime, or take the controls
+          yourself.
         </p>
         <ul className="obs-splash-learn">
           <li>

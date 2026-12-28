@@ -51,6 +51,9 @@ export function overlaysForStage(stageId: MissionStageId): readonly StageOverlay
 
 export const TIME_SCALES: readonly number[] = [0.25, 1, 2, 4, 8, 16];
 
+/** Medium-high manual time-scale choices for multi-hour lunar orbital rendezvous stages (up to 256×). */
+export const MEDIUM_WARP_TIME_SCALES: readonly number[] = [1, 4, 16, 64, 256];
+
 /** High-warp manual time-scale choices for multi-day cislunar transfer stages. */
 export const HIGH_WARP_TIME_SCALES: readonly number[] = [1, 8, 64, 512, 4096];
 
@@ -63,7 +66,13 @@ export function timeScalesForStage(
     maxTimeScale !== undefined && Number.isFinite(maxTimeScale) && maxTimeScale > 0
       ? maxTimeScale
       : getStageUiMeta(stageId).descriptor.maxTimeScale;
-  return limit > 16 ? HIGH_WARP_TIME_SCALES : TIME_SCALES;
+  if (limit > 256) {
+    return HIGH_WARP_TIME_SCALES;
+  }
+  if (limit > 16) {
+    return MEDIUM_WARP_TIME_SCALES;
+  }
+  return TIME_SCALES;
 }
 
 export function formatAutoScale(scale: number): string {
@@ -119,17 +128,26 @@ export function guidancePhaseTone(phase: GuidancePhase): StatusTone {
     case "P68_LANDED":
     case "EARTH_ORBIT":
     case "LUNAR_ORBIT":
+    case "SURFACE_STAY":
+    case "DOCKED_LUNAR_ORBIT":
       return "emerald";
     case "ABORT":
       return "crimson";
     case "P66_TERMINAL":
     case "TDE_DOCKING":
     case "LM_UNDOCKING":
+    case "TPF_BRAKING":
+    case "LUNAR_DOCKING":
       return "amber";
     case "DOI_BURN":
+    case "ASCENT_BURN":
+    case "CSI_BURN":
+    case "CDH_BURN":
+    case "TPI_BURN":
       return "cyan";
     case "PRE_LAUNCH":
     case "TRANSLUNAR_COAST":
+    case "ASCENT_ORBIT":
       return "muted";
     default:
       return "cyan";

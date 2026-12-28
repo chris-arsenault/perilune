@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CISLUNAR_LOI_STAGE,
   LAUNCH_TLI_STAGE,
+  LM_ASCENT_SPEC,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
+  type AscentRendezvousTelemetry,
   type CislunarTelemetry,
   type GuidancePhase,
   type LaunchVehicleTelemetry,
@@ -24,7 +27,8 @@ function makeAudioTestSnapshot(
   stage: MissionStageDescriptor = launch ? LAUNCH_TLI_STAGE : POWERED_DESCENT_STAGE,
   cislunar?: CislunarTelemetry,
   timeScale = 1,
-  mission?: MissionContinuityTelemetry
+  mission?: MissionContinuityTelemetry,
+  ascent?: AscentRendezvousTelemetry
 ): ObservatorySnapshot {
   return {
     stage,
@@ -34,6 +38,7 @@ function makeAudioTestSnapshot(
     phase,
     launch,
     cislunar,
+    ascent,
     mission,
     controlMode: "PGNS_AUTO",
     vehicle: {
@@ -48,6 +53,41 @@ function makeAudioTestSnapshot(
     },
     agc: { dsky: { alarmCount: 0, alarmCode: null } },
   } as unknown as ObservatorySnapshot;
+}
+
+function makeAscentAudioState(
+  overrides: Partial<AscentRendezvousTelemetry> = {}
+): AscentRendezvousTelemetry {
+  return {
+    staged: false,
+    apsIgnited: false,
+    apsThrustN: 0,
+    apsIspSec: LM_ASCENT_SPEC.apsIspVacSec,
+    apsPropellantKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+    apsPropellantInitialKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+    apsPropellantPct: 100,
+    burnElapsedSec: 0,
+    targetInsertionAltM: LM_ASCENT_SPEC.targetInsertionAltM,
+    targetHorizVelMps: LM_ASCENT_SPEC.targetInsertionHorizVelMps,
+    velocityToGoMps: 1_850,
+    timeToCutoffSec: 434,
+    csmRangeM: 320_000,
+    csmRangeRateMps: -250,
+    csmElevationDeg: 18.0,
+    csmPhaseAngleDeg: -14.0,
+    csmAltitudeM: 110_000,
+    deltaAltitudeM: 110_000,
+    radarLocked: false,
+    activeManeuver: "NONE",
+    nextManeuverEtaSec: 120,
+    nextManeuverDvMps: 1_850,
+    docked: false,
+    descentStagePosEnuM: [0, 0, 0],
+    lunarOrbitPeriluneAltM: 0,
+    lunarOrbitApoluneAltM: 0,
+    lunarOrbitEccentricity: 0,
+    ...overrides,
+  };
 }
 
 function makeCislunarAudioState(overrides: Partial<CislunarTelemetry> = {}): CislunarTelemetry {
@@ -742,6 +782,231 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
 
     engine.playUndockingRelease();
     engine.playGearDeployLock();
+    engine.dispose();
+  });
+
+  it("handles Stage 4 continuous P68_LANDED -> SURFACE_STAY -> ASCENT_BURN -> TPI_BURN -> DOCKED_LUNAR_ORBIT audio cues without reset glitches", () => {
+    const engine = new PeriluneSoundEngine();
+    const stagingSpy = vi.spyOn(engine, "playAscentStaging");
+    const rrLockSpy = vi.spyOn(engine, "playRendezvousRadarLock");
+    const dockSpy = vi.spyOn(engine, "playDockingLatch");
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+
+    const mkMission = (
+      overrides: Partial<MissionContinuityTelemetry>,
+      propOverrides: Partial<MissionContinuityTelemetry["propellants"]> = {}
+    ): MissionContinuityTelemetry => ({
+      continuousMission: true,
+      activeLeg: "DESCENT",
+      missionElapsedSec: 370_000,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: 7_500,
+        smRcsPropKg: 540,
+        lmDpsFuelKg: 140,
+        lmDpsOxKg: 224,
+        lmApsPropKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+        lmRcsPropKg: 260,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+        lmStaged: false,
+        ...propOverrides,
+      },
+      handoffCount: 2,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+      ascentWindowSec: 447_720,
+      ...overrides,
+    });
+
+    // 1. Baseline: landed on Tranquility Base (P68_LANDED)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        760,
+        "P68_LANDED",
+        undefined,
+        POWERED_DESCENT_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "DESCENT", missionElapsedSec: 370_000, handoffCount: 2 })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-tranquility");
+    expect(stagingSpy).not.toHaveBeenCalled();
+    expect(rrLockSpy).not.toHaveBeenCalled();
+    expect(dockSpy).not.toHaveBeenCalled();
+
+    // 2. Seamless continuous handoff POWERED_DESCENT -> LUNAR_ASCENT_RENDEZVOUS (SURFACE_STAY)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "SURFACE_STAY",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "ASCENT", missionElapsedSec: 370_001, handoffCount: 3 }),
+        makeAscentAudioState({ staged: false, apsIgnited: false, radarLocked: false })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-tranquility");
+    expect(phaseSpy).toHaveBeenCalledWith("SURFACE_STAY");
+    expect(stagingSpy).not.toHaveBeenCalled();
+
+    // 3. Pyrotechnic staging & RS-18 APS ignition -> ASCENT_BURN
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        1,
+        "ASCENT_BURN",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "ASCENT", missionElapsedSec: 370_002, handoffCount: 3 },
+          { lmStaged: true }
+        ),
+        makeAscentAudioState({
+          staged: true,
+          apsIgnited: true,
+          apsThrustN: LM_ASCENT_SPEC.apsThrustVacN,
+          activeManeuver: "P12_ASCENT",
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("launch-climb");
+    expect(stagingSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Orbit insertion & coelliptic sequence -> ASCENT_ORBIT / CSI_BURN / CDH_BURN
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        435,
+        "ASCENT_ORBIT",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        256,
+        mkMission(
+          { activeLeg: "ASCENT", missionElapsedSec: 370_436, handoffCount: 3 },
+          { lmStaged: true }
+        ),
+        makeAscentAudioState({ staged: true, apsIgnited: false, apsThrustN: 0 })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("cislunar-loi");
+    expect(stagingSpy).toHaveBeenCalledTimes(1);
+
+    // 5. TPI_BURN with Rendezvous Radar lock acquiring (false -> true)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        520,
+        "TPI_BURN",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        256,
+        mkMission(
+          { activeLeg: "ASCENT", missionElapsedSec: 370_521, handoffCount: 3 },
+          { lmStaged: true }
+        ),
+        makeAscentAudioState({
+          staged: true,
+          apsIgnited: false,
+          radarLocked: true,
+          csmElevationDeg: 26.6,
+          activeManeuver: "TPI",
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("cislunar-coast");
+    expect(rrLockSpy).toHaveBeenCalledTimes(1);
+
+    // 6. Hard dock capture with CSM-107 Columbia -> DOCKED_LUNAR_ORBIT
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        560,
+        "DOCKED_LUNAR_ORBIT",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "ASCENT", missionElapsedSec: 370_561, handoffCount: 3 },
+          { lmStaged: true }
+        ),
+        makeAscentAudioState({
+          staged: true,
+          apsIgnited: false,
+          radarLocked: true,
+          docked: true,
+          csmRangeM: 0,
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("launch-orbit");
+    expect(dockSpy).toHaveBeenCalledTimes(1);
+
+    // 7. Reset / preset jump to LUNAR_DOCKING (simTime jumps backwards) must NOT trigger spurious SFX
+    stagingSpy.mockClear();
+    rrLockSpy.mockClear();
+    dockSpy.mockClear();
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "LUNAR_DOCKING",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "ASCENT",
+            missionElapsedSec: 460_140,
+            handoffCount: 0,
+          },
+          { lmStaged: true }
+        ),
+        makeAscentAudioState({
+          staged: true,
+          apsIgnited: false,
+          radarLocked: true,
+          docked: false,
+          csmRangeM: 120,
+        })
+      )
+    );
+    expect(stagingSpy).not.toHaveBeenCalled();
+    expect(rrLockSpy).not.toHaveBeenCalled();
+    expect(dockSpy).not.toHaveBeenCalled();
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // Non-finite APS thrust guard never throws
+    expect(() =>
+      engine.updateFromSnapshot(
+        makeAudioTestSnapshot(
+          1,
+          "ASCENT_BURN",
+          undefined,
+          LUNAR_ASCENT_RENDEZVOUS_STAGE,
+          undefined,
+          1,
+          undefined,
+          makeAscentAudioState({
+            staged: true,
+            apsIgnited: true,
+            apsThrustN: Number.NaN,
+          })
+        )
+      )
+    ).not.toThrow();
+
+    engine.playAscentStaging();
+    engine.playRendezvousRadarLock();
     engine.dispose();
   });
 });

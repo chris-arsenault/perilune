@@ -1095,6 +1095,13 @@ body,
   font-weight: 700;
 }
 
+.obs-btn.is-active-ascent {
+  color: #05070b;
+  background: var(--accent-emerald);
+  border-color: var(--accent-emerald);
+  font-weight: 700;
+}
+
 .obs-btn.is-active-auto {
   color: #05070b;
   background: var(--accent-cyan);
@@ -1548,6 +1555,7 @@ body,
 .obs-exec-bar-row .obs-mono-val {
   text-align: right;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .obs-meter {

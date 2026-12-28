@@ -190,11 +190,17 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
 const PROG_MEANINGS: Record<string, string> = {
   "00": "P00 CMC Idling / Translunar Coast — Block II CMC Colossus primary coast mode with Passive Thermal Control (PTC) roll across Earth–Moon 3-body space.",
   "11": "P11 Earth Orbit Insertion Monitor — Block II CMC Colossus monitors Saturn V ascent on its own IMU while IBM LVDC steers (and takes over as CMC BACKUP in MANUAL).",
+  "12": "P12 Powered Ascent Guidance — Block II LGC Luminary primary guidance for pyrotechnic staging, vertical rise, pitchover, and RS-18 APS lunar orbit insertion from Tranquility Base.",
   "15": "P15 Translunar Injection Monitor — Block II CMC Colossus monitors the IBM LVDC-steered S-IVB J-2 burn (and takes over as CMC BACKUP in MANUAL).",
-  "20": "P20 Universal Tracking / TD&E & Lunar Orbit — Block II CMC Colossus primary tracking for TD&E docking and lunar orbit.",
+  "20": "P20 Universal Tracking / TD&E & Lunar Rendezvous — tracks CSM-107 Columbia via Rendezvous Radar or optical sightings in lunar orbit.",
   "23": "P23 Cislunar Midcourse Navigation — translunar coast optical navigation and Passive Thermal Control (PTC) roll.",
   "30": "P30 External Delta-V / DOI — computes and targets the retrograde Descent Orbit Insertion (DOI) burn from 110 km lunar orbit down to 15.2 km perilune.",
+  "32": "P32 Concentric Sequence Initiation (CSI) — computes the first-apolune prograde burn establishing the coelliptic rendezvous corridor below Columbia.",
+  "33": "P33 Constant Delta Height (CDH) — circularizes Eagle at a constant ~27.8 km altitude separation below CSM-107 Columbia.",
+  "34": "P34 Terminal Phase Initiation (TPI) — computes the 26.6° elevation Lambert intercept burn closing onto CSM-107 Columbia.",
+  "35": "P35 Terminal Phase Finalization (TPF) — executes multi-gate RCS braking burns to null relative velocity for nose-to-nose lunar orbit docking.",
   "40": "P40 SPS / DPS Thrusting — Block II AGC primary main-engine burn guidance for MCC-2, far-side LOI-1 lunar capture, and Descent Orbit Insertion (DOI).",
+  "41": "P41 RCS Thrusting — executes precision 16-jet LM RCS translational burns for CSI, CDH, TPI, and TPF.",
   "63": "P63 Powered Descent Braking — Block II LGC Luminary full-throttle orbital deceleration down to High Gate.",
   "64": "P64 Approach Phase — pitched upright for LPD visual target inspection toward Tranquility Base.",
   "65": "P65 Automatic Landing — fully automated LGC vertical descent and drift nulling.",
@@ -231,11 +237,17 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r2: "Altitude Rate Hdot",
     r3: "Altitude H",
   },
+  "76": {
+    desc: "N76 — P12 Lunar Ascent Monitor: Horizontal velocity, radial climb rate, and lunar altitude.",
+    r1: "Horizontal Velocity (m/s)",
+    r2: "Radial Velocity (m/s)",
+    r3: "Lunar Altitude (km)",
+  },
   "81": {
-    desc: "N81 — Delta-V components and target range telemetry for TLI, TD&E, and LOI-1.",
-    r1: "ΔV X / Target Range",
+    desc: "N81 — Delta-V components and target range telemetry for TLI, TD&E, LOI-1, and Lunar Rendezvous.",
+    r1: "ΔV X / CSM Range",
     r2: "ΔV Y / Closure Rate",
-    r3: "ΔV Z / Perilune Alt",
+    r3: "ΔV Z / Elevation · Alt",
   },
   "63": {
     desc: "N63 — Braking Phase telemetry (TGO / altitude rate / altitude).",
@@ -273,6 +285,7 @@ export function buildDskyDisplayPopup(
   const noun = dsky.noun.trim();
   const nounInfo = NOUN_MEANINGS[noun];
   const isCislunar = stageId ? getStageUiMeta(stageId).capabilities.hasCislunar : false;
+  const isLunarAscent = stageId ? getStageUiMeta(stageId).capabilities.hasAscent : false;
 
   if (field === "PROG") {
     return {
@@ -281,10 +294,14 @@ export function buildDskyDisplayPopup(
       badge: { label: prog ? `P${prog}` : "IDLE", tone: "emerald" },
       what: isCislunar
         ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
-        : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P30/P40 during Cislunar & DOI; Luminary P63–P68 during Lunar Descent).",
+        : isLunarAscent
+          ? "Two-digit electroluminescent code showing which Lunar Ascent & Rendezvous program is currently executing inside Block II LGC Luminary (P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI, P35 TPF / Docking)."
+          : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P30/P40 during Cislunar & DOI; Luminary P63–P68 during Lunar Descent; P12/P32–P35 during Lunar Ascent).",
       howToRead: isCislunar
         ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
-        : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P30/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
+        : isLunarAscent
+          ? "Lunar Ascent progresses P12 (RS-18 APS Powered Ascent) → P32 (CSI) → P33 (CDH) → P34 (26.6° TPI) → P35 (TPF Braking & Hard Dock with Columbia)."
+          : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P30/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:
         PROG_MEANINGS[prog] ??
@@ -633,7 +650,9 @@ export function buildAcaStickPopup(
           ? "IBM LVDC PRIMARY is actively commanding Saturn V TVC attitude torque along the ascent profile."
           : capabilities.hasCislunar
             ? "IBM LVDC (S-IVB TLI) or CMC Colossus (P20 / P00 / P40) is actively commanding TVC & 16-jet SM RCS attitude torque."
-            : "Block II LGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
+            : capabilities.hasAscent
+              ? "Block II LGC Digital Autopilot is actively firing the 16-jet LM RCS to steer P12 Ascent & P32–P35 Rendezvous."
+              : "Block II LGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
         : "Attitude is inside the autopilot deadband — holding current steering vector."
       : mag > 0.05
         ? capabilities.hasAero

@@ -26,6 +26,7 @@ export {
 export { GuidanceInspector, type GuidanceInspectorProps } from "./GuidanceInspector";
 export {
   HIGH_WARP_TIME_SCALES,
+  MEDIUM_WARP_TIME_SCALES,
   MISSION_STAGES,
   camerasForStage,
   overlaysForStage,

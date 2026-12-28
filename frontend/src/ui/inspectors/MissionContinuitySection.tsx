@@ -1,6 +1,7 @@
 import {
   CSM_SPEC,
   SATURN_V_STAGES,
+  type AscentRendezvousTelemetry,
   type CislunarTelemetry,
   type MissionContinuityTelemetry,
 } from "../../contracts";
@@ -13,11 +14,13 @@ import {
   buildMissionHandoffPopup,
   buildMissionManeuverWindowsPopup,
   buildMissionPropellantTreePopup,
+  buildMissionStagingPopup,
 } from "../popupContentInspectors";
 
 export interface MissionContinuitySectionProps {
   mission: MissionContinuityTelemetry;
   cislunar?: CislunarTelemetry | null;
+  ascent?: AscentRendezvousTelemetry | null;
 }
 
 const S1C_INITIAL_PROP_KG = SATURN_V_STAGES[0].propellantMassKg;
@@ -49,8 +52,15 @@ function formatGearStatus(frac: number): { label: string; toneClass: string } {
 
 function formatDockStatus(
   mission: MissionContinuityTelemetry,
-  cislunar: CislunarTelemetry | null
+  cislunar: CislunarTelemetry | null,
+  ascent: AscentRendezvousTelemetry | null
 ): { label: string; toneClass: string } {
+  if (ascent?.docked) {
+    return { label: "HARD DOCKED", toneClass: "obs-txt-emerald" };
+  }
+  if (mission.activeLeg === "ASCENT") {
+    return { label: "RENDEZVOUS", toneClass: "obs-txt-amber" };
+  }
   if (mission.propellants.lmUndocked || mission.activeLeg === "DESCENT") {
     return { label: "UNDOCKED", toneClass: "obs-txt-emerald" };
   }
@@ -72,18 +82,24 @@ function formatDockStatus(
 export function MissionContinuitySection({
   mission,
   cislunar = null,
+  ascent = null,
 }: MissionContinuitySectionProps) {
   const explain = useExplain();
   const { propellants } = mission;
   const gear = formatGearStatus(propellants.lmGearDeployFrac);
-  const dock = formatDockStatus(mission, cislunar);
+  const dock = formatDockStatus(mission, cislunar, ascent);
+  const lmStaged = Boolean(propellants.lmStaged || ascent?.staged);
+  const showLmStaging =
+    propellants.lmStaged !== undefined || mission.activeLeg === "ASCENT" || ascent !== null;
   const lmDpsTotalKg =
     Math.max(0, safeFinite(propellants.lmDpsFuelKg, 0)) +
     Math.max(0, safeFinite(propellants.lmDpsOxKg, 0));
+  const hasAscentWindow = mission.ascentWindowSec !== null && mission.ascentWindowSec !== undefined;
   const hasWindows =
     mission.tliWindowSec !== null ||
     mission.mcc2DeltaVMps !== null ||
-    mission.doiWindowSec !== null;
+    mission.doiWindowSec !== null ||
+    hasAscentWindow;
 
   const propRows: readonly {
     id: string;
@@ -174,11 +190,31 @@ export function MissionContinuitySection({
           <div
             className="obs-kv"
             data-testid="mission-lm-dock-status"
-            {...explain("mission-lm-dock", () => buildMissionDockPopup(mission, cislunar), "left")}
+            {...explain(
+              "mission-lm-dock",
+              () => buildMissionDockPopup(mission, cislunar, ascent),
+              "left"
+            )}
           >
             <span>LM-5 DOCKING</span>
             <span className={`obs-val ${dock.toneClass}`}>{dock.label}</span>
           </div>
+          {showLmStaging && (
+            <div
+              className="obs-kv"
+              data-testid="mission-lm-staged-status"
+              {...explain(
+                "mission-lm-staged",
+                () => buildMissionStagingPopup(mission, ascent),
+                "left"
+              )}
+            >
+              <span>LM STAGING</span>
+              <span className={`obs-val ${lmStaged ? "obs-txt-amber" : "obs-txt-dim"}`}>
+                {lmStaged ? "LM STAGED" : "MATED"}
+              </span>
+            </div>
+          )}
           <div
             className="obs-kv"
             data-testid="mission-handoff-count"
@@ -220,6 +256,14 @@ export function MissionContinuitySection({
                 <span>DOI WINDOW</span>
                 <span className="obs-val obs-txt-emerald">
                   GET {formatGet(mission.doiWindowSec)}
+                </span>
+              </div>
+            )}
+            {hasAscentWindow && (
+              <div className="obs-kv" data-testid="mission-ascent-window">
+                <span>ASCENT WINDOW</span>
+                <span className="obs-val obs-txt-emerald">
+                  GET {formatGet(mission.ascentWindowSec!)}
                 </span>
               </div>
             )}

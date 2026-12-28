@@ -27,7 +27,9 @@ import {
   IDENTITY_QUAT,
   KSC_LC39A_FRAME,
   LAUNCH_TLI_STAGE,
+  LM_ASCENT_SPEC,
   LM_STACK_MASS_KG,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
   LUNAR_SOI_RADIUS_M,
   MOON_BODY,
   MOON_INERTIAL_FRAME_DESCRIPTOR,
@@ -58,6 +60,9 @@ import {
   surfaceEnuToBodyFixed,
   type AgcSnapshot,
   type AgcSourceLocation,
+  type AscentPhase,
+  type AscentRendezvousTelemetry,
+  type AscentScenarioPreset,
   type FullVehiclePropellantTree,
   type GuidancePhase,
   type KlumppState,
@@ -345,10 +350,45 @@ describe("Perilune shared domain contracts", () => {
     expect(getStageDescriptor("LAUNCH_TLI")).toBe(LAUNCH_TLI_STAGE);
     expect(getStageDescriptor("CISLUNAR_LOI")).toBe(CISLUNAR_LOI_STAGE);
     expect(getStageDescriptor("POWERED_DESCENT")).toBe(POWERED_DESCENT_STAGE);
+    expect(getStageDescriptor("LUNAR_ASCENT_RENDEZVOUS")).toBe(LUNAR_ASCENT_RENDEZVOUS_STAGE);
     expect(getDefaultPresetForStage("LAUNCH_TLI")).toBe("FULL_MISSION");
     expect(getDefaultPresetForStage("CISLUNAR_LOI")).toBe("TLI_FULL");
     expect(getDefaultPresetForStage("POWERED_DESCENT")).toBe("PDI_FULL");
-    expect(() => getStageDescriptor("LUNAR_ASCENT_RENDEZVOUS")).toThrow(/not defined/i);
+    expect(getDefaultPresetForStage("LUNAR_ASCENT_RENDEZVOUS")).toBe("ASCENT_FULL");
+    expect(() => getStageDescriptor("TEI_REENTRY_SPLASHDOWN")).toThrow(/not defined/i);
+
+    // Verify LUNAR_ASCENT_RENDEZVOUS stage descriptor and authentic Grumman LM-5 Ascent specs
+    expect(LUNAR_ASCENT_RENDEZVOUS_STAGE).toEqual({
+      id: "LUNAR_ASCENT_RENDEZVOUS",
+      label: "Apollo 11 Lunar Ascent & Rendezvous",
+      shortLabel: "ASCENT",
+      primaryBody: "MOON",
+      frame: MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+      activeVehicle: "LM_EAGLE_ASCENT",
+      flightComputer: "LGC_LUMINARY",
+      presets: ["ASCENT_FULL", "ASCENT_LIFTOFF", "CSI_BURN", "TPI_RENDEZVOUS", "LUNAR_DOCKING"],
+      maxTimeScale: 256,
+      defaultControlMode: {
+        AUTO: "PGNS_AUTO",
+        MANUAL: "MANUAL_DIRECT",
+      },
+    });
+    expect(LM_ASCENT_SPEC.dryMassKg).toBe(2_360);
+    expect(LM_ASCENT_SPEC.apsPropellantLoadedKg).toBe(2_319);
+    expect(LM_ASCENT_SPEC.apsThrustVacN).toBe(15_570);
+    expect(LM_ASCENT_SPEC.apsIspVacSec).toBe(311);
+    expect(LM_ASCENT_SPEC.rcsJetCount).toBe(16);
+    expect(LM_ASCENT_SPEC.rcsJetThrustN).toBe(445);
+    expect(LM_ASCENT_SPEC.rcsIspVacSec).toBe(290);
+    expect(LM_ASCENT_SPEC.descentStageLeftBehindDryMassKg).toBe(2_034);
+    expect(LM_ASCENT_SPEC.targetInsertionAltM).toBe(18_300);
+    expect(LM_ASCENT_SPEC.targetInsertionApoluneAltM).toBe(87_000);
+    expect(LM_ASCENT_SPEC.targetInsertionRadialVelMps).toBe(9.8);
+    expect(LM_ASCENT_SPEC.targetInsertionHorizVelMps).toBe(1_686);
+    expect(LM_ASCENT_SPEC.nominalCsmOrbitAltM).toBe(110_000);
+    expect(LM_ASCENT_SPEC.coellipticDeltaAltM).toBe(27_800);
+    expect(LM_ASCENT_SPEC.tpiElevationDeg).toBe(26.6);
+    expect(LM_ASCENT_SPEC.apollo11AscentGetOffsetSec).toBe(447_720);
 
     // Verify CISLUNAR_LOI stage descriptor and physical Apollo 11 cislunar constants
     expect(CISLUNAR_LOI_STAGE).toEqual({
@@ -536,10 +576,45 @@ describe("Perilune shared domain contracts", () => {
       doiWindowSec: null,
     };
     const missionField: ObservatorySnapshot["mission"] = missionContinuity;
+    const ascentPhase: AscentPhase = "TPI_BURN";
+    const ascentPreset: AscentScenarioPreset = "TPI_RENDEZVOUS";
+    const sampleAscentTelemetry: AscentRendezvousTelemetry = {
+      staged: true,
+      apsIgnited: false,
+      apsThrustN: 0,
+      apsIspSec: 311,
+      apsPropellantKg: 140,
+      apsPropellantInitialKg: 2_319,
+      apsPropellantPct: (140 / 2_319) * 100,
+      burnElapsedSec: 435,
+      targetInsertionAltM: 18_300,
+      targetHorizVelMps: 1_686,
+      velocityToGoMps: 0,
+      timeToCutoffSec: 0,
+      csmRangeM: 60_500,
+      csmRangeRateMps: -8.2,
+      csmElevationDeg: 26.6,
+      csmPhaseAngleDeg: 1.7,
+      csmAltitudeM: 110_000,
+      deltaAltitudeM: 27_800,
+      radarLocked: true,
+      activeManeuver: "TPI",
+      nextManeuverEtaSec: 0,
+      nextManeuverDvMps: 8.1,
+      docked: false,
+      descentStagePosEnuM: null,
+      lunarOrbitPeriluneAltM: 82_200,
+      lunarOrbitApoluneAltM: 82_200,
+      lunarOrbitEccentricity: 0,
+    };
+    const ascentSnapField: ObservatorySnapshot["ascent"] = sampleAscentTelemetry;
     expect(undockPhase).toBe("LM_UNDOCKING");
     expect(doiPhase).toBe("DOI_BURN");
     expect(fullMissionPreset).toBe("FULL_MISSION");
     expect(lunarDoiPreset).toBe("LUNAR_ORBIT_DOI");
     expect(missionField?.propellants.lmGearDeployFrac).toBe(0);
+    expect(ascentPhase).toBe("TPI_BURN");
+    expect(ascentPreset).toBe("TPI_RENDEZVOUS");
+    expect(ascentSnapField?.csmElevationDeg).toBe(26.6);
   });
 });

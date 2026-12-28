@@ -257,6 +257,15 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       P66_TERMINAL: "descent-terminal",
       ABORT: "descent-terminal",
       P68_LANDED: "descent-tranquility",
+      SURFACE_STAY: "descent-tranquility",
+      ASCENT_BURN: "launch-climb",
+      ASCENT_ORBIT: "cislunar-loi",
+      CSI_BURN: "cislunar-loi",
+      CDH_BURN: "cislunar-loi",
+      TPI_BURN: "cislunar-coast",
+      TPF_BRAKING: "cislunar-coast",
+      LUNAR_DOCKING: "cislunar-coast",
+      DOCKED_LUNAR_ORBIT: "launch-orbit",
     };
     for (const [phase, expectedTrack] of Object.entries(expectedPhaseMap) as [
       GuidancePhase,

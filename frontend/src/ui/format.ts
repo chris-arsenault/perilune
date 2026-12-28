@@ -197,6 +197,24 @@ export function formatPhaseLabel(phase: GuidancePhase): string {
       return "LM UNDOCKING";
     case "DOI_BURN":
       return "DOI BURN";
+    case "SURFACE_STAY":
+      return "SURFACE STAY";
+    case "ASCENT_BURN":
+      return "P12 ASCENT";
+    case "ASCENT_ORBIT":
+      return "ASCENT ORBIT";
+    case "CSI_BURN":
+      return "CSI BURN";
+    case "CDH_BURN":
+      return "CDH BURN";
+    case "TPI_BURN":
+      return "TPI BURN";
+    case "TPF_BRAKING":
+      return "TPF BRAKING";
+    case "LUNAR_DOCKING":
+      return "LM DOCKING";
+    case "DOCKED_LUNAR_ORBIT":
+      return "DOCKED ORBIT";
   }
 }
 
@@ -255,6 +273,16 @@ export function formatPresetLabel(preset: SimScenarioPreset): string {
       return "FULL MISSION";
     case "LUNAR_ORBIT_DOI":
       return "LUNAR DOI";
+    case "ASCENT_FULL":
+      return "ASCENT FULL";
+    case "ASCENT_LIFTOFF":
+      return "LIFTOFF";
+    case "CSI_BURN":
+      return "CSI BURN";
+    case "TPI_RENDEZVOUS":
+      return "TPI RNDZ";
+    case "LUNAR_DOCKING":
+      return "DOCKING";
   }
 }
 

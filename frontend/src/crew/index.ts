@@ -4,5 +4,6 @@ export * from "./cislunarCrewTape";
 export * from "./crewTape";
 export * from "./launchCrewTape";
 export * from "./procedures";
+export * from "./reentryCrewTape";
 export * from "./stickEquivalent";
 export * from "./tapeLookup";

@@ -12,12 +12,14 @@
 import { fromAgc15, toAgc15, type AgcCpu } from "../agc";
 import {
   AgcChannelIds,
+  ZERO_VEC3,
   type AgcWaitlistEntry,
   type CislunarScenarioPreset,
   type CislunarTelemetry,
   type FlightComputerId,
   type GuidancePhase,
   type KlumppState,
+  type ReentryTelemetry,
   type SimScenarioPreset,
   type Vec3,
   type VehicleState6Dof,
@@ -100,7 +102,7 @@ const CISLUNAR_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
   },
 ];
 
-/** Map onboard `COLOSSUS-249-CISLUNAR` subphase code (`0..9`) to universal `GuidancePhase`. */
+/** Map onboard `COLOSSUS-249-CISLUNAR` subphase code (`0..15`) to universal `GuidancePhase`. */
 export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
   switch (subphase) {
     case CISLUNAR_SUBPHASE.TLI_PRE:
@@ -118,9 +120,34 @@ export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
       return "LOI_BURN";
     case CISLUNAR_SUBPHASE.LUNAR_ORBIT:
       return "LUNAR_ORBIT";
+    case CISLUNAR_SUBPHASE.ENTRY_PREP:
+      return "TRANSEARTH_COAST";
+    case CISLUNAR_SUBPHASE.SM_SEP:
+      return "SM_JETTISON";
+    case CISLUNAR_SUBPHASE.ENTRY_INIT:
+      return "ENTRY_INTERFACE";
+    case CISLUNAR_SUBPHASE.ENTRY_POST05G:
+      return "ENTRY_PLASMA";
+    case CISLUNAR_SUBPHASE.ENTRY_FINAL:
+      return "MAIN_CHUTES";
+    case CISLUNAR_SUBPHASE.EXT_DV:
+      return "TRANSEARTH_COAST";
     default:
       return "TRANSLUNAR_COAST";
   }
+}
+
+/** One-time boot/handoff uplink options for Stage 5 Return & Reentry (`COLOSSUS-249-CISLUNAR`). */
+export interface ReturnUplinkOptions {
+  readonly progId?: number;
+  readonly subphase?: number;
+  readonly dispVerb?: number;
+  readonly dispNoun?: number;
+  readonly teiVgMps?: number;
+  readonly countdownSec?: number;
+  readonly moonPlane?: MoonOrbitPlane;
+  readonly isAtmosphericEntry?: boolean;
+  readonly cislunar?: CislunarTelemetry;
 }
 
 /** Optional uplink overrides when powering up CMC Cislunar FSW from a dynamic EPO handoff. */
@@ -458,13 +485,168 @@ export class CislunarComputerHarness extends BaseAgcHarness<
   public readProgramState(): ComputerProgramState {
     const e = this.cpu.memory.erasable;
     const progId = fromAgc15(e[CISLUNAR_ERASABLE.PROG_ID]);
-    const subphase = clamp(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE]), 0, 9);
+    const subphase = clamp(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE]), 0, 15);
     const alarm = e[CISLUNAR_ERASABLE.LAST_ALARM] & 0o77777;
     return {
       progId,
       phase: cislunarSubphaseToPhase(subphase),
       alarmCode: alarm !== 0 ? alarm : null,
       restartCount: Math.max(0, fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])),
+    };
+  }
+
+  /**
+   * One-time CMC boot/handoff uplink for Stage 5 TEI, Transearth Coast & Atmospheric Entry.
+   * Never called mid-flight; all subsequent updates occur strictly over hardware counters & channels.
+   */
+  public resetWithReturnUplink(
+    vehicle: VehicleState6Dof,
+    initialDeltaPulses: Vec3,
+    reentry: ReentryTelemetry,
+    options?: ReturnUplinkOptions
+  ): ComputerProgramState {
+    const plane = options?.moonPlane ?? EQUATORIAL_MOON_PLANE;
+    const isEntry = options?.isAtmosphericEntry === true;
+    const progId = options?.progId ?? 0;
+    const subphase = options?.subphase ?? CISLUNAR_SUBPHASE.LUNAR_ORBIT;
+    const dispVerb = options?.dispVerb ?? 16;
+    const dispNoun = options?.dispNoun ?? (isEntry ? 64 : 40);
+    const teiVgMps = options?.teiVgMps ?? 0;
+    const countdownSec = Math.round(clamp(options?.countdownSec ?? 0, 0, 16_383));
+
+    this.io.setMoonPlane(plane);
+    this.latchedRestartCount = 0;
+    this.cpu.loadRom(this.rom);
+
+    const e = this.cpu.memory.erasable;
+    const [vgHi, vgLo] = cislunarMpsToPipaPulsesDP(teiVgMps);
+    e[CISLUNAR_ERASABLE.TLI_VG_HI] = 0;
+    e[CISLUNAR_ERASABLE.TLI_VG_LO] = 0;
+    e[CISLUNAR_ERASABLE.LOI_VG_HI] = vgHi;
+    e[CISLUNAR_ERASABLE.LOI_VG_LO] = vgLo;
+    e[CISLUNAR_ERASABLE.VG_HI] = vgHi;
+    e[CISLUNAR_ERASABLE.VG_LO] = vgLo;
+    e[CISLUNAR_ERASABLE.DV_HI] = toAgc15(0);
+    e[CISLUNAR_ERASABLE.DV_LO] = toAgc15(0);
+    const vgMpsWord = toAgc15(Math.round(clamp(teiVgMps, 0, 16_383)));
+    e[CISLUNAR_ERASABLE.VG_MPS] = vgMpsWord;
+    e[CISLUNAR_ERASABLE.DV_MPS] = toAgc15(0);
+
+    e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(progId);
+    e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(subphase);
+    e[CISLUNAR_ERASABLE.PHASE_TICKS] = toAgc15(0);
+    e[CISLUNAR_ERASABLE.TGO_SEC] = toAgc15(countdownSec);
+    e[CISLUNAR_ERASABLE.ENG_ID] = toAgc15(0);
+    e[CISLUNAR_ERASABLE.ENG_IGN_FLG] = toAgc15(0);
+    e[CISLUNAR_ERASABLE.ENG_THROT] = toAgc15(0);
+    e[CISLUNAR_ERASABLE.PTC_FLG] = toAgc15(0);
+    e[CISLUNAR_ERASABLE.PYRO_CH14] = 0;
+    e[CISLUNAR_ERASABLE.TRANS_CMD] = toAgc15(0);
+
+    const cduAngles = isEntry
+      ? vehicle.imu.gimbalAnglesRad
+      : computeCislunarCmcGimbalAngles(vehicle.attitude, plane).gimbalAnglesRad;
+    const cx = radToCduWord(cduAngles[0]);
+    const cy = radToCduWord(cduAngles[1]);
+    const cz = radToCduWord(cduAngles[2]);
+    e[CISLUNAR_ERASABLE.CDUX_CMD] = cx;
+    e[CISLUNAR_ERASABLE.CDUY_CMD] = cy;
+    e[CISLUNAR_ERASABLE.CDUZ_CMD] = cz;
+    e[CISLUNAR_ERASABLE.CDUX_PREV] = cx;
+    e[CISLUNAR_ERASABLE.CDUY_PREV] = cy;
+    e[CISLUNAR_ERASABLE.CDUZ_PREV] = cz;
+    e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
+
+    const gTenths = Math.round(clamp(reentry.gLoad * 10, 0, 16_383));
+    const speedWord = Math.round(clamp(Math.max(0, reentry.earthSpeedMps), 0, 16_383));
+    const rangeKm = Math.round(clamp(Math.max(0, reentry.rangeToHornetM) / 1_000, 0, 16_383));
+    const altWord = isEntry
+      ? Math.round(clamp(Math.max(0, reentry.earthAltitudeM) / 100, 0, 16_383))
+      : Math.round(clamp(Math.max(0, reentry.earthAltitudeM) / 1_000, 0, 16_383));
+
+    e[CISLUNAR_ERASABLE.SENS_OPTY] = toAgc15(gTenths);
+    e[CISLUNAR_ERASABLE.SENS_ALT_KM] = toAgc15(altWord);
+    e[CISLUNAR_ERASABLE.SENS_VEL_MPS] = toAgc15(speedWord);
+    e[CISLUNAR_ERASABLE.SENS_MOON_100K] = toAgc15(rangeKm);
+    e[CISLUNAR_ERASABLE.SENS_TLOI_SEC] = toAgc15(countdownSec);
+
+    e[CISLUNAR_ERASABLE.DISP_VERB] = toAgc15(dispVerb);
+    e[CISLUNAR_ERASABLE.DISP_NOUN] = toAgc15(dispNoun);
+    e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(dispVerb);
+    e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(dispNoun);
+    if (dispNoun === 64) {
+      e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(gTenths);
+      e[CISLUNAR_ERASABLE.DSKY_R2] = toAgc15(speedWord);
+      e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(rangeKm);
+    } else if (dispNoun === 67) {
+      e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(rangeKm);
+      e[CISLUNAR_ERASABLE.DSKY_R2] = toAgc15(altWord);
+      e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(speedWord);
+    } else if (dispNoun === 62) {
+      e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(speedWord);
+      e[CISLUNAR_ERASABLE.DSKY_R2] = toAgc15(altWord);
+      e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(rangeKm);
+    } else {
+      e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(countdownSec);
+      e[CISLUNAR_ERASABLE.DSKY_R2] = vgMpsWord;
+      e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(0);
+    }
+
+    this.cpu.setExternalChannel(AgcChannelIds.CHAN_GIMBAL_CMD, 0);
+    this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_CTRL, 0);
+    this.cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, 0);
+
+    this.io.pushReentrySensors(vehicle, initialDeltaPulses, reentry, {
+      cislunar: options?.cislunar,
+      countdownSec,
+      isAtmosphericEntry: isEntry,
+      spsIgnWin: false,
+    });
+    this.cpu.advanceMcts(2_000);
+    this.resetTelemetryMonitors();
+    return this.readProgramState();
+  }
+
+  public pushReentrySensors(
+    vehicle: VehicleState6Dof,
+    pipaDeltaPulses: Vec3,
+    reentry: ReentryTelemetry,
+    options?: {
+      readonly cislunar?: CislunarTelemetry;
+      readonly countdownSec?: number | null;
+      readonly isAtmosphericEntry?: boolean;
+      readonly spsIgnWin?: boolean;
+    }
+  ): void {
+    this.io.pushReentrySensors(vehicle, pipaDeltaPulses, reentry, options);
+  }
+
+  public readReturnGuidance(
+    vehicle: VehicleState6Dof,
+    reentry: ReentryTelemetry,
+    cislunar?: CislunarTelemetry
+  ): KlumppState {
+    if (cislunar) {
+      return this.readGuidance(vehicle, cislunar);
+    }
+    const e = this.cpu.memory.erasable;
+    const program = fromAgc15(e[CISLUNAR_ERASABLE.PROG_ID]);
+    const tgoSec = Math.max(0, fromAgc15(e[CISLUNAR_ERASABLE.TGO_SEC]));
+    const rawBankErrDeg = reentry.commandedBankAngleDeg - reentry.bankAngleDeg;
+    const bankErrDeg = ((((rawBankErrDeg + 180) % 360) + 360) % 360) - 180;
+    return {
+      program,
+      tgoSec,
+      targetPosEnuM: ZERO_VEC3,
+      targetVelEnuMps: ZERO_VEC3,
+      commandedAccelEnuMps2: ZERO_VEC3,
+      commandedThrustEnuN: ZERO_VEC3,
+      commandedAttitude: vehicle.attitude,
+      commandedThrottle: 0,
+      lpdAngleDeg: 0,
+      lpdTargetEnuM: ZERO_VEC3,
+      redesignationOffsetEnuM: [0, 0],
+      attitudeErrorDeg: [bankErrDeg, 0, 0],
     };
   }
 

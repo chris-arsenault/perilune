@@ -8,6 +8,7 @@ import {
   AutomatedCrew,
   buildAscentCrewCallout,
   buildContinuousCrewCallout,
+  buildReentryCrewCallout,
   CISLUNAR_CREW_TAPE,
   CISLUNAR_PROCEDURES,
   CONTINUOUS_MILESTONE_KEYS,
@@ -17,20 +18,32 @@ import {
   getActiveCislunarCrewCallout,
   getActiveCrewCallout,
   getActiveLaunchCrewCallout,
+  getActiveReentryCrewCallout,
   getActiveTapeEvent,
   gimbalEquivalentStick,
   LAUNCH_CREW_TAPE,
   LAUNCH_PROCEDURES,
   MONITOR_N40_KEYS,
   MONITOR_N62_KEYS,
+  MONITOR_N64_KEYS,
+  MONITOR_N67_KEYS,
   MONITOR_N68_KEYS,
   MONITOR_N76_KEYS,
   MONITOR_N81_KEYS,
   PROCEED_KEYS,
+  REENTRY_CREW_TAPE,
+  REENTRY_MILESTONE_KEYS,
+  REENTRY_PROCEDURES,
   SELECT_P12_KEYS,
   SELECT_P32_KEYS,
   SELECT_P34_KEYS,
   SELECT_P35_KEYS,
+  SELECT_P40_KEYS,
+  SELECT_P61_KEYS,
+  SELECT_P62_KEYS,
+  SELECT_P63_KEYS,
+  SELECT_P64_KEYS,
+  SELECT_P67_KEYS,
 } from "./index";
 
 const TICK = 0.025;
@@ -223,6 +236,56 @@ describe("AutomatedCrew", () => {
       ...MONITOR_N81_KEYS,
     ]);
   });
+
+  it("executes Stage 5 REENTRY_PROCEDURES and dynamic REENTRY_MILESTONE_KEYS (P40/N40 -> P61 -> P62 -> P63/N64 -> P64/N64 -> P67/N67)", () => {
+    expect(REENTRY_PROCEDURES.length).toBe(6);
+    const crew = new AutomatedCrew([]);
+    crew.resetDynamic(100);
+    crew.scheduleProcedure({
+      id: "reentry-tei",
+      missionTimeSec: 101,
+      keys: REENTRY_MILESTONE_KEYS.TEI_P40_SELECT,
+    });
+    crew.scheduleProcedure({
+      id: "reentry-p61",
+      missionTimeSec: 110,
+      keys: REENTRY_MILESTONE_KEYS.P61_ENTRY_PREP,
+    });
+    crew.scheduleProcedure({
+      id: "reentry-p62",
+      missionTimeSec: 115,
+      keys: REENTRY_MILESTONE_KEYS.P62_SM_SEP,
+    });
+    crew.scheduleProcedure({
+      id: "reentry-p63",
+      missionTimeSec: 120,
+      keys: REENTRY_MILESTONE_KEYS.P63_ENTRY_INIT,
+    });
+    crew.scheduleProcedure({
+      id: "reentry-p64",
+      missionTimeSec: 130,
+      keys: REENTRY_MILESTONE_KEYS.P64_ENTRY_GUID,
+    });
+    crew.scheduleProcedure({
+      id: "reentry-p67",
+      missionTimeSec: 140,
+      keys: REENTRY_MILESTONE_KEYS.P67_FINAL_CHUTES,
+    });
+
+    const keys = run(crew, 100, 150);
+    expect(keys.map((k) => k.key)).toEqual([
+      ...SELECT_P40_KEYS,
+      ...MONITOR_N40_KEYS,
+      ...SELECT_P61_KEYS,
+      ...SELECT_P62_KEYS,
+      ...SELECT_P63_KEYS,
+      ...MONITOR_N64_KEYS,
+      ...SELECT_P64_KEYS,
+      ...MONITOR_N64_KEYS,
+      ...SELECT_P67_KEYS,
+      ...MONITOR_N67_KEYS,
+    ]);
+  });
 });
 
 describe("gimbalEquivalentStick", () => {
@@ -330,6 +393,27 @@ describe("Crew tape", () => {
     const dynamicDock = buildAscentCrewCallout("HARD_DOCK", 460_500, 460_500);
     expect(dynamicDock.getLabel).toBe("127:55:00");
     expect(dynamicDock.highlight).toBe(true);
+  });
+
+  it("provides ordered authentic Apollo 11 Stage 5 TEI, Reentry & Splashdown callouts", () => {
+    expect(REENTRY_CREW_TAPE.length).toBe(12);
+    for (let i = 1; i < REENTRY_CREW_TAPE.length; i++) {
+      expect(REENTRY_CREW_TAPE[i].missionTimeSec).toBeGreaterThan(
+        REENTRY_CREW_TAPE[i - 1].missionTimeSec
+      );
+    }
+    expect(getActiveReentryCrewCallout(487_242)?.text).toContain("jettisoned");
+    expect(getActiveReentryCrewCallout(487_422)?.text).toContain("P40 SPS ignition");
+    expect(getActiveReentryCrewCallout(701_285)?.text).toContain("Service Module jettisoned");
+    expect(getActiveReentryCrewCallout(702_185)?.text).toContain("400,000 feet");
+    expect(getActiveReentryCrewCallout(702_255)?.text).toContain("blackout");
+    expect(getActiveReentryCrewCallout(702_690)?.text).toContain("drogue chutes");
+    expect(getActiveReentryCrewCallout(702_755)?.text).toContain("Ringsail");
+    expect(getActiveReentryCrewCallout(703_115)?.text).toContain("USS Hornet");
+
+    const splash = buildReentryCrewCallout("SPLASHDOWN", 703_115, 703_115);
+    expect(splash.getLabel).toBe("195:18:35");
+    expect(splash.highlight).toBe(true);
   });
 
   it("supports generic time-windowed lookup via getActiveTapeEvent", () => {

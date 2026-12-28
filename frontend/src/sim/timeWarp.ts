@@ -6,6 +6,7 @@ import type {
   GuidancePhase,
   LaunchVehicleTelemetry,
   MissionLegId,
+  ReentryTelemetry,
   VehicleState6Dof,
 } from "../contracts";
 import { computeTimeToLoiIgnitionSec } from "./cislunarInterface";
@@ -239,6 +240,106 @@ export function computeAscentAutoTimeScale(
   return 1;
 }
 
+/**
+ * Compute adaptive AUTO time multiplier for Apollo 11 Stage 5: TEI, Reentry & Splashdown (`RETURN`):
+ * - Holds `1x` for the first `8 s` of coast legs so `AutomatedCrew` completes `V37E`/`V16` DSKY
+ *   keystrokes cleanly before higher warp engages.
+ * - `LM_JETTISON`, `TEI_BURN`, `MCC_RETURN_BURN`, `SM_JETTISON`: `1x`–`4x` (ramping up during
+ *   long lunar-orbit wait > 300 s after continuous `ASCENT -> RETURN` handoff, then dropping back
+ *   to `4x -> 1x` well ahead of TEI ignition).
+ * - `TRANSEARTH_COAST`: ramps smoothly up to `4096x`, decelerating well ahead of `MCC_RETURN_BURN`
+ *   and `SM_JETTISON`.
+ * - `ENTRY_INTERFACE`, `ENTRY_PLASMA`, `DROGUE_DEPLOY`, `MAIN_CHUTES`, `SPLASHDOWN`: clamped to
+ *   `<= 16x`, holding `1x` at Entry Interface, peak heating/blackout, drogue deploy, main chutes
+ *   inflation, final splashdown approach, and splashdown.
+ */
+export function computeReentryAutoTimeScale(
+  reentry: ReentryTelemetry,
+  phase: GuidancePhase,
+  alarmCode: number | null = null,
+  returnCoastElapsedSec = 0,
+  timeToNextEventSec: number | null = null
+): number {
+  if (alarmCode !== null || phase === "SPLASHDOWN" || reentry.splashedDown) {
+    return 1;
+  }
+
+  if (phase === "MCC_RETURN_BURN") {
+    return 1;
+  }
+
+  if (phase === "TEI_BURN") {
+    if (!reentry.spsIgnited || reentry.teiBurnTimeRemSec <= 15 || reentry.teiVgoMps <= 80) {
+      return 1;
+    }
+    return 4;
+  }
+
+  if (phase === "LM_JETTISON") {
+    if (returnCoastElapsedSec < 8 || timeToNextEventSec === null || timeToNextEventSec <= 30) {
+      return 1;
+    }
+    if (timeToNextEventSec <= 300) return 4;
+    if (timeToNextEventSec <= 1_200) return 64;
+    return 128;
+  }
+
+  if (phase === "SM_JETTISON") {
+    if (returnCoastElapsedSec < 8 || timeToNextEventSec === null || timeToNextEventSec <= 45) {
+      return 1;
+    }
+    if (timeToNextEventSec <= 180) return 2;
+    return 4;
+  }
+
+  if (phase === "TRANSEARTH_COAST") {
+    if (returnCoastElapsedSec < 8) return 1;
+    if (timeToNextEventSec !== null) {
+      if (timeToNextEventSec <= 180) return 1;
+      if (timeToNextEventSec <= 600) return 8;
+      if (timeToNextEventSec <= 3_600) return 64;
+      if (timeToNextEventSec <= 18_000) return 512;
+    }
+    if (reentry.earthDistanceM < 25_000_000) return 64;
+    if (reentry.earthDistanceM < 90_000_000) return 512;
+    return 4096;
+  }
+
+  // Atmospheric Entry & Recovery phases (strictly clamped <= 16x)
+  if (phase === "ENTRY_INTERFACE") {
+    return 1;
+  }
+
+  if (phase === "ENTRY_PLASMA") {
+    if (
+      returnCoastElapsedSec < 8 ||
+      reentry.commBlackout ||
+      reentry.gLoad >= 1.5 ||
+      reentry.heatFluxWcm2 >= 15 ||
+      reentry.earthAltitudeM <= 12_000
+    ) {
+      return 1;
+    }
+    return 4;
+  }
+
+  if (phase === "DROGUE_DEPLOY") {
+    if (reentry.drogueDeployFrac < 0.99 || reentry.earthAltitudeM <= 4_000) {
+      return 1;
+    }
+    return 2;
+  }
+
+  if (phase === "MAIN_CHUTES") {
+    if (reentry.mainChutesDeployFrac < 0.99 || reentry.earthAltitudeM <= 600) {
+      return 1;
+    }
+    return 4;
+  }
+
+  return 1;
+}
+
 /** Input parameters for multi-leg continuous Apollo 11 adaptive AUTO time warp. */
 export interface ContinuousAutoTimeScaleInput {
   readonly activeLeg: MissionLegId;
@@ -248,6 +349,7 @@ export interface ContinuousAutoTimeScaleInput {
   readonly launch?: LaunchVehicleTelemetry;
   readonly cislunar?: CislunarTelemetry;
   readonly ascent?: AscentRendezvousTelemetry;
+  readonly reentry?: ReentryTelemetry;
   readonly radarOverloadActive?: boolean;
   /** Elapsed time since PDI during Leg 3 (`DESCENT`, s). */
   readonly descentElapsedSec?: number;
@@ -255,6 +357,8 @@ export interface ContinuousAutoTimeScaleInput {
   readonly surfaceStayElapsedSec?: number;
   /** Elapsed time in the current orbital coast during Leg 4 (`ASCENT_ORBIT`, s). */
   readonly ascentCoastElapsedSec?: number;
+  /** Elapsed time in the current coast/entry leg during Leg 5 (`RETURN`, s). */
+  readonly returnCoastElapsedSec?: number;
   /** Remaining time to next upcoming maneuver/event window (TLI, MCC-2, LOI-2, Undocking, DOI, PDI, Liftoff, CSI/CDH/TPI/TPF, s). */
   readonly timeToNextEventSec?: number | null;
   /** True when the DOI DPS engine is actively burning (holds `1x` during burn, ramps up during 59 min transfer coast). */
@@ -295,6 +399,16 @@ export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInp
       input.surfaceStayElapsedSec ?? 0,
       input.timeToNextEventSec ?? null,
       input.ascentCoastElapsedSec ?? 0
+    );
+  }
+
+  if (activeLeg === "RETURN" && input.reentry) {
+    return computeReentryAutoTimeScale(
+      input.reentry,
+      phase,
+      alarmCode,
+      input.returnCoastElapsedSec ?? 0,
+      input.timeToNextEventSec ?? null
     );
   }
 

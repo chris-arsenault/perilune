@@ -38,6 +38,33 @@ export const SELECT_P35_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3
 /** `V16N76E`: monitor P12 Powered Ascent horizontal velocity, radial rate, and altitude continuously. */
 export const MONITOR_N76_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "7", "6", "ENTR"];
 
+/** `V37E 00E`: select CMC Program P00 (Idling / Coast Monitor). */
+export const SELECT_P00_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "0", "0", "ENTR"];
+
+/** `V37E 40E`: select CMC Program P40 (SPS Burn — TEI / MCC). */
+export const SELECT_P40_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "4", "0", "ENTR"];
+
+/** `V37E 61E`: select CMC Program P61 (Entry Preparation). */
+export const SELECT_P61_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "1", "ENTR"];
+
+/** `V37E 62E`: select CMC Program P62 (CM/SM Separation). */
+export const SELECT_P62_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "2", "ENTR"];
+
+/** `V37E 63E`: select CMC Program P63 (Entry Initialization). */
+export const SELECT_P63_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "3", "ENTR"];
+
+/** `V37E 64E`: select CMC Program P64 (Post-0.05G Entry Guidance). */
+export const SELECT_P64_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "4", "ENTR"];
+
+/** `V37E 67E`: select CMC Program P67 (Final Phase / Parachutes & Splashdown). */
+export const SELECT_P67_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "7", "ENTR"];
+
+/** `V16N64E`: monitor Entry G-load (x10), Earth speed (m/s), and Range-to-Hornet (km) continuously. */
+export const MONITOR_N64_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "6", "4", "ENTR"];
+
+/** `V16N67E`: monitor Final Phase Range-to-Hornet (km), Alt (0.1 km), and Speed (m/s) continuously. */
+export const MONITOR_N67_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "6", "7", "ENTR"];
+
 /** `PRO`: acknowledge flashing LGC V06/V37 prompt (e.g., P12 ignition proceed). */
 export const PROCEED_KEYS: readonly DskyKey[] = ["PRO"];
 
@@ -118,4 +145,40 @@ export const ASCENT_PROCEDURES: readonly CrewProcedure[] = [
   { id: "ascent-p12-select", missionTimeSec: 2.0, keys: SELECT_P12_KEYS },
   { id: "ascent-n76-monitor", missionTimeSec: 6.0, keys: MONITOR_N76_KEYS },
   { id: "ascent-pro-ign", missionTimeSec: 114.0, keys: PROCEED_KEYS },
+];
+
+/**
+ * Dynamic Stage 5 TEI, Reentry & Splashdown DSKY procedure templates keyed by milestone.
+ * Typed through real Block II CH15 / CH32 DSKY keystrokes by `AutomatedCrew` in `AUTO`.
+ */
+export const REENTRY_MILESTONE_KEYS = {
+  TEI_P40_SELECT: [...SELECT_P40_KEYS, ...MONITOR_N40_KEYS] as readonly DskyKey[],
+  P00_COAST_MONITOR: [...SELECT_P00_KEYS, ...MONITOR_N62_KEYS] as readonly DskyKey[],
+  MCC_P40_SELECT: [...SELECT_P40_KEYS, ...MONITOR_N40_KEYS] as readonly DskyKey[],
+  P61_ENTRY_PREP: SELECT_P61_KEYS,
+  P62_SM_SEP: SELECT_P62_KEYS,
+  P63_ENTRY_INIT: [...SELECT_P63_KEYS, ...MONITOR_N64_KEYS] as readonly DskyKey[],
+  P64_ENTRY_GUID: [...SELECT_P64_KEYS, ...MONITOR_N64_KEYS] as readonly DskyKey[],
+  P67_FINAL_CHUTES: [...SELECT_P67_KEYS, ...MONITOR_N67_KEYS] as readonly DskyKey[],
+  ENTRY_N64_MONITOR: MONITOR_N64_KEYS,
+  FINAL_N67_MONITOR: MONITOR_N67_KEYS,
+  PROCEED: PROCEED_KEYS,
+  KEY_REL: KEY_REL_KEYS,
+} as const;
+
+/**
+ * Standard Apollo 11 Stage 5 TEI, Reentry & Splashdown crew DSKY procedures for nominal
+ * timeline reference (CMC `P40` -> `P61` -> `P62` -> `P63` -> `P64` -> `P67`).
+ */
+export const REENTRY_PROCEDURES: readonly CrewProcedure[] = [
+  { id: "reentry-p40-tei", missionTimeSec: 487_244, keys: REENTRY_MILESTONE_KEYS.TEI_P40_SELECT },
+  { id: "reentry-p61-prep", missionTimeSec: 552_230, keys: REENTRY_MILESTONE_KEYS.P61_ENTRY_PREP },
+  { id: "reentry-p62-smsep", missionTimeSec: 701_286, keys: REENTRY_MILESTONE_KEYS.P62_SM_SEP },
+  { id: "reentry-p63-ei", missionTimeSec: 702_186, keys: REENTRY_MILESTONE_KEYS.P63_ENTRY_INIT },
+  { id: "reentry-p64-guid", missionTimeSec: 702_210, keys: REENTRY_MILESTONE_KEYS.P64_ENTRY_GUID },
+  {
+    id: "reentry-p67-chutes",
+    missionTimeSec: 702_691,
+    keys: REENTRY_MILESTONE_KEYS.P67_FINAL_CHUTES,
+  },
 ];

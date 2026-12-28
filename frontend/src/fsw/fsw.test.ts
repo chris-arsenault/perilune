@@ -843,4 +843,80 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     expect(Math.abs(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.DAP_ERR_Y]))).toBe(16_383);
     expect(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.RCS_P_INT])).not.toBe(0);
   });
+
+  it("supports Stage 5 Return/Entry programs P61/P62/P63/P64/P67/P30 via V37E and live V16 N64/N67 hardware-counter DSKY readouts", () => {
+    const rom = buildColossusCislunarRom();
+    expect(rom.sourceMap.routines).toContain("P61ENTRY");
+
+    const cpu = new AgcCpu();
+    cpu.loadRom(rom);
+    const e = cpu.memory.erasable;
+    e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(0);
+    e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(CISLUNAR_SUBPHASE.LUNAR_ORBIT);
+    e[CISLUNAR_ERASABLE.DISP_VERB] = e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(6);
+    e[CISLUNAR_ERASABLE.DISP_NOUN] = e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(62);
+    cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~0o00014);
+    cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, 0o77777);
+    cpu.advanceMcts(22_000);
+
+    const pressKeys = (
+      keys: readonly ("VERB" | "NOUN" | "ENTR" | "0" | "1" | "2" | "3" | "4" | "6" | "7")[]
+    ) => {
+      for (const k of keys) {
+        cpu.pressDskyKey(k);
+        cpu.advanceMcts(2_000);
+      }
+      cpu.advanceMcts(20_000);
+    };
+
+    // Select each Stage 5 entry program via V37E and verify it sticks across T3RUPT + T4RUPT
+    const programCases: readonly [
+      readonly ("3" | "0" | "6" | "1" | "2" | "4" | "7")[],
+      string,
+      number,
+    ][] = [
+      [["3", "0"], "30", CISLUNAR_SUBPHASE.EXT_DV],
+      [["6", "1"], "61", CISLUNAR_SUBPHASE.ENTRY_PREP],
+      [["6", "2"], "62", CISLUNAR_SUBPHASE.SM_SEP],
+      [["6", "3"], "63", CISLUNAR_SUBPHASE.ENTRY_INIT],
+      [["6", "4"], "64", CISLUNAR_SUBPHASE.ENTRY_POST05G],
+      [["6", "7"], "67", CISLUNAR_SUBPHASE.ENTRY_FINAL],
+    ];
+    for (const [digits, expectedProg, expectedSubphase] of programCases) {
+      pressKeys(["VERB", "3", "7", "ENTR", digits[0], digits[1], "ENTR"]);
+      const dsky = cpu.dsky.getState();
+      expect(dsky.prog).toBe(expectedProg);
+      expect(dsky.lamps.oprErr).toBe(false);
+      expect(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE])).toBe(expectedSubphase);
+      expect(fromAgc15(e[CISLUNAR_ERASABLE.ENG_IGN_FLG])).toBe(0);
+    }
+
+    // Drive hardware input counters strictly (ZERO mid-flight erasable writes!)
+    // OPTY = G-Load * 10 = 64 (6.4 G), RADARVEL = 9842 m/s, INLINK = 1420 km, RNRAD = 315 (31.5 km)
+    cpu.setInputCounter(AgcAddr.OPTY, toAgc15(64));
+    cpu.setInputCounter(AgcAddr.RADARVEL, toAgc15(9_842));
+    cpu.setInputCounter(AgcAddr.INLINK, toAgc15(1_420));
+    cpu.setInputCounter(AgcAddr.RNRAD, toAgc15(315));
+
+    // V16 N64 E: R1 = G-Load x10 (00064), R2 = Earth Speed (09842), R3 = Range-to-Hornet km (01420)
+    pressKeys(["VERB", "1", "6", "NOUN", "6", "4", "ENTR"]);
+    const dskyN64 = cpu.dsky.getState();
+    expect(dskyN64.verb).toBe("16");
+    expect(dskyN64.noun).toBe("64");
+    expect(dskyN64.r1).toEqual({ sign: "+", digits: "00064" });
+    expect(dskyN64.r2).toEqual({ sign: "+", digits: "09842" });
+    expect(dskyN64.r3).toEqual({ sign: "+", digits: "01420" });
+    expect(dskyN64.lamps.oprErr).toBe(false);
+
+    // V16 N67 E: R1 = Range-to-Hornet km (01420), R2 = Alt 0.1 km (00315), R3 = Speed m/s (09842)
+    pressKeys(["VERB", "1", "6", "NOUN", "6", "7", "ENTR"]);
+    const dskyN67 = cpu.dsky.getState();
+    expect(dskyN67.verb).toBe("16");
+    expect(dskyN67.noun).toBe("67");
+    expect(dskyN67.r1).toEqual({ sign: "+", digits: "01420" });
+    expect(dskyN67.r2).toEqual({ sign: "+", digits: "00315" });
+    expect(dskyN67.r3).toEqual({ sign: "+", digits: "09842" });
+    expect(dskyN67.lamps.oprErr).toBe(false);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])).toBe(0);
+  });
 });

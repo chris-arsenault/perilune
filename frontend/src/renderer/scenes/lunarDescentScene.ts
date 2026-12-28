@@ -17,7 +17,11 @@ import {
 } from "../../contracts";
 import { getCameraStageProfile } from "../camera";
 import { buildDynamicOverlays } from "../dynamicOverlay";
-import { buildCsmStaticGeometry, buildSpsBellDynamicGeometry } from "../geometry/csmGeometry";
+import {
+  buildCsmStaticGeometry,
+  buildSpsBellDynamicGeometry,
+  isCsmCompanion,
+} from "../geometry/csmGeometry";
 import {
   buildLmOccluderMesh,
   buildLmWireframe,
@@ -313,7 +317,7 @@ export class LunarDescentScene implements SceneDriver {
         if (comp.docked) {
           continue;
         }
-        if (comp.vehicleModel !== "CSM_COLUMBIA" && !comp.id.toLowerCase().includes("csm")) {
+        if (!isCsmCompanion(comp)) {
           continue;
         }
         const dx = comp.positionM[0] - camera.positionEnuM[0];

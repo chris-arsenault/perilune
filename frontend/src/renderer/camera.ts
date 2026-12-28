@@ -29,7 +29,12 @@ import {
   type ViewportSafeArea,
 } from "../contracts";
 import { isCislunarStageSnapshot, isLaunchStageSnapshot } from "./dynamicOverlay";
-import { CSM_GEOMETRY_CONSTANTS, resolveCislunarLmState } from "./geometry/csmGeometry";
+import {
+  CSM_GEOMETRY_CONSTANTS,
+  isLmCompanion,
+  resolveCislunarLmStateInto,
+  type MutableCislunarLmSeparationInfo,
+} from "./geometry/csmGeometry";
 import {
   KSC_GROUND_LEVEL_Z_M,
   earthCurvatureDropM,
@@ -584,12 +589,20 @@ const LAUNCH_TLI_CAMERA_PROFILE: CameraStageProfile = {
  * `mat4LookAtCameraRelative` and downstream `CislunarScene` Float64 origin
  * shifting maintain sub-millimeter precision even at `384,400 km` from Earth!
  */
+const CAMERA_CISLUNAR_LM_SCRATCH: MutableCislunarLmSeparationInfo = {
+  isUndockedOrDoi: false,
+  primaryIsLm: false,
+  focusOnLm: false,
+  lmGearDeployFrac: 0,
+  syntheticSepM: 0,
+};
+
 const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
   stageId: "CISLUNAR_LOI",
   bodyRadiusM: EARTH_RADIUS,
 
   getVehicleBoundingRadiusM(snapshot): number {
-    const lmInfo = resolveCislunarLmState(snapshot);
+    const lmInfo = resolveCislunarLmStateInto(snapshot, CAMERA_CISLUNAR_LM_SCRATCH);
     if (snapshot?.phase === "DOI_BURN") {
       // Focused on undocked LM-5 Eagle (matches POWERED_DESCENT 5.8 m for zero-jump DOI -> PDI handoff!)
       return 5.8;
@@ -697,7 +710,7 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
       [-1, 0, 0]
     );
     const orbitalUp: Vec3Mut = [0, 0, 1];
-    const lmInfo = resolveCislunarLmState(snapshot);
+    const lmInfo = resolveCislunarLmStateInto(snapshot, CAMERA_CISLUNAR_LM_SCRATCH);
     const cgRot = snapshot ? quatRotateVec3(att, snapshot.vehicle.mass.cgBodyM) : [0, 0, 0];
     const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
 
@@ -705,13 +718,17 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
     // even when CSM-107 remains the primary vehicle in the snapshot!
     let focusTarget: Vec3Mut = [0, 0, 0];
     if (lmInfo.focusOnLm && !lmInfo.primaryIsLm && snapshot) {
-      const lmComp = snapshot.companionBodies?.find(
-        (comp) =>
-          !comp.docked &&
-          (comp.vehicleModel === "LM_EAGLE_DESCENT" ||
-            comp.vehicleModel === "LM_EAGLE_ASCENT" ||
-            comp.id === "lm-eagle-stowed")
-      );
+      const comps = snapshot.companionBodies;
+      let lmComp = undefined;
+      if (comps) {
+        for (let i = 0; i < comps.length; i++) {
+          const comp = comps[i];
+          if (!comp.docked && isLmCompanion(comp)) {
+            lmComp = comp;
+            break;
+          }
+        }
+      }
       if (lmComp) {
         focusTarget = [
           lmComp.positionM[0] - originEci[0],
@@ -802,16 +819,24 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
       case "RADAR_BEAM": {
         // Burn / Docking Alignment View: frame the thrust/velocity axis or TD&E docking corridor
         const isTde =
-          snapshot?.phase === "TDE_DOCKING" ||
-          (cislunar !== undefined && !cislunar.lmDocked && cislunar.stackConfig === "CSM_FREE_TDE");
+          !lmInfo.isUndockedOrDoi &&
+          (snapshot?.phase === "TDE_DOCKING" ||
+            (cislunar !== undefined &&
+              !cislunar.lmDocked &&
+              cislunar.stackConfig === "CSM_FREE_TDE"));
 
         let axisDir: Vec3Mut = vec3Normalize(quatRotateVec3(att, [0, 0, 1]), [1, 0, 0]);
-        let target: Vec3Mut = [0, 0, 0];
+        let target: Vec3Mut = [focusTarget[0], focusTarget[1], focusTarget[2]];
 
         if (isTde && snapshot?.companionBodies && snapshot.companionBodies.length > 0) {
-          const lmComp =
-            snapshot.companionBodies.find((c) => c.id === "lm-eagle-stowed") ??
-            snapshot.companionBodies[0];
+          const comps = snapshot.companionBodies;
+          let lmComp = comps[0];
+          for (let i = 0; i < comps.length; i++) {
+            if (comps[i].id === "lm-eagle-stowed") {
+              lmComp = comps[i];
+              break;
+            }
+          }
           const compVehRel: Vec3Mut = [
             lmComp.positionM[0] - originEci[0],
             lmComp.positionM[1] - originEci[1],
@@ -1043,10 +1068,11 @@ export class CameraController {
       const isContinuous = snapshot?.mission?.continuousMission === true;
       this.stageId = nextStageId;
       // Preserve a sensible clamped zoomFactor across continuous mission leg handoffs
-      // while NEVER allowing an extreme cislunar zoom (or too-close zoom) to break framing
-      if (isContinuous && prevChaseZoom !== undefined && Number.isFinite(prevChaseZoom)) {
-        const nextChase = this.activeParams.CHASE_ORBIT;
-        nextChase.zoomFactor = clamp(prevChaseZoom, 0.55, 2.5);
+      // (always overwriting stale cached zoomFactor even when previous stage used default 1.0)
+      if (isContinuous) {
+        const carriedZoom =
+          prevChaseZoom !== undefined && Number.isFinite(prevChaseZoom) ? prevChaseZoom : 1;
+        this.activeParams.CHASE_ORBIT.zoomFactor = clamp(carriedZoom, 0.55, 2.5);
       }
       // Snap cleanly when switching between stages of distinct reference frames/scales
       this.hasInitializedPosition = false;

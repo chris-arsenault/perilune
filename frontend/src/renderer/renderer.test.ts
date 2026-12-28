@@ -3678,4 +3678,228 @@ describe("Continuous Mission Phase 2 — Folded LM Gear, SLA Stowage, Undocking/
 
     renderer.dispose();
   });
+
+  it("does not duplicate LM-5 Eagle during CSM-primary LM_UNDOCKING/DOI_BURN with an undocked LM companion, suppresses false TD&E sightlines, and focuses RADAR_BEAM on LM", () => {
+    const stub = createPhase2StubContext();
+    const scene = new CislunarScene();
+    scene.initGpu(stub.ctx);
+    const camCtrl = new CameraController();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+    const vp = mat4Identity();
+
+    const moonPosEci: Vec3 = [EARTH_MOON_DISTANCE_M, 0, 0];
+    const csmPos: Vec3 = [EARTH_MOON_DISTANCE_M - 1_848_000, 0, 0];
+    const lmCompPos: Vec3 = [csmPos[0], csmPos[1] + 28, csmPos[2] + 6];
+    const lmComp: CompanionBodyState = {
+      id: "lm-eagle-undocked",
+      label: "LM-5 Eagle",
+      vehicleModel: "LM_EAGLE_DESCENT",
+      positionM: lmCompPos,
+      velocityMps: [0, 1_630, 0],
+      attitude: IDENTITY_QUAT,
+      docked: false,
+    };
+
+    const makeCsmPrimaryUndockedSnap = (
+      phase: "LM_UNDOCKING" | "DOI_BURN",
+      stackConfig: CislunarStackConfig,
+      gearFrac: number,
+      engineIgnited: boolean
+    ): ObservatorySnapshot => {
+      const base = makeMockSnapshot(csmPos);
+      return {
+        ...base,
+        stage: CISLUNAR_LOI_STAGE, // activeVehicle = "CSM_COLUMBIA"
+        phase,
+        mission: makeContinuousTelemetry("CISLUNAR", gearFrac, true, 1),
+        companionBodies: [lmComp],
+        cislunar: {
+          stackConfig,
+          activeEngine: engineIgnited ? "SPS" : "NONE",
+          engineIgnited,
+          engineThrustN: engineIgnited ? 15_800 : 0,
+          engineIspSec: 306,
+          gimbalPitchRad: 0.03,
+          gimbalYawRad: -0.02,
+          s4bPropellantKg: 0,
+          s4bPropellantInitialKg: SIVB_TLI_SPEC.initialPropellantKg,
+          spsPropellantKg: 8_200,
+          spsPropellantInitialKg: CSM_SPEC.spsPropellantLoadedKg,
+          smRcsPropellantKg: 500,
+          dominantBody: "MOON",
+          earthDistanceM: vec3Length(csmPos),
+          earthAltitudeM: vec3Length(csmPos) - EARTH_RADIUS,
+          earthSpeedMps: 1_650,
+          moonPositionEciM: moonPosEci,
+          moonVelocityEciMps: [0, 1_022, 0],
+          moonDistanceM: 1_848_000,
+          moonAltitudeM: 110_600,
+          moonRelativeSpeedMps: 1_630,
+          lunarPeriluneAltM: 15_240,
+          timeToPeriluneSec: 3_200,
+          losBehindMoon: false,
+          slaPanelsDeployed: true,
+          lmDocked: false,
+          dockingRangeM: 28,
+          dockingClosureMps: 0,
+          vgoMps: engineIgnited ? 23 : 0,
+          burnDurationSec: engineIgnited ? 30 : 0,
+          ptcRollActive: false,
+          coastIntegratorActive: false,
+        },
+        vehicle: {
+          ...base.vehicle,
+          positionEnuM: csmPos,
+          velocityEnuMps: [0, 1_630, 0],
+          attitude: IDENTITY_QUAT,
+          mass: { ...base.vehicle.mass, cgBodyM: [0, 0, 6.2] },
+          dps: { ...base.vehicle.dps, ignited: false, exhaustPlumeFactor: 0 },
+          rcsJets: [],
+        },
+      };
+    };
+
+    // 1. CSM primary + CSM_LM_DOCKED + LM_UNDOCKING + undocked LM companion -> exactly 1 LM (occluderCount === 4, NOT 5!)
+    const undockSnap = makeCsmPrimaryUndockedSnap("LM_UNDOCKING", "CSM_LM_DOCKED", 0.5, false);
+    camCtrl.update(undockSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      undockSnap,
+      camCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      1_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1);
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + single LM companion
+
+    // 2. CSM primary + CSM_LM_DOCKED + DOI_BURN + undocked LM companion (synthetic DPS glow/gimbal active) -> occluderCount === 4
+    const doiSnap = makeCsmPrimaryUndockedSnap("DOI_BURN", "CSM_LM_DOCKED", 1.0, true);
+    camCtrl.update(doiSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      doiSnap,
+      camCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      2_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1);
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + single LM companion (NO duplicate!)
+    expect(drawLists.additiveLineCount).toBe(1); // LM DPS exhaust plume emitted at companion
+
+    // 3. Even if stackConfig === "CSM_FREE_TDE" + !lmDocked during DOI_BURN:
+    //    - RADAR_BEAM focuses cleanly on the LM companion (not 0.45 * compVehRel TD&E midpoint)
+    //    - TD&E docking sightline + corridor rings are NOT falsely emitted!
+    const doiFreeTdeSnap = makeCsmPrimaryUndockedSnap("DOI_BURN", "CSM_FREE_TDE", 1.0, false);
+    camCtrl.setMode("RADAR_BEAM");
+    camCtrl.update(doiFreeTdeSnap, 1 / 60);
+    const radarCam = camCtrl.getCameraState();
+    expect(radarCam.targetEnuM[0]).toBeCloseTo(0, 3);
+    expect(radarCam.targetEnuM[1]).toBeCloseTo(28, 3);
+    expect(radarCam.targetEnuM[2]).toBeCloseTo(6, 3);
+
+    const doiOverlay = new LineSegmentBatch(2048);
+    const doiPlume = new LineSegmentBatch(512);
+    const doiOverlayNoReticle = new LineSegmentBatch(2048);
+    const doiPlumeNoReticle = new LineSegmentBatch(512);
+    buildDynamicOverlays(
+      doiOverlay,
+      doiPlume,
+      doiFreeTdeSnap,
+      radarCam.positionEnuM,
+      "CHASE_ORBIT",
+      { ...createDefaultOverlayFlags(), lpdReticle: true },
+      TRANQUILITY_TERRAIN_META,
+      2_500
+    );
+    buildDynamicOverlays(
+      doiOverlayNoReticle,
+      doiPlumeNoReticle,
+      doiFreeTdeSnap,
+      radarCam.positionEnuM,
+      "CHASE_ORBIT",
+      { ...createDefaultOverlayFlags(), lpdReticle: false },
+      TRANQUILITY_TERRAIN_META,
+      2_500
+    );
+    // No false TD&E docking sightline or corridor rings emitted during DOI_BURN
+    expect(doiOverlay.segmentCount).toBe(doiOverlayNoReticle.segmentCount);
+
+    scene.dispose();
+    expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
+    expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
+  });
+
+  it("hardens LineSegmentBatch.transformSegments against NaN/Infinity inputs and fractional startIndex, and clears stale continuous zoomFactor", () => {
+    const batch = new LineSegmentBatch(8);
+    batch.pushSegment([1, 2, 3], [4, 5, 6], PALETTE.lmPrimary, 1.5, 0.2);
+    batch.pushSegment([1, 0, 0], [0, 1, 0], PALETTE.lmSecondary, 1.2, 0.1);
+    batch.pushSegment([2, 0, 0], [0, 2, 0], PALETTE.lmPrimary, 1.4, 0.0);
+
+    // Fractional startIndex (1.7 -> 1), NaN/Infinity quaternion & non-finite scale/glow
+    batch.transformSegments(
+      1.7,
+      [10, Number.NaN, Number.POSITIVE_INFINITY],
+      [Number.NaN, Number.POSITIVE_INFINITY, 0, 0],
+      Number.NaN,
+      PALETTE.lmStowedCyan,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NaN
+    );
+
+    const data = batch.getDataView();
+    assertAllFinite(data);
+    // Segment 0 untouched
+    expect(data[0]).toBeCloseTo(1, 5);
+    expect(data[1]).toBeCloseTo(2, 5);
+    expect(data[2]).toBeCloseTo(3, 5);
+    // Segment 1 transformed cleanly with finite fallback (identity rot, scale 1, ox=10, oy=0, oz=0)
+    const o1 = LINE_INSTANCE_STRIDE_FLOATS;
+    expect(data[o1]).toBeCloseTo(11, 5);
+    expect(data[o1 + 1]).toBeCloseTo(0, 5);
+    expect(data[o1 + 2]).toBeCloseTo(0, 5);
+
+    // Continuous stage transition clears stale cached zoomFactor when previous stage used default zoom (undefined)
+    const ctrl = new CameraController();
+    ctrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    ctrl.setMode("CHASE_ORBIT");
+    const descentSnap: ObservatorySnapshot = {
+      ...makeMockSnapshot([120, -15, 85]),
+      stage: POWERED_DESCENT_STAGE,
+      mission: makeContinuousTelemetry("DESCENT", 1, true, 2),
+    };
+    const launchSnap: ObservatorySnapshot = {
+      ...makeMockLaunchSnapshot({ positionEnuM: [0, 0, 42], activeStage: 1 }),
+      mission: makeContinuousTelemetry("LAUNCH", 0, false, 0),
+    };
+    // First visit POWERED_DESCENT and zoom to 2.0x (populates cached POWERED_DESCENT zoomFactor = 2.0)
+    ctrl.update(descentSnap, 1 / 60);
+    ctrl.zoom(2.0);
+    ctrl.update(descentSnap, 1 / 60);
+    // Now reset to a fresh controller visiting LAUNCH_TLI (default zoom = undefined) after visiting POWERED_DESCENT
+    const ctrl2 = new CameraController();
+    ctrl2.setViewportGeometry(16 / 9, 0.56, 0.84);
+    ctrl2.setMode("CHASE_ORBIT");
+    // Prime POWERED_DESCENT with 2.2x zoom
+    ctrl2.update(descentSnap, 1 / 60);
+    ctrl2.zoom(2.2);
+    ctrl2.update(descentSnap, 1 / 60);
+    // Non-continuous switch to LAUNCH_TLI (default zoomFactor = undefined)
+    const nonContLaunch: ObservatorySnapshot = {
+      ...launchSnap,
+      mission: undefined,
+    };
+    ctrl2.update(nonContLaunch, 1 / 60);
+    // Now continuous transition LAUNCH_TLI (default zoom = 1.0) -> POWERED_DESCENT MUST overwrite stale 2.2x with 1.0x!
+    ctrl2.update(descentSnap, 1 / 60);
+    const expectedDefaultLmDist = computeFramedDistanceM(5.8, 46, 16 / 9, 0.36, 0.56, 0.84);
+    expect(ctrl2.getCameraState().distanceM).toBeCloseTo(expectedDefaultLmDist, 1);
+  });
 });

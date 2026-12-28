@@ -36,9 +36,8 @@ export const PALETTE = {
   lmNozzleHot: hexToRgba("#ff8c38", 0.96),
   lmProbeIdle: hexToRgba("#7d93b5", 0.82),
   lmProbeContact: hexToRgba("#32f59a", 1.0),
-  /** Subtle cyan/gold X-ray accent tint for stowed LM-5 Eagle inside Saturn V / S-IVB SLA. */
+  /** Subtle cyan X-ray accent tint for stowed LM-5 Eagle inside Saturn V / S-IVB SLA. */
   lmStowedCyan: hexToRgba("#5ce1e6", 0.92),
-  lmStowedGold: hexToRgba("#e8be6b", 0.9),
 
   // Tranquility Base Terrain & Hazards
   terrainGrid: hexToRgba("#1d2e47", 0.5),

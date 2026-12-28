@@ -317,15 +317,18 @@ export class LineSegmentBatch {
     widthScale = 1,
     glowBoost = 0
   ): void {
-    const start = Math.max(0, Math.min(startIndex, this.count));
+    const start = Number.isFinite(startIndex)
+      ? Math.max(0, Math.min(Math.trunc(startIndex), this.count))
+      : this.count;
     if (start >= this.count) {
       return;
     }
 
     const b = this.buffer;
-    const ox = offset[0];
-    const oy = offset[1];
-    const oz = offset[2];
+    const ox = Number.isFinite(offset[0]) ? offset[0] : 0;
+    const oy = Number.isFinite(offset[1]) ? offset[1] : 0;
+    const oz = Number.isFinite(offset[2]) ? offset[2] : 0;
+    const safeScale = Number.isFinite(scale) ? scale : 1;
     const hasRot = attitudeQuat !== undefined;
     let r00 = 1,
       r01 = 0,
@@ -339,11 +342,11 @@ export class LineSegmentBatch {
 
     if (hasRot) {
       const len = Math.hypot(attitudeQuat[0], attitudeQuat[1], attitudeQuat[2], attitudeQuat[3]);
-      const inv = len > 1e-12 ? 1 / len : 0;
+      const inv = Number.isFinite(len) && len > 1e-12 ? 1 / len : 0;
       const w = inv > 0 ? attitudeQuat[0] * inv : 1;
-      const qx = attitudeQuat[1] * inv;
-      const qy = attitudeQuat[2] * inv;
-      const qz = attitudeQuat[3] * inv;
+      const qx = inv > 0 ? attitudeQuat[1] * inv : 0;
+      const qy = inv > 0 ? attitudeQuat[2] * inv : 0;
+      const qz = inv > 0 ? attitudeQuat[3] * inv : 0;
       const xx = qx * qx;
       const yy = qy * qy;
       const zz = qz * qz;
@@ -364,22 +367,25 @@ export class LineSegmentBatch {
       r22 = 1 - 2 * (xx + yy);
     }
 
-    const mix = colorTint ? Math.max(0, Math.min(1, colorMix)) : 0;
+    const rawMix = Number.isFinite(colorMix) ? colorMix : 0;
+    const mix = colorTint ? Math.max(0, Math.min(1, rawMix)) : 0;
     const invMix = 1 - mix;
-    const tr = colorTint ? colorTint[0] : 0;
-    const tg = colorTint ? colorTint[1] : 0;
-    const tb = colorTint ? colorTint[2] : 0;
-    const ta = colorTint ? colorTint[3] : 1;
+    const tr = colorTint && Number.isFinite(colorTint[0]) ? colorTint[0] : 0;
+    const tg = colorTint && Number.isFinite(colorTint[1]) ? colorTint[1] : 0;
+    const tb = colorTint && Number.isFinite(colorTint[2]) ? colorTint[2] : 0;
+    const ta = colorTint && Number.isFinite(colorTint[3]) ? colorTint[3] : 1;
     const applyTint = colorTint !== undefined && (mix > 0 || ta !== 1);
+    const safeWidthScale = Number.isFinite(widthScale) ? widthScale : 1;
+    const safeGlowBoost = Number.isFinite(glowBoost) ? glowBoost : 0;
 
     for (let i = start; i < this.count; i++) {
       const o = i * LINE_INSTANCE_STRIDE_FLOATS;
-      const x0 = b[o] * scale;
-      const y0 = b[o + 1] * scale;
-      const z0 = b[o + 2] * scale;
-      const x1 = b[o + 3] * scale;
-      const y1 = b[o + 4] * scale;
-      const z1 = b[o + 5] * scale;
+      const x0 = b[o] * safeScale;
+      const y0 = b[o + 1] * safeScale;
+      const z0 = b[o + 2] * safeScale;
+      const x1 = b[o + 3] * safeScale;
+      const y1 = b[o + 4] * safeScale;
+      const z1 = b[o + 5] * safeScale;
 
       if (hasRot) {
         b[o] = r00 * x0 + r01 * y0 + r02 * z0 + ox;
@@ -403,11 +409,11 @@ export class LineSegmentBatch {
         b[o + 8] = b[o + 8] * invMix + tb * mix;
         b[o + 9] = b[o + 9] * ta;
       }
-      if (widthScale !== 1) {
-        b[o + 10] *= widthScale;
+      if (safeWidthScale !== 1) {
+        b[o + 10] *= safeWidthScale;
       }
-      if (glowBoost !== 0) {
-        b[o + 11] = Math.max(0, Math.min(1.5, b[o + 11] + glowBoost));
+      if (safeGlowBoost !== 0) {
+        b[o + 11] = Math.max(0, Math.min(1.5, b[o + 11] + safeGlowBoost));
       }
     }
   }

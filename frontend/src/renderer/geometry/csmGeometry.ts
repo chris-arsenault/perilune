@@ -27,7 +27,7 @@
  * Pure TypeScript with zero DOM, WebGL, or React dependencies.
  */
 
-import type { ObservatorySnapshot, Vec3 } from "../../contracts";
+import type { CompanionBodyState, ObservatorySnapshot, Vec3 } from "../../contracts";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import {
   bodyPointToCamRel,
@@ -144,6 +144,34 @@ export interface MutableCislunarLmSeparationInfo {
 }
 
 /**
+ * Zero-allocation case-insensitive ASCII check for whether `id` contains `"csm"`.
+ */
+function idContainsCsmIgnoreCase(id: string): boolean {
+  const n = id.length;
+  for (let i = 0; i <= n - 3; i++) {
+    const c0 = id.charCodeAt(i) | 32;
+    if (c0 === 99 && (id.charCodeAt(i + 1) | 32) === 115 && (id.charCodeAt(i + 2) | 32) === 109) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Zero-allocation classifier identifying a `CSM_COLUMBIA` companion body. */
+export function isCsmCompanion(comp: Pick<CompanionBodyState, "id" | "vehicleModel">): boolean {
+  return comp.vehicleModel === "CSM_COLUMBIA" || idContainsCsmIgnoreCase(comp.id);
+}
+
+/** Zero-allocation classifier identifying an `LM-5 Eagle` companion body. */
+export function isLmCompanion(comp: Pick<CompanionBodyState, "id" | "vehicleModel">): boolean {
+  return (
+    comp.vehicleModel === "LM_EAGLE_DESCENT" ||
+    comp.vehicleModel === "LM_EAGLE_ASCENT" ||
+    comp.id === "lm-eagle-stowed"
+  );
+}
+
+/**
  * Populate `out` with the active cislunar LM separation, camera-focus, and landing gear
  * state (zero heap allocations).
  */
@@ -175,13 +203,9 @@ export function resolveCislunarLmStateInto(
       if (c.docked) {
         continue;
       }
-      if (c.vehicleModel === "CSM_COLUMBIA" || c.id.toLowerCase().includes("csm")) {
+      if (isCsmCompanion(c)) {
         hasCsmCompanion = true;
-      } else if (
-        c.vehicleModel === "LM_EAGLE_DESCENT" ||
-        c.vehicleModel === "LM_EAGLE_ASCENT" ||
-        c.id === "lm-eagle-stowed"
-      ) {
+      } else if (isLmCompanion(c)) {
         hasLmCompanion = true;
       }
     }
@@ -232,6 +256,20 @@ const SIVB_STOWED_LM_SCRATCH = {
   gearDeployFrac: 0,
 };
 const SIVB_STOWED_LM_ORIGIN: Vec3Mut = [0, 0, 0];
+const SIVB_STOWED_LM_TRANSFORM = {
+  centerWorldM: SIVB_STOWED_LM_ORIGIN,
+  colorTint: PALETTE.lmStowedCyan,
+  colorMix: 0.48,
+  widthScale: 0.88,
+  glowBoost: 0.14,
+};
+const PLUME_LM_STATE_SCRATCH: MutableCislunarLmSeparationInfo = {
+  isUndockedOrDoi: false,
+  primaryIsLm: false,
+  focusOnLm: false,
+  lmGearDeployFrac: 0,
+  syntheticSepM: 0,
+};
 
 /**
  * Append the real folded-gear LM-5 Eagle wireframe mounted upright inside the closed
@@ -246,13 +284,7 @@ export function buildSivbStowedLmWireframe(
   SIVB_STOWED_LM_ORIGIN[0] = 0;
   SIVB_STOWED_LM_ORIGIN[1] = 0;
   SIVB_STOWED_LM_ORIGIN[2] = CSM_GEOMETRY_CONSTANTS.sivbSlaLmMountZM + zShiftM;
-  buildLmWireframe(batch, SIVB_STOWED_LM_SCRATCH, {
-    centerWorldM: SIVB_STOWED_LM_ORIGIN,
-    colorTint: PALETTE.lmStowedCyan,
-    colorMix: 0.48,
-    widthScale: 0.88,
-    glowBoost: 0.14,
-  });
+  buildLmWireframe(batch, SIVB_STOWED_LM_SCRATCH, SIVB_STOWED_LM_TRANSFORM);
 }
 
 /** Static wireframe + solid depth-occluder pair for CSM-107 or S-IVB/SLA assemblies. */
@@ -1253,7 +1285,7 @@ export function pushCislunarPlumes(
   const att = vehicle.attitude;
   const timeSec = nowMs * 0.001;
   const c = CSM_GEOMETRY_CONSTANTS;
-  const lmInfo = resolveCislunarLmState(snapshot);
+  const lmInfo = resolveCislunarLmStateInto(snapshot, PLUME_LM_STATE_SCRATCH);
 
   // Vehicle structural origin in vehicle-relative coords (CG = [0, 0, 0])
   const cgRotated = quatRotateVec3(att, vehicle.mass.cgBodyM);
@@ -1282,13 +1314,17 @@ export function pushCislunarPlumes(
       exitRel = bodyPointToCamRel(exitBody, structOriginVehRel, att, cameraPosRelM);
       exhaustDirEci = vec3Normalize(quatRotateVec3(att, exhaustDirBody));
     } else {
-      const lmComp = snapshot.companionBodies?.find(
-        (comp) =>
-          !comp.docked &&
-          (comp.vehicleModel === "LM_EAGLE_DESCENT" ||
-            comp.vehicleModel === "LM_EAGLE_ASCENT" ||
-            comp.id === "lm-eagle-stowed")
-      );
+      let lmComp: CompanionBodyState | undefined;
+      const comps = snapshot.companionBodies;
+      if (comps) {
+        for (let i = 0; i < comps.length; i++) {
+          const comp = comps[i];
+          if (!comp.docked && isLmCompanion(comp)) {
+            lmComp = comp;
+            break;
+          }
+        }
+      }
       if (lmComp) {
         const compVehRel: Vec3 = [
           lmComp.positionM[0] - vehicle.positionEnuM[0],

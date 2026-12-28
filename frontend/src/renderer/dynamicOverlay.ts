@@ -24,8 +24,11 @@ import {
 } from "../contracts";
 import {
   CSM_GEOMETRY_CONSTANTS,
+  isCsmCompanion,
+  isLmCompanion,
   pushCislunarPlumes,
-  resolveCislunarLmState,
+  resolveCislunarLmStateInto,
+  type MutableCislunarLmSeparationInfo,
 } from "./geometry/csmGeometry";
 import {
   appendEarthAtmosphericHorizonAndBands,
@@ -252,6 +255,13 @@ const CISLUNAR_PREDICTED_DASH: PredictedTrajectoryDashStrategy = {
 };
 
 const GLOBAL_UP_ENU: Vec3 = [0, 0, 1];
+const CISLUNAR_OVERLAY_LM_SCRATCH: MutableCislunarLmSeparationInfo = {
+  isUndockedOrDoi: false,
+  primaryIsLm: false,
+  focusOnLm: false,
+  lmGearDeployFrac: 0,
+  syntheticSepM: 0,
+};
 
 /** True when `snapshot` represents the Apollo 11 Saturn V Launch stage (`LAUNCH_TLI`). */
 export function isLaunchStageSnapshot(snapshot: ObservatorySnapshot | null | undefined): boolean {
@@ -1007,7 +1017,7 @@ function buildLunarDescentDynamicOverlays(
         if (comp.docked) {
           continue;
         }
-        if (comp.vehicleModel !== "CSM_COLUMBIA" && !comp.id.toLowerCase().includes("csm")) {
+        if (!isCsmCompanion(comp)) {
           continue;
         }
         const rawRel = worldToCameraRelative(comp.positionM, cameraPosEnuM);
@@ -1260,17 +1270,29 @@ function buildCislunarDynamicOverlays(
     }
   }
 
-  // 5. Docking alignment sightline during TD&E & CM rendezvous COAS reticle in COCKPIT_LPD
+  // 5. Docking alignment sightline during TD&E & COAS reticle in COCKPIT_LPD
   if (overlays.lpdReticle) {
+    const lmInfo = resolveCislunarLmStateInto(snapshot, CISLUNAR_OVERLAY_LM_SCRATCH);
     const isTdeDocking =
-      snapshot.phase === "TDE_DOCKING" ||
-      (cislunar !== undefined && !cislunar.lmDocked && cislunar.stackConfig === "CSM_FREE_TDE");
+      !lmInfo.isUndockedOrDoi &&
+      (snapshot.phase === "TDE_DOCKING" ||
+        (cislunar !== undefined && !cislunar.lmDocked && cislunar.stackConfig === "CSM_FREE_TDE"));
 
     if (isTdeDocking && snapshot.companionBodies && snapshot.companionBodies.length > 0) {
-      const targetComp =
-        snapshot.companionBodies.find((c) => c.id === "lm-eagle-stowed") ??
-        snapshot.companionBodies.find((c) => c.vehicleModel === "LM_EAGLE_DESCENT") ??
-        snapshot.companionBodies[0];
+      const comps = snapshot.companionBodies;
+      let targetComp = comps[0];
+      let foundExact = false;
+      for (let i = 0; i < comps.length; i++) {
+        const c = comps[i];
+        if (c.id === "lm-eagle-stowed") {
+          targetComp = c;
+          foundExact = true;
+          break;
+        }
+        if (!foundExact && isLmCompanion(c)) {
+          targetComp = c;
+        }
+      }
       if (targetComp) {
         const probeBody: Vec3 = [0, 0, CSM_GEOMETRY_CONSTANTS.cmDockingProbeTipZM];
         const probeRel = bodyPointToCamRel(probeBody, structOriginVehRel, att, cameraPosRelM);
@@ -1316,7 +1338,6 @@ function buildCislunarDynamicOverlays(
 
     // Crew Optical Alignment Sight (COAS) reticle in COCKPIT_LPD
     if (cameraMode === "COCKPIT_LPD") {
-      const lmInfo = resolveCislunarLmState(snapshot);
       let centerRel: Vec3;
       let uEci: Vec3;
       let vEci: Vec3;

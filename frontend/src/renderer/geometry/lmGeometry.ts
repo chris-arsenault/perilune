@@ -257,6 +257,8 @@ function pushWireCylinderZ(
   });
 }
 
+const ZERO_OFFSET: Vec3 = [0, 0, 0];
+
 /**
  * Append the complete topological CAD wireframe of LM-5 Eagle into `batch`
  * in LM Body frame coordinates (meters), or transformed into an arbitrary
@@ -923,7 +925,7 @@ export function buildLmWireframe(
   if (transform) {
     batch.transformSegments(
       startSegmentIndex,
-      transform.centerWorldM ?? [0, 0, 0],
+      transform.centerWorldM ?? ZERO_OFFSET,
       transform.attitudeQuat,
       transform.scale ?? 1,
       transform.colorTint,

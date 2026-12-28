@@ -41,6 +41,8 @@ export {
   buildS4bSlaGeometry,
   buildSivbStowedLmWireframe,
   buildSpsBellDynamicGeometry,
+  isCsmCompanion,
+  isLmCompanion,
   pushCislunarPlumes,
   resolveCislunarLmState,
   resolveCislunarLmStateInto,

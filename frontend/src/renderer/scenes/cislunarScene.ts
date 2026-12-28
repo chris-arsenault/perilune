@@ -43,6 +43,8 @@ import {
   buildS4bSlaGeometry,
   buildSivbStowedLmWireframe,
   buildSpsBellDynamicGeometry,
+  isCsmCompanion,
+  isLmCompanion,
   resolveCislunarLmStateInto,
   type MutableCislunarLmSeparationInfo,
 } from "../geometry/csmGeometry";
@@ -68,6 +70,7 @@ interface CislunarGpuResources {
   readonly csmFreeLineGpu: GpuLineBuffer;
   readonly csmStowedLineGpu: GpuLineBuffer;
   readonly csmCompanionLineGpu: GpuLineBuffer;
+  readonly csmCompanionOccluderGpu: GpuSolidMesh;
   readonly csmOccluderGpu: GpuSolidMesh;
   readonly spsBellLineGpu: GpuLineBuffer;
   readonly s4bClosedLineGpu: GpuLineBuffer;
@@ -192,9 +195,19 @@ export class CislunarScene implements SceneDriver {
     lmGearDeployFrac: 0,
     syntheticSepM: 0,
   };
+  private readonly syntheticDoiDps = {
+    ignited: true,
+    throttleActual: 0.75,
+    gimbalPitchRad: 0,
+    gimbalRollRad: 0,
+    chamberTempK: 1850,
+    exhaustPlumeFactor: 0.75,
+  };
   private uploadedLmGearFrac = -1;
   private uploadedLmShowProbes = false;
   private uploadedLmDpsHot = false;
+  private uploadedLmGimbalPitch = 0;
+  private uploadedLmGimbalRoll = 0;
   private uploadedStowedSlaGearFrac = -1;
 
   // Pre-allocated Float32 matrices (zero per-frame allocations)
@@ -244,17 +257,18 @@ export class CislunarScene implements SceneDriver {
     const { gl, linePipeline } = ctx;
 
     // 1. CSM-107 Columbia static assemblies (deployed HGA for free/docked, stowed HGA for SIVB_STACK,
-    //    and complete CSM + cold SPS bell for companion rendering during LM_UNDOCKING / DOI_BURN)
+    //    and CG-centered CSM + cold SPS bell for companion rendering during LM_UNDOCKING / DOI_BURN)
     const csmFree = buildCsmStaticGeometry({ highGainDeployed: true });
     const csmStowed = buildCsmStaticGeometry({ highGainDeployed: false });
-    const csmCompanionBatch = buildCsmStaticGeometry({ highGainDeployed: true }).wireframe;
-    buildSpsBellDynamicGeometry(csmCompanionBatch, 0, 0, false, 0);
+    const csmCompBuilt = buildCsmStaticGeometry({ zOffsetM: -5.0, highGainDeployed: true });
+    buildSpsBellDynamicGeometry(csmCompBuilt.wireframe, 0, 0, false, -5.0);
     const csmFreeLineGpu = linePipeline.createLineBuffer();
     csmFreeLineGpu.upload(csmFree.wireframe, gl.STATIC_DRAW);
     const csmStowedLineGpu = linePipeline.createLineBuffer();
     csmStowedLineGpu.upload(csmStowed.wireframe, gl.STATIC_DRAW);
     const csmCompanionLineGpu = linePipeline.createLineBuffer();
-    csmCompanionLineGpu.upload(csmCompanionBatch, gl.STATIC_DRAW);
+    csmCompanionLineGpu.upload(csmCompBuilt.wireframe, gl.STATIC_DRAW);
+    const csmCompanionOccluderGpu = linePipeline.createSolidMesh(csmCompBuilt.occluder);
     const csmOccluderGpu = linePipeline.createSolidMesh(csmFree.occluder);
 
     // 2. Dynamic gimbaled SPS & J-2 engine bell buffers
@@ -323,6 +337,7 @@ export class CislunarScene implements SceneDriver {
       csmFreeLineGpu,
       csmStowedLineGpu,
       csmCompanionLineGpu,
+      csmCompanionOccluderGpu,
       csmOccluderGpu,
       spsBellLineGpu,
       s4bClosedLineGpu,
@@ -349,7 +364,7 @@ export class CislunarScene implements SceneDriver {
       },
       csmCompanion: {
         lineGpu: csmCompanionLineGpu,
-        occluderGpu: csmOccluderGpu,
+        occluderGpu: csmCompanionOccluderGpu,
       },
     };
   }
@@ -364,14 +379,10 @@ export class CislunarScene implements SceneDriver {
     res: CislunarGpuResources,
     comp: CompanionBodyState
   ): CompanionGpuEntry {
-    if (comp.vehicleModel === "CSM_COLUMBIA" || comp.id.toLowerCase().includes("csm")) {
+    if (isCsmCompanion(comp)) {
       return res.csmCompanion;
     }
-    if (
-      comp.id === "lm-eagle-stowed" ||
-      comp.vehicleModel === "LM_EAGLE_DESCENT" ||
-      comp.vehicleModel === "LM_EAGLE_ASCENT"
-    ) {
+    if (isLmCompanion(comp)) {
       return res.lmCompanion;
     }
     return res.s4bOpenCompanion;
@@ -401,21 +412,42 @@ export class CislunarScene implements SceneDriver {
     const lmSep = resolveCislunarLmStateInto(snapshot, this.lmSepInfo);
 
     // Synchronize live LM-5 Eagle wireframe (folded legs during TLI/TD&E/Coast/LOI,
-    // unfolding 0 -> 1 during LM_UNDOCKING / DOI_BURN, live DPS nozzle heat during DOI)
+    // unfolding 0 -> 1 during LM_UNDOCKING / DOI_BURN, live glowing & gimbaled DPS bell during DOI)
     const showLmProbes = overlays.contactProbes && lmSep.lmGearDeployFrac > 0.05;
     const lmDpsHot =
       snapshot !== null &&
       (snapshot.phase === "DOI_BURN" || lmSep.primaryIsLm) &&
       (snapshot.vehicle.dps.ignited ||
         Boolean(snapshot.phase === "DOI_BURN" && cislunar?.engineIgnited));
+    const useLiveVehicleDps = snapshot !== null && snapshot.vehicle.dps.ignited;
+    const liveGimbalPitch = lmDpsHot
+      ? useLiveVehicleDps
+        ? snapshot.vehicle.dps.gimbalPitchRad
+        : (cislunar?.gimbalPitchRad ?? 0)
+      : 0;
+    const liveGimbalRoll = lmDpsHot
+      ? useLiveVehicleDps
+        ? snapshot.vehicle.dps.gimbalRollRad
+        : (cislunar?.gimbalYawRad ?? 0)
+      : 0;
+    const gimbalChanged =
+      lmDpsHot &&
+      (Math.abs(liveGimbalPitch - this.uploadedLmGimbalPitch) > 1e-4 ||
+        Math.abs(liveGimbalRoll - this.uploadedLmGimbalRoll) > 1e-4);
+
     if (
       Math.abs(lmSep.lmGearDeployFrac - this.uploadedLmGearFrac) > 1e-4 ||
       showLmProbes !== this.uploadedLmShowProbes ||
       lmDpsHot !== this.uploadedLmDpsHot ||
-      lmDpsHot
+      gimbalChanged
     ) {
-      this.lmState.dps =
-        snapshot && snapshot.vehicle.dps.ignited ? snapshot.vehicle.dps : this.defaultLmState.dps;
+      if (lmDpsHot && !useLiveVehicleDps) {
+        this.syntheticDoiDps.gimbalPitchRad = liveGimbalPitch;
+        this.syntheticDoiDps.gimbalRollRad = liveGimbalRoll;
+        this.lmState.dps = this.syntheticDoiDps;
+      } else {
+        this.lmState.dps = useLiveVehicleDps ? snapshot.vehicle.dps : this.defaultLmState.dps;
+      }
       this.lmState.propellant = snapshot
         ? snapshot.vehicle.propellant
         : this.defaultLmState.propellant;
@@ -431,6 +463,8 @@ export class CislunarScene implements SceneDriver {
       this.uploadedLmGearFrac = lmSep.lmGearDeployFrac;
       this.uploadedLmShowProbes = showLmProbes;
       this.uploadedLmDpsHot = lmDpsHot;
+      this.uploadedLmGimbalPitch = liveGimbalPitch;
+      this.uploadedLmGimbalRoll = liveGimbalRoll;
     }
 
     // -------------------------------------------------------------------------
@@ -442,7 +476,9 @@ export class CislunarScene implements SceneDriver {
 
     const drawDockedOrSyntheticLm =
       !lmSep.primaryIsLm &&
-      (stackConfig === "CSM_LM_DOCKED" || (lmSep.isUndockedOrDoi && lmSep.syntheticSepM > 0));
+      (lmSep.isUndockedOrDoi
+        ? lmSep.syntheticSepM > 0
+        : stackConfig === "CSM_LM_DOCKED" && cislunar?.lmDocked !== false);
 
     if (lmSep.primaryIsLm) {
       // Primary spacecraft is LM-5 Eagle (e.g. during LM_UNDOCKING / DOI_BURN with CSM companion)
@@ -734,7 +770,7 @@ export class CislunarScene implements SceneDriver {
             this.vehicleMvpMat,
             0.86,
             0.00004,
-            0.64,
+            0.46,
             XRAY_RGB.stowedLm,
             0.12
           );
@@ -868,6 +904,7 @@ export class CislunarScene implements SceneDriver {
     this.gpu.csmFreeLineGpu.dispose();
     this.gpu.csmStowedLineGpu.dispose();
     this.gpu.csmCompanionLineGpu.dispose();
+    this.gpu.csmCompanionOccluderGpu.dispose();
     this.gpu.csmOccluderGpu.dispose();
     this.gpu.spsBellLineGpu.dispose();
     this.gpu.s4bClosedLineGpu.dispose();

@@ -378,7 +378,7 @@ export class SaturnLaunchScene implements SceneDriver {
           this.vehicleMvpMat,
           0.86,
           0.00004,
-          0.64,
+          0.46,
           XRAY_RGB.stowedLm,
           0.12
         );

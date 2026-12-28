@@ -122,6 +122,13 @@ const STOWED_LM_SCRATCH_STATE = {
   gearDeployFrac: 0,
 };
 const STOWED_LM_ORIGIN_SCRATCH: Vec3Mut = [0, 0, 0];
+const STOWED_LM_TRANSFORM_SCRATCH = {
+  centerWorldM: STOWED_LM_ORIGIN_SCRATCH,
+  colorTint: PALETTE.lmStowedCyan,
+  colorMix: 0.48,
+  widthScale: 0.88,
+  glowBoost: 0.14,
+};
 
 /**
  * Append the real folded-gear LM-5 Eagle wireframe mounted upright inside the Saturn V
@@ -136,13 +143,7 @@ export function buildSaturnVStowedLmWireframe(
   STOWED_LM_ORIGIN_SCRATCH[0] = 0;
   STOWED_LM_ORIGIN_SCRATCH[1] = 0;
   STOWED_LM_ORIGIN_SCRATCH[2] = SATURN_V_RENDER_CONSTANTS.slaLmMountZM + zShiftM;
-  buildLmWireframe(batch, STOWED_LM_SCRATCH_STATE, {
-    centerWorldM: STOWED_LM_ORIGIN_SCRATCH,
-    colorTint: PALETTE.lmStowedCyan,
-    colorMix: 0.48,
-    widthScale: 0.88,
-    glowBoost: 0.14,
-  });
+  buildLmWireframe(batch, STOWED_LM_SCRATCH_STATE, STOWED_LM_TRANSFORM_SCRATCH);
 }
 
 /** Default fully assembled SA-506 liftoff configuration on LC-39A. */

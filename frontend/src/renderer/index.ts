@@ -39,10 +39,17 @@ export {
   buildCsmStaticGeometry,
   buildS4bJ2BellDynamicGeometry,
   buildS4bSlaGeometry,
+  buildSivbStowedLmWireframe,
   buildSpsBellDynamicGeometry,
+  isCsmCompanion,
+  isLmCompanion,
   pushCislunarPlumes,
+  resolveCislunarLmState,
+  resolveCislunarLmStateInto,
+  type CislunarLmSeparationInfo,
   type CsmAssemblyGeometry,
   type CsmStaticGeometryOptions,
+  type MutableCislunarLmSeparationInfo,
   type S4bSlaGeometryOptions,
 } from "./geometry/csmGeometry";
 export {
@@ -78,7 +85,9 @@ export {
   computeGimbaledExhaustDirBody,
   computeGimbaledNozzleExitBodyM,
   createDefaultLmGeometryState,
+  type LmDynamicRenderState,
   type LmGeometryState,
+  type LmWireframeTransform,
 } from "./geometry/lmGeometry";
 export {
   SATURN_V_RENDER_CONSTANTS,
@@ -86,6 +95,7 @@ export {
   applySaturnVGimbalRotation,
   buildDetachedSubAssemblyGeometry,
   buildSaturnVOccluderMesh,
+  buildSaturnVStowedLmWireframe,
   buildSaturnVSubAssemblyOccluder,
   buildSaturnVSubAssemblyWireframe,
   buildSaturnVWireframe,

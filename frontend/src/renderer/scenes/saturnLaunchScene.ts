@@ -27,6 +27,7 @@ import {
 import {
   buildDetachedSubAssemblyGeometry,
   buildSaturnVOccluderMesh,
+  buildSaturnVStowedLmWireframe,
   buildSaturnVWireframe,
   classifyCompanionSubAssembly,
   createDefaultSaturnVGeometryState,
@@ -37,6 +38,7 @@ import {
 import { LineSegmentBatch, SolidMeshBuilder } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
+  clamp,
   lmStructuralOriginEnu,
   mat4CameraRelativeTranslation,
   mat4ModelBodyToCamRel,
@@ -48,6 +50,7 @@ import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } fro
 
 interface SaturnLaunchGpu {
   readonly saturnVLineGpu: GpuLineBuffer;
+  readonly stowedLmLineGpu: GpuLineBuffer;
   readonly saturnVOccluderGpu: GpuSolidMesh;
   readonly worldOverlayGpu: GpuLineBuffer;
   readonly plumeGpu: GpuLineBuffer;
@@ -73,9 +76,11 @@ export class SaturnLaunchScene implements SceneDriver {
   private kscPadDirty = true;
   private earthShellDirty = true;
   private uploadedSvOccKey = "";
+  private uploadedStowedLmGearFrac = -1;
 
   // Reusable CPU line batches (zero per-frame allocations once warmed up)
   private readonly saturnVBatch = new LineSegmentBatch(4096);
+  private readonly stowedLmBatch = new LineSegmentBatch(2048);
   private readonly worldOverlayBatch = new LineSegmentBatch(4096);
   private readonly plumeBatch = new LineSegmentBatch(2048);
 
@@ -90,7 +95,13 @@ export class SaturnLaunchScene implements SceneDriver {
     gimbalPitchRad: number;
     gimbalYawRad: number;
     engineThrustN: number;
-  } = { ...this.defaultSvState };
+    lmGearDeployFrac: number;
+    includeStowedLm: boolean;
+  } = {
+    ...this.defaultSvState,
+    lmGearDeployFrac: 0,
+    includeStowedLm: false,
+  };
 
   // Pre-allocated float32 matrices
   private readonly vehicleModelMat = new Float32Array(16);
@@ -110,6 +121,7 @@ export class SaturnLaunchScene implements SceneDriver {
 
     this.gpu = {
       saturnVLineGpu: linePipeline.createLineBuffer(),
+      stowedLmLineGpu: linePipeline.createLineBuffer(),
       saturnVOccluderGpu: linePipeline.createSolidMesh(emptySolid),
       worldOverlayGpu: linePipeline.createLineBuffer(),
       plumeGpu: linePipeline.createLineBuffer(),
@@ -122,6 +134,7 @@ export class SaturnLaunchScene implements SceneDriver {
     };
 
     this.uploadedSvOccKey = "";
+    this.uploadedStowedLmGearFrac = -1;
     this.kscPadDirty = true;
     this.earthShellDirty = true;
   }
@@ -129,6 +142,7 @@ export class SaturnLaunchScene implements SceneDriver {
   onContextLost(): void {
     this.gpu = null;
     this.uploadedSvOccKey = "";
+    this.uploadedStowedLmGearFrac = -1;
     this.kscPadDirty = true;
     this.earthShellDirty = true;
   }
@@ -248,9 +262,24 @@ export class SaturnLaunchScene implements SceneDriver {
       this.svState.engineThrustN = this.defaultSvState.engineThrustN;
     }
 
+    this.svState.lmGearDeployFrac = clamp(
+      snapshot?.mission?.propellants.lmGearDeployFrac ?? 0,
+      0,
+      1
+    );
+    this.svState.includeStowedLm = false;
+
     this.saturnVBatch.reset();
     buildSaturnVWireframe(this.saturnVBatch, this.svState);
     res.saturnVLineGpu.upload(this.saturnVBatch, gl.DYNAMIC_DRAW);
+
+    // Upload stowed folded-gear LM-5 Eagle inside Saturn V SLA (cached while gearDeployFrac is constant)
+    if (Math.abs(this.svState.lmGearDeployFrac - this.uploadedStowedLmGearFrac) > 1e-4) {
+      this.stowedLmBatch.reset();
+      buildSaturnVStowedLmWireframe(this.stowedLmBatch, this.svState.lmGearDeployFrac, 0);
+      res.stowedLmLineGpu.upload(this.stowedLmBatch, gl.DYNAMIC_DRAW);
+      this.uploadedStowedLmGearFrac = this.svState.lmGearDeployFrac;
+    }
 
     const nextOccKey = saturnVAttachmentKey(this.svState);
     if (nextOccKey !== this.uploadedSvOccKey) {
@@ -342,6 +371,18 @@ export class SaturnLaunchScene implements SceneDriver {
         XRAY_RGB.saturnV,
         0.78
       );
+      // Stowed folded-gear LM-5 Eagle visible through the Chimera X-ray SLA fairing from T+0
+      if (res.stowedLmLineGpu.segmentCount > 0) {
+        drawLists.pushXrayLine(
+          res.stowedLmLineGpu,
+          this.vehicleMvpMat,
+          0.86,
+          0.00004,
+          0.46,
+          XRAY_RGB.stowedLm,
+          0.12
+        );
+      }
     }
     for (let i = 0; i < drawLists.companionCount; i++) {
       const item = drawLists.companions[i];
@@ -409,6 +450,7 @@ export class SaturnLaunchScene implements SceneDriver {
       return;
     }
     this.gpu.saturnVLineGpu.dispose();
+    this.gpu.stowedLmLineGpu.dispose();
     this.gpu.saturnVOccluderGpu.dispose();
     this.gpu.worldOverlayGpu.dispose();
     this.gpu.plumeGpu.dispose();
@@ -424,5 +466,6 @@ export class SaturnLaunchScene implements SceneDriver {
     this.gpu.detachedSubAssemblies.clear();
     this.gpu = null;
     this.uploadedSvOccKey = "";
+    this.uploadedStowedLmGearFrac = -1;
   }
 }

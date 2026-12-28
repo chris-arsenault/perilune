@@ -36,13 +36,16 @@ export function resolveSceneStageId(snapshot: ObservatorySnapshot | null): Missi
   if (!snapshot) {
     return "POWERED_DESCENT";
   }
+  if (snapshot.stage?.id) {
+    return snapshot.stage.id;
+  }
   if (isCislunarStageSnapshot(snapshot)) {
     return "CISLUNAR_LOI";
   }
   if (isLaunchStageSnapshot(snapshot)) {
     return "LAUNCH_TLI";
   }
-  return snapshot.stage?.id ?? "POWERED_DESCENT";
+  return "POWERED_DESCENT";
 }
 
 /** True when a dedicated `SceneDriver` is registered for `stageId`. */

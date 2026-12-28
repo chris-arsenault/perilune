@@ -255,22 +255,24 @@ describe("MissionSimulation commands and time warp", () => {
     expect(launchCtrl.stage.id).toBe("LAUNCH_TLI");
     expect(launchCtrl.stage.primaryBody).toBe("EARTH");
     expect(launchCtrl.stage.flightComputer).toBe("LVDC");
-    expect(launchCtrl.terrainMeta).toBeNull();
+    expect(launchCtrl.terrainMeta).not.toBeNull();
     expect(launchCtrl.getSnapshot().launch?.activeStage).toBe(1);
+    expect(launchCtrl.getSnapshot().mission?.continuousMission).toBe(true);
 
     const cislunarCtrl = createStageController("CISLUNAR_LOI", "TLI_FULL");
     expect(cislunarCtrl.stage.id).toBe("CISLUNAR_LOI");
     expect(cislunarCtrl.stage.primaryBody).toBe("EARTH");
     expect(cislunarCtrl.stage.flightComputer).toBe("CMC_COLOSSUS");
     expect(cislunarCtrl.stage.maxTimeScale).toBe(4096);
-    expect(cislunarCtrl.terrainMeta).toBeNull();
+    expect(cislunarCtrl.terrainMeta).not.toBeNull();
     expect(cislunarCtrl.getSnapshot().cislunar?.stackConfig).toBe("SIVB_STACK");
 
-    // Default arguments align with DEFAULT_STAGE_ID ("LAUNCH_TLI") and its default preset
+    // Default arguments align with DEFAULT_STAGE_ID ("LAUNCH_TLI") and its default FULL_MISSION preset
     const defaultCtrl = createStageController();
     expect(defaultCtrl.stage.id).toBe("LAUNCH_TLI");
-    expect(defaultCtrl.terrainMeta).toBeNull();
+    expect(defaultCtrl.terrainMeta).not.toBeNull();
     expect(defaultCtrl.getSnapshot().launch?.activeStage).toBe(1);
+    expect(defaultCtrl.getSnapshot().mission?.activeLeg).toBe("LAUNCH");
 
     expect(() => createStageController("LUNAR_ASCENT_RENDEZVOUS")).toThrow(/not registered/i);
   });

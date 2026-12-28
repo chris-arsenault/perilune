@@ -725,4 +725,59 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     expect(Number.isFinite(tliSnap.velocityToGoMps)).toBe(true);
     expect(Number.isFinite(tliSnap.timeToCutoffSec)).toBe(true);
   });
+
+  it("supports dynamic EPO-to-TLI burnStartTimeSec, configureTliTarget, and 3D orbitalNormalEci strictly via ST-124M nav", () => {
+    const lvdc = new SaturnVLvdc();
+    const r0 = EARTH_RADIUS + 185_200;
+    const v0 = Math.sqrt(EARTH_MU / r0);
+    const burnStartSec = 5_400;
+
+    lvdc.resetForTli("TLI_FULL", [r0, 0, 0], [0, v0, 0], 3_120, {
+      burnStartTimeSec: burnStartSec,
+      orbitalNormalEci: [0, -0.55, 0.835],
+    });
+
+    // Holds ORBIT_HOLD smoothly across multi-second EPO coast steps prior to burnStartSec
+    const coastCmd = lvdc.stepTli(
+      2.0,
+      {
+        missionTimeSec: 1_200,
+        stackConfig: "SIVB_STACK",
+        s4bPropellantKg: 68_000,
+        attitude: IDENTITY_QUAT,
+        angularVelocityBodyRadPerSec: ZERO_VEC3,
+        sensedSpecificForceBodyMps2: ZERO_VEC3,
+        engineStopDiscrete: false,
+      },
+      "LVDC_PRIMARY"
+    );
+    expect(coastCmd.ignited).toBe(false);
+    expect(coastCmd.engineId).toBe("NONE");
+    expect(coastCmd.seco2Complete).toBe(false);
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("ORBIT_HOLD");
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").timeToCutoffSec).toBeGreaterThan(4_200);
+
+    // configureTliTarget updates target Vgo & ignition window cleanly without resetting ST-124M nav
+    lvdc.configureTliTarget({ targetVgoMps: 3_145, burnStartTimeSec: 5_500 });
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").velocityToGoMps).toBeCloseTo(3_145, 6);
+
+    // Ignites J2_TLI immediately once missionTimeSec reaches updated burnStartTimeSec
+    const ignCmd = lvdc.stepTli(
+      FIXED_TICK_SEC,
+      {
+        missionTimeSec: 5_500,
+        stackConfig: "SIVB_STACK",
+        s4bPropellantKg: 68_000,
+        attitude: IDENTITY_QUAT,
+        angularVelocityBodyRadPerSec: ZERO_VEC3,
+        sensedSpecificForceBodyMps2: [0, 0, 10.5],
+        engineStopDiscrete: false,
+      },
+      "LVDC_PRIMARY"
+    );
+    expect(ignCmd.ignited).toBe(true);
+    expect(ignCmd.engineId).toBe("J2_TLI");
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("TLI_IGM");
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").velocityToGoMps).toBeLessThan(3_145);
+  });
 });

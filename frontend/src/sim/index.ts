@@ -12,3 +12,4 @@ export * from "./launchSimulation";
 export * from "./missionSimulation";
 export * from "./stageDirector";
 export * from "./timeWarp";
+export * from "./unifiedMissionSimulation";

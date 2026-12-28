@@ -47,6 +47,11 @@ export class FlightRecorder {
     this.trajectoryHistoryEnuM = initialPosEnuM ? [initialPosEnuM] : [];
   }
 
+  /** Reset only the trajectory history (preserving recorded mission events across coordinate-frame handoffs). */
+  public resetHistoryOnly(initialPosEnuM?: Vec3): void {
+    this.trajectoryHistoryEnuM = initialPosEnuM ? [initialPosEnuM] : [];
+  }
+
   /** Append a mission event to the bounded event ring buffer. */
   public addEvent(
     missionTimeSec: number,

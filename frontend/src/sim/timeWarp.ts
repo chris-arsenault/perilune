@@ -4,6 +4,7 @@ import type {
   CislunarTelemetry,
   GuidancePhase,
   LaunchVehicleTelemetry,
+  MissionLegId,
   VehicleState6Dof,
 } from "../contracts";
 import { computeTimeToLoiIgnitionSec } from "./cislunarInterface";
@@ -169,6 +170,106 @@ export function computeCislunarAutoTimeScale(
     if (cislunar.earthDistanceM < 30_000_000) return 64;
     if (cislunar.earthDistanceM < 90_000_000) return 512;
     return 4096;
+  }
+
+  return 1;
+}
+
+/** Input parameters for multi-leg continuous Apollo 11 adaptive AUTO time warp. */
+export interface ContinuousAutoTimeScaleInput {
+  readonly activeLeg: MissionLegId;
+  readonly vehicle: VehicleState6Dof;
+  readonly phase: GuidancePhase;
+  readonly alarmCode: number | null;
+  readonly launch?: LaunchVehicleTelemetry;
+  readonly cislunar?: CislunarTelemetry;
+  readonly radarOverloadActive?: boolean;
+  /** Elapsed time since PDI during Leg 3 (`DESCENT`, s). */
+  readonly descentElapsedSec?: number;
+  /** Remaining time to next upcoming maneuver/event window (TLI, MCC-2, LOI-2, Undocking, DOI, or PDI, s). */
+  readonly timeToNextEventSec?: number | null;
+  /** True when the DOI DPS engine is actively burning (holds `1x` during burn, ramps up during 59 min transfer coast). */
+  readonly doiBurnActive?: boolean;
+}
+
+/**
+ * Compute adaptive AUTO time multiplier smoothly across the entire ~102-hour continuous
+ * Apollo 11 mission (`LAUNCH` -> EPO Coast -> TLI -> TD&E -> Translunar Coast / MCC-2 ->
+ * LOI-1/2 -> LM Undocking -> DOI -> Powered Descent -> Statio Tranquillitatis):
+ * - Drops to `1x` well ahead of every critical event so no maneuver is ever skipped or overshot.
+ * - Cruises smoothly at `64x`–`4096x` across EPO coast, 73h Translunar Coast, Lunar Orbit, and DOI->PDI coast.
+ */
+export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInput): number {
+  const { activeLeg, vehicle, phase, alarmCode } = input;
+
+  if (alarmCode !== null) {
+    return 1;
+  }
+
+  if (activeLeg === "LAUNCH" && input.launch) {
+    return computeLaunchAutoTimeScale(vehicle, input.launch, phase, alarmCode);
+  }
+
+  if (activeLeg === "DESCENT") {
+    const descentVeh: VehicleState6Dof =
+      input.descentElapsedSec !== undefined
+        ? { ...vehicle, missionTimeSec: Math.max(0, input.descentElapsedSec) }
+        : vehicle;
+    return computeAutoTimeScale(descentVeh, phase, alarmCode, input.radarOverloadActive ?? false);
+  }
+
+  // Leg 2: CISLUNAR (EPO Coast, TLI, TD&E, Translunar Coast, MCC-2, LOI-1/2, Lunar Orbit, LM Undocking, DOI)
+  const tEvent = input.timeToNextEventSec ?? null;
+  const c = input.cislunar;
+
+  if (phase === "EARTH_ORBIT") {
+    // EPO coast waiting for dynamic TLI ignition window
+    if (tEvent === null || tEvent <= 45) return 1;
+    if (tEvent <= 180) return 8;
+    if (tEvent <= 900) return 64;
+    return 256;
+  }
+
+  if (phase === "TDE_DOCKING" || phase === "MCC_BURN" || phase === "LM_UNDOCKING") {
+    return 1;
+  }
+
+  if (phase === "DOI_BURN") {
+    if (input.doiBurnActive || tEvent === null) return 1;
+    // Post-DOI 59-minute transfer ellipse coast to PDI perilune
+    if (tEvent <= 75) return 1;
+    if (tEvent <= 240) return 8;
+    if (tEvent <= 720) return 32;
+    return 128;
+  }
+
+  if (phase === "LUNAR_ORBIT") {
+    // Coasting in lunar orbit toward LOI-2 perilune or LM Undocking / DOI window
+    if (tEvent === null || tEvent <= 60) return 1;
+    if (tEvent <= 240) return 8;
+    if (tEvent <= 1_200) return 64;
+    return 128;
+  }
+
+  if (phase === "TRANSLUNAR_COAST" && c) {
+    const tLoi = computeTimeToLoiIgnitionSec(c);
+    let minHorizon: number | null = tLoi;
+    if (tEvent !== null && (minHorizon === null || tEvent < minHorizon)) {
+      minHorizon = tEvent;
+    }
+    if (minHorizon !== null) {
+      if (minHorizon <= 180) return 1;
+      if (minHorizon <= 360) return 8;
+      if (minHorizon <= 3_600) return 64;
+      if (minHorizon <= 18_000 || c.moonDistanceM <= 90_000_000) return 512;
+    }
+    if (c.earthDistanceM < 30_000_000) return 64;
+    if (c.earthDistanceM < 90_000_000) return 512;
+    return 4096;
+  }
+
+  if (c) {
+    return computeCislunarAutoTimeScale(vehicle, c, phase, alarmCode);
   }
 
   return 1;

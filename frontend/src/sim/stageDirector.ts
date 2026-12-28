@@ -22,9 +22,7 @@ import {
   type SimScenarioPreset,
   type TerrainPatchMeta,
 } from "../contracts";
-import { CislunarSimulation } from "./cislunarSimulation";
-import { LaunchSimulation } from "./launchSimulation";
-import { MissionSimulation } from "./missionSimulation";
+import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 /** Uniform lifecycle contract implemented by every mission stage controller. */
 export interface MissionStageController {
@@ -55,21 +53,24 @@ const STAGE_REGISTRY: ReadonlyMap<MissionStageId, StageRegistration> = new Map([
     "LAUNCH_TLI",
     {
       descriptor: LAUNCH_TLI_STAGE,
-      create: (preset, perturbations) => new LaunchSimulation(preset, perturbations),
+      create: (preset, perturbations) =>
+        new UnifiedMissionSimulation(preset ?? "FULL_MISSION", perturbations),
     },
   ],
   [
     "CISLUNAR_LOI",
     {
       descriptor: CISLUNAR_LOI_STAGE,
-      create: (preset, perturbations) => new CislunarSimulation(preset, perturbations),
+      create: (preset, perturbations) =>
+        new UnifiedMissionSimulation(preset ?? "TLI_FULL", perturbations),
     },
   ],
   [
     "POWERED_DESCENT",
     {
       descriptor: POWERED_DESCENT_STAGE,
-      create: (preset, perturbations) => new MissionSimulation(preset, perturbations),
+      create: (preset, perturbations) =>
+        new UnifiedMissionSimulation(preset ?? "PDI_FULL", perturbations),
     },
   ],
 ]);

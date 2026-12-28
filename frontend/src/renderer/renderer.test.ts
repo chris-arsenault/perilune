@@ -7469,6 +7469,13 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       )
     ).toBe(false);
 
+    // Verify recycled volumetric slots reset intensity to 0 so a failed transform never draws a ghost box
+    volSlotOutside.intensity = 1.25;
+    drawLists.reset();
+    const recycledSlot = drawLists.acquireVolumetricSlot();
+    expect(recycledSlot).toBe(volSlotOutside);
+    expect(recycledSlot.intensity).toBe(0);
+
     atmo.dispose();
     vol.dispose();
     expect(mockGl.deletedPrograms).toBe(3);
@@ -7695,6 +7702,21 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
     expect(drawLists.volumetricCount).toBe(1);
     expect(drawLists.volumetrics[0].kind).toBe(VOLUMETRIC_KIND.REENTRY_BOW_SHOCK);
     expect(drawLists.lighting.splashdownCenter[2]).toBe(0);
+    // Verify detached paraboloid bow-shock apex (zLocal = -0.76) stands off 2.25 m upstream of CM center
+    const bowM = drawLists.volumetrics[0].modelMat;
+    const apexCamRelX = bowM[8] * -0.76 + bowM[12];
+    const apexCamRelY = bowM[9] * -0.76 + bowM[13];
+    const apexCamRelZ = bowM[10] * -0.76 + bowM[14];
+    const camPosPlasma = camCtrl.getCameraState().positionEnuM;
+    const cmStructPlasma = lmStructuralOriginEnu(
+      plasmaSnap.vehicle.positionEnuM,
+      plasmaSnap.vehicle.attitude,
+      plasmaSnap.vehicle.mass.cgBodyM
+    );
+    const dxApex = apexCamRelX - (cmStructPlasma[0] - camPosPlasma[0]);
+    const dyApex = apexCamRelY - (cmStructPlasma[1] - camPosPlasma[1]);
+    const dzApex = apexCamRelZ - (cmStructPlasma[2] - camPosPlasma[2]);
+    expect(Math.hypot(dxApex, dyApex, dzApex)).toBeCloseTo(2.25, 2);
 
     // Splashdown state: bow shock extinguished, ocean splashdown ripple center activated
     const splashSnap = makeMockReentrySnapshot({
@@ -7897,6 +7919,7 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
       }
     }
     // New ray-marching fragment shaders avoid pow() and unguarded normalize() completely
+    expect(ATMOSPHERE_SKY_VS).toContain("0.9999999");
     expect(ATMOSPHERE_FS).not.toContain("pow(");
     expect(ATMOSPHERE_FS).not.toContain("normalize(");
     expect(VOLUMETRIC_FS).not.toContain("pow(");

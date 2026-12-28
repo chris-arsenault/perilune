@@ -14,7 +14,7 @@
  *     spacecraft and nearer-body occluders mask the atmosphere automatically.
  *   - Inside or skimming a real-scale planetary atmosphere (`SaturnLaunchScene`,
  *     `CmReentryScene` Recovery ENU): renders a sky-depth fullscreen triangle
- *     (`z = 0.99995`) with exact orthonormal view-ray reconstruction so the
+ *     (`z = 0.9999999`) with exact orthonormal view-ray reconstruction so the
  *     curved atmospheric limb glows cleanly above the solid Earth occluder
  *     and behind vehicles with zero far-plane clipping.
  *
@@ -61,7 +61,7 @@ void main() {
   float x = float((gl_VertexID & 1) << 2) - 1.0;
   float y = float((gl_VertexID & 2) << 1) - 1.0;
   vRayVec = uCamForward + uCamRight * (x * uTanHalfFovX) + uCamUp * (y * uTanHalfFovY);
-  gl_Position = vec4(x, y, 0.99995, 1.0);
+  gl_Position = vec4(x, y, 0.9999999, 1.0);
 }
 `;
 

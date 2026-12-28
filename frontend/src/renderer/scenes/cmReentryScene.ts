@@ -1188,12 +1188,14 @@ export class CmReentryScene implements SceneDriver {
         wakeDirZ = this.plumeDirScratch[2];
       }
 
-      // Start bounding box 2.5 m ahead of CM structural center along -wakeDir (upstream of heat shield)
-      const startX = this.cmPosCamRel[0] - wakeDirX * 2.5;
-      const startY = this.cmPosCamRel[1] - wakeDirY * 2.5;
-      const startZ = this.cmPosCamRel[2] - wakeDirZ * 2.5;
+      // Place zLocal = -0.76 (0.12 * boxLen downstream from zLocal = -1) at exact 2.25 m
+      // detached standoff upstream of CM center (matching pushEntryPlasmaBowShock ahead of -1.48 m shield)
       const boxLen = 9.8 + 4.2 * bowIntensity;
       const boxHalfR = 4.2 + 1.4 * bowIntensity;
+      const startOffsetM = 2.25 + 0.12 * boxLen;
+      const startX = this.cmPosCamRel[0] - wakeDirX * startOffsetM;
+      const startY = this.cmPosCamRel[1] - wakeDirY * startOffsetM;
+      const startZ = this.cmPosCamRel[2] - wakeDirZ * startOffsetM;
 
       const slot = drawLists.acquireVolumetricSlot();
       if (

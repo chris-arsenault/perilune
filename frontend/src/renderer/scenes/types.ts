@@ -463,7 +463,9 @@ export class SceneDrawLists {
   acquireVolumetricSlot(): VolumetricDrawSlot {
     const idx = this.volumetricCount++;
     if (idx < this.volumetrics.length) {
-      return this.volumetrics[idx];
+      const reused = this.volumetrics[idx];
+      reused.intensity = 0;
+      return reused;
     }
     const created: VolumetricDrawSlot = {
       modelMat: new Float32Array(16),

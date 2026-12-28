@@ -37,8 +37,8 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   },
   {
     element: ".obs-stage-switch",
-    title: "Choose a flight",
-    text: "LAUNCH is the Saturn V leaving Earth. CISLUNAR is the trip to the Moon. DESCENT is Eagle landing on the Moon. The PRESET buttons below jump to key moments in each.",
+    title: "Mission legs & checkpoints",
+    text: "Apollo 11 flies continuously across LAUNCH, CISLUNAR, and DESCENT with zero resets. These buttons highlight the live leg automatically and let you jump to any stage or PRESET checkpoint anytime.",
   },
   {
     element: '[aria-label="Simulation Transport Controls"]',

@@ -670,7 +670,7 @@ const LAUNCH_META: StageUiMeta = {
     stageActiveMeans:
       "Simulating 3-stage Saturn V ascent with real atmosphere, wind shear, Max-Q aerodynamics, TVC gimbals, and Earth orbit insertion.",
     stageStandbyMeans:
-      "Click to load Saturn V SA-506 on Kennedy Space Center Pad 39A (LAUNCH_FULL).",
+      "Click to launch Saturn V SA-506 from Kennedy Space Center Pad 39A on the primary continuous LC-39A → Moon mission (FULL_MISSION).",
     computerTitle: "IBM LVDC + CMC COLOSSUS",
     romWhat:
       "During Saturn V launch, IBM's Instrument Unit LVDC steers all 3 stages (S-IC tilt program, S-II/S-IVB IGM) and commands staging in AUTO, while the emulated Block II CMC (COLOSSUS-249-PERILUNE) executes real opcodes in P11 Ascent Monitor on its own IMU.",
@@ -759,7 +759,7 @@ const CISLUNAR_META: StageUiMeta = {
     stageTitle: "STAGE: TLI, TRANSLUNAR COAST & LOI-1",
     stageTone: "cyan",
     stageWhat:
-      "Switches the Observatory to Apollo 11's Earth–Moon transfer: S-IVB Trans-Lunar Injection (TLI), CSM/LM TD&E docking, 73-hour 3-body translunar coast, far-side LOS, and SPS Lunar Orbit Insertion (LOI-1).",
+      "Switches the Observatory to Apollo 11's Earth–Moon transfer: S-IVB Trans-Lunar Injection (TLI), CSM/LM TD&E docking, 73-hour 3-body translunar coast, MCC-2, far-side LOI-1, LM-5 undocking & gear deployment, and DOI burn.",
     stageActiveNow: "CISLUNAR & LOI STAGE ACTIVE",
     stageStandbyNow: "STANDBY — CLICK FOR TLI → MOON TRANSFER",
     stageActiveMeans:

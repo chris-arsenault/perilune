@@ -193,7 +193,8 @@ const PROG_MEANINGS: Record<string, string> = {
   "15": "P15 Translunar Injection Monitor — Block II CMC Colossus monitors the IBM LVDC-steered S-IVB J-2 burn (and takes over as CMC BACKUP in MANUAL).",
   "20": "P20 Universal Tracking / TD&E & Lunar Orbit — Block II CMC Colossus primary tracking for TD&E docking and lunar orbit.",
   "23": "P23 Cislunar Midcourse Navigation — translunar coast optical navigation and Passive Thermal Control (PTC) roll.",
-  "40": "P40 SPS Thrusting — Block II CMC Colossus primary Service Propulsion System guidance for MCC and far-side LOI-1 capture.",
+  "30": "P30 External Delta-V / DOI — computes and targets the retrograde Descent Orbit Insertion (DOI) burn from 110 km lunar orbit down to 15.2 km perilune.",
+  "40": "P40 SPS / DPS Thrusting — Block II AGC primary main-engine burn guidance for MCC-2, far-side LOI-1 lunar capture, and Descent Orbit Insertion (DOI).",
   "63": "P63 Powered Descent Braking — Block II LGC Luminary full-throttle orbital deceleration down to High Gate.",
   "64": "P64 Approach Phase — pitched upright for LPD visual target inspection toward Tranquility Base.",
   "65": "P65 Automatic Landing — fully automated LGC vertical descent and drift nulling.",
@@ -279,11 +280,11 @@ export function buildDskyDisplayPopup(
       title: "PROG (MAJOR PROGRAM NUMBER)",
       badge: { label: prog ? `P${prog}` : "IDLE", tone: "emerald" },
       what: isCislunar
-        ? "Two-digit electroluminescent code showing which CMC Colossus cislunar program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P40 SPS LOI-1)."
-        : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P40 during Cislunar; Luminary P63–P68 during Lunar Descent).",
+        ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
+        : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P30/P40 during Cislunar & DOI; Luminary P63–P68 during Lunar Descent).",
       howToRead: isCislunar
-        ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (SPS MCC / LOI-1) → P20 (Lunar Orbit)."
-        : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
+        ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
+        : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P30/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:
         PROG_MEANINGS[prog] ??

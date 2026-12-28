@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import {
   ZERO_VEC3,
   type CislunarTelemetry,
+  type GuidancePhase,
   type LaunchVehicleTelemetry,
   type MissionStageId,
   type ReferenceFrameDescriptor,
@@ -26,6 +27,7 @@ export interface FlightStatsBarProps {
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
   stageId?: MissionStageId;
+  phase?: GuidancePhase;
 }
 
 export function FlightStatsBar({
@@ -35,6 +37,7 @@ export function FlightStatsBar({
   launch = null,
   cislunar = null,
   stageId,
+  phase,
 }: FlightStatsBarProps) {
   const explain = useExplain();
   const resolvedStageId: MissionStageId =
@@ -44,9 +47,16 @@ export function FlightStatsBar({
   const stats = useMemo(
     () =>
       vehicle
-        ? computeOrbitalFlightStats(vehicle, targetSiteEnuM, effectiveFrame, launch, cislunar)
+        ? computeOrbitalFlightStats(
+            vehicle,
+            targetSiteEnuM,
+            effectiveFrame,
+            launch,
+            cislunar,
+            phase
+          )
         : null,
-    [vehicle, targetSiteEnuM, effectiveFrame, launch, cislunar]
+    [vehicle, targetSiteEnuM, effectiveFrame, launch, cislunar, phase]
   );
 
   if (!stats) {

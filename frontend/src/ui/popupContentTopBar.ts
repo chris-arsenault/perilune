@@ -8,6 +8,7 @@ import type {
   LaunchVehicleTelemetry,
   LvdcAuthority,
   LvdcSnapshot,
+  MissionContinuityTelemetry,
   MissionStageId,
   ObservatorySnapshot,
   OperationMode,
@@ -207,6 +208,32 @@ export function buildLvdcAuthorityPopup(
   };
 }
 
+export function buildContinuousMissionBadgePopup(
+  mission: MissionContinuityTelemetry,
+  activeStage: MissionStageId
+): PopupContent {
+  const tone: PopupTone = mission.continuousMission ? "emerald" : "cyan";
+  const stageMeta = getStageUiMeta(activeStage);
+  return {
+    category: "MISSION",
+    title: mission.continuousMission
+      ? "CONTINUOUS FULL MISSION (ZERO-RESET)"
+      : "CONTINUOUS MISSION FROM CHECKPOINT",
+    badge: {
+      label: `${mission.activeLeg} · ${mission.handoffCount} HO`,
+      tone,
+    },
+    what: "Apollo 11 flies continuously from KSC LC-39A through Earth Orbit, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM Undocking, DOI, and Powered Descent to Tranquility Base without resetting state or propellant.",
+    howToRead:
+      "The LAUNCH · CISLUNAR · DESCENT stage tabs advance automatically as exact coordinate handoffs occur; clicking any stage or preset jumps directly to that exploration/debug checkpoint and continues seamlessly forward from there.",
+    now: `ACTIVE LEG: ${mission.activeLeg} (${stageMeta.descriptor.shortLabel}) · GET ${formatGet(mission.missionElapsedSec)} · ${mission.handoffCount} exact handoff${mission.handoffCount === 1 ? "" : "s"}`,
+    means: mission.continuousMission
+      ? "Running the unbroken LC-39A → Tranquility Base mission with LM-5 stowed inside the SLA from T+0 and full propellant continuity."
+      : "Started from a jump-in checkpoint and flying continuously forward across upcoming mission legs.",
+    tone,
+  };
+}
+
 export function buildStageSwitchPopup(
   targetStage: MissionStageId,
   activeStage: MissionStageId
@@ -219,12 +246,12 @@ export function buildStageSwitchPopup(
     category: "MISSION",
     title: popupCopy.stageTitle,
     badge: {
-      label: isActive ? "ACTIVE" : meta.descriptor.shortLabel,
+      label: isActive ? "ACTIVE LEG" : "JUMP-IN",
       tone: activeTone,
     },
     what: popupCopy.stageWhat,
     howToRead:
-      "Swaps the 6-DOF physics body (Earth Launch, Earth–Moon 3-Body Cislunar, or Lunar Surface), flight computers (IBM LVDC + CMC Colossus P11/P15/P20/P40 vs LGC Luminary P63–P68), 3D vehicle wireframe, and scenario presets.",
+      "Tracks live leg progression (LAUNCH → CISLUNAR → DESCENT) automatically during continuous flight. Clicking another stage jumps straight to that leg as an exploration/debug checkpoint and continues seamlessly forward.",
     now: isActive ? popupCopy.stageActiveNow : popupCopy.stageStandbyNow,
     means: isActive ? popupCopy.stageActiveMeans : popupCopy.stageStandbyMeans,
     tone: activeTone,
@@ -327,37 +354,50 @@ export function buildLaunchGLoadPopup(launch: LaunchVehicleTelemetry | null): Po
 
 export function buildCislunarStatusBadgePopup(
   phase: GuidancePhase,
-  cislunar: CislunarTelemetry | null
+  cislunar: CislunarTelemetry | null,
+  vehicle: VehicleState6Dof | null = null
 ): PopupContent {
   if (!cislunar) {
     return {
       category: "MISSION",
       title: "CISLUNAR FLIGHT & STACK STATUS",
       badge: { label: "STANDBY", tone: "muted" },
-      what: "Summarizes CSM-107 Columbia's active cislunar mission segment (TLI, TD&E, Translunar Coast, MCC, LOI-1, or Lunar Orbit) and spacecraft stack configuration.",
+      what: "Summarizes CSM-107 Columbia's active cislunar mission segment (TLI, TD&E, Translunar Coast, MCC, LOI-1, LM Undocking, or DOI) and spacecraft stack configuration.",
       howToRead:
-        "Tracks the transition from S-IVB TLI stack → CSM free TD&E docking → docked CSM+LM translunar transfer → closed retrograde lunar orbit.",
+        "Tracks the transition from S-IVB TLI stack → CSM free TD&E docking → docked CSM+LM translunar transfer → lunar orbit → LM-5 undocked DOI.",
       now: "INITIALIZING CISLUNAR STATE",
       means: "Loading CSM-107 Columbia in 185.2 km Earth Parking Orbit prior to TLI.",
       tone: "muted",
     };
   }
-  const stackLabel =
-    cislunar.stackConfig === "SIVB_STACK"
+  const isLmUndockedPhase = phase === "LM_UNDOCKING" || phase === "DOI_BURN";
+  const stackLabel = isLmUndockedPhase
+    ? "LM-5 UNDOCKED"
+    : cislunar.stackConfig === "SIVB_STACK"
       ? "S-IVB + CSM + LM"
       : cislunar.stackConfig === "CSM_FREE_TDE"
         ? "CSM FREE · TD&E"
         : "CSM + LM DOCKED";
+  const dpsBurnActive = phase === "DOI_BURN" && Boolean(vehicle?.dps.ignited);
+  const burnActive = cislunar.engineIgnited || dpsBurnActive;
+  const activeThrustN =
+    dpsBurnActive && !cislunar.engineIgnited ? (vehicle?.dps.thrustN ?? 0) : cislunar.engineThrustN;
+  const activeEngineLabel =
+    phase === "DOI_BURN"
+      ? "LM-5 Eagle DPS"
+      : cislunar.activeEngine === "J2_TLI"
+        ? "S-IVB J-2"
+        : "CSM AJ10-137 SPS";
   const tone: PopupTone =
     phase === "LUNAR_ORBIT"
       ? "emerald"
-      : cislunar.engineIgnited
+      : burnActive
         ? "amber"
         : phase === "TDE_DOCKING" || phase === "LM_UNDOCKING"
           ? "amber"
           : "cyan";
-  const means = cislunar.engineIgnited
-    ? `${cislunar.activeEngine === "J2_TLI" ? "S-IVB J-2" : "CSM AJ10-137 SPS"} firing at ${formatThrust(cislunar.engineThrustN)} with ${Math.round(cislunar.vgoMps)} m/s Vgo remaining.`
+  const means = burnActive
+    ? `${activeEngineLabel} firing at ${formatThrust(activeThrustN)} with ${Math.round(cislunar.vgoMps)} m/s Vgo remaining.`
     : phase === "LUNAR_ORBIT"
       ? "LOI-1 capture complete — CSM-107 Columbia and LM-5 Eagle are orbiting the Moon."
       : phase === "LM_UNDOCKING"
@@ -375,9 +415,9 @@ export function buildCislunarStatusBadgePopup(
     category: "MISSION",
     title: "CISLUNAR STACK & BURN STATUS",
     badge: { label: stackLabel, tone },
-    what: "Displays CSM-107 Columbia's live stack configuration, active main engine (S-IVB J-2 or CSM SPS), and cislunar mission phase.",
+    what: "Displays live stack configuration, active main engine (S-IVB J-2, CSM SPS, or LM-5 DPS during DOI), and cislunar / lunar-orbit mission phase.",
     howToRead:
-      "Amber during active TLI/SPS burns or TD&E docking; cyan during coast; emerald once captured in lunar orbit.",
+      "Amber during active TLI/SPS/DOI burns or TD&E / LM undocking; cyan during coast; emerald once captured in lunar orbit.",
     now: `${formatPhaseLabel(phase)} · ${stackLabel}${cislunar.ptcRollActive ? " · PTC ROLL" : ""}`,
     means,
     tone,
@@ -566,12 +606,12 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     what: isLaunchPhase
       ? "Displays the active Apollo 11 Saturn V launch phase flown by IBM LVDC and monitored by Block II CMC Colossus Program 11 (Pre-Launch → S-IC → S-II → S-IVB → Earth Parking Orbit)."
       : isCislunarPhase
-        ? "Displays the active Apollo 11 cislunar phase (LVDC-steered S-IVB TLI with CMC P15 Monitor → CMC Primary P20 TD&E Docking → P00 Coast & PTC → P40 MCC/LOI-1 → P20 Lunar Orbit)."
+        ? "Displays the active Apollo 11 cislunar & lunar-orbit phase (LVDC-steered S-IVB TLI with CMC P15 Monitor → CMC Primary P20 TD&E Docking → P00 Coast & PTC → P40 MCC/LOI-1 → P20 Lunar Orbit → LM Undocking → P30/P40 DOI)."
         : "Displays the current Apollo 11 Powered Descent program executing inside the Block II LGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
     howToRead: isLaunchPhase
       ? "Muted on pad, cyan during active S-IC/S-II/S-IVB powered ascent, emerald upon SECO-1 Earth Parking Orbit insertion."
       : isCislunarPhase
-        ? "Cyan during active TLI/MCC/LOI-1 burns, amber during TD&E docking, muted during long coast, emerald once captured in Lunar Orbit."
+        ? "Cyan during active TLI/MCC/LOI-1/DOI burns, amber during TD&E docking & LM Undocking, muted during long coast, emerald once captured in Lunar Orbit."
         : "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
     now: `${formatPhaseLabel(phase)} — ${info.prog}`,
     means: info.summary,
@@ -886,34 +926,43 @@ export function buildPresetPopup(
       start: "GET 77:00 · Lunar SOI · Pre-LOI",
     },
     FULL_MISSION: {
-      title: "SEAMLESS APOLLO 11 FULL MISSION (LC-39A → TRANQUILITY)",
-      what: "Continuous zero-reset Apollo 11 flight from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI, LM undocking, DOI, and Powered Descent touchdown.",
-      read: "Every frame handoff preserves exact 6-DOF state, GET, and propellant tanks carried from Pad 39A with zero checkpoint resets.",
-      start: "GET 00:00:00 · KSC LC-39A · Continuous",
+      title: "FULL MISSION (LC-39A → MOON)",
+      what: "Primary continuous zero-reset Apollo 11 mission from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM-5 undocking & gear deploy, DOI, and Powered Descent touchdown.",
+      read: "Every leg transition is an exact mathematical frame handoff preserving 6-DOF state, GET, and all propellant tanks carried from Pad 39A with zero checkpoint resets.",
+      start: "GET 00:00:00 · KSC LC-39A · Primary Full Mission",
     },
     LUNAR_ORBIT_DOI: {
-      title: "LUNAR ORBIT UNDOCKING & DOI → LANDING",
-      what: "Starts in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, and continuous transition into PDI.",
-      read: "Watch Columbia remain overhead in 110 km orbit as Eagle lowers perilune to 15.2 km and executes Powered Descent.",
-      start: "110 km Lunar Orbit · LM Undocking & DOI",
+      title: "LUNAR ORBIT → UNDOCK & DOI",
+      what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, and seamless transition into PDI.",
+      read: "Watch Columbia remain overhead in 110 km orbit as Eagle deploys its landing gear, lowers perilune to 15.2 km, and flies Powered Descent continuously.",
+      start: "110 km Lunar Orbit · Undock, DOI → Landing",
     },
   };
   const info = details[preset];
   const isActive = preset === activePreset;
+  const isPrimaryFullMission = preset === "FULL_MISSION";
   return {
     category: "MISSION",
     title: info.title,
     badge: {
-      label: isActive ? "LOADED" : formatPresetLabel(preset),
-      tone: isActive ? "cyan" : "muted",
+      label: isActive
+        ? "LOADED"
+        : isPrimaryFullMission
+          ? "FULL MISSION"
+          : `CKPT · ${formatPresetLabel(preset)}`,
+      tone: isActive ? "cyan" : isPrimaryFullMission ? "emerald" : "muted",
     },
     what: info.what,
     howToRead: info.read,
-    now: isActive ? `ACTIVE SCENARIO (${info.start})` : `READY (${info.start})`,
+    now: isActive ? `ACTIVE (${info.start})` : `READY (${info.start})`,
     means: isActive
-      ? "This mission checkpoint is currently loaded in the simulator."
-      : "Click to reset the AGC and 6-DOF physics engine to this historical checkpoint.",
-    tone: isActive ? "cyan" : "muted",
+      ? isPrimaryFullMission
+        ? "Primary continuous LC-39A → Moon mission is loaded."
+        : "This jump-in exploration/debug checkpoint is loaded and continues seamlessly forward."
+      : isPrimaryFullMission
+        ? "Click to restart the primary continuous Apollo 11 full mission from Pad 39A T+0."
+        : "Click to jump directly to this exploration/debug checkpoint (the mission continues seamlessly forward from here).",
+    tone: isActive ? "cyan" : isPrimaryFullMission ? "emerald" : "muted",
   };
 }
 

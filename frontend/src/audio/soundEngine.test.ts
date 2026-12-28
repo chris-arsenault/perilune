@@ -6,6 +6,7 @@ import {
   type CislunarTelemetry,
   type GuidancePhase,
   type LaunchVehicleTelemetry,
+  type MissionContinuityTelemetry,
   type MissionStageDescriptor,
   type ObservatorySnapshot,
 } from "../contracts";
@@ -22,7 +23,8 @@ function makeAudioTestSnapshot(
   launch?: LaunchVehicleTelemetry,
   stage: MissionStageDescriptor = launch ? LAUNCH_TLI_STAGE : POWERED_DESCENT_STAGE,
   cislunar?: CislunarTelemetry,
-  timeScale = 1
+  timeScale = 1,
+  mission?: MissionContinuityTelemetry
 ): ObservatorySnapshot {
   return {
     stage,
@@ -32,6 +34,7 @@ function makeAudioTestSnapshot(
     phase,
     launch,
     cislunar,
+    mission,
     controlMode: "PGNS_AUTO",
     vehicle: {
       dps: { ignited: false, throttleActual: 0 },
@@ -454,6 +457,282 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(phaseSpy).toHaveBeenCalledWith("LOI_BURN");
 
     engine.playDockingLatch();
+    engine.dispose();
+  });
+
+  it("maintains seamless audio continuity across continuous LAUNCH_TLI -> CISLUNAR_LOI -> LM_UNDOCKING -> DOI_BURN -> POWERED_DESCENT handoffs and cues undock/gear lock", () => {
+    const engine = new PeriluneSoundEngine();
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+    const undockSpy = vi.spyOn(engine, "playUndockingRelease");
+    const gearSpy = vi.spyOn(engine, "playGearDeployLock");
+
+    const mkMission = (
+      overrides: Partial<MissionContinuityTelemetry> = {},
+      propOverrides: Partial<MissionContinuityTelemetry["propellants"]> = {}
+    ): MissionContinuityTelemetry => ({
+      continuousMission: true,
+      activeLeg: "LAUNCH",
+      missionElapsedSec: 700,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 70_000,
+        spsPropKg: 18_100,
+        smRcsPropKg: 600,
+        lmDpsFuelKg: 3_154,
+        lmDpsOxKg: 5_046,
+        lmApsPropKg: 2_319,
+        lmRcsPropKg: 287,
+        lmGearDeployFrac: 0,
+        lmUndocked: false,
+        ...propOverrides,
+      },
+      handoffCount: 0,
+      tliWindowSec: 9_856,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+      ...overrides,
+    });
+
+    // 1. Earth Parking Orbit in LAUNCH_TLI (baseline)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        700,
+        "EARTH_ORBIT",
+        makeLaunchAudioState(4),
+        LAUNCH_TLI_STAGE,
+        undefined,
+        16,
+        mkMission({ activeLeg: "LAUNCH", missionElapsedSec: 700, handoffCount: 0 })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("launch-orbit");
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // 2. Continuous exact frame handoff LAUNCH_TLI -> CISLUNAR_LOI (TLI_BURN): NOT a reset!
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "TLI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "SIVB_STACK",
+          activeEngine: "J2_TLI",
+          engineIgnited: true,
+        }),
+        1,
+        mkMission({ activeLeg: "CISLUNAR", missionElapsedSec: 701, handoffCount: 1 })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("launch-climb");
+    expect(phaseSpy).toHaveBeenCalledWith("TLI_BURN");
+    expect(undockSpy).not.toHaveBeenCalled();
+    expect(gearSpy).not.toHaveBeenCalled();
+
+    // 3. High-warp coast 4096× ramping cleanly down to 1× into LM_UNDOCKING
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        260_000,
+        "TRANSLUNAR_COAST",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ stackConfig: "CSM_LM_DOCKED", lmDocked: true }),
+        4096,
+        mkMission({ activeLeg: "CISLUNAR", missionElapsedSec: 260_701, handoffCount: 1 })
+      )
+    );
+    // Advance 1500 s at 4096× (within continuous 2048 s window), then ramp down to 1× into LM_UNDOCKING
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        261_500,
+        "LUNAR_ORBIT",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "CSM_LM_DOCKED",
+          lmDocked: true,
+          dominantBody: "MOON",
+        }),
+        4096,
+        mkMission({ activeLeg: "CISLUNAR", missionElapsedSec: 262_201, handoffCount: 1 })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("cislunar-loi");
+
+    // 4. LM_UNDOCKING: lmUndocked flips false -> true, gear deploys 0.4 -> 1.0
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        261_510,
+        "LM_UNDOCKING",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "CSM_LM_DOCKED",
+          lmDocked: false,
+          dominantBody: "MOON",
+        }),
+        1,
+        mkMission(
+          { activeLeg: "CISLUNAR", missionElapsedSec: 262_211, handoffCount: 1 },
+          { lmUndocked: true, lmGearDeployFrac: 0.4 }
+        )
+      )
+    );
+    expect(engine.getState().activeStage).toBe("cislunar-coast");
+    expect(undockSpy).toHaveBeenCalledTimes(1);
+    expect(gearSpy).not.toHaveBeenCalled();
+
+    // Gear locks at 1.0 -> playGearDeployLock fires once
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        261_515,
+        "LM_UNDOCKING",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "CSM_LM_DOCKED",
+          lmDocked: false,
+          dominantBody: "MOON",
+        }),
+        1,
+        mkMission(
+          { activeLeg: "CISLUNAR", missionElapsedSec: 262_216, handoffCount: 1 },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(gearSpy).toHaveBeenCalledTimes(1);
+
+    // 5. DOI_BURN -> continuous exact handoff CISLUNAR_LOI -> POWERED_DESCENT (P63_BRAKING)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        261_520,
+        "DOI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({
+          stackConfig: "CSM_LM_DOCKED",
+          lmDocked: false,
+          dominantBody: "MOON",
+        }),
+        1,
+        mkMission(
+          { activeLeg: "CISLUNAR", missionElapsedSec: 262_221, handoffCount: 1 },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(engine.getState().activeStage).toBe("cislunar-loi");
+
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "P63_BRAKING",
+        undefined,
+        POWERED_DESCENT_STAGE,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "DESCENT", missionElapsedSec: 262_222, handoffCount: 2 },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-braking");
+    expect(phaseSpy).toHaveBeenCalledWith("P63_BRAKING");
+    expect(undockSpy).toHaveBeenCalledTimes(1);
+    expect(gearSpy).toHaveBeenCalledTimes(1);
+
+    // 6. Manual jump back to LAUNCH_TLI (handoffCount resets to 0) IS a reset -> no spurious cues
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "PRE_LAUNCH",
+        makeLaunchAudioState(1),
+        LAUNCH_TLI_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "LAUNCH", missionElapsedSec: 0, handoffCount: 0 })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("launch-ascent");
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // 7. Checkpoint-started continuous flight (`continuousMission: false`, e.g. LUNAR_ORBIT_DOI)
+    // crossing DOI_BURN (handoffCount: 0) -> P63_BRAKING (handoffCount: 1) preserves continuity!
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        100,
+        "DOI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ dominantBody: "MOON", lmDocked: false }),
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "CISLUNAR",
+            missionElapsedSec: 364_200,
+            handoffCount: 0,
+          },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "P63_BRAKING",
+        undefined,
+        POWERED_DESCENT_STAGE,
+        undefined,
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "DESCENT",
+            missionElapsedSec: 364_201,
+            handoffCount: 1,
+          },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-braking");
+    expect(phaseSpy).toHaveBeenCalledTimes(1);
+    expect(phaseSpy).toHaveBeenCalledWith("P63_BRAKING");
+
+    // Decreasing handoffCount (1 -> 0) is treated as a reset -> suppresses spurious chime
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "DOI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ dominantBody: "MOON", lmDocked: false }),
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "CISLUNAR",
+            missionElapsedSec: 364_202,
+            handoffCount: 0,
+          },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    engine.playUndockingRelease();
+    engine.playGearDeployLock();
     engine.dispose();
   });
 });

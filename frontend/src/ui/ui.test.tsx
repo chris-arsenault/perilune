@@ -31,6 +31,7 @@ import {
   type KlumppState,
   type LaunchVehicleTelemetry,
   type LvdcSnapshot,
+  type MissionContinuityTelemetry,
   type ObservatorySnapshot,
   type SimCommand,
   type TerrainPatchMeta,
@@ -728,11 +729,11 @@ describe("Perilune Observatory UI Components", () => {
       root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
     });
 
-    // Initial INIT command sent on mount defaults to Saturn V Launch
+    // Initial INIT command sent on mount defaults to Saturn V Full Mission
     expect(mock.sent[0]).toEqual({
       type: "INIT",
       stageId: "LAUNCH_TLI",
-      preset: "LAUNCH_FULL",
+      preset: "FULL_MISSION",
     });
 
     // Emit READY + SNAPSHOT from mock worker (switching to Powered Descent stage)
@@ -2097,15 +2098,16 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
     });
 
-    // Boots into Saturn V Launch by default
+    // Boots into Saturn V Full Mission by default
     expect(mock.sent[0]).toEqual({
       type: "INIT",
       stageId: "LAUNCH_TLI",
-      preset: "LAUNCH_FULL",
+      preset: "FULL_MISSION",
     });
     expect(container.querySelector('[data-testid="brand-mark"]')?.textContent).toBe(
       "PERILUNE // SA-506 SATURN V"
     );
+    expect(container.querySelector('[data-testid="preset-FULL_MISSION"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="preset-LAUNCH_FULL"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="preset-MAX_Q"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="preset-STAGING_S1C"]')).not.toBeNull();
@@ -2163,7 +2165,7 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     expect(container.querySelector('[data-testid="launch-stage-badge"]')).toBeNull();
     expect(container.querySelector('[data-testid="contact-light"]')).not.toBeNull();
 
-    // Clicking LAUNCH switches back cleanly and reconciles activePreset to LAUNCH_FULL on READY
+    // Clicking LAUNCH switches back cleanly and reconciles activePreset to FULL_MISSION on READY
     const launchBtn = container.querySelector(
       '[data-testid="stage-toggle-LAUNCH_TLI"]'
     ) as HTMLButtonElement;
@@ -2173,7 +2175,7 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     expect(mock.sent).toContainEqual({
       type: "LOAD_STAGE",
       stageId: "LAUNCH_TLI",
-      preset: "LAUNCH_FULL",
+      preset: "FULL_MISSION",
     });
     act(() => {
       mock.emit({
@@ -2185,7 +2187,7 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       });
     });
     expect(
-      container.querySelector('[data-testid="preset-LAUNCH_FULL"]')?.getAttribute("aria-pressed")
+      container.querySelector('[data-testid="preset-FULL_MISSION"]')?.getAttribute("aria-pressed")
     ).toBe("true");
   });
 
@@ -3691,5 +3693,457 @@ describe("LVDC vs. AGC Authority UI & Inspectable Telemetry", () => {
     expect(container.querySelector('[data-testid="csm-flight-computer-pill"]')?.textContent).toBe(
       "CMC COLOSSUS"
     );
+  });
+});
+
+function makeMockMission(
+  overrides: Partial<MissionContinuityTelemetry> = {}
+): MissionContinuityTelemetry {
+  return {
+    continuousMission: true,
+    activeLeg: "LAUNCH",
+    missionElapsedSec: 120,
+    propellants: {
+      s1cPropKg: 1_200_000,
+      s2PropKg: 456_100,
+      s4bPropKg: 108_600,
+      spsPropKg: 18_100,
+      smRcsPropKg: 600,
+      lmDpsFuelKg: 3_154,
+      lmDpsOxKg: 5_046,
+      lmApsPropKg: 2_319,
+      lmRcsPropKg: 287,
+      lmGearDeployFrac: 0,
+      lmUndocked: false,
+    },
+    handoffCount: 0,
+    tliWindowSec: null,
+    mcc2DeltaVMps: null,
+    doiWindowSec: null,
+    ...overrides,
+  };
+}
+
+describe("Continuous Full-Mission Leg Tracking, Propellant Tree & LM-5 Hardware UI", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("synchronizes activeStage seamlessly across LAUNCH_TLI -> CISLUNAR_LOI -> POWERED_DESCENT without sending LOAD_STAGE and adapts warp controls dynamically", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+    expect(mock.sent).toEqual([{ type: "INIT", stageId: "LAUNCH_TLI", preset: "FULL_MISSION" }]);
+
+    // 1. Launch leg snapshot (maxTimeScale 16 -> 16× warp button, no 4096×)
+    const launchSnap = makeMockSnapshot({
+      stage: LAUNCH_TLI_STAGE,
+      phase: "EARTH_ORBIT",
+      launch: makeMockLaunch({ activeStage: 4, stageName: "S-IVB" }),
+      mission: makeMockMission({
+        activeLeg: "LAUNCH",
+        missionElapsedSec: 720,
+        handoffCount: 0,
+        tliWindowSec: 9_856,
+      }),
+    });
+    act(() => {
+      mock.emit({ type: "SNAPSHOT", snapshot: launchSnap });
+    });
+    expect(container.querySelector('[data-testid="continuous-mission-badge"]')?.textContent).toBe(
+      "FULL MISSION"
+    );
+    expect(
+      container
+        .querySelector('[data-testid="stage-toggle-LAUNCH_TLI"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("true");
+    expect(container.querySelector('[data-testid="btn-time-scale-16"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="btn-time-scale-4096"]')).toBeNull();
+
+    // 2. Seamless handoff to CISLUNAR_LOI (LM_UNDOCKING phase) -> activeStage auto-syncs, 4096× appears, ZERO LOAD_STAGE sent!
+    const cislunarUndockSnap = makeMockSnapshot({
+      stage: CISLUNAR_LOI_STAGE,
+      phase: "LM_UNDOCKING",
+      cislunar: makeMockCislunar({
+        dominantBody: "MOON",
+        stackConfig: "CSM_LM_DOCKED",
+        lmDocked: false,
+      }),
+      mission: makeMockMission({
+        activeLeg: "CISLUNAR",
+        missionElapsedSec: 360_000,
+        handoffCount: 1,
+        mcc2DeltaVMps: 6.42,
+        doiWindowSec: 364_200,
+        propellants: {
+          ...makeMockMission().propellants,
+          s1cPropKg: 0,
+          s2PropKg: 0,
+          s4bPropKg: 0,
+          spsPropKg: 7_450,
+          lmGearDeployFrac: 0.5,
+          lmUndocked: true,
+        },
+      }),
+    });
+    act(() => {
+      mock.emit({ type: "SNAPSHOT", snapshot: cislunarUndockSnap });
+    });
+    expect(mock.sent.filter((c) => c.type === "LOAD_STAGE")).toHaveLength(0);
+    expect(
+      container
+        .querySelector('[data-testid="stage-toggle-CISLUNAR_LOI"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("true");
+    expect(container.querySelector('[data-testid="phase-pill"]')?.textContent).toBe("LM UNDOCKING");
+    expect(container.querySelector('[data-testid="cislunar-status-badge"]')?.textContent).toBe(
+      "LM UNDOCK"
+    );
+    expect(container.querySelector('[data-testid="btn-time-scale-4096"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="preset-LUNAR_ORBIT_DOI"]')).not.toBeNull();
+
+    // 3. DOI_BURN phase badge renders cleanly
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...cislunarUndockSnap,
+          phase: "DOI_BURN",
+          cislunar: makeMockCislunar({
+            dominantBody: "MOON",
+            engineIgnited: true,
+          }),
+        },
+      });
+    });
+    expect(container.querySelector('[data-testid="phase-pill"]')?.textContent).toBe("DOI BURN");
+    expect(container.querySelector('[data-testid="cislunar-status-badge"]')?.textContent).toBe(
+      "DOI · DPS"
+    );
+
+    // 4. Seamless handoff to POWERED_DESCENT -> activeStage auto-syncs, warp clamps back to 16×, ZERO LOAD_STAGE sent!
+    const descentSnap = makeMockSnapshot({
+      stage: POWERED_DESCENT_STAGE,
+      phase: "P63_BRAKING",
+      mission: makeMockMission({
+        activeLeg: "DESCENT",
+        missionElapsedSec: 369_185,
+        handoffCount: 2,
+        propellants: {
+          ...makeMockMission().propellants,
+          s1cPropKg: 0,
+          s2PropKg: 0,
+          s4bPropKg: 0,
+          spsPropKg: 7_450,
+          lmDpsFuelKg: 3_080,
+          lmDpsOxKg: 4_920,
+          lmGearDeployFrac: 1,
+          lmUndocked: true,
+        },
+      }),
+    });
+    act(() => {
+      mock.emit({ type: "SNAPSHOT", snapshot: descentSnap });
+    });
+    expect(mock.sent.filter((c) => c.type === "LOAD_STAGE")).toHaveLength(0);
+    expect(
+      container
+        .querySelector('[data-testid="stage-toggle-POWERED_DESCENT"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("true");
+    expect(container.querySelector('[data-testid="btn-time-scale-4096"]')).toBeNull();
+    expect(container.querySelector('[data-testid="btn-time-scale-16"]')).not.toBeNull();
+
+    // Resetting while activePreset is still FULL_MISSION reloads LAUNCH_TLI + FULL_MISSION cleanly
+    const resetBtn = container.querySelector('[data-testid="btn-reset"]') as HTMLButtonElement;
+    act(() => {
+      resetBtn.click();
+    });
+    expect(mock.sent.at(-1)).toEqual({
+      type: "LOAD_STAGE",
+      stageId: "LAUNCH_TLI",
+      preset: "FULL_MISSION",
+    });
+  });
+
+  it("VehicleInspector and GuidanceInspector display LM-5 gear states, continuous propellant tree, exact handoffs, and maneuver windows with popups", () => {
+    const vehicle = makeMockVehicle();
+    const launch = makeMockLaunch();
+    const cislunar = makeMockCislunar({ dominantBody: "MOON", lmDocked: false });
+    const snap = makeMockSnapshot();
+
+    // Launch leg: LM-5 gear STOWED IN SLA (0%), full propellant tree carried from T+0
+    const launchMission = makeMockMission({
+      activeLeg: "LAUNCH",
+      handoffCount: 0,
+      tliWindowSec: 9_856,
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="SATURN_V"
+            launch={launch}
+            mission={launchMission}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="mission-lm-gear-status"]')?.textContent
+    ).toContain("STOWED IN SLA");
+    expect(
+      container.querySelector('[data-testid="mission-lm-dock-status"]')?.textContent
+    ).toContain("STOWED IN SLA");
+    expect(container.querySelector('[data-testid="mission-handoff-count"]')?.textContent).toContain(
+      "0 EXACT"
+    );
+    expect(container.querySelector('[data-testid="mission-tli-window"]')?.textContent).toContain(
+      "002:44:16"
+    );
+    expect(container.querySelector('[data-testid="prop-tree-s1c"]')?.textContent).toContain(
+      "1200.0 t"
+    );
+    expect(container.querySelector('[data-testid="prop-tree-lm-dps"]')?.textContent).toContain(
+      "8200 kg"
+    );
+    expect(container.querySelector('[data-testid="prop-tree-lm-aps"]')?.textContent).toContain(
+      "2319 kg"
+    );
+
+    // Cislunar LM_UNDOCKING: gear DEPLOYING 45%, MCC-2 & DOI windows populated
+    const undockMission = makeMockMission({
+      activeLeg: "CISLUNAR",
+      handoffCount: 1,
+      mcc2DeltaVMps: 4.35,
+      doiWindowSec: 364_200,
+      propellants: {
+        ...launchMission.propellants,
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: 7_500,
+        lmGearDeployFrac: 0.45,
+        lmUndocked: true,
+      },
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="CSM_COLUMBIA"
+            cislunar={cislunar}
+            mission={undockMission}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    const gearRow = container.querySelector(
+      '[data-testid="mission-lm-gear-status"]'
+    ) as HTMLElement;
+    expect(gearRow.textContent).toContain("DEPLOYING 45%");
+    expect(
+      container.querySelector('[data-testid="mission-lm-dock-status"]')?.textContent
+    ).toContain("UNDOCKED");
+    expect(container.querySelector('[data-testid="mission-mcc2-dv"]')?.textContent).toContain(
+      "4.35 m/s"
+    );
+    expect(container.querySelector('[data-testid="mission-doi-window"]')?.textContent).toContain(
+      "101:10:00"
+    );
+    act(() => {
+      gearRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')?.textContent).toContain(
+      "DEPLOYING 45%"
+    );
+
+    // Descent leg: gear DEPLOYED & LOCKED (100%), 2 exact handoffs
+    const descentMission = makeMockMission({
+      activeLeg: "DESCENT",
+      handoffCount: 2,
+      propellants: {
+        ...undockMission.propellants,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+      },
+    });
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="LM_EAGLE_DESCENT"
+            mission={descentMission}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="mission-lm-gear-status"]')?.textContent
+    ).toContain("DEPLOYED & LOCKED");
+    const handoffRow = container.querySelector(
+      '[data-testid="mission-handoff-count"]'
+    ) as HTMLElement;
+    expect(handoffRow.textContent).toContain("2 EXACT");
+    act(() => {
+      handoffRow.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="observatory-popup"]')?.textContent).toContain(
+      "NOT checkpoint resets"
+    );
+
+    // GuidanceInspector surfaces solved maneuver windows and exact handoff count
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <GuidanceInspector
+            dap={snap.dap}
+            klumpp={snap.klumpp}
+            vehicle={vehicle}
+            stageId="CISLUNAR_LOI"
+            cislunar={cislunar}
+            mission={undockMission}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    const guidanceWindows = container.querySelector('[data-testid="guidance-mission-windows"]');
+    expect(guidanceWindows?.textContent).toContain("4.35 m/s");
+    expect(guidanceWindows?.textContent).toContain("1 EXACT");
+  });
+
+  it("resets LUNAR_ORBIT_DOI via LOAD_STAGE after crossing into POWERED_DESCENT, ignores stale READY during stage switches, and surfaces LM-5 DPS telemetry during DOI_BURN", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    // Switch to CISLUNAR_LOI and select LUNAR_ORBIT_DOI checkpoint
+    act(() => {
+      (
+        container.querySelector('[data-testid="stage-toggle-CISLUNAR_LOI"]') as HTMLButtonElement
+      ).click();
+    });
+
+    // Stale READY from LAUNCH_TLI arriving while switch to CISLUNAR_LOI is pending MUST be ignored
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "COLOSSUS-249-SATURN",
+        romVersion: "2.49",
+        terrainMeta: null,
+        stage: LAUNCH_TLI_STAGE,
+      });
+    });
+    expect(
+      container
+        .querySelector('[data-testid="stage-toggle-CISLUNAR_LOI"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("true");
+
+    // Matching CISLUNAR_LOI READY completes the switch
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "COLOSSUS-249-CISLUNAR",
+        romVersion: "2.49",
+        terrainMeta: null,
+        stage: CISLUNAR_LOI_STAGE,
+      });
+    });
+    act(() => {
+      (
+        container.querySelector('[data-testid="preset-LUNAR_ORBIT_DOI"]') as HTMLButtonElement
+      ).click();
+    });
+
+    // DOI_BURN driven by LM DPS (cislunar.engineIgnited=false, vehicle.dps.ignited=true)
+    const doiVehicle = makeMockVehicle();
+    doiVehicle.dps = { ...doiVehicle.dps, ignited: true, thrustN: 18_500, throttleActual: 0.4 };
+    const doiCislunar = makeMockCislunar({
+      dominantBody: "MOON",
+      engineIgnited: false,
+      engineThrustN: 0,
+      lmDocked: false,
+    });
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "DOI_BURN",
+          cislunar: doiCislunar,
+          vehicle: doiVehicle,
+          mission: makeMockMission({
+            continuousMission: false,
+            activeLeg: "CISLUNAR",
+            handoffCount: 0,
+          }),
+        }),
+      });
+    });
+    const statusBadge = container.querySelector(
+      '[data-testid="cislunar-status-badge"]'
+    ) as HTMLElement;
+    expect(statusBadge.textContent).toBe("DOI · DPS");
+    expect(statusBadge.className).toContain("obs-pill--amber");
+    // FlightStatsBar falls through to LM DPS thrust during DOI_BURN
+    expect(container.querySelector('[data-testid="fs-thrust"]')?.textContent).toContain("18.5");
+
+    // Seamless SNAPSHOT-only handoff into POWERED_DESCENT reconciles activeStage & fallback ROM name
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: POWERED_DESCENT_STAGE,
+          phase: "P63_BRAKING",
+          mission: makeMockMission({
+            continuousMission: false,
+            activeLeg: "DESCENT",
+            handoffCount: 1,
+          }),
+        }),
+      });
+    });
+    expect(
+      container
+        .querySelector('[data-testid="stage-toggle-POWERED_DESCENT"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("true");
+    expect(container.textContent).toContain("LUMINARY-099-PERILUNE");
+
+    // Clicking RESET reloads CISLUNAR_LOI + LUNAR_ORBIT_DOI via LOAD_STAGE
+    act(() => {
+      (container.querySelector('[data-testid="btn-reset"]') as HTMLButtonElement).click();
+    });
+    expect(mock.sent.at(-1)).toEqual({
+      type: "LOAD_STAGE",
+      stageId: "CISLUNAR_LOI",
+      preset: "LUNAR_ORBIT_DOI",
+    });
   });
 });

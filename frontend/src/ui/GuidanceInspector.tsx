@@ -7,16 +7,26 @@ import {
   type KlumppState,
   type LaunchVehicleTelemetry,
   type LvdcSnapshot,
+  type MissionContinuityTelemetry,
   type MissionStageId,
   type VehicleState6Dof,
 } from "../contracts";
-import { formatDistance, formatRadAsDeg, formatSigned, formatSpeed, safeFinite } from "./format";
+import {
+  formatDistance,
+  formatGet,
+  formatRadAsDeg,
+  formatSigned,
+  formatSpeed,
+  safeFinite,
+} from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import { formatHudDistance } from "./orbitalStats";
 import {
   buildDapFlagPopup,
   buildKlumppPopup,
   buildLvdcPopup,
+  buildMissionHandoffPopup,
+  buildMissionManeuverWindowsPopup,
   buildPhasePlanePopup,
   buildRadarBeamPopup,
   buildSensorPopup,
@@ -31,6 +41,7 @@ export interface GuidanceInspectorProps {
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
   lvdc?: LvdcSnapshot | null;
+  mission?: MissionContinuityTelemetry | null;
 }
 
 const PP_W = 120;
@@ -275,6 +286,7 @@ export function GuidanceInspector({
   launch = null,
   cislunar = null,
   lvdc = null,
+  mission = null,
 }: GuidanceInspectorProps) {
   const explain = useExplain();
   const { capabilities } = getStageUiMeta(stageId);
@@ -546,11 +558,15 @@ export function GuidanceInspector({
               <span className="obs-val obs-txt-cyan">
                 {klumpp.program === 15
                   ? "P15 S-IVB TLI"
-                  : klumpp.program === 40
-                    ? "P40 SPS BURN"
-                    : klumpp.program === 20
-                      ? "P20 LUNAR ORBIT"
-                      : `P${klumpp.program} CISLUNAR NAV`}
+                  : klumpp.program === 30
+                    ? "P30 EXTERNAL ΔV (DOI)"
+                    : klumpp.program === 40
+                      ? mission?.propellants.lmUndocked
+                        ? "P40 DPS BURN (DOI)"
+                        : "P40 SPS BURN"
+                      : klumpp.program === 20
+                        ? "P20 LUNAR ORBIT"
+                        : `P${klumpp.program} CISLUNAR NAV`}
               </span>
             </div>
             {cislunar && (
@@ -624,6 +640,74 @@ export function GuidanceInspector({
             )}
           </div>
         )}
+
+        {/* Dynamically Solved Continuous Mission Maneuver Windows & Frame Handoffs */}
+        {mission &&
+          (mission.tliWindowSec !== null ||
+            mission.mcc2DeltaVMps !== null ||
+            mission.doiWindowSec !== null ||
+            mission.handoffCount > 0) && (
+            <div className="obs-kv-group" data-testid="guidance-mission-windows">
+              {mission.tliWindowSec !== null && (
+                <div
+                  className="obs-kv"
+                  {...explain(
+                    "guidance-mission-tli",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
+                  <span>TLI WINDOW</span>
+                  <span className="obs-val obs-txt-cyan">
+                    GET {formatGet(mission.tliWindowSec)}
+                  </span>
+                </div>
+              )}
+              {mission.mcc2DeltaVMps !== null && (
+                <div
+                  className="obs-kv"
+                  {...explain(
+                    "guidance-mission-mcc2",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
+                  <span>MCC-2 ΔV</span>
+                  <span className="obs-val obs-txt-amber">
+                    {safeFinite(mission.mcc2DeltaVMps, 0).toFixed(2)} m/s
+                  </span>
+                </div>
+              )}
+              {mission.doiWindowSec !== null && (
+                <div
+                  className="obs-kv"
+                  {...explain(
+                    "guidance-mission-doi",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
+                  <span>DOI WINDOW</span>
+                  <span className="obs-val obs-txt-emerald">
+                    GET {formatGet(mission.doiWindowSec)}
+                  </span>
+                </div>
+              )}
+              <div
+                className="obs-kv"
+                {...explain(
+                  "guidance-mission-handoffs",
+                  () => buildMissionHandoffPopup(mission),
+                  "left"
+                )}
+              >
+                <span>FRAME HANDOFFS</span>
+                <span className="obs-val obs-txt-cyan">
+                  {mission.handoffCount} EXACT · {mission.activeLeg}
+                </span>
+              </div>
+            </div>
+          )}
 
         {/* Target vs Actual State Vector Table */}
         <table

@@ -2,6 +2,7 @@ import type {
   CislunarTelemetry,
   LaunchVehicleTelemetry,
   LvdcSnapshot,
+  MissionContinuityTelemetry,
   MissionEvent,
   VehicleModelId,
   VehicleState6Dof,
@@ -17,6 +18,7 @@ export interface VehicleInspectorProps {
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
   lvdc?: LvdcSnapshot | null;
+  mission?: MissionContinuityTelemetry | null;
 }
 
 export function VehicleInspector({
@@ -26,6 +28,7 @@ export function VehicleInspector({
   launch = null,
   cislunar = null,
   lvdc = null,
+  mission = null,
 }: VehicleInspectorProps) {
   if (!vehicle) {
     return (
@@ -46,7 +49,15 @@ export function VehicleInspector({
         </div>
       );
     }
-    return <SaturnVVehicleSection vehicle={vehicle} launch={launch} lvdc={lvdc} events={events} />;
+    return (
+      <SaturnVVehicleSection
+        vehicle={vehicle}
+        launch={launch}
+        lvdc={lvdc}
+        mission={mission}
+        events={events}
+      />
+    );
   }
 
   if (resolvedVehicle === "CSM_COLUMBIA") {
@@ -57,8 +68,16 @@ export function VehicleInspector({
         </div>
       );
     }
-    return <CsmVehicleSection vehicle={vehicle} cislunar={cislunar} lvdc={lvdc} events={events} />;
+    return (
+      <CsmVehicleSection
+        vehicle={vehicle}
+        cislunar={cislunar}
+        lvdc={lvdc}
+        mission={mission}
+        events={events}
+      />
+    );
   }
 
-  return <LmVehicleSection vehicle={vehicle} events={events} />;
+  return <LmVehicleSection vehicle={vehicle} mission={mission} events={events} />;
 }

@@ -1541,6 +1541,10 @@ body,
   gap: 6px;
 }
 
+.obs-exec-bar-row--prop-tree {
+  grid-template-columns: 74px minmax(0, 1fr) 82px;
+}
+
 .obs-exec-bar-row .obs-mono-val {
   text-align: right;
   white-space: nowrap;

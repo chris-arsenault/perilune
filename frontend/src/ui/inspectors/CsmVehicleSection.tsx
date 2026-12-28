@@ -6,6 +6,7 @@ import {
   SIVB_TLI_SPEC,
   type CislunarTelemetry,
   type LvdcSnapshot,
+  type MissionContinuityTelemetry,
   type MissionEvent,
   type RcsQuadId,
   type VehicleState6Dof,
@@ -28,12 +29,14 @@ import {
 } from "../popupContentInspectors";
 import { buildLvdcAuthorityPopup } from "../popupContentTopBar";
 import { GimbalCrosshairSvg } from "./GimbalCrosshairSvg";
+import { MissionContinuitySection } from "./MissionContinuitySection";
 import { MissionEventLog } from "./MissionEventLog";
 
 export interface CsmVehicleSectionProps {
   vehicle: VehicleState6Dof;
   cislunar: CislunarTelemetry;
   lvdc?: LvdcSnapshot | null;
+  mission?: MissionContinuityTelemetry | null;
   events: readonly MissionEvent[];
 }
 
@@ -72,6 +75,7 @@ export function CsmVehicleSection({
   vehicle,
   cislunar,
   lvdc = null,
+  mission = null,
   events,
 }: CsmVehicleSectionProps) {
   const explain = useExplain();
@@ -438,6 +442,8 @@ export function CsmVehicleSection({
           })}
         </div>
       </section>
+
+      {mission && <MissionContinuitySection mission={mission} cislunar={cislunar} />}
 
       <MissionEventLog events={events} />
     </div>

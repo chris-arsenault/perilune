@@ -27,6 +27,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           "Perilune is a simulator of Apollo 11 with the lid off. You see the spacecraft fly, and next to it you see the computer that is flying it.",
           "Two simulations run side by side. One is the physical world: gravity, engines, fuel, and the way the vehicle turns and moves. The other is the Apollo Guidance Computer, or AGC, emulated one instruction at a time.",
           "The two are connected only the way the real hardware was. The computer reads sensors and switches, and sends signals to engines and thrusters. It is never told where the spacecraft really is, so it can be wrong, and it can run out of time.",
+          "Perilune flies the entire Apollo 11 mission continuously from Pad 39A to Tranquility Base with zero resets. Eagle rides folded inside the Saturn V from liftoff, fuel is carried across every stage, and each transition between Earth launch, Earth–Moon space, and the Moon's surface is an exact mathematical coordinate handoff.",
           "The name comes from perilune, the lowest point of an orbit around the Moon. That is where Eagle began its landing.",
         ],
       },
@@ -61,22 +62,32 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "A good first ten minutes",
         paragraphs: [
-          "Let the launch run and watch the stages drop away. Choose CISLUNAR to leave for the Moon, then DESCENT to see the landing from the start.",
-          "Next, pick the 1202 ALARM starting point and watch the computer overload, restart and carry on. Finally, start from HOVER, switch to MANUAL and try to land it yourself.",
+          "By default, FULL MISSION starts on Pad 39A and flies straight through to Tranquility Base — let AUTO speed carry you from launch through Earth orbit, TLI, cislunar coast (up to 4,096×), lunar orbit, undocking, and touchdown. The LAUNCH, CISLUNAR, and DESCENT buttons track your live leg automatically and double as jump-in checkpoints whenever you want to skip ahead.",
+          "Next, jump straight to LUNAR DOI to watch Eagle undock and deploy its landing legs, pick 1202 ALARM to see the computer overload and recover, or start from HOVER, switch to MANUAL, and try to land it yourself.",
         ],
       },
     ],
   },
   {
     id: "missions",
-    title: "The three flights",
+    title: "The continuous flight & checkpoints",
     blocks: [
+      {
+        heading: "FULL MISSION & CHECKPOINTS",
+        paragraphs: [
+          "Apollo 11 runs as one continuous flight from Pad 39A to the Sea of Tranquility. Every stage tab (LAUNCH, CISLUNAR, DESCENT) and preset button lets you jump directly into a key moment for exploration or debugging, and the mission continues seamlessly forward from there.",
+        ],
+      },
       {
         heading: "LAUNCH",
         paragraphs: [
-          "16 July 1969. The Saturn V leaves Pad 39A in Florida and reaches orbit in a little under twelve minutes. It has three stages. Each one burns until it is nearly empty, drops away, and leaves a lighter vehicle for the next.",
+          "16 July 1969. The Saturn V leaves Pad 39A in Florida and reaches Earth parking orbit in a little under twelve minutes, carrying Columbia and a folded Eagle inside the third-stage adapter. Each stage burns until empty, drops away, and hands off seamlessly to Earth orbit and TLI.",
         ],
         terms: [
+          {
+            term: "FULL MISSION",
+            text: "The primary continuous flight from KSC Pad 39A all the way to Tranquility Base touchdown with zero resets.",
+          },
           {
             term: "MAX-Q",
             text: "The moment the air pushes hardest on the rocket. It is going fast, but the air is still thick.",
@@ -92,7 +103,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "CISLUNAR",
         paragraphs: [
-          "The trip from the Earth to the Moon. The rocket's third stage fires once more to leave Earth orbit. Columbia, the command ship, then turns around, docks with Eagle and pulls it free. About three days of coasting follow, and a last burn behind the Moon slows them into orbit.",
+          "The trip from the Earth to the Moon. The rocket's third stage fires once more to leave Earth orbit using the propellant left after launch. Columbia then turns around, docks with Eagle and pulls it free. About three days of coasting follow (with a midcourse trim), a burn behind the Moon captures them into lunar orbit, and Eagle undocks, unfolds its landing legs, and fires DOI to drop toward the surface.",
         ],
         terms: [
           {
@@ -110,6 +121,10 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           {
             term: "LOI-1",
             text: "Lunar Orbit Insertion. The engine fires against the direction of travel so the Moon's gravity can hold on to the spacecraft.",
+          },
+          {
+            term: "LUNAR DOI",
+            text: "Jump-in checkpoint in 110 km lunar orbit: watch Eagle undock from Columbia, deploy and lock its four landing legs, fire Descent Orbit Insertion, and transition straight into Powered Descent.",
           },
         ],
       },

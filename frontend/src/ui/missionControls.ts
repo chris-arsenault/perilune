@@ -55,8 +55,15 @@ export const TIME_SCALES: readonly number[] = [0.25, 1, 2, 4, 8, 16];
 export const HIGH_WARP_TIME_SCALES: readonly number[] = [1, 8, 64, 512, 4096];
 
 /** Return manual time-scale buttons appropriate for the active stage's `maxTimeScale`. */
-export function timeScalesForStage(stageId: MissionStageId): readonly number[] {
-  return getStageUiMeta(stageId).descriptor.maxTimeScale > 16 ? HIGH_WARP_TIME_SCALES : TIME_SCALES;
+export function timeScalesForStage(
+  stageId: MissionStageId,
+  maxTimeScale?: number
+): readonly number[] {
+  const limit =
+    maxTimeScale !== undefined && Number.isFinite(maxTimeScale) && maxTimeScale > 0
+      ? maxTimeScale
+      : getStageUiMeta(stageId).descriptor.maxTimeScale;
+  return limit > 16 ? HIGH_WARP_TIME_SCALES : TIME_SCALES;
 }
 
 export function formatAutoScale(scale: number): string {
@@ -117,7 +124,10 @@ export function guidancePhaseTone(phase: GuidancePhase): StatusTone {
       return "crimson";
     case "P66_TERMINAL":
     case "TDE_DOCKING":
+    case "LM_UNDOCKING":
       return "amber";
+    case "DOI_BURN":
+      return "cyan";
     case "PRE_LAUNCH":
     case "TRANSLUNAR_COAST":
       return "muted";

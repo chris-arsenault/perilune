@@ -258,6 +258,10 @@ export class PeriluneSoundEngine {
   private prevPhase: GuidancePhase | null = null;
   private prevLaunchStage: number | null = null;
   private prevLmDocked = false;
+  private prevLmUndocked = false;
+  private prevGearLocked = false;
+  private prevHandoffCount: number | null = null;
+  private prevMissionElapsedSec = -1;
   private prevRadarGood = false;
   private prevContactLight = false;
   private prevAnyFootpad = false;
@@ -827,6 +831,72 @@ export class PeriluneSoundEngine {
     });
   }
 
+  /** Play subtle mechanical latch-release cue when LM-5 Eagle undocks from CSM-107 Columbia. */
+  public playUndockingRelease(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    this.triggerClick(ctx, out, now, 0.16);
+
+    [880.0, 659.25].forEach((freq, idx) => {
+      const t0 = now + 0.025 + idx * 0.065;
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.09, t0 + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+    });
+  }
+
+  /** Play crisp mechanical downlock cue when LM-5 Eagle's four landing legs lock at 100%. */
+  public playGearDeployLock(): void {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ctx!;
+    const out = this.sfxGain!;
+    const now = ctx.currentTime;
+
+    this.triggerClick(ctx, out, now, 0.14);
+
+    const clunk = ctx.createOscillator();
+    clunk.type = "triangle";
+    clunk.frequency.setValueAtTime(160, now);
+    clunk.frequency.exponentialRampToValueAtTime(72, now + 0.1);
+
+    const clunkEnv = ctx.createGain();
+    clunkEnv.gain.setValueAtTime(0.0001, now);
+    clunkEnv.gain.linearRampToValueAtTime(0.14, now + 0.005);
+    clunkEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+    clunk.connect(clunkEnv);
+    clunkEnv.connect(out);
+    clunk.start(now);
+    clunk.stop(now + 0.14);
+
+    const chime = ctx.createOscillator();
+    chime.type = "sine";
+    chime.frequency.setValueAtTime(1046.5, now + 0.045);
+
+    const chimeEnv = ctx.createGain();
+    chimeEnv.gain.setValueAtTime(0.0001, now + 0.045);
+    chimeEnv.gain.linearRampToValueAtTime(0.085, now + 0.052);
+    chimeEnv.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+
+    chime.connect(chimeEnv);
+    chimeEnv.connect(out);
+    chime.start(now + 0.045);
+    chime.stop(now + 0.27);
+  }
+
   /** Play low-frequency metallic strut & regolith touchdown shudder. */
   private playTouchdownShudder(impactSpeedMps: number): void {
     if (!this.canPlaySfx() || !this.whiteNoiseBuf) return;
@@ -909,9 +979,15 @@ export class PeriluneSoundEngine {
   public updateFromSnapshot(snapshot: ObservatorySnapshot): void {
     if (this.disposed) return;
 
-    // Detect scenario reset, preset jump, or stage switch to reset edge trackers cleanly
+    // Detect scenario reset, preset jump, or manual stage switch to reset edge trackers cleanly.
+    // Continuous mission leg handoffs (`handoffCount` incrementing) are exact frame transforms,
+    // NOT resets, so audio crossfades smoothly across LAUNCH -> CISLUNAR -> DESCENT without glitches.
     const launchStage = snapshot.launch?.activeStage ?? null;
     const lmDocked = Boolean(snapshot.cislunar?.lmDocked);
+    const mission = snapshot.mission ?? null;
+    const lmUndocked = Boolean(mission?.propellants.lmUndocked);
+    const gearLocked = (mission?.propellants.lmGearDeployFrac ?? 0) >= 0.999;
+    const handoffCount = mission?.handoffCount ?? null;
     const stageId: MissionStageId =
       snapshot.stage?.id ??
       (launchStage !== null
@@ -919,17 +995,33 @@ export class PeriluneSoundEngine {
         : snapshot.cislunar
           ? "CISLUNAR_LOI"
           : "POWERED_DESCENT");
-    const stageChanged = this.prevStageId !== null && stageId !== this.prevStageId;
+    const continuousHandoff =
+      Boolean(mission?.continuousMission) &&
+      handoffCount !== null &&
+      this.prevHandoffCount !== null &&
+      handoffCount > this.prevHandoffCount;
+    const stageChanged =
+      this.prevStageId !== null && stageId !== this.prevStageId && !continuousHandoff;
     const safeTimeScale =
       Number.isFinite(snapshot.timeScale) && snapshot.timeScale > 0 ? snapshot.timeScale : 1;
     const effectiveScale = Math.max(safeTimeScale, this.prevTimeScale);
-    const maxContinuousStepSec = Math.max(5, Math.min(1200, effectiveScale * 0.25));
+    const maxContinuousStepSec = Math.max(5, Math.min(2048, effectiveScale * 0.5));
+    const useMissionClock =
+      mission !== null &&
+      Number.isFinite(mission.missionElapsedSec) &&
+      this.prevMissionElapsedSec >= 0;
+    const clockNow = useMissionClock ? mission.missionElapsedSec : snapshot.simTimeSec;
+    const clockPrev = useMissionClock ? this.prevMissionElapsedSec : this.prevSimTime;
     const timeJumped =
       this.prevPhase !== null &&
-      (this.prevSimTime > snapshot.simTimeSec + 0.5 ||
-        Math.abs(snapshot.simTimeSec - this.prevSimTime) > maxContinuousStepSec);
+      !continuousHandoff &&
+      (clockPrev > clockNow + 0.5 || Math.abs(clockNow - clockPrev) > maxContinuousStepSec);
     const isReset = this.prevPhase === null || stageChanged || timeJumped;
     this.prevSimTime = snapshot.simTimeSec;
+    this.prevMissionElapsedSec =
+      mission !== null && Number.isFinite(mission.missionElapsedSec)
+        ? mission.missionElapsedSec
+        : -1;
 
     // 1. Update active soundtrack stage
     const desiredStage = phaseToSoundtrackStage(snapshot.phase);
@@ -970,7 +1062,10 @@ export class PeriluneSoundEngine {
           this.dpsShudderLfoGain.gain.setTargetAtTime(targetLfoDepth, now, 0.1);
           this.dpsSubOsc1?.frequency.setTargetAtTime(subFreq, now, 0.12);
         }
-      } else if (snapshot.cislunar) {
+      } else if (
+        snapshot.cislunar &&
+        (Boolean(snapshot.cislunar.engineIgnited) || !snapshot.vehicle.dps.ignited)
+      ) {
         const cislunar = snapshot.cislunar;
         if (snapshot.paused) {
           this.dpsGain.gain.setTargetAtTime(0, now, 0.06);
@@ -1044,6 +1139,16 @@ export class PeriluneSoundEngine {
         this.playDockingLatch();
       }
 
+      // Lunar-orbit LM-5 Eagle undocking latch-release cue
+      if (lmUndocked && !this.prevLmUndocked) {
+        this.playUndockingRelease();
+      }
+
+      // LM-5 Eagle 4-leg landing gear downlock cue
+      if (gearLocked && !this.prevGearLocked) {
+        this.playGearDeployLock();
+      }
+
       // Landing Radar acquisition chime
       if (snapshot.vehicle.radar.dataGood && !this.prevRadarGood) {
         this.playRadarLock();
@@ -1081,6 +1186,9 @@ export class PeriluneSoundEngine {
     this.prevPhase = snapshot.phase;
     this.prevLaunchStage = launchStage;
     this.prevLmDocked = lmDocked;
+    this.prevLmUndocked = lmUndocked;
+    this.prevGearLocked = gearLocked;
+    this.prevHandoffCount = handoffCount;
     this.prevRadarGood = snapshot.vehicle.radar.dataGood;
     this.prevContactLight = snapshot.vehicle.contactLight;
     this.prevAnyFootpad = anyFootpad;

@@ -4,6 +4,7 @@ import {
   SATURN_V_STAGES,
   type LaunchVehicleTelemetry,
   type LvdcSnapshot,
+  type MissionContinuityTelemetry,
   type MissionEvent,
   type SaturnVStageIndex,
   type VehicleState6Dof,
@@ -26,12 +27,14 @@ import {
 } from "../popupContentInspectors";
 import { buildLvdcAuthorityPopup } from "../popupContentTopBar";
 import { GimbalCrosshairSvg } from "./GimbalCrosshairSvg";
+import { MissionContinuitySection } from "./MissionContinuitySection";
 import { MissionEventLog } from "./MissionEventLog";
 
 export interface SaturnVVehicleSectionProps {
   vehicle: VehicleState6Dof;
   launch: LaunchVehicleTelemetry;
   lvdc?: LvdcSnapshot | null;
+  mission?: MissionContinuityTelemetry | null;
   events: readonly MissionEvent[];
 }
 
@@ -50,6 +53,7 @@ export function SaturnVVehicleSection({
   vehicle,
   launch,
   lvdc = null,
+  mission = null,
   events,
 }: SaturnVVehicleSectionProps) {
   const explain = useExplain();
@@ -400,6 +404,8 @@ export function SaturnVVehicleSection({
           </div>
         </div>
       </section>
+
+      {mission && <MissionContinuitySection mission={mission} />}
 
       <MissionEventLog events={events} />
     </div>

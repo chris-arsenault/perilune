@@ -188,6 +188,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const pausedRef = useRef(true);
   const shortcutsOffRef = useRef(false);
   const operationModeRef = useRef<OperationMode>("AUTO");
+  const activeStageRef = useRef<MissionStageId>(DEFAULT_STAGE_ID);
+  const pendingStageSwitchRef = useRef<MissionStageId | null>(null);
   const keyFlashTimerRef = useRef<number | null>(null);
   const lastHudCommitMsRef = useRef(0);
   const lastHudSnapRef = useRef<ObservatorySnapshot | null>(null);
@@ -196,6 +198,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const forceNextHudFlushRef = useRef(true);
   pausedRef.current = snapshot?.paused ?? true;
   operationModeRef.current = operationMode;
+  activeStageRef.current = activeStage;
   shortcutsOffRef.current = dialog !== null || tour !== null;
 
   const handleRendererReady = useCallback((handle: VectorRendererHandle | null) => {
@@ -241,11 +244,15 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           setRomName(msg.romName);
           setRomVersion(msg.romVersion);
           setTerrainMeta(msg.terrainMeta);
+          pendingStageSwitchRef.current = null;
           if (msg.stage) {
             const stage = msg.stage;
+            activeStageRef.current = stage.id;
             setActiveStage(stage.id);
             setActivePreset((prev) =>
-              stage.presets.includes(prev) ? prev : (stage.presets[0] ?? prev)
+              prev === "FULL_MISSION" || prev === "LUNAR_ORBIT_DOI" || stage.presets.includes(prev)
+                ? prev
+                : (stage.presets[0] ?? prev)
             );
           }
           setWorkerError(null);
@@ -257,6 +264,20 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           soundRef.current?.updateFromSnapshot(snap);
           pendingHudSnapRef.current = snap;
 
+          // Seamlessly synchronize activeStage when continuous mission crosses leg boundaries
+          // without sending LOAD_STAGE (while ignoring stale pre-switch frames during manual tab click)
+          const snapStageId = snap.stage?.id;
+          if (snapStageId) {
+            if (pendingStageSwitchRef.current !== null) {
+              if (snapStageId === pendingStageSwitchRef.current) {
+                pendingStageSwitchRef.current = null;
+              }
+            } else if (snapStageId !== activeStageRef.current) {
+              activeStageRef.current = snapStageId;
+              setActiveStage(snapStageId);
+            }
+          }
+
           const prev = lastHudSnapRef.current;
           const nowMs = performance.now();
           const urgent =
@@ -267,6 +288,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.autoTimeScale !== prev.autoTimeScale ||
             snap.phase !== prev.phase ||
             snap.stage?.id !== prev.stage?.id ||
+            snap.mission?.activeLeg !== prev.mission?.activeLeg ||
+            snap.mission?.handoffCount !== prev.mission?.handoffCount ||
+            snap.mission?.propellants.lmUndocked !== prev.mission?.propellants.lmUndocked ||
             snap.launch?.activeStage !== prev.launch?.activeStage ||
             snap.cislunar?.stackConfig !== prev.cislunar?.stackConfig ||
             snap.cislunar?.dominantBody !== prev.cislunar?.dominantBody ||
@@ -452,6 +476,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const handleSelectStage = useCallback(
     (stageId: MissionStageId) => {
       const preset = getDefaultPresetForStage(stageId);
+      pendingStageSwitchRef.current = stageId;
+      activeStageRef.current = stageId;
       setActiveStage(stageId);
       setActivePreset(preset);
       sendCommand({ type: "LOAD_STAGE", stageId, preset });
@@ -461,6 +487,14 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const handleSelectPreset = useCallback(
     (preset: SimScenarioPreset) => {
+      if (preset === "FULL_MISSION" && activeStageRef.current !== "LAUNCH_TLI") {
+        pendingStageSwitchRef.current = "LAUNCH_TLI";
+        activeStageRef.current = "LAUNCH_TLI";
+        setActiveStage("LAUNCH_TLI");
+        setActivePreset(preset);
+        sendCommand({ type: "LOAD_STAGE", stageId: "LAUNCH_TLI", preset });
+        return;
+      }
       setActivePreset(preset);
       sendCommand({ type: "LOAD_PRESET", preset });
     },
@@ -660,6 +694,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       launch={activeLaunch}
       cislunar={activeCislunar}
       lvdc={activeLvdc}
+      mission={snapshot?.mission ?? null}
     />
   );
   const vehicleInspector = (
@@ -670,6 +705,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       launch={activeLaunch}
       cislunar={activeCislunar}
       lvdc={activeLvdc}
+      mission={snapshot?.mission ?? null}
     />
   );
 

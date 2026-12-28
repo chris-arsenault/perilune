@@ -32,6 +32,7 @@ import { useExplain } from "./observatoryPopupContext";
 import {
   buildCislunarSoiBadgePopup,
   buildClockPopup,
+  buildContinuousMissionBadgePopup,
   buildLaunchStageBadgePopup,
   buildLvdcAuthorityPopup,
   buildOperationModePopup,
@@ -247,7 +248,9 @@ function PhoneTransport({
   const timeScale = snapshot?.timeScale ?? 1;
   const auto = snapshot?.autoTimeScale ?? true;
   const stageCameras = camerasForStage(activeStage);
-  const stageTimeScales = timeScalesForStage(activeStage);
+  const effectiveMaxTimeScale =
+    snapshot?.stage.id === activeStage ? snapshot.stage.maxTimeScale : undefined;
+  const stageTimeScales = timeScalesForStage(activeStage, effectiveMaxTimeScale);
 
   return (
     <div className="obs-phone-transport" role="group" aria-label="Playback and Camera">
@@ -383,6 +386,7 @@ function MenuPanel({
 }: PhoneShellProps) {
   const explain = useExplain();
   const stageMeta = getStageUiMeta(activeStage);
+  const mission = snapshot?.mission ?? null;
   const cislunar = stageMeta.capabilities.hasCislunar ? (snapshot?.cislunar ?? null) : null;
   const lvdc =
     (stageMeta.capabilities.hasAero || stageMeta.capabilities.hasCislunar) &&
@@ -404,6 +408,23 @@ function MenuPanel({
   return (
     <div className="obs-phone-menu" data-testid="phone-menu-panel">
       <h2 className="obs-subhead">MISSION STAGE</h2>
+      {mission && (
+        <div className="obs-phone-choices">
+          <span
+            className={`obs-pill ${mission.continuousMission ? "obs-pill--emerald" : "obs-pill--cyan"}`}
+            data-testid="continuous-mission-badge"
+            {...explain(
+              "continuous-mission",
+              () => buildContinuousMissionBadgePopup(mission, activeStage),
+              "top"
+            )}
+          >
+            {mission.continuousMission
+              ? `FULL MISSION · ${mission.activeLeg}`
+              : `CONTINUOUS · ${mission.activeLeg}`}
+          </span>
+        </div>
+      )}
       <div className="obs-phone-choices">
         {MISSION_STAGES.map((stage) => (
           <button

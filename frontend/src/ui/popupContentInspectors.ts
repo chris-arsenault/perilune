@@ -13,6 +13,7 @@ import {
   type LandingRadarBeam,
   type LaunchVehicleTelemetry,
   type LvdcSnapshot,
+  type MissionContinuityTelemetry,
   type MissionStageId,
   type RcsJetState,
   type VehicleState6Dof,
@@ -21,6 +22,7 @@ import {
   agc15ToSigned,
   decodeAgc16,
   formatDistance,
+  formatGet,
   formatMass,
   formatOctal,
   formatRadAsDeg,
@@ -1613,5 +1615,168 @@ export function buildCsmRcsJetPopup(jet: RcsJetState): PopupContent {
       ? `Actively firing ${jet.thrustN.toFixed(0)} N hypergolic pulse under CMC attitude command.`
       : `Service Module R-4D thruster idle (${jet.pulseCount} pulses fired so far).`,
     tone: jet.firing ? "amber" : "muted",
+  };
+}
+
+/* ============================================================================
+ * Continuous Mission Continuity, LM-5 Hardware & Propellant Tree Popups
+ * ============================================================================ */
+
+export function buildMissionContinuityOverviewPopup(
+  mission: MissionContinuityTelemetry
+): PopupContent {
+  const tone: PopupTone = mission.continuousMission ? "emerald" : "cyan";
+  return {
+    category: "MISSION",
+    title: "SEAMLESS CONTINUOUS MISSION",
+    badge: {
+      label: mission.continuousMission
+        ? `FULL · ${mission.activeLeg}`
+        : `CKPT · ${mission.activeLeg}`,
+      tone,
+    },
+    what: "Tracks the single unbroken Apollo 11 flight state across all three mission legs (LAUNCH → CISLUNAR → DESCENT) with zero background resets.",
+    howToRead:
+      "Every leg boundary uses an exact mathematical frame handoff (kscEnuToEci, moonInertialToTranquilityEnu) preserving actual 6-DOF kinematics, GET, and propellant tanks.",
+    now: `LEG ${mission.activeLeg} · GET ${formatGet(mission.missionElapsedSec)} · ${mission.handoffCount} exact handoff${mission.handoffCount === 1 ? "" : "s"}`,
+    means: mission.continuousMission
+      ? "Flying continuously from Pad 39A through Earth orbit, cislunar transfer, and Tranquility Base touchdown without resetting vehicle state."
+      : "Started from an exploration/debug checkpoint and continuing seamlessly forward across subsequent mission legs.",
+    tone,
+  };
+}
+
+export function buildMissionGearPopup(mission: MissionContinuityTelemetry): PopupContent {
+  const frac = Math.max(0, Math.min(1, safeFinite(mission.propellants.lmGearDeployFrac, 0)));
+  const pct = Math.round(frac * 100);
+  const deployed = frac >= 0.999;
+  const deploying = frac > 0.001 && !deployed;
+  const tone: PopupTone = deployed ? "emerald" : deploying ? "amber" : "muted";
+  const badgeLabel = deployed ? "DEPLOYED 100%" : deploying ? `DEPLOYING ${pct}%` : "STOWED 0%";
+  const means = deployed
+    ? "All four LM-5 Eagle landing gear legs and 1.7 m contact probes are extended and downlocked for Powered Descent and touchdown."
+    : deploying
+      ? `Pyrotechnic uplock released after LM undocking — four landing legs unfolding (${pct}% deployed).`
+      : "LM-5 Eagle's four landing gear legs remain folded inside the Saturn V SLA fairing (carried folded from T+0 through TLI, TD&E, Coast, and LOI).";
+  return {
+    category: "VEHICLE",
+    title: "LM-5 EAGLE LANDING GEAR DEPLOYMENT",
+    badge: { label: badgeLabel, tone },
+    what: "Tracks the physical deployment fraction of LM-5 Eagle's four landing gear legs from folded stowage inside the Saturn V SLA at T+0 through full lunar-orbit extension.",
+    howToRead:
+      "0% STOWED IN SLA during launch & cislunar transfer → DEPLOYING % right after LM undocking in lunar orbit → 100% DEPLOYED & LOCKED before DOI and PDI.",
+    now: `${badgeLabel} · ${mission.propellants.lmUndocked ? "LM UNDOCKED" : "IN STACK / DOCKED"}`,
+    means,
+    tone,
+  };
+}
+
+export function buildMissionDockPopup(
+  mission: MissionContinuityTelemetry,
+  cislunar: CislunarTelemetry | null = null
+): PopupContent {
+  const undocked = mission.propellants.lmUndocked || mission.activeLeg === "DESCENT";
+  const stowed =
+    !undocked &&
+    (mission.activeLeg === "LAUNCH" ||
+      (cislunar !== null && !cislunar.lmDocked && cislunar.stackConfig === "SIVB_STACK"));
+  const extracting =
+    !undocked &&
+    !stowed &&
+    cislunar !== null &&
+    !cislunar.lmDocked &&
+    cislunar.stackConfig === "CSM_FREE_TDE";
+  const tone: PopupTone = undocked ? "emerald" : extracting ? "amber" : stowed ? "muted" : "cyan";
+  const label = undocked
+    ? "UNDOCKED"
+    : stowed
+      ? "STOWED IN SLA"
+      : extracting
+        ? "TD&E EXTRACTION"
+        : "DOCKED";
+  const means = undocked
+    ? "LM-5 Eagle has separated from CSM-107 Columbia in 110 km lunar orbit to execute DOI and Powered Descent while Columbia remains overhead."
+    : stowed
+      ? "LM-5 Eagle rides folded inside the Spacecraft-LM Adapter (SLA) atop the S-IVB third stage."
+      : extracting
+        ? "CSM-107 Columbia has turned 180° to dock with and extract LM-5 Eagle from the open SLA petals."
+        : "CSM-107 Columbia and LM-5 Eagle are hard-docked nose-to-nose through cislunar coast and LOI-1.";
+  return {
+    category: "VEHICLE",
+    title: "LM-5 / CSM-107 DOCKING STATE",
+    badge: { label, tone },
+    what: "Tracks the structural mating state of LM-5 Eagle across the continuous mission: SLA stowage → TD&E extraction → docked transfer → lunar orbit undocking.",
+    howToRead:
+      "STOWED IN SLA during Launch & TLI → DOCKED after TD&E through LOI-1 → UNDOCKED prior to DOI and Powered Descent.",
+    now: `${label} · LEG ${mission.activeLeg}`,
+    means,
+    tone,
+  };
+}
+
+export function buildMissionHandoffPopup(mission: MissionContinuityTelemetry): PopupContent {
+  const count = mission.handoffCount;
+  const tone: PopupTone = count > 0 ? "cyan" : "muted";
+  return {
+    category: "MISSION",
+    title: "EXACT COORDINATE FRAME HANDOFFS",
+    badge: { label: `${count} EXACT`, tone },
+    what: "Counts exact mathematical reference-frame transforms completed during this run (KSC ENU → Earth Inertial ECI after SECO-1, and Moon Inertial → Tranquility Base ENU after DOI).",
+    howToRead:
+      "These are pure mathematical coordinate conversions (kscEnuToEci, moonInertialToTranquilityEnu) — NOT checkpoint resets. Position, velocity, attitude, GET, and remaining fuel transfer bit-for-bit.",
+    now: `${count} frame transform${count === 1 ? "" : "s"} completed · Active leg: ${mission.activeLeg}`,
+    means:
+      count === 0
+        ? "Still in the initial coordinate frame — no frame handoffs executed yet."
+        : count === 1
+          ? "Completed 1 exact mathematical frame handoff with zero state or propellant reset."
+          : `Completed ${count} exact mathematical frame handoffs (Earth Launch → Cislunar 3-Body → Lunar Tranquility ENU) with zero state resets.`,
+    tone,
+  };
+}
+
+export function buildMissionManeuverWindowsPopup(
+  mission: MissionContinuityTelemetry
+): PopupContent {
+  const parts: string[] = [];
+  if (mission.tliWindowSec !== null) {
+    parts.push(`TLI GET ${formatGet(mission.tliWindowSec)}`);
+  }
+  if (mission.mcc2DeltaVMps !== null) {
+    parts.push(`MCC-2 ${safeFinite(mission.mcc2DeltaVMps, 0).toFixed(2)} m/s`);
+  }
+  if (mission.doiWindowSec !== null) {
+    parts.push(`DOI GET ${formatGet(mission.doiWindowSec)}`);
+  }
+  return {
+    category: "GUIDANCE",
+    title: "DYNAMICALLY SOLVED MANEUVER WINDOWS",
+    badge: { label: `${parts.length} SOLVED`, tone: parts.length > 0 ? "cyan" : "muted" },
+    what: "Displays live burn windows and midcourse trim magnitudes solved directly from the spacecraft's actual continuous 6-DOF orbital state — never hardcoded checkpoint values.",
+    howToRead:
+      "TLI Window is computed from live Earth Parking Orbit phase against the Moon's 3D ephemeris; MCC-2 ΔV trims arrival to the 110 km far-side lunar perilune; DOI Window times descent orbit insertion for Tranquility Base overflight.",
+    now: parts.length > 0 ? parts.join(" · ") : "NO ACTIVE MANEUVER WINDOW",
+    means:
+      parts.length > 0
+        ? "Autonomous mission guidance solved these maneuver parameters from your exact live trajectory."
+        : "Maneuver windows appear once the spacecraft enters Earth Parking Orbit, Translunar Coast, or Lunar Orbit.",
+    tone: parts.length > 0 ? "cyan" : "muted",
+  };
+}
+
+export function buildMissionPropellantTreePopup(mission: MissionContinuityTelemetry): PopupContent {
+  const p = mission.propellants;
+  const lmDpsKg = Math.max(0, safeFinite(p.lmDpsFuelKg, 0) + safeFinite(p.lmDpsOxKg, 0));
+  return {
+    category: "VEHICLE",
+    title: "UNIFIED MISSION STACK PROPELLANT TREE",
+    badge: { label: "ZERO RESET", tone: "emerald" },
+    what: "Tracks every propellant tank across the entire Saturn V + CSM-107 + LM-5 stack from Pad 39A T+0 through Tranquility Base touchdown: S-IC, S-II, S-IVB, CSM SPS, LM DPS, and LM APS.",
+    howToRead:
+      "Notice S-IVB fuel is shared continuously between Earth Orbit Insertion (Burn 1) and TLI (Burn 2), while CSM SPS and LM-5 DPS/APS tanks ride fully loaded from T+0 with zero refills or resets.",
+    now: `S-IC ${formatMass(p.s1cPropKg)} · S-II ${formatMass(p.s2PropKg)} · S-IVB ${formatMass(p.s4bPropKg)} · SPS ${formatMass(p.spsPropKg)} · LM DPS ${formatMass(lmDpsKg)} · LM APS ${formatMass(p.lmApsPropKg)}`,
+    means:
+      "All vehicle masses and propellant budgets remain strictly conserved across every coordinate handoff from liftoff to lunar touchdown.",
+    tone: "emerald",
   };
 }

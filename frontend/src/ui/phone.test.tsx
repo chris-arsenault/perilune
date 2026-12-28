@@ -7,6 +7,7 @@ import {
   CISLUNAR_LOI_STAGE,
   DEFAULT_PERTURBATIONS,
   LAUNCH_TLI_STAGE,
+  POWERED_DESCENT_STAGE,
   type LvdcSnapshot,
   type SimCommand,
   type VectorRendererHandle,
@@ -267,6 +268,91 @@ describe("Phone layout", () => {
       })
     );
     expect(get("lvdc-authority-badge").textContent).toBe("CMC PRI");
+  });
+
+  it("auto-syncs activeStage and time-scale options on continuous mission handoffs without sending LOAD_STAGE", () => {
+    let emit: (msg: WorkerToUiMessage) => void = () => {};
+    const liveClient: SimClient = {
+      send: (command) => sent.push(command),
+      subscribe: (listener) => {
+        emit = listener;
+        return () => {};
+      },
+      dispose: () => {},
+    };
+    const baseLaunch = createStageController("LAUNCH_TLI", "LAUNCH_FULL").getSnapshot();
+    const baseMission = {
+      continuousMission: true,
+      activeLeg: "LAUNCH" as const,
+      missionElapsedSec: 600,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 70_000,
+        spsPropKg: 18_100,
+        smRcsPropKg: 600,
+        lmDpsFuelKg: 3_154,
+        lmDpsOxKg: 5_046,
+        lmApsPropKg: 2_319,
+        lmRcsPropKg: 287,
+        lmGearDeployFrac: 0,
+        lmUndocked: false,
+      },
+      handoffCount: 0,
+      tliWindowSec: 9_856,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+    };
+
+    act(() => root.render(<App simClient={liveClient} rendererFactory={createRenderer} />));
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: { ...baseLaunch, stage: LAUNCH_TLI_STAGE, mission: baseMission },
+      })
+    );
+    expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
+
+    // Seamless transition to CISLUNAR_LOI exposes 4096× without sending LOAD_STAGE
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseLaunch,
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "LM_UNDOCKING",
+          mission: { ...baseMission, activeLeg: "CISLUNAR", handoffCount: 1 },
+        },
+      })
+    );
+    expect(sent.filter((c) => c.type === "LOAD_STAGE")).toHaveLength(0);
+    const cislunarOptions = Array.from((get("phone-time-scale") as HTMLSelectElement).options).map(
+      (o) => o.value
+    );
+    expect(cislunarOptions).toContain("4096");
+
+    // Seamless transition to POWERED_DESCENT clamps warp options back to 16×
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseLaunch,
+          stage: POWERED_DESCENT_STAGE,
+          phase: "P63_BRAKING",
+          mission: { ...baseMission, activeLeg: "DESCENT", handoffCount: 2 },
+        },
+      })
+    );
+    expect(sent.filter((c) => c.type === "LOAD_STAGE")).toHaveLength(0);
+    const descentOptions = Array.from((get("phone-time-scale") as HTMLSelectElement).options).map(
+      (o) => o.value
+    );
+    expect(descentOptions).not.toContain("4096");
+    expect(descentOptions).toContain("16");
+
+    // Continuous badge lives inside Menu drawer
+    act(() => get("phone-menu").click());
+    expect(get("continuous-mission-badge").textContent).toBe("FULL MISSION · DESCENT");
   });
 });
 

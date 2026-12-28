@@ -4,6 +4,7 @@ import {
   MOON_BODY,
   RAD_TO_DEG,
   SLOSH_MAX_ANGLE_RAD,
+  type MissionContinuityTelemetry,
   type MissionEvent,
   type RcsQuadId,
   type VehicleState6Dof,
@@ -26,10 +27,12 @@ import {
   buildPropulsionPopup,
 } from "../popupContentInspectors";
 import { GimbalCrosshairSvg } from "./GimbalCrosshairSvg";
+import { MissionContinuitySection } from "./MissionContinuitySection";
 import { MissionEventLog } from "./MissionEventLog";
 
 export interface LmVehicleSectionProps {
   vehicle: VehicleState6Dof;
+  mission?: MissionContinuityTelemetry | null;
   events: readonly MissionEvent[];
 }
 
@@ -37,7 +40,7 @@ const GIMBAL_MAX_DEG = DPS_GIMBAL_MAX_RAD * RAD_TO_DEG;
 const SLOSH_MAX_DEG = SLOSH_MAX_ANGLE_RAD * RAD_TO_DEG;
 const RCS_QUADS: readonly RcsQuadId[] = [1, 2, 3, 4];
 
-export function LmVehicleSection({ vehicle, events }: LmVehicleSectionProps) {
+export function LmVehicleSection({ vehicle, mission = null, events }: LmVehicleSectionProps) {
   const explain = useExplain();
   const { mass, propellant, dps, rcsJets, legs } = vehicle;
   const propulsion = resolveActivePropulsion(vehicle, null, MOON_BODY.surfaceGravityMps2);
@@ -423,6 +426,8 @@ export function LmVehicleSection({ vehicle, events }: LmVehicleSectionProps) {
           })}
         </div>
       </section>
+
+      {mission && <MissionContinuitySection mission={mission} />}
 
       <MissionEventLog events={events} />
     </div>

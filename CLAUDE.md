@@ -4,11 +4,19 @@ Every push to `main` publishes this page to https://frontierarcana.com/perilune/
 
 ## Overview
 
-Perilune is a static-only, opcode-level Block II Apollo Guidance Computer (AGC) observatory and 6-DOF super-HD wireframe simulator spanning three Apollo 11 mission stages:
+Perilune is a static-only, opcode-level Block II Apollo Guidance Computer (AGC) observatory and 6-DOF super-HD wireframe simulator flying Apollo 11 as a **single seamless, continuous zero-reset mission** from Kennedy Space Center Launch Complex 39A to Statio Tranquillitatis (Sea of Tranquility):
 
-- **`LAUNCH_TLI`** — Saturn V (SA-506) ascent from KSC LC-39A through Max-Q, S-IC/S-II/S-IVB staging, and Earth Parking Orbit insertion (`SECO-1`).
-- **`CISLUNAR_LOI`** — S-IVB Trans-Lunar Injection (`TLI` / `SECO-2`), Transposition, Docking & Extraction (`TD&E`), 3-body Translunar Coast with Passive Thermal Control, and far-side SPS Lunar Orbit Insertion (`LOI-1`).
-- **`POWERED_DESCENT`** — LM-5 Eagle Powered Descent from PDI (`P63`) through High Gate (`P64`), Terminal Landing (`P65`/`P66`), and Statio Tranquillitatis touchdown (`P68`).
+- **`LAUNCH_TLI`** — Saturn V (SA-506) ascent from KSC LC-39A through Max-Q, S-IC/S-II/S-IVB staging, and Earth Parking Orbit insertion (`SECO-1`), carrying folded-gear LM-5 Eagle inside the SLA and the full mission propellant tree (`FullVehiclePropellantTree`) from `T+0`.
+- **`CISLUNAR_LOI`** — Exact `kscEnuToEci` frame handoff from EPO into dynamically solved S-IVB Trans-Lunar Injection (`TLI` / `SECO-2`), Transposition, Docking & Extraction (`TD&E`), 3-body Translunar Coast with Passive Thermal Control & `MCC-2`, far-side SPS Lunar Orbit Insertion (`LOI-1`), LM-5 Eagle undocking & landing-gear deployment (`LM_UNDOCKING`), and Descent Orbit Insertion (`DOI_BURN`).
+- **`POWERED_DESCENT`** — Exact `moonInertialToTranquilityEnu` frame handoff from DOI into LM-5 Eagle Powered Descent from PDI (`P63`) through High Gate (`P64`), Terminal Landing (`P65`/`P66`), and Statio Tranquillitatis touchdown (`P68`) with CSM-107 Columbia orbiting overhead.
+
+The default entry preset is `FULL_MISSION` on `LAUNCH_TLI` (a single unbroken LC-39A → Moon flight). Stage tabs (`LAUNCH` / `CISLUNAR` / `DESCENT`) and scenario presets (such as `MAX_Q`, `TDE_DOCKING`, `LUNAR_ORBIT_DOI`, `ALARM_1202`, `FINAL_HOVER`) act strictly as **jump-in exploration and debug checkpoints**—from any checkpoint, the simulation continues seamlessly forward across subsequent mission legs.
+
+### Zero-Reset Continuity & Framing Invariants
+
+- **Folded-Gear LM-5 & Full Propellant Continuity from `T+0`**: LM-5 Eagle rides stowed with folded landing gear (`lmGearDeployFrac = 0`) inside the Saturn V SLA from Pad 39A liftoff, and S-IVB / CSM SPS / LM DPS & APS propellants are tracked continuously in `FullVehiclePropellantTree` with zero refills or checkpoint resets.
+- **Exact Coordinate Frame Handoffs**: Leg transitions (`LAUNCH -> CISLUNAR` via `kscEnuToEci`, `CISLUNAR -> DESCENT` via `moonInertialToTranquilityEnu` on a 3D inclined Earth–Moon ephemeris) are pure mathematical frame transforms preserving exact 6-DOF position, velocity, attitude, angular rate, GET/MET, mass, and propellants (`handoffCount` increments; state is never reset).
+- **Bounding-Sphere + HUD Safe-Area Camera Framing**: Default and transition camera distances are derived mathematically from the active spacecraft stack's bounding sphere, viewport aspect ratio, and the unobstructed HUD safe area between the open left/right docks and top/bottom chrome so vehicles remain centered without HUD overlap.
 
 ## Architecture Boundaries
 
@@ -20,8 +28,8 @@ All simulation, guidance, flight software, and computer emulation modules MUST r
 - `frontend/src/physics/` — Pure TypeScript 6-DOF rigid-body dynamics for Saturn V launch (US-76 atmosphere, transonic aero, 3-stage propulsion), Earth–Moon 3-body cislunar flight (S-IVB J-2, CSM SPS & 16-jet SM RCS), and LM-5 Powered Descent (lunar gravity, DPS & 16-jet RCS, IMU/PIPA quantization, 4-beam Landing Radar, and Tranquility Base crater/boulder terrain).
 - `frontend/src/fsw/` — Pure TypeScript clean-room Block II `.agc` flight software ROM images: Colossus 249 (`P11` Launch Monitor/Backup, `P15`/`P20`/`P00`/`P40` Cislunar & LOI) and Luminary 099 (`P63`–`P68` Klumpp Powered Descent guidance & phase-plane DAP).
 - `frontend/src/crew/` — Pure TypeScript Apollo 11 crew: the scripted `AutomatedCrew` that acts in AUTO (procedures, alarm response), the voice callout tape, and the hand controller mirror. It sees the clock and the DSKY, and acts through the same commands a person uses.
-- `frontend/src/sim/` — Pure TypeScript headless simulation loops for all 3 stages (`LaunchSimulation`, `CislunarSimulation`, `MissionSimulation`), computer-to-vehicle hardware I/O wiring, AGC telemetry decoding, scenario presets, and Web Worker entry point.
-- `frontend/src/renderer/` — WebGL2 super-HD anti-aliased wireframe & volumetric bloom renderer (Saturn V, CSM/S-IVB/LM spacecraft meshes, Earth/Moon bodies, terrain contour mesh, radar cones, velocity/thrust vectors, LPD reticle, trajectory ribbons).
+- `frontend/src/sim/` — Pure TypeScript headless simulation loops for all 3 legs and the unified continuous mission orchestrator (`UnifiedMissionSimulation`, `LaunchSimulation`, `CislunarSimulation`, `MissionSimulation`), computer-to-vehicle hardware I/O wiring, AGC telemetry decoding, scenario jump-in checkpoints, and Web Worker entry point.
+- `frontend/src/renderer/` — WebGL2 super-HD anti-aliased wireframe & volumetric bloom renderer (Saturn V, CSM/S-IVB/LM spacecraft meshes with animated SLA petals and folding/deploying LM landing gear, Earth/Moon bodies, terrain contour mesh, radar cones, velocity/thrust vectors, LPD reticle, trajectory ribbons, and bounding-sphere + HUD safe-area camera framing).
 - `frontend/src/audio/` — Web Audio sound effects and stage-reactive soundtrack.
 - `frontend/src/ui/` — React HUD, authentic Block II DSKY console, live AGC core/opcode inspector, DAP phase-plane oscilloscope, FDAI 8-ball, mission timeline controls, and the introduction: splash screen, help window (`helpContent.ts`) and driver.js tour (`guidedTour.ts`). Phones get their own layout (`PhoneShell.tsx`): the 3D view plus one panel at a time, reusing the desktop panels.
 

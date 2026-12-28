@@ -38,6 +38,7 @@ import {
   buildCislunarStatusBadgePopup,
   buildClockPopup,
   buildContactLightPopup,
+  buildContinuousMissionBadgePopup,
   buildDockTogglePopup,
   buildHelpButtonPopup,
   buildLaunchGLoadPopup,
@@ -116,6 +117,10 @@ function formatCislunarStatusBadge(
       return cislunar?.engineIgnited ? "LOI-1 · SPS" : "LOI-1";
     case "LUNAR_ORBIT":
       return "MOON ORB";
+    case "LM_UNDOCKING":
+      return "LM UNDOCK";
+    case "DOI_BURN":
+      return cislunar?.engineIgnited ? "DOI · DPS" : "DOI";
     default:
       return "CISLUNAR";
   }
@@ -188,10 +193,13 @@ export function TopBar({
       : null;
   const lvdcBadge = lvdc ? lvdcAuthorityBadge(lvdc.authority) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
+  const mission = snapshot?.mission ?? null;
   const stagePresets = presetsForStage(activeStage);
   const stageCameras = camerasForStage(activeStage);
   const stageOverlays = overlaysForStage(activeStage);
-  const stageTimeScales = timeScalesForStage(activeStage);
+  const effectiveMaxTimeScale =
+    snapshot?.stage.id === activeStage ? snapshot.stage.maxTimeScale : undefined;
+  const stageTimeScales = timeScalesForStage(activeStage, effectiveMaxTimeScale);
   const activeOverlayCount = stageOverlays.reduce(
     (acc, item) => acc + (overlays[item.key] ? 1 : 0),
     0
@@ -202,7 +210,7 @@ export function TopBar({
   const cislunarStatusTone =
     phase === "LUNAR_ORBIT"
       ? "emerald"
-      : cislunar?.engineIgnited || phase === "TDE_DOCKING"
+      : cislunar?.engineIgnited || phase === "TDE_DOCKING" || phase === "LM_UNDOCKING"
         ? "amber"
         : "cyan";
   const cislunarSoiTone = cislunar?.losBehindMoon
@@ -544,6 +552,19 @@ export function TopBar({
       {/* Row 2: Scenario Presets & Transport Controls */}
       <div className="obs-topbar-row obs-topbar-row--controls">
         <div className="obs-topbar-group" role="group" aria-label="Scenario Presets">
+          {mission && (
+            <span
+              className={`obs-pill ${mission.continuousMission ? "obs-pill--emerald" : "obs-pill--cyan"}`}
+              data-testid="continuous-mission-badge"
+              {...explain(
+                "continuous-mission",
+                () => buildContinuousMissionBadgePopup(mission, activeStage),
+                "bottom"
+              )}
+            >
+              {mission.continuousMission ? "FULL MISSION" : "CONTINUOUS"}
+            </span>
+          )}
           <span className="obs-micro-label">PRESET</span>
           <div className="obs-seg">
             {stagePresets.map((preset) => (

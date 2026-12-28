@@ -22,13 +22,15 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
           PERILUNE
         </h1>
         <p className="obs-splash-lead">
-          Apollo 11, flown by a working copy of its guidance computer.
+          Apollo 11, flown continuously from Pad 39A to the Moon by its working guidance computers.
         </p>
         <p>
-          Watch the Saturn V climb to orbit, follow Columbia to the Moon, or see Eagle land. IBM's
-          Instrument Unit LVDC steers Saturn V boost and S-IVB TLI while an emulated Block II Apollo
-          Guidance Computer monitors, backs up, and takes full primary command from TD&amp;E through
-          lunar touchdown. You can also take the controls yourself.
+          Perilune flies the full unbroken mission with zero resets: Saturn V liftoff, Earth orbit,
+          TLI, docking, three days of cislunar coast, lunar orbit, Eagle undocking &amp; gear
+          deployment, and Tranquility Base touchdown. IBM&apos;s Instrument Unit LVDC steers Saturn
+          V boost and S-IVB TLI while an emulated Block II Apollo Guidance Computer monitors, backs
+          up, and takes full primary command from TD&amp;E through landing. Jump straight to any
+          milestone checkpoint anytime, or take the controls yourself.
         </p>
         <ul className="obs-splash-learn">
           <li>

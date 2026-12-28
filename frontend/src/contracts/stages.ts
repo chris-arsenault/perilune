@@ -93,7 +93,7 @@ export const LAUNCH_TLI_STAGE: MissionStageDescriptor = {
   frame: EARTH_KSC_FRAME_DESCRIPTOR,
   activeVehicle: "SATURN_V",
   flightComputer: "LVDC",
-  presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
+  presets: ["FULL_MISSION", "LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
   maxTimeScale: 16,
   defaultControlMode: {
     AUTO: "PGNS_AUTO",
@@ -110,7 +110,14 @@ export const CISLUNAR_LOI_STAGE: MissionStageDescriptor = {
   frame: EARTH_INERTIAL_FRAME_DESCRIPTOR,
   activeVehicle: "CSM_COLUMBIA",
   flightComputer: "CMC_COLOSSUS",
-  presets: ["TLI_FULL", "TLI_BURN", "TDE_DOCKING", "TRANSLUNAR_COAST", "LOI_BURN"],
+  presets: [
+    "TLI_FULL",
+    "TLI_BURN",
+    "TDE_DOCKING",
+    "TRANSLUNAR_COAST",
+    "LOI_BURN",
+    "LUNAR_ORBIT_DOI",
+  ],
   maxTimeScale: 4096,
   defaultControlMode: {
     AUTO: "PGNS_AUTO",

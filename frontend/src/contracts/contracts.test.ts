@@ -328,7 +328,7 @@ describe("Perilune shared domain contracts", () => {
       frame: EARTH_KSC_FRAME_DESCRIPTOR,
       activeVehicle: "SATURN_V",
       flightComputer: "LVDC",
-      presets: ["LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
+      presets: ["FULL_MISSION", "LAUNCH_FULL", "MAX_Q", "STAGING_S1C", "SII_BURN", "ORBIT_INSERT"],
       maxTimeScale: 16,
       defaultControlMode: {
         AUTO: "PGNS_AUTO",
@@ -345,7 +345,7 @@ describe("Perilune shared domain contracts", () => {
     expect(getStageDescriptor("LAUNCH_TLI")).toBe(LAUNCH_TLI_STAGE);
     expect(getStageDescriptor("CISLUNAR_LOI")).toBe(CISLUNAR_LOI_STAGE);
     expect(getStageDescriptor("POWERED_DESCENT")).toBe(POWERED_DESCENT_STAGE);
-    expect(getDefaultPresetForStage("LAUNCH_TLI")).toBe("LAUNCH_FULL");
+    expect(getDefaultPresetForStage("LAUNCH_TLI")).toBe("FULL_MISSION");
     expect(getDefaultPresetForStage("CISLUNAR_LOI")).toBe("TLI_FULL");
     expect(getDefaultPresetForStage("POWERED_DESCENT")).toBe("PDI_FULL");
     expect(() => getStageDescriptor("LUNAR_ASCENT_RENDEZVOUS")).toThrow(/not defined/i);
@@ -359,7 +359,14 @@ describe("Perilune shared domain contracts", () => {
       frame: EARTH_INERTIAL_FRAME_DESCRIPTOR,
       activeVehicle: "CSM_COLUMBIA",
       flightComputer: "CMC_COLOSSUS",
-      presets: ["TLI_FULL", "TLI_BURN", "TDE_DOCKING", "TRANSLUNAR_COAST", "LOI_BURN"],
+      presets: [
+        "TLI_FULL",
+        "TLI_BURN",
+        "TDE_DOCKING",
+        "TRANSLUNAR_COAST",
+        "LOI_BURN",
+        "LUNAR_ORBIT_DOI",
+      ],
       maxTimeScale: 4096,
       defaultControlMode: {
         AUTO: "PGNS_AUTO",

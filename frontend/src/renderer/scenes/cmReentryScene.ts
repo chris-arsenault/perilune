@@ -629,7 +629,7 @@ export class CmReentryScene implements SceneDriver {
         5_000,
         Math.min(earthDistTrue - EARTH_RADIUS, moonDistTrue - MOON_RADIUS)
       );
-      const backdropNear = clamp(minSurfaceClearanceM * 0.12, 5_000, 100_000);
+      const backdropNear = clamp(minSurfaceClearanceM * 0.08, 2_000, 100_000);
       const backdropFar = Math.max(800_000_000, Math.max(earthDistTrue, moonDistTrue) * 1.5);
       mat4Perspective(
         camera.fovDeg * DEG_TO_RAD,
@@ -723,13 +723,14 @@ export class CmReentryScene implements SceneDriver {
     const timeSec = nowMs * 0.001;
     drawLists.lighting.timeSec = timeSec;
 
-    // Analytical ray-marched real-scale Earth Rayleigh/Mie atmosphere & Moon Earthshine limb
+    // Analytical ray-marched real-scale Earth Rayleigh/Mie atmosphere (~140.2 km, strictly below 185.2 km LEO)
+    // & Moon Earthshine limb (~13.9 km, strictly below 15.2 km DOI perilune)
     if (activeGraphics.rayMarchedAtmosphere) {
       if (useBackdrop) {
         drawLists.pushBackdropAtmosphere(
           this.earthCamRel,
           EARTH_RADIUS,
-          EARTH_RADIUS * 1.06,
+          EARTH_RADIUS * 1.022,
           APOLLO11_SUN_DIR_ECI,
           ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
           1.05,
@@ -738,7 +739,7 @@ export class CmReentryScene implements SceneDriver {
         drawLists.pushBackdropAtmosphere(
           this.moonCamRel,
           MOON_RADIUS,
-          MOON_RADIUS * 1.045,
+          MOON_RADIUS * 1.008,
           APOLLO11_SUN_DIR_ECI,
           ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB,
           0.8,
@@ -748,7 +749,7 @@ export class CmReentryScene implements SceneDriver {
         drawLists.pushAtmosphere(
           this.earthCamRel,
           EARTH_RADIUS,
-          EARTH_RADIUS * 1.06,
+          EARTH_RADIUS * 1.022,
           APOLLO11_SUN_DIR_ECI,
           ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
           1.05,
@@ -757,7 +758,7 @@ export class CmReentryScene implements SceneDriver {
         drawLists.pushAtmosphere(
           this.moonCamRel,
           MOON_RADIUS,
-          MOON_RADIUS * 1.045,
+          MOON_RADIUS * 1.008,
           APOLLO11_SUN_DIR_ECI,
           ATMOSPHERE_KIND.MOON_EARTHSHINE_LIMB,
           0.8,

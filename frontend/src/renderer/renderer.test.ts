@@ -8620,4 +8620,184 @@ describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pip
 
     renderer.dispose();
   });
+
+  it("Phase A review regressions: real-scale atmosphere shell clearance at 185 km LEO / 122 km pre-EI / 15 km DOI, isolated ENU FREE_ORBIT distanceM, and non-focused body near-plane protection", () => {
+    // 1. [Sev-1] Real-scale atmosphere outerRadiusM stays below 185.2 km LEO & 15.2 km DOI,
+    //    and AtmospherePipeline uses depth-tested icosphere at 185 km LEO vs sky triangle at 122 km pre-EI!
+    const mockGl = makeMockWebGL2Context();
+    const atmo = new AtmospherePipeline(mockGl.gl);
+    const viewMat = mat4LookAtCameraRelative([0, 0, -100], [0, 1, 0]);
+    const projMat = mat4Perspective(46 * DEG_TO_RAD, 16 / 9, 14_000, 800_000_000);
+    const vpMat = mat4Multiply(projMat, viewMat);
+
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    const stubCtx: SceneContext = {
+      gl: { STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8 } as unknown as WebGL2RenderingContext,
+      linePipeline: {
+        createLineBuffer: () =>
+          ({
+            segmentCount: 0,
+            upload(b: LineSegmentBatch) {
+              (this as { segmentCount: number }).segmentCount = b.segmentCount;
+            },
+            dispose: () => {},
+          }) as unknown as GpuLineBuffer,
+        createSolidMesh: (data: { indices: Uint32Array }) =>
+          ({
+            indexCount: data.indices.length,
+            silhouetteEdgeCount: 12,
+            upload(next: { indices: Uint32Array }) {
+              (this as { indexCount: number }).indexCount = next.indices.length;
+            },
+            dispose: () => {},
+          }) as unknown as GpuSolidMesh,
+      } as unknown as LinePipeline,
+    };
+
+    const cisScene = new CislunarScene();
+    cisScene.initGpu(stubCtx);
+    const camCtrl = new CameraController();
+    camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    const leoSnap = makePhase1CislunarSnapshot({
+      positionEciM: [EARTH_RADIUS + 185_200, 0, 0],
+      stackConfig: "SIVB_STACK",
+    });
+    camCtrl.setMode("CHASE_ORBIT");
+    camCtrl.update(leoSnap, 1 / 60);
+    drawLists.reset();
+    cisScene.prepareFrame(
+      stubCtx,
+      leoSnap,
+      camCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vpMat,
+      1000,
+      drawLists
+    );
+    expect(drawLists.backdropAtmosphereCount).toBe(2);
+    const earthAtmo = drawLists.backdropAtmospheres[0];
+    const moonAtmo = drawLists.backdropAtmospheres[1];
+    expect(earthAtmo.outerRadiusM).toBeCloseTo(EARTH_RADIUS * 1.022, 0);
+    expect(earthAtmo.outerRadiusM - EARTH_RADIUS).toBeLessThan(185_200);
+    expect(moonAtmo.outerRadiusM).toBeCloseTo(MOON_RADIUS * 1.008, 0);
+    expect(moonAtmo.outerRadiusM - MOON_RADIUS).toBeLessThan(15_240);
+
+    // 185.2 km LEO -> bounded depth-tested 3D icosphere (drawElements), NOT fullscreen sky triangle!
+    const elemBeforeLeo = mockGl.drawElementsCalls;
+    const arrBeforeLeo = mockGl.drawArraysCalls;
+    atmo.draw(
+      {
+        ...earthAtmo,
+        centerCamRel: [0, 0, -(EARTH_RADIUS + 185_200)],
+      },
+      vpMat,
+      viewMat,
+      projMat,
+      800_000_000
+    );
+    expect(mockGl.drawElementsCalls).toBe(elemBeforeLeo + 1);
+    expect(mockGl.drawArraysCalls).toBe(arrBeforeLeo);
+
+    // 122 km pre-EI approach -> gracefully uses fullscreen sky triangle (drawArrays)!
+    const elemBeforeEi = mockGl.drawElementsCalls;
+    const arrBeforeEi = mockGl.drawArraysCalls;
+    atmo.draw(
+      {
+        ...earthAtmo,
+        centerCamRel: [0, 0, -(EARTH_RADIUS + 122_000)],
+      },
+      vpMat,
+      viewMat,
+      projMat,
+      800_000_000
+    );
+    expect(mockGl.drawArraysCalls).toBe(arrBeforeEi + 1);
+    expect(mockGl.drawElementsCalls).toBe(elemBeforeEi);
+
+    cisScene.dispose();
+    atmo.dispose();
+
+    // 2. [Sev-2] Zooming to 3,500,000 km in ECI TRANSEARTH_COAST FREE_ORBIT must NOT corrupt
+    //    EARTH_RECOVERY_ENU starting distanceM (480 m) or wind past its 2,500 km clamp!
+    const reentryCtrl = new CameraController();
+    reentryCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    reentryCtrl.setMode("FREE_ORBIT");
+    const eciCoastSnap = makeMockReentrySnapshot({
+      phase: "TRANSEARTH_COAST",
+      recoveryEnu: false,
+      positionM: [180_000_000, -25_000_000, 0],
+    });
+    reentryCtrl.update(eciCoastSnap, 1 / 60);
+    for (let i = 0; i < 20; i++) {
+      reentryCtrl.zoom(2.0);
+    }
+    for (let i = 0; i < 60; i++) {
+      reentryCtrl.update(eciCoastSnap, 0.1);
+    }
+    expect(reentryCtrl.getCameraState().distanceM).toBeGreaterThan(3_000_000_000);
+
+    // Cross Entry Interface into EARTH_RECOVERY_ENU -> starts cleanly at ~480 m, NOT 2,500 km!
+    const entryEnuSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      positionM: [-180_000, 12_000, 56_000],
+      velocityMps: [6_400, -120, -520],
+    });
+    reentryCtrl.update(entryEnuSnap, 1 / 60);
+    expect(reentryCtrl.getCameraState().distanceM).toBeCloseTo(480, 0);
+
+    // Zooming out in EARTH_RECOVERY_ENU clamps strictly to 2,500 km (no dead-zone wind-up!)
+    for (let i = 0; i < 30; i++) {
+      reentryCtrl.zoom(2.0);
+    }
+    for (let i = 0; i < 40; i++) {
+      reentryCtrl.update(entryEnuSnap, 0.1);
+    }
+    expect(reentryCtrl.getCameraState().distanceM).toBeCloseTo(2_500_000, -2);
+    // Single 0.5x zoom-in immediately responds (proves p.distanceM didn't wind past 2,500 km)
+    reentryCtrl.zoom(0.5);
+    for (let i = 0; i < 40; i++) {
+      reentryCtrl.update(entryEnuSnap, 0.1);
+    }
+    expect(reentryCtrl.getCameraState().distanceM).toBeLessThan(1_500_000);
+
+    // 3. [Sev-2] ECI FREE_ORBIT near clip plane caps to <= 0.35 * minBodySurfaceClearanceM
+    //    so orbiting close behind a non-focused planet never slices open its front hemisphere!
+    const mapNearCtrl = new CameraController();
+    mapNearCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    mapNearCtrl.setMode("FREE_ORBIT");
+    mapNearCtrl.setMapFocus("MOON");
+    const moonFocusSnap = makePhase1CislunarSnapshot({
+      positionEciM: [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0],
+      stackConfig: "CSM_LM_DOCKED",
+    });
+    mapNearCtrl.update(moonFocusSnap, 1 / 60);
+    // Orbit around Moon to place camera on the Earth-Moon axis (az = -pi/2 -> total az = pi, el = 0)
+    // and zoom out to ~391,800 km so camera sits just ~1,000 km behind Earth's surface while targeting Moon!
+    mapNearCtrl.orbit(-Math.PI * 0.5, -0.62);
+    const defaultMoonDist = computeFramedDistanceM(MOON_RADIUS * 2.2, 50, 16 / 9, 0.32, 0.56, 0.84);
+    const desiredDist = EARTH_MOON_DISTANCE_M + EARTH_RADIUS + 1_000_000;
+    mapNearCtrl.zoom(desiredDist / defaultMoonDist);
+    for (let i = 0; i < 120; i++) {
+      mapNearCtrl.update(moonFocusSnap, 0.1);
+    }
+    const camSt = mapNearCtrl.getCameraState();
+    const camEci: Vec3 = [
+      moonFocusSnap.vehicle.positionEnuM[0] + camSt.positionEnuM[0],
+      moonFocusSnap.vehicle.positionEnuM[1] + camSt.positionEnuM[1],
+      moonFocusSnap.vehicle.positionEnuM[2] + camSt.positionEnuM[2],
+    ];
+    const earthSurfaceClearance = vec3Length(camEci) - EARTH_RADIUS;
+    expect(earthSurfaceClearance).toBeGreaterThan(EARTH_RADIUS * 0.07); // strictly outside 1.08*R_E
+    expect(earthSurfaceClearance).toBeLessThan(2_000_000); // ~1,000 km behind Earth while targeting Moon 392,000 km away
+    const [cappedNear, mapFar] = mapNearCtrl.computeNearFar();
+    // Uncapped near would be ~391,800 km * 0.004 = ~1,567 km (> 1,000 km Earth clearance -> slices Earth!)
+    // Capped near MUST be strictly <= 0.35 * earthSurfaceClearance so Earth's front hemisphere stays intact!
+    expect(cappedNear).toBeLessThanOrEqual(earthSurfaceClearance * 0.35 + 1);
+    expect(cappedNear).toBeLessThan(earthSurfaceClearance);
+    expect(cappedNear).toBeGreaterThanOrEqual(1_000);
+    expect(cappedNear).toBeLessThan(mapFar);
+  });
 });

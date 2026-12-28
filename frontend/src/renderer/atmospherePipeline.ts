@@ -7,16 +7,18 @@
  * deep-blue Earthshine lunar limb halos.
  *
  * Geometry & Depth Safety:
- *   - Outside a bounded celestial proxy (`camDist > outerRadius * 1.04` and
- *     fully within `farPlaneM`): renders front faces of a subdivision-2 unit
- *     icosphere scaled to `outerRadiusM * 1.04` with `DEPTH_TEST = LEQUAL`,
- *     `depthMask(false)`, and additive blending (`SRC_ALPHA, ONE`). Pass 1
- *     spacecraft and nearer-body occluders mask the atmosphere automatically.
+ *   - Outside a bounded celestial atmosphere (`camDist > outerRadius * 1.005` and
+ *     fully within `farPlaneM`): renders front faces of a subdivision-3 unit
+ *     icosphere scaled to `outerRadiusM * 1.004` (inradius > 1.0008) with
+ *     `DEPTH_TEST = LEQUAL`, `depthMask(false)`, and additive blending
+ *     (`SRC_ALPHA, ONE`). Pass 1 spacecraft and nearer-body occluders mask the
+ *     atmosphere automatically, keeping 185 km LEO cleanly on the depth-tested
+ *     icosphere path.
  *   - Inside or skimming a real-scale planetary atmosphere (`SaturnLaunchScene`,
- *     `CmReentryScene` Recovery ENU): renders a sky-depth fullscreen triangle
- *     (`z = 0.9999999`) with exact orthonormal view-ray reconstruction so the
- *     curved atmospheric limb glows cleanly above the solid Earth occluder
- *     and behind vehicles with zero far-plane clipping.
+ *     `CmReentryScene` Recovery ENU, `122 km` pre-EI approach): renders a
+ *     sky-depth fullscreen triangle (`z = 0.9999999`) with exact orthonormal
+ *     view-ray reconstruction so the curved atmospheric limb glows cleanly
+ *     above the solid Earth occluder and behind vehicles with zero clipping.
  *
  * All sphere coordinates are normalized by `outerRadiusM` in float64 on CPU
  * before uploading to WebGL2 to eliminate float32 catastrophic cancellation.
@@ -392,7 +394,7 @@ export class AtmospherePipeline {
     this.skyTanYLoc = gl.getUniformLocation(this.skyProg, "uTanHalfFovY");
     this.skyCommon = this.queryCommonUniforms(this.skyProg);
 
-    const sphere = buildUnitIcosphere(2);
+    const sphere = buildUnitIcosphere(3);
     this.sphereIndexCount = sphere.indices.length;
 
     const vao = gl.createVertexArray();
@@ -477,7 +479,7 @@ export class AtmospherePipeline {
 
     const camDist = Math.hypot(cx, cy, cz);
     const useSkyTriangle =
-      camDist <= outerR * 1.05 || (farPlaneM > 0 && camDist + outerR * 1.05 > farPlaneM * 0.94);
+      camDist <= outerR * 1.005 || (farPlaneM > 0 && camDist + outerR * 1.005 > farPlaneM * 0.94);
 
     if (useSkyTriangle) {
       // Sky-depth fullscreen triangle with exact orthonormal view-ray reconstruction
@@ -507,8 +509,9 @@ export class AtmospherePipeline {
       return;
     }
 
-    // Bounded 3D icosphere front-face pass for exact Pass 1 depth occlusion behind spacecraft & nearer bodies
-    const meshScale = outerR * 1.04;
+    // Bounded 3D subdivision-3 icosphere front-face pass (min face inradius ~0.9968 * 1.004 > 1.0)
+    // for exact Pass 1 depth occlusion behind spacecraft & nearer bodies (including 185 km LEO!)
+    const meshScale = outerR * 1.004;
     const m = this.modelMat;
     m[0] = meshScale;
     m[1] = 0;

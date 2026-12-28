@@ -2245,7 +2245,6 @@ export class CameraController {
       return;
     }
     if (this.mode === "FREE_ORBIT") {
-      p.distanceM = clamp(p.distanceM * factor, p.minDistM, p.maxDistM);
       const snap = this.lastSnapshot;
       const isReentryRecoveryEnu =
         this.stageId === "TEI_REENTRY_SPLASHDOWN" &&
@@ -2275,6 +2274,11 @@ export class CameraController {
         const maxZoom = cfg.maxDistM / Math.max(1, cfg.defaultDistM);
         p.zoomFactor = clamp((p.zoomFactor ?? 1) * factor, minZoom, maxZoom);
       } else {
+        p.distanceM = clamp(
+          p.distanceM * factor,
+          p.minDistM,
+          isReentryRecoveryEnu ? 2_500_000 : p.maxDistM
+        );
         p.zoomFactor = clamp((p.zoomFactor ?? 1) * factor, 0.002, 4.0);
       }
       return;
@@ -2482,7 +2486,45 @@ export class CameraController {
    * the vehicle window frame or distant planetary/cislunar horizons.
    */
   computeNearFar(): [number, number] {
-    return this.activeProfile.computeNearFar(this.mode, this.activeDistanceM, this.lastSnapshot);
+    const [rawNear, far] = this.activeProfile.computeNearFar(
+      this.mode,
+      this.activeDistanceM,
+      this.lastSnapshot
+    );
+    if (this.mode !== "FREE_ORBIT") {
+      return [rawNear, far];
+    }
+    const snap = this.lastSnapshot;
+    const isReentryRecoveryEnu =
+      this.stageId === "TEI_REENTRY_SPLASHDOWN" &&
+      (snap?.stage?.frame?.id === "EARTH_RECOVERY_ENU" ||
+        (snap?.stage?.frame?.id !== "EARTH_INERTIAL" &&
+          (snap?.phase === "ENTRY_INTERFACE" ||
+            snap?.phase === "ENTRY_PLASMA" ||
+            snap?.phase === "DROGUE_DEPLOY" ||
+            snap?.phase === "MAIN_CHUTES" ||
+            snap?.phase === "SPLASHDOWN")));
+    const isEciMap =
+      this.stageId === "CISLUNAR_LOI" ||
+      (this.stageId === "TEI_REENTRY_SPLASHDOWN" && !isReentryRecoveryEnu);
+    if (!isEciMap) {
+      return [rawNear, far];
+    }
+
+    const originEci: Vec3 = snap ? snap.vehicle.positionEnuM : [EARTH_RADIUS + 185_200, 0, 0];
+    const moonPosEci: Vec3 = snap?.cislunar
+      ? snap.cislunar.moonPositionEciM
+      : [EARTH_MOON_DISTANCE_M, 0, 0];
+    const camEciX = originEci[0] + this.positionEnuM[0];
+    const camEciY = originEci[1] + this.positionEnuM[1];
+    const camEciZ = originEci[2] + this.positionEnuM[2];
+    const earthSurfaceClearanceM = Math.hypot(camEciX, camEciY, camEciZ) - EARTH_RADIUS;
+    const moonSurfaceClearanceM =
+      Math.hypot(camEciX - moonPosEci[0], camEciY - moonPosEci[1], camEciZ - moonPosEci[2]) -
+      MOON_RADIUS;
+    const minBodySurfaceClearanceM = Math.min(earthSurfaceClearanceM, moonSurfaceClearanceM);
+    const near = Math.min(rawNear, Math.max(1_000, minBodySurfaceClearanceM * 0.35));
+    return [near, far];
   }
 
   /** Return immutable `CameraState` snapshot matching `src/contracts/renderer.ts`. */

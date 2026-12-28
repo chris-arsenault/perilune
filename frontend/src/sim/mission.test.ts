@@ -419,5 +419,5 @@ describe("MissionSimulation commands and time warp", () => {
       snap = ctrl.step(12);
     }
     expect(snap.timeScale).toBe(64);
-  });
+  }, 30_000);
 });

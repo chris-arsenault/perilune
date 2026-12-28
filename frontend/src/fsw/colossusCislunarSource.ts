@@ -157,6 +157,12 @@ export const CISLUNAR_SUBPHASE = {
   LOI_SLEW: 7,
   LOI_BURN: 8,
   LUNAR_ORBIT: 9,
+  ENTRY_PREP: 10,
+  SM_SEP: 11,
+  ENTRY_INIT: 12,
+  ENTRY_POST05G: 13,
+  ENTRY_FINAL: 14,
+  EXT_DV: 15,
 } as const;
 
 /** Executive resource pools for Colossus 249 Cislunar. */
@@ -856,7 +862,7 @@ CG_ENG_STOP_ACT:
         TCF     CG_UPDATE_DSKY
 
 CG_DISPATCH:
-        # Dispatch by active SUBPHASE (0..9)
+        # Dispatch by active SUBPHASE (0..15)
         CA      SUBPHASE
         BZF     SP_TLI_PRE              # 0: P15 Pre-TLI ullage countdown
         AD      GM_ONE
@@ -875,7 +881,19 @@ CG_DISPATCH:
         BZF     SP_LOI_SLEW             # 7: P40 Retrograde Slew & Ullage
         AD      GM_ONE
         BZF     SP_LOI_BURN             # 8: P40 AJ10-137 SPS LOI-1 Burn
-        TCF     SP_LUNAR_ORBIT          # 9: P00 Captured Lunar Orbit
+        AD      GM_ONE
+        BZF     SP_LUNAR_ORBIT          # 9: P00 Captured Lunar Orbit
+        AD      GM_ONE
+        BZF     SP_P61_PREP             # 10: P61 Entry Preparation
+        AD      GM_ONE
+        BZF     SP_P62_SEP              # 11: P62 CM/SM Separation
+        AD      GM_ONE
+        BZF     SP_P63_INIT             # 12: P63 Entry Initialization
+        AD      GM_ONE
+        BZF     SP_P64_GUID             # 13: P64 Post-0.05G Entry Guidance
+        AD      GM_ONE
+        BZF     SP_P67_FINAL            # 14: P67 Final Phase / Chutes & Splashdown
+        TCF     SP_P30_EXTDV            # 15: P30 External Delta-V Prep
 
 # ------------------------------------------------------------------------------
 # SUBPHASE 0 (P15): Pre-TLI Prograde Hold & Ullage Countdown (T = 0..10 s)
@@ -1490,7 +1508,40 @@ SP_LUNAR_ORBIT:
         TCF     CG_UPDATE_DSKY
 
 # ------------------------------------------------------------------------------
-# DSKY Live Telemetry Register Formatter (N40, N62, N81)
+# SUBPHASES 10..15: Apollo 11 Return & Atmospheric Entry (P61/P62/P63/P64/P67/P30)
+# ------------------------------------------------------------------------------
+        ROUTINE P61ENTRY
+SP_P61_PREP:
+        CA      G_P61
+        TCF     SP_ENTRY_PASSIVE
+SP_P62_SEP:
+        CA      G_P62
+        TCF     SP_ENTRY_PASSIVE
+SP_P63_INIT:
+        CA      G_P63
+        TCF     SP_ENTRY_PASSIVE
+SP_P64_GUID:
+        CA      G_P64
+        TCF     SP_ENTRY_PASSIVE
+SP_P67_FINAL:
+        CA      G_P67
+        TCF     SP_ENTRY_PASSIVE
+SP_P30_EXTDV:
+        CA      G_P30
+SP_ENTRY_PASSIVE:
+        TS      PROG_ID
+        CA      ZERO
+        TS      ENG_IGN_FLG
+        TS      ENG_ID
+        TS      ENG_THROT
+        TS      PTC_FLG
+        TS      TRANS_CMD
+        CA      SENS_TLOI_SEC
+        TS      TGO_SEC
+        TCF     CG_UPDATE_DSKY
+
+# ------------------------------------------------------------------------------
+# DSKY Live Telemetry Register Formatter (N40, N62, N64, N67, N81)
 # ------------------------------------------------------------------------------
 CG_UPDATE_DSKY:
         CA      LAST_ALARM
@@ -1501,6 +1552,12 @@ CG_DSKY_NORM:
         CA      DISP_NOUN
         AD      GM_N62
         BZF     CG_FMT_N62
+        CA      DISP_NOUN
+        AD      GM_N64
+        BZF     CG_FMT_N64
+        CA      DISP_NOUN
+        AD      GM_N67
+        BZF     CG_FMT_N67
         CA      DISP_NOUN
         AD      GM_N81
         BZF     CG_FMT_N81
@@ -1522,6 +1579,28 @@ CG_FMT_N62:
         CA      SENS_ALT_KM
         TS      DSKY_R2
         CA      SENS_MOON_100K
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+
+CG_FMT_N64:
+        # NOUN 64 (Entry Monitor: R1=G-Load x10 [OPTY], R2=Earth Speed m/s [RADARVEL], R3=Range-to-Hornet km [INLINK])
+        CA      SENS_OPTY
+        TS      DSKY_R1
+        CA      SENS_VEL_MPS
+        TS      DSKY_R2
+        CA      SENS_MOON_100K
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+
+CG_FMT_N67:
+        # NOUN 67 (Final Phase Monitor: R1=Range-to-Hornet km [INLINK], R2=Alt 0.1 km [RNRAD], R3=Speed m/s [RADARVEL])
+        CA      SENS_MOON_100K
+        TS      DSKY_R1
+        CA      SENS_ALT_KM
+        TS      DSKY_R2
+        CA      SENS_VEL_MPS
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
@@ -1571,9 +1650,17 @@ GM_16000:       DEC     -16000
 G_P15:          DEC     15
 G_P20:          DEC     20
 GM_P20:         DEC     -20
+G_P30:          DEC     30
 G_P40:          DEC     40
+G_P61:          DEC     61
+G_P62:          DEC     62
+G_P63:          DEC     63
+G_P64:          DEC     64
+G_P67:          DEC     67
 G_N40:          DEC     40
 GM_N62:         DEC     -62
+GM_N64:         DEC     -64
+GM_N67:         DEC     -67
 GM_N81:         DEC     -81
 G_SP_TDE_SEP:   DEC     ${CISLUNAR_SUBPHASE.TDE_SEP}
 G_SP_TDE_FLIP:  DEC     ${CISLUNAR_SUBPHASE.TDE_FLIP}
@@ -1696,13 +1783,16 @@ CD_EZ_OK:
         AD      DM_MODE_MASK
         BZF     CD_MANUAL
 
-        # 3. Coast / Lunar Orbit passive mode -> zero active jets & TVC
+        # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6 or >= 9) -> zero SM/TVC actuators
         CA      SUBPHASE
         AD      DM_SP_COAST
         BZF     CD_ZERO_ACT
         CA      SUBPHASE
         AD      DM_SP_ORBIT
         BZF     CD_ZERO_ACT
+        BZMF    CD_NOT_ENTRY
+        TCF     CD_ZERO_ACT
+CD_NOT_ENTRY:
 
         # 4. Powered Flight (ENG_IGN_FLG != 0) -> TVC Pitch/Yaw + Roll Hold
         CA      ENG_IGN_FLG
@@ -2685,7 +2775,7 @@ KP_START_V37:
         TCF     KP_REFRESH
 
 KP_COMMIT_PROG:
-        # Valid Cislunar Programs: 00 (P00), 15 (P15), 20 (P20), 40 (P40)
+        # Valid Cislunar & Return/Entry Programs: 00, 15, 20, 30, 40, 61, 62, 63, 64, 67
         CA      KEY_BUF
         BZF     KP_SET_P00
         AD      YM_P15
@@ -2694,8 +2784,26 @@ KP_COMMIT_PROG:
         AD      YM_P20
         BZF     KP_SET_P20
         CA      KEY_BUF
+        AD      YM_P30
+        BZF     KP_SET_P30
+        CA      KEY_BUF
         AD      YM_P40
         BZF     KP_SET_P40
+        CA      KEY_BUF
+        AD      YM_P61
+        BZF     KP_SET_P61
+        CA      KEY_BUF
+        AD      YM_P62
+        BZF     KP_SET_P62
+        CA      KEY_BUF
+        AD      YM_P63
+        BZF     KP_SET_P63
+        CA      KEY_BUF
+        AD      YM_P64
+        BZF     KP_SET_P64
+        CA      KEY_BUF
+        AD      YM_P67
+        BZF     KP_SET_P67
         CA      Y_ONE
         TS      DSKY_OPRERR
         CA      ZERO
@@ -2721,10 +2829,46 @@ KP_SET_P20:
         CA      Y_SP_TDE
         TS      SUBPHASE
         TCF     KP_PROG_OK
+KP_SET_P30:
+        CA      Y_P30
+        TS      PROG_ID
+        CA      Y_SP_P30
+        TS      SUBPHASE
+        TCF     KP_PROG_OK
 KP_SET_P40:
         CA      Y_P40
         TS      PROG_ID
         CA      Y_SP_LOI
+        TS      SUBPHASE
+        TCF     KP_PROG_OK
+KP_SET_P61:
+        CA      Y_P61
+        TS      PROG_ID
+        CA      Y_SP_P61
+        TS      SUBPHASE
+        TCF     KP_PROG_OK
+KP_SET_P62:
+        CA      Y_P62
+        TS      PROG_ID
+        CA      Y_SP_P62
+        TS      SUBPHASE
+        TCF     KP_PROG_OK
+KP_SET_P63:
+        CA      Y_P63
+        TS      PROG_ID
+        CA      Y_SP_P63
+        TS      SUBPHASE
+        TCF     KP_PROG_OK
+KP_SET_P64:
+        CA      Y_P64
+        TS      PROG_ID
+        CA      Y_SP_P64
+        TS      SUBPHASE
+        TCF     KP_PROG_OK
+KP_SET_P67:
+        CA      Y_P67
+        TS      PROG_ID
+        CA      Y_SP_P67
         TS      SUBPHASE
 KP_PROG_OK:
         CA      ZERO
@@ -2784,11 +2928,29 @@ Y_P15:          DEC     15
 YM_P15:         DEC     -15
 Y_P20:          DEC     20
 YM_P20:         DEC     -20
+Y_P30:          DEC     30
+YM_P30:         DEC     -30
 Y_P40:          DEC     40
 YM_P40:         DEC     -40
+Y_P61:          DEC     61
+YM_P61:         DEC     -61
+Y_P62:          DEC     62
+YM_P62:         DEC     -62
+Y_P63:          DEC     63
+YM_P63:         DEC     -63
+Y_P64:          DEC     64
+YM_P64:         DEC     -64
+Y_P67:          DEC     67
+YM_P67:         DEC     -67
 Y_SP_TDE:       DEC     ${CISLUNAR_SUBPHASE.TDE_SEP}
 Y_SP_COAST:     DEC     ${CISLUNAR_SUBPHASE.COAST}
 Y_SP_LOI:       DEC     ${CISLUNAR_SUBPHASE.LOI_SLEW}
+Y_SP_P61:       DEC     ${CISLUNAR_SUBPHASE.ENTRY_PREP}
+Y_SP_P62:       DEC     ${CISLUNAR_SUBPHASE.SM_SEP}
+Y_SP_P63:       DEC     ${CISLUNAR_SUBPHASE.ENTRY_INIT}
+Y_SP_P64:       DEC     ${CISLUNAR_SUBPHASE.ENTRY_POST05G}
+Y_SP_P67:       DEC     ${CISLUNAR_SUBPHASE.ENTRY_FINAL}
+Y_SP_P30:       DEC     ${CISLUNAR_SUBPHASE.EXT_DV}
 Y_SHL5:         DEC     32
 Y_SIGNBIT:      OCT     02000
 Y_LO5_MASK:     OCT     00037

@@ -14,6 +14,7 @@ import {
   LAUNCH_TLI_STAGE,
   LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
+  TEI_REENTRY_SPLASHDOWN_STAGE,
   type AgcRomImage,
   type MissionStageDescriptor,
   type MissionStageId,
@@ -80,6 +81,14 @@ const STAGE_REGISTRY: ReadonlyMap<MissionStageId, StageRegistration> = new Map([
       descriptor: LUNAR_ASCENT_RENDEZVOUS_STAGE,
       create: (preset, perturbations) =>
         new UnifiedMissionSimulation(preset ?? "ASCENT_FULL", perturbations),
+    },
+  ],
+  [
+    "TEI_REENTRY_SPLASHDOWN",
+    {
+      descriptor: TEI_REENTRY_SPLASHDOWN_STAGE,
+      create: (preset, perturbations) =>
+        new UnifiedMissionSimulation(preset ?? "TEI_FULL", perturbations),
     },
   ],
 ]);

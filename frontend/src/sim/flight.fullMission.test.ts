@@ -218,7 +218,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(getAtHandoff2).toBeGreaterThan(getAtHandoff1);
   }, 360_000);
 
-  it("flies LUNAR_ORBIT_DOI preset seamlessly from 110 km lunar orbit through LM_UNDOCKING, gear deploy, DOI_BURN, Handoff 2, Powered Descent touchdown, Surface Stay, P12 Ascent, Handoff 3, CSI/CDH/TPI/TPF, and DOCKED_LUNAR_ORBIT with ZERO resets", async () => {
+  it("flies LUNAR_ORBIT_DOI preset seamlessly from 110 km lunar orbit through LM_UNDOCKING, DOI_BURN, Powered Descent touchdown, Surface Stay, P12 Ascent, CSI/CDH/TPI/TPF, DOCKED_LUNAR_ORBIT, LM_JETTISON, TEI_BURN, TRANSEARTH_COAST, SM_JETTISON, ENTRY_PLASMA, CHUTES, and Pacific SPLASHDOWN with ZERO resets", async () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
     let snap = sim.getSnapshot();
 
@@ -344,7 +344,69 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.mission!.propellants.lmRcsPropKg).toBeLessThan(rcsAtLandingKg - 20);
     expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(30);
     expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
-  }, 300_000);
+
+    // Continue seamlessly right past DOCKED_LUNAR_ORBIT -> Stage 5 LM_JETTISON -> TEI_BURN ->
+    // TRANSEARTH_COAST -> SM_JETTISON -> Entry Interface Handoff -> ENTRY_PLASMA -> CHUTES ->
+    // SPLASHDOWN carrying exact spsPropKg from LOI-2 unbroken to splashdown!
+    let sawReturnLmJettison = false;
+    let sawReturnTeiBurn = false;
+    let sawReturnTransearthCoast = false;
+    let sawReturnSmJettison = false;
+    let sawReturnEntryPlasma = false;
+    let sawReturnDrogue = false;
+    let sawReturnMains = false;
+
+    for (let iter = 0; iter < 30_000; iter++) {
+      const dt =
+        snap.mission!.activeLeg === "RETURN" &&
+        snap.stage.frame.id === "EARTH_INERTIAL" &&
+        snap.timeScale > 16
+          ? Math.min(snap.timeScale * 0.05, 120)
+          : 1.0;
+      snap = sim.step(dt);
+
+      expect(snap.mission!.missionElapsedSec).toBeGreaterThanOrEqual(prevGetSec - 1e-6);
+      prevGetSec = snap.mission!.missionElapsedSec;
+
+      if (snap.mission!.activeLeg === "RETURN") {
+        const r = snap.reentry!;
+        expect(snap.vehicle.dps.ignited).toBe(false);
+        if (snap.phase === "LM_JETTISON" && r.lmJettisoned) sawReturnLmJettison = true;
+        if (snap.phase === "TEI_BURN" && r.spsIgnited) sawReturnTeiBurn = true;
+        if (snap.phase === "TRANSEARTH_COAST") sawReturnTransearthCoast = true;
+        if (snap.phase === "SM_JETTISON" && r.smJettisoned) sawReturnSmJettison = true;
+        if (snap.phase === "ENTRY_PLASMA") sawReturnEntryPlasma = true;
+        if (r.drogueDeployed) sawReturnDrogue = true;
+        if (r.mainChutesDeployed) sawReturnMains = true;
+        if (snap.phase === "SPLASHDOWN" && r.splashedDown) {
+          break;
+        }
+      }
+
+      if ((iter + 1) % 30 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    expect(sawReturnLmJettison).toBe(true);
+    expect(sawReturnTeiBurn).toBe(true);
+    expect(sawReturnTransearthCoast).toBe(true);
+    expect(sawReturnSmJettison).toBe(true);
+    expect(sawReturnEntryPlasma).toBe(true);
+    expect(sawReturnDrogue).toBe(true);
+    expect(sawReturnMains).toBe(true);
+    expect(snap.stage.id).toBe("TEI_REENTRY_SPLASHDOWN");
+    expect(snap.stage.frame.id).toBe("EARTH_RECOVERY_ENU");
+    expect(snap.phase).toBe("SPLASHDOWN");
+    expect(snap.reentry!.splashedDown).toBe(true);
+    expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11.0);
+    expect(snap.reentry!.rangeToHornetM).toBeLessThan(30_000);
+    // Exact 4 frame handoffs: DOI->PDI, Ascent->MCI, MCI->ECI Return, ECI->Recovery ENU Entry Interface!
+    expect(snap.mission!.handoffCount).toBe(4);
+    expect(snap.mission!.propellants.spsPropKg).toBeLessThan(spsAtLandingKg - 3_200);
+    expect(snap.mission!.propellants.spsPropKg).toBeGreaterThan(200);
+    expect(snap.mission!.propellants.smJettisoned).toBe(true);
+  }, 360_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");

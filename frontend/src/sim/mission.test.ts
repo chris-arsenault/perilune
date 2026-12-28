@@ -235,12 +235,14 @@ describe("MissionSimulation commands and time warp", () => {
     expect(held.crew.stick.pitch).toBe(0.5);
   });
 
-  it("instantiates Powered Descent, Saturn V Launch, Cislunar/LOI, and Lunar Ascent & Rendezvous via StageDirector with populated stage metadata", () => {
+  it("instantiates all 5 Apollo 11 stages via StageDirector with populated stage metadata", () => {
     const stages = listRegisteredStages();
     expect(stages.map((s) => s.id)).toContain("POWERED_DESCENT");
     expect(stages.map((s) => s.id)).toContain("LAUNCH_TLI");
     expect(stages.map((s) => s.id)).toContain("CISLUNAR_LOI");
     expect(stages.map((s) => s.id)).toContain("LUNAR_ASCENT_RENDEZVOUS");
+    expect(stages.map((s) => s.id)).toContain("TEI_REENTRY_SPLASHDOWN");
+    expect(stages).toHaveLength(5);
 
     const controller = createStageController("POWERED_DESCENT", "FINAL_HOVER");
     expect(controller.stage.id).toBe("POWERED_DESCENT");
@@ -285,7 +287,16 @@ describe("MissionSimulation commands and time warp", () => {
     expect(ascentCtrl.getSnapshot().vehicle.dps.ignited).toBe(false);
     expect(ascentCtrl.getSnapshot().mission?.activeLeg).toBe("ASCENT");
 
-    expect(() => createStageController("TEI_REENTRY_SPLASHDOWN")).toThrow(/not registered/i);
+    const reentryCtrl = createStageController("TEI_REENTRY_SPLASHDOWN", "TEI_FULL");
+    expect(reentryCtrl.stage.id).toBe("TEI_REENTRY_SPLASHDOWN");
+    expect(reentryCtrl.stage.primaryBody).toBe("EARTH");
+    expect(reentryCtrl.stage.flightComputer).toBe("CMC_COLOSSUS");
+    expect(reentryCtrl.stage.maxTimeScale).toBe(4096);
+    expect(reentryCtrl.terrainMeta).not.toBeNull();
+    expect(reentryCtrl.getSnapshot().reentry).toBeDefined();
+    expect(reentryCtrl.getSnapshot().cislunar).toBeDefined();
+    expect(reentryCtrl.getSnapshot().vehicle.dps.ignited).toBe(false);
+    expect(reentryCtrl.getSnapshot().mission?.activeLeg).toBe("RETURN");
   });
 
   it("enforces bounded event ring buffer and 2x trajectory compaction in FlightRecorder", () => {

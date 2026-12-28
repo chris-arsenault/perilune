@@ -7,6 +7,7 @@
 
 export * from "./atmosphere";
 export * from "./cislunarPhysics";
+export * from "./ephemeris";
 export * from "./gravity";
 export * from "./integrator";
 export * from "./landingGear";
@@ -16,4 +17,5 @@ export * from "./propulsion";
 export * from "./saturnVPhysics";
 export * from "./sensors";
 export * from "./terrain";
+export * from "./unifiedMissionPhysics";
 export * from "./vecMath";

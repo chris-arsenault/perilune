@@ -58,13 +58,17 @@ import {
   surfaceEnuToBodyFixed,
   type AgcSnapshot,
   type AgcSourceLocation,
+  type FullVehiclePropellantTree,
+  type GuidancePhase,
   type KlumppState,
   type LaunchVehicleTelemetry,
   type LvdcSnapshot,
+  type MissionContinuityTelemetry,
   type MissionEvent,
   type ObservatorySnapshot,
   type RenderOverlayFlags,
   type SimCommand,
+  type SimScenarioPreset,
   type VehicleState6Dof,
   type WorkerToUiMessage,
 } from "./index";
@@ -495,5 +499,40 @@ describe("Perilune shared domain contracts", () => {
     const lvdcSnapField: ObservatorySnapshot["lvdc"] = sampleLvdc;
     expect(lvdcSnapField?.authority).toBe("LVDC_PRIMARY");
     expect(sampleLaunchTelemetry.activeStage).toBe(1);
+
+    // Unified continuous mission continuity & propellant-tree contracts
+    const undockPhase: GuidancePhase = "LM_UNDOCKING";
+    const doiPhase: GuidancePhase = "DOI_BURN";
+    const fullMissionPreset: SimScenarioPreset = "FULL_MISSION";
+    const lunarDoiPreset: SimScenarioPreset = "LUNAR_ORBIT_DOI";
+    const propTree: FullVehiclePropellantTree = {
+      s1cPropKg: 2_149_000,
+      s2PropKg: 456_100,
+      s4bPropKg: 108_600,
+      spsPropKg: 18_100,
+      smRcsPropKg: 600,
+      lmDpsFuelKg: 3_154,
+      lmDpsOxKg: 5_046,
+      lmApsPropKg: 2_319,
+      lmRcsPropKg: 287,
+      lmGearDeployFrac: 0,
+      lmUndocked: false,
+    };
+    const missionContinuity: MissionContinuityTelemetry = {
+      continuousMission: true,
+      activeLeg: "LAUNCH",
+      missionElapsedSec: 0,
+      propellants: propTree,
+      handoffCount: 0,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+    };
+    const missionField: ObservatorySnapshot["mission"] = missionContinuity;
+    expect(undockPhase).toBe("LM_UNDOCKING");
+    expect(doiPhase).toBe("DOI_BURN");
+    expect(fullMissionPreset).toBe("FULL_MISSION");
+    expect(lunarDoiPreset).toBe("LUNAR_ORBIT_DOI");
+    expect(missionField?.propellants.lmGearDeployFrac).toBe(0);
   });
 });

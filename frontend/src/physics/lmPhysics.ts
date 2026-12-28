@@ -463,6 +463,15 @@ export class LmPhysicsEngine {
     return this.resetFromInitialCondition(createPresetInitialState(preset));
   }
 
+  /**
+   * Resume LM 6-DOF powered-descent physics directly from an exact converted lunar-orbit state
+   * (e.g. DOI -> PDI handoff), preserving exact position, velocity, attitude, angular velocity,
+   * GET, and actual carried DPS/RCS propellants with zero resets.
+   */
+  resetFromExactState(init: LmInitialCondition): VehicleState6Dof {
+    return this.resetFromInitialCondition(init);
+  }
+
   /** Reset simulation to an explicit 6-DOF initial condition. */
   resetFromInitialCondition(init: LmInitialCondition): VehicleState6Dof {
     this.missionTimeSec = init.missionTimeSec;

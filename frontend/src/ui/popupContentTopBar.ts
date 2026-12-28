@@ -353,20 +353,24 @@ export function buildCislunarStatusBadgePopup(
       ? "emerald"
       : cislunar.engineIgnited
         ? "amber"
-        : phase === "TDE_DOCKING"
+        : phase === "TDE_DOCKING" || phase === "LM_UNDOCKING"
           ? "amber"
           : "cyan";
   const means = cislunar.engineIgnited
     ? `${cislunar.activeEngine === "J2_TLI" ? "S-IVB J-2" : "CSM AJ10-137 SPS"} firing at ${formatThrust(cislunar.engineThrustN)} with ${Math.round(cislunar.vgoMps)} m/s Vgo remaining.`
     : phase === "LUNAR_ORBIT"
       ? "LOI-1 capture complete — CSM-107 Columbia and LM-5 Eagle are orbiting the Moon."
-      : phase === "TDE_DOCKING"
-        ? cislunar.lmDocked
-          ? "Hard dock confirmed — extracting LM-5 Eagle from the S-IVB SLA petals."
-          : `Closing on LM-5 Eagle inside the S-IVB SLA (${cislunar.dockingRangeM.toFixed(1)} m range, ${cislunar.dockingClosureMps.toFixed(2)} m/s closure).`
-        : cislunar.ptcRollActive
-          ? "Coasting across Earth–Moon 3-body space in slow Passive Thermal Control (PTC) barbecue roll."
-          : "Coasting on the cislunar transfer trajectory.";
+      : phase === "LM_UNDOCKING"
+        ? "LM-5 Eagle is separating from CSM-107 Columbia in lunar orbit and deploying its four landing gear legs prior to DOI."
+        : phase === "DOI_BURN"
+          ? "LM-5 Eagle is aligned retrograde in lunar orbit awaiting Descent Orbit Insertion (DOI) ignition to lower perilune to 15.2 km."
+          : phase === "TDE_DOCKING"
+            ? cislunar.lmDocked
+              ? "Hard dock confirmed — extracting LM-5 Eagle from the S-IVB SLA petals."
+              : `Closing on LM-5 Eagle inside the S-IVB SLA (${cislunar.dockingRangeM.toFixed(1)} m range, ${cislunar.dockingClosureMps.toFixed(2)} m/s closure).`
+            : cislunar.ptcRollActive
+              ? "Coasting across Earth–Moon 3-body space in slow Passive Thermal Control (PTC) barbecue roll."
+              : "Coasting on the cislunar transfer trajectory.";
   return {
     category: "MISSION",
     title: "CISLUNAR STACK & BURN STATUS",
@@ -526,6 +530,18 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
         "LOI-1 complete — Apollo 11 is captured in a stable retrograde lunar orbit under CMC Colossus preparing for descent operations.",
       tone: "emerald",
     },
+    LM_UNDOCKING: {
+      prog: "Lunar Orbit Undocking & Gear Deployment",
+      summary:
+        "LM-5 Eagle separates from CSM-107 Columbia in circular lunar orbit, deploys its four landing gear legs, and prepares for Descent Orbit Insertion.",
+      tone: "amber",
+    },
+    DOI_BURN: {
+      prog: "P30/P40 Descent Orbit Insertion (LM DPS)",
+      summary:
+        "LM-5 Eagle fires a brief retrograde DPS burn (~22 m/s) in circular lunar orbit to lower perilune to 15.2 km (50,000 ft) for Powered Descent Initiation.",
+      tone: "cyan",
+    },
   };
   const info = details[phase];
   const isLaunchPhase =
@@ -540,7 +556,9 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     phase === "TRANSLUNAR_COAST" ||
     phase === "MCC_BURN" ||
     phase === "LOI_BURN" ||
-    phase === "LUNAR_ORBIT";
+    phase === "LUNAR_ORBIT" ||
+    phase === "LM_UNDOCKING" ||
+    phase === "DOI_BURN";
   return {
     category: "MISSION",
     title: "ACTIVE MISSION PHASE",
@@ -866,6 +884,18 @@ export function buildPresetPopup(
       what: "Starts 10 minutes before far-side lunar perilune inside Lunar SOI, aligned retrograde for SPS ignition.",
       read: "Watch Earth LOS behind the Moon as the SPS burns ~368 s to capture into closed retrograde lunar orbit.",
       start: "GET 77:00 · Lunar SOI · Pre-LOI",
+    },
+    FULL_MISSION: {
+      title: "SEAMLESS APOLLO 11 FULL MISSION (LC-39A → TRANQUILITY)",
+      what: "Continuous zero-reset Apollo 11 flight from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI, LM undocking, DOI, and Powered Descent touchdown.",
+      read: "Every frame handoff preserves exact 6-DOF state, GET, and propellant tanks carried from Pad 39A with zero checkpoint resets.",
+      start: "GET 00:00:00 · KSC LC-39A · Continuous",
+    },
+    LUNAR_ORBIT_DOI: {
+      title: "LUNAR ORBIT UNDOCKING & DOI → LANDING",
+      what: "Starts in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, and continuous transition into PDI.",
+      read: "Watch Columbia remain overhead in 110 km orbit as Eagle lowers perilune to 15.2 km and executes Powered Descent.",
+      start: "110 km Lunar Orbit · LM Undocking & DOI",
     },
   };
   const info = details[preset];

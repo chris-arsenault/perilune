@@ -193,6 +193,10 @@ export function formatPhaseLabel(phase: GuidancePhase): string {
       return "LOI-1 BURN";
     case "LUNAR_ORBIT":
       return "LUNAR ORBIT";
+    case "LM_UNDOCKING":
+      return "LM UNDOCKING";
+    case "DOI_BURN":
+      return "DOI BURN";
   }
 }
 
@@ -247,6 +251,10 @@ export function formatPresetLabel(preset: SimScenarioPreset): string {
       return "COAST";
     case "LOI_BURN":
       return "LOI-1";
+    case "FULL_MISSION":
+      return "FULL MISSION";
+    case "LUNAR_ORBIT_DOI":
+      return "LUNAR DOI";
   }
 }
 

@@ -216,7 +216,7 @@ export function getKscEnuBasisEci(tSec: number): KscEnuBasisEci {
 export function kscEnuToEci(
   posEnuM: Vec3,
   velEnuMps: Vec3,
-  attEnuToBody: Quat,
+  attBodyToEnu: Quat,
   tSec: number
 ): {
   readonly positionEciM: Vec3;
@@ -228,7 +228,7 @@ export function kscEnuToEci(
   const velRotEci = mat3MulVec(basis.rotMatEnuToEci, velEnuMps);
   const velocityEciMps = vecAdd(velRotEci, vecCross(EARTH_OMEGA_VEC_ECI, positionEciM));
   const qEnuToEci = quatFromBasisEnu(basis.eastEci, basis.northEci, basis.upEci);
-  const attitudeEci = quatNormalize(quatMul(qEnuToEci, quatNormalize(attEnuToBody)));
+  const attitudeEci = quatNormalize(quatMul(qEnuToEci, quatNormalize(attBodyToEnu)));
 
   return { positionEciM, velocityEciMps, attitudeEci };
 }

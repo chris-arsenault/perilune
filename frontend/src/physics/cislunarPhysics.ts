@@ -228,6 +228,11 @@ export interface CislunarInitialCondition {
   readonly activeEngine: CislunarEngineId;
   readonly engineIgnited: boolean;
   readonly s4bPropellantKg: number;
+  /**
+   * Optional explicit S-IVB + IU + SLA dry structural mass (kg) for exact mass continuity across
+   * a Saturn V launch handoff (`undefined` defaults to standalone `SIVB_TLI_SPEC.dryMassKg`).
+   */
+  readonly s4bDryMassKg?: number;
   readonly spsPropellantKg: number;
   readonly smRcsPropellantKg: number;
   readonly slaPanelsDeployed: boolean;
@@ -437,11 +442,14 @@ export function computeCislunarMassProperties(
   s4bPropKg: number,
   spsPropKg: number,
   smRcsPropKg: number,
-  cgShiftWithBurn = true
+  cgShiftWithBurn = true,
+  s4bDryMassKg: number = SIVB_TLI_SPEC.dryMassKg
 ): MassProperties {
   const s4bProp = clamp(finiteOrZero(s4bPropKg), 0, SATURN_V_STAGES[2].propellantMassKg);
   const spsProp = clamp(finiteOrZero(spsPropKg), 0, CSM_SPEC.spsPropellantCapacityKg);
   const rcsProp = clamp(finiteOrZero(smRcsPropKg), 0, CSM_SPEC.smRcsPropellantInitialKg);
+  const safeS4bDryKg =
+    Number.isFinite(s4bDryMassKg) && s4bDryMassKg > 0 ? s4bDryMassKg : SIVB_TLI_SPEC.dryMassKg;
 
   const smStructDryKg = CSM_SPEC.smDryMassKg - CSM_SPEC.smRcsPropellantInitialKg;
   const spsFrac = cgShiftWithBurn ? spsProp / CSM_SPEC.spsPropellantCapacityKg : 0.5;
@@ -455,7 +463,7 @@ export function computeCislunarMassProperties(
   if (stackConfig === "SIVB_STACK") {
     // S-IVB + IU + SLA structure
     components.push({
-      massKg: SIVB_TLI_SPEC.dryMassKg,
+      massKg: safeS4bDryKg,
       posBodyM: [0, 0, 11.2],
       radiusM: 3.3,
       lengthM: 26.5,
@@ -1541,6 +1549,8 @@ export class CislunarPhysicsEngine {
   private gimbalYawRad = 0;
 
   private s4bPropKg = SIVB_TLI_SPEC.initialPropellantKg;
+  private s4bPropInitKg = SIVB_TLI_SPEC.initialPropellantKg;
+  private s4bDryMassKg = SIVB_TLI_SPEC.dryMassKg;
   private spsPropKg = CSM_SPEC.spsPropellantLoadedKg;
   private smRcsPropKg = CSM_SPEC.smRcsPropellantInitialKg;
 
@@ -1568,10 +1578,12 @@ export class CislunarPhysicsEngine {
     moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
   ) {
     this.perturbations = { ...DEFAULT_PERTURBATIONS, ...perturbations };
-    this.moonPlane = moonPlane;
     if (typeof presetOrInit === "string") {
+      // Standalone calibrated cislunar presets always operate in the equatorial Moon plane.
+      this.moonPlane = EQUATORIAL_MOON_PLANE;
       this.loadPreset(presetOrInit);
     } else {
+      this.moonPlane = moonPlane;
       this.resetFromInitialCondition(presetOrInit);
     }
   }
@@ -1608,8 +1620,9 @@ export class CislunarPhysicsEngine {
     return { ...this.perturbations };
   }
 
-  /** Reset simulation to one of the 5 calibrated Apollo 11 Cislunar presets. */
+  /** Reset simulation to one of the 5 calibrated Apollo 11 Cislunar presets (equatorial plane). */
   loadPreset(preset: CislunarScenarioPreset): CislunarStepResult {
+    this.moonPlane = EQUATORIAL_MOON_PLANE;
     return this.resetFromInitialCondition(createCislunarPresetInitialCondition(preset));
   }
 
@@ -1641,6 +1654,11 @@ export class CislunarPhysicsEngine {
       0,
       SATURN_V_STAGES[2].propellantMassKg
     );
+    this.s4bPropInitKg = Math.max(SIVB_TLI_SPEC.initialPropellantKg, this.s4bPropKg);
+    this.s4bDryMassKg =
+      init.s4bDryMassKg !== undefined && Number.isFinite(init.s4bDryMassKg) && init.s4bDryMassKg > 0
+        ? init.s4bDryMassKg
+        : SIVB_TLI_SPEC.dryMassKg;
     this.spsPropKg = clamp(finiteOrZero(init.spsPropellantKg), 0, CSM_SPEC.spsPropellantCapacityKg);
     this.smRcsPropKg = clamp(
       finiteOrZero(init.smRcsPropellantKg),
@@ -1899,9 +1917,7 @@ export class CislunarPhysicsEngine {
     // Populate PropellantTankState & DpsState for cross-stage HUD/audio compatibility
     const isSivb = this.stackConfig === "SIVB_STACK";
     const activePropKg = isSivb ? this.s4bPropKg : this.spsPropKg;
-    const activePropInitKg = isSivb
-      ? SIVB_TLI_SPEC.initialPropellantKg
-      : CSM_SPEC.spsPropellantLoadedKg;
+    const activePropInitKg = isSivb ? this.s4bPropInitKg : CSM_SPEC.spsPropellantLoadedKg;
     const ofRatio = isSivb ? 5.5 : 1.6; // LH2/LOX vs Aerozine-50/N2O4
     const fuelKg = activePropKg / (1 + ofRatio);
     const oxidizerKg = activePropKg - fuelKg;
@@ -1978,7 +1994,7 @@ export class CislunarPhysicsEngine {
       gimbalPitchRad: this.gimbalPitchRad,
       gimbalYawRad: this.gimbalYawRad,
       s4bPropellantKg: this.s4bPropKg,
-      s4bPropellantInitialKg: SIVB_TLI_SPEC.initialPropellantKg,
+      s4bPropellantInitialKg: this.s4bPropInitKg,
       spsPropellantKg: this.spsPropKg,
       spsPropellantInitialKg: CSM_SPEC.spsPropellantLoadedKg,
       smRcsPropellantKg: this.smRcsPropKg,
@@ -2032,7 +2048,8 @@ export class CislunarPhysicsEngine {
       this.s4bPropKg,
       this.spsPropKg,
       this.smRcsPropKg,
-      this.perturbations.cgShiftWithBurn
+      this.perturbations.cgShiftWithBurn,
+      this.s4bDryMassKg
     );
   }
 

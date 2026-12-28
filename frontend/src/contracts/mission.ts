@@ -20,32 +20,37 @@ export type ContinuousMissionPreset = "FULL_MISSION" | "LUNAR_ORBIT_DOI";
  */
 export interface FullVehiclePropellantTree {
   /** Remaining S-IC first-stage RP-1/LOX propellant (kg). */
-  s1cPropKg: number;
+  readonly s1cPropKg: number;
   /** Remaining S-II second-stage LH2/LOX propellant (kg). */
-  s2PropKg: number;
+  readonly s2PropKg: number;
   /** Remaining S-IVB third-stage LH2/LOX propellant (kg; shared across Burn 1 EOI & Burn 2 TLI). */
-  s4bPropKg: number;
+  readonly s4bPropKg: number;
   /** Remaining CSM Service Propulsion System Aerozine-50/N2O4 propellant (kg). */
-  spsPropKg: number;
+  readonly spsPropKg: number;
   /** Remaining CSM Service Module RCS hypergolic propellant (kg). */
-  smRcsPropKg: number;
+  readonly smRcsPropKg: number;
   /** Remaining LM-5 Eagle Descent Propulsion System Aerozine-50 fuel (kg). */
-  lmDpsFuelKg: number;
+  readonly lmDpsFuelKg: number;
   /** Remaining LM-5 Eagle Descent Propulsion System N2O4 oxidizer (kg). */
-  lmDpsOxKg: number;
+  readonly lmDpsOxKg: number;
   /** Remaining LM-5 Eagle Ascent Propulsion System propellant (kg). */
-  lmApsPropKg: number;
+  readonly lmApsPropKg: number;
   /** Remaining LM-5 Eagle Reaction Control System propellant (kg). */
-  lmRcsPropKg: number;
+  readonly lmRcsPropKg: number;
   /**
    * LM-5 Eagle landing gear deployment fraction:
    * `0` = folded/stowed inside Saturn V SLA from `T+0`,
    * `1` = fully deployed & locked after LM undocking in Lunar Orbit.
    */
-  lmGearDeployFrac: number;
+  readonly lmGearDeployFrac: number;
   /** True once LM-5 Eagle has undocked from CSM-107 Columbia in Lunar Orbit. */
-  lmUndocked: boolean;
+  readonly lmUndocked: boolean;
 }
+
+/** Mutable working variant of `FullVehiclePropellantTree` for internal simulation state updates. */
+export type MutableFullVehiclePropellantTree = {
+  -readonly [K in keyof FullVehiclePropellantTree]: FullVehiclePropellantTree[K];
+};
 
 /**
  * Continuity telemetry attached to `ObservatorySnapshot` tracking exact frame handoffs,

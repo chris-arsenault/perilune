@@ -353,20 +353,24 @@ export function buildCislunarStatusBadgePopup(
       ? "emerald"
       : cislunar.engineIgnited
         ? "amber"
-        : phase === "TDE_DOCKING"
+        : phase === "TDE_DOCKING" || phase === "LM_UNDOCKING"
           ? "amber"
           : "cyan";
   const means = cislunar.engineIgnited
     ? `${cislunar.activeEngine === "J2_TLI" ? "S-IVB J-2" : "CSM AJ10-137 SPS"} firing at ${formatThrust(cislunar.engineThrustN)} with ${Math.round(cislunar.vgoMps)} m/s Vgo remaining.`
     : phase === "LUNAR_ORBIT"
       ? "LOI-1 capture complete — CSM-107 Columbia and LM-5 Eagle are orbiting the Moon."
-      : phase === "TDE_DOCKING"
-        ? cislunar.lmDocked
-          ? "Hard dock confirmed — extracting LM-5 Eagle from the S-IVB SLA petals."
-          : `Closing on LM-5 Eagle inside the S-IVB SLA (${cislunar.dockingRangeM.toFixed(1)} m range, ${cislunar.dockingClosureMps.toFixed(2)} m/s closure).`
-        : cislunar.ptcRollActive
-          ? "Coasting across Earth–Moon 3-body space in slow Passive Thermal Control (PTC) barbecue roll."
-          : "Coasting on the cislunar transfer trajectory.";
+      : phase === "LM_UNDOCKING"
+        ? "LM-5 Eagle is separating from CSM-107 Columbia in lunar orbit and deploying its four landing gear legs prior to DOI."
+        : phase === "DOI_BURN"
+          ? "LM-5 Eagle is aligned retrograde in lunar orbit awaiting Descent Orbit Insertion (DOI) ignition to lower perilune to 15.2 km."
+          : phase === "TDE_DOCKING"
+            ? cislunar.lmDocked
+              ? "Hard dock confirmed — extracting LM-5 Eagle from the S-IVB SLA petals."
+              : `Closing on LM-5 Eagle inside the S-IVB SLA (${cislunar.dockingRangeM.toFixed(1)} m range, ${cislunar.dockingClosureMps.toFixed(2)} m/s closure).`
+            : cislunar.ptcRollActive
+              ? "Coasting across Earth–Moon 3-body space in slow Passive Thermal Control (PTC) barbecue roll."
+              : "Coasting on the cislunar transfer trajectory.";
   return {
     category: "MISSION",
     title: "CISLUNAR STACK & BURN STATUS",

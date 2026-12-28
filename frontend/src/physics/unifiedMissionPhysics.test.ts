@@ -6,16 +6,18 @@ import {
   EARTH_KSC_FRAME_DESCRIPTOR,
   EARTH_MU,
   EARTH_RADIUS,
-  LUNAR_SOI_RADIUS_M,
   MOON_MU,
   MOON_RADIUS,
   RAD_TO_DEG,
   SATURN_V_STAGES,
+  SIVB_TLI_SPEC,
   STANDARD_G0,
+  TRANQUILITY_LAT_DEG,
   ZERO_VEC3,
   localEnuToBodyInertial,
   type LaunchScenarioPreset,
   type LvdcSnapshot,
+  type MutableFullVehiclePropellantTree,
   type Quat,
   type Vec3,
 } from "../contracts";
@@ -61,6 +63,7 @@ import {
 import {
   computeDoiBurnDeltaVMci,
   computeDynamicTliPlan,
+  computeLoi2CircularizationDeltaVMci,
   computeMcc2DeltaVEci,
   computeSpsTliCompletionDeltaVEci,
   computeTranquilitySiteEpochLonRad,
@@ -81,6 +84,7 @@ import {
   vecNormalize,
   vecScale,
   vecSub,
+  wrapAngleRad,
 } from "./vecMath";
 
 function quatAbsDot(a: Quat, b: Quat): number {
@@ -206,7 +210,7 @@ describe("Exact Invertible Multi-Body Ephemeris & Rotating Frame Transforms", ()
     expect(Math.abs(vecDot(m75h.velocityEciMps, plane.basisZ))).toBeLessThan(1e-9);
   });
 
-  it("round-trips moonInertialToTranquilityEnu <-> tranquilityEnuToMoonInertial to < 1e-6 m and < 1e-9 m/s, and maps a 110 km retrograde orbit to a westward pass over Tranquility Base", () => {
+  it("round-trips moonInertialToTranquilityEnu <-> tranquilityEnuToMoonInertial to < 1e-6 m and < 1e-9 m/s, and maps a 110 km retrograde orbit to a zero-crossrange westward pass over Tranquility Base", () => {
     const planes = [EQUATORIAL_MOON_PLANE, createApollo11InclinedMoonPlane()];
     const sampleMciPos: Vec3 = [1_210_000, -1_140_000, 680_000];
     const sampleMciVel: Vec3 = [910.4, 1_180.2, -520.6];
@@ -237,16 +241,23 @@ describe("Exact Invertible Multi-Body Ephemeris & Rotating Frame Transforms", ()
         expect(1 - quatAbsDot(back.attitudeMci, sampleAtt)).toBeLessThan(1e-12);
       }
 
-      // 110 km retrograde circular lunar orbit in `plane` passing directly over Statio Tranquillitatis
+      // 110 km retrograde circular lunar orbit inclined by TRANQUILITY_LAT_DEG (0.67408 deg)
+      // passing directly overhead Statio Tranquillitatis at northern apex!
       const tPass = 360_000;
       const rOrb = MOON_RADIUS + 110_000;
       const vCirc = Math.sqrt(MOON_MU / rOrb);
       const lonPass = 1.1;
+      const latRad = TRANQUILITY_LAT_DEG * DEG_TO_RAD;
+      const cosLat = Math.cos(latRad);
+      const sinLat = Math.sin(latRad);
       const posMci = vecAdd(
-        vecScale(plane.basisX, rOrb * Math.cos(lonPass)),
-        vecScale(plane.basisY, rOrb * Math.sin(lonPass))
+        vecAdd(
+          vecScale(plane.basisX, rOrb * cosLat * Math.cos(lonPass)),
+          vecScale(plane.basisY, rOrb * cosLat * Math.sin(lonPass))
+        ),
+        vecScale(plane.basisZ, rOrb * sinLat)
       );
-      // Retrograde (-basisZ angular momentum): tangent is +sin(lon)*basisX - cos(lon)*basisY = -East
+      // Retrograde (-basisZ sense) pure East-to-West tangent at northern apex
       const velMci = vecAdd(
         vecScale(plane.basisX, vCirc * Math.sin(lonPass)),
         vecScale(plane.basisY, -vCirc * Math.cos(lonPass))
@@ -261,20 +272,61 @@ describe("Exact Invertible Multi-Body Ephemeris & Rotating Frame Transforms", ()
         siteEpochLonRad
       );
 
-      // Directly overhead at 110 km altitude moving cleanly East-to-West (-X)!
+      // Directly overhead at 110 km altitude with zero crossrange moving cleanly East-to-West (-X)!
       const altM = getAltitudeAboveDatum(passEnu.positionEnuM, MOON_TRANQUILITY_GRAVITY_FRAME);
       expect(altM).toBeCloseTo(110_000, 3);
+      expect(Math.abs(passEnu.positionEnuM[0])).toBeLessThan(1e-3);
+      expect(Math.abs(passEnu.positionEnuM[1])).toBeLessThan(100);
       expect(passEnu.velocityEnuMps[0]).toBeLessThan(-1_620);
       expect(passEnu.velocityEnuMps[0]).toBeGreaterThan(-1_645);
       expect(Math.abs(passEnu.velocityEnuMps[1])).toBeLessThan(1);
       expect(Math.abs(passEnu.velocityEnuMps[2])).toBeLessThan(1);
     }
   });
+
+  it("isolates standalone CislunarPhysicsEngine presets to EQUATORIAL_MOON_PLANE and restores it after resetFromExactEciState", () => {
+    const inclined = createApollo11InclinedMoonPlane();
+
+    // Constructing with a string preset always uses EQUATORIAL_MOON_PLANE
+    const engine = new CislunarPhysicsEngine("TLI_FULL", {}, inclined);
+    expect(engine.getMoonPlane()).toBe(EQUATORIAL_MOON_PLANE);
+
+    // Switching to an inclined continuous-mission state updates moonPlane
+    const init = engine.getSnapshot(false);
+    engine.resetFromExactEciState(
+      {
+        missionTimeSec: init.state.missionTimeSec,
+        getSec: init.state.getSec,
+        positionEciM: init.state.positionEnuM,
+        velocityEciMps: init.state.velocityEnuMps,
+        attitude: init.state.attitude,
+        angularVelocityBodyRadPerSec: ZERO_VEC3,
+        stackConfig: "SIVB_STACK",
+        activeEngine: "NONE",
+        engineIgnited: false,
+        s4bPropellantKg: 70_500,
+        spsPropellantKg: CSM_SPEC.spsPropellantLoadedKg,
+        smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg,
+        slaPanelsDeployed: false,
+        lmDocked: false,
+        ptcRollActive: false,
+      },
+      inclined
+    );
+    expect(engine.getMoonPlane()).toBe(inclined);
+    // s4bPropellantInitialKg tracks >= loaded S-IVB propellant cleanly
+    expect(engine.getSnapshot(false).cislunar.s4bPropellantInitialKg).toBe(70_500);
+
+    // Loading a standalone preset restores EQUATORIAL_MOON_PLANE cleanly
+    engine.loadPreset("TLI_FULL");
+    expect(engine.getMoonPlane()).toBe(EQUATORIAL_MOON_PLANE);
+    expect(engine.getSnapshot(false).cislunar.moonPositionEciM[2]).toBe(0);
+  });
 });
 
 describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-39A -> PDI)", () => {
-  it("flies LC-39A T+0 -> SECO-1 -> EPO -> Dynamic TLI -> TD&E -> 26h Coast -> MCC-2 -> Far-Side Perilune -> LOI-1/2 -> LM Undock -> DOI -> PDI with ZERO resets", () => {
-    const propTree = createInitialFullPropellantTree();
+  it("flies strictly monotonic LC-39A T+0 -> SECO-1 -> EPO -> Dynamic TLI -> TD&E -> 26h Coast -> MCC-2 -> Far-Side Perilune -> LOI-1/2 -> LM Undock -> DOI -> PDI with ZERO resets and < 1 km crossrange", () => {
+    const propTree: MutableFullVehiclePropellantTree = { ...createInitialFullPropellantTree() };
     expect(propTree.lmGearDeployFrac).toBe(0);
     expect(propTree.lmUndocked).toBe(false);
     expect(propTree.s1cPropKg).toBe(SATURN_V_STAGES[0].propellantMassKg);
@@ -360,27 +412,45 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     // LEG 2: 3D Inclined Moon Plane EPO Coast -> Dynamic TLI -> TD&E -> MCC-2 -> LOI
     // -----------------------------------------------------------------------
     const moonPlane = createApollo11InclinedMoonPlane();
-    const cislunar = new CislunarPhysicsEngine("TLI_FULL", { j2Gravity: true }, moonPlane);
-    let cisSnap = cislunar.resetFromExactEciState(cislunarInit, moonPlane);
+    const cislunar = new CislunarPhysicsEngine(cislunarInit, { j2Gravity: true }, moonPlane);
+    let cisSnap = cislunar.getSnapshot(false);
 
+    // Strict total mass continuity across Handoff 1 (< 1 kg, zero SLA double-count jump!)
+    expect(Math.abs(cisSnap.state.mass.totalMassKg - seco.state.mass.totalMassKg)).toBeLessThan(
+      1.0
+    );
     expect(cisSnap.cislunar.s4bPropellantKg).toBeCloseTo(seco.launch.stagePropellantKg, 6);
     expect(cisSnap.cislunar.stackConfig).toBe("SIVB_STACK");
+
+    let monotonicTimeSec = cisSnap.state.missionTimeSec;
+    const assertMonotonic = (tNow: number) => {
+      expect(tNow).toBeGreaterThanOrEqual(monotonicTimeSec - 1e-9);
+      monotonicTimeSec = tNow;
+    };
 
     const tliPlan = computeDynamicTliPlan(
       cisSnap.state.positionEnuM,
       cisSnap.state.velocityEnuMps,
       cisSnap.state.missionTimeSec,
       cisSnap.cislunar.s4bPropellantKg,
-      moonPlane
+      moonPlane,
+      { j2Gravity: true },
+      {
+        spsPropKg: cisSnap.cislunar.spsPropellantKg,
+        s4bDryMassKg: cislunarInit.s4bDryMassKg,
+      }
     );
     expect(tliPlan.coastDurationSec).toBeGreaterThan(2_500);
     expect(tliPlan.coastDurationSec).toBeLessThan(10_500);
     expect(tliPlan.targetVgoMps).toBeGreaterThan(3_000);
-    expect(tliPlan.targetVgoMps).toBeLessThan(3_180);
+    expect(tliPlan.targetVgoMps).toBeLessThan(3_200);
+    expect(tliPlan.estimatedBurnSec).toBeGreaterThan(200);
+    expect(tliPlan.estimatedBurnSec).toBeLessThan(320);
 
     // Coast in actual EPO to computed tTliIgnSec
     const coastToTli = tliPlan.tTliIgnSec - cisSnap.state.missionTimeSec;
     cisSnap = cislunar.stepCoast(coastToTli, { ptcRollActive: false });
+    assertMonotonic(cisSnap.state.missionTimeSec);
     expect(cisSnap.state.missionTimeSec).toBeCloseTo(tliPlan.tTliIgnSec, 3);
 
     // Fire finite S-IVB J-2 TLI burn using ONLY actual carried s4bPropKg
@@ -404,12 +474,13 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
       });
       const mAfter = cisSnap.state.mass.totalMassKg;
       if (mAfter < mBefore) {
-        achievedTliDv += 421 * STANDARD_G0 * Math.log(mBefore / mAfter);
+        achievedTliDv += SIVB_TLI_SPEC.ispVacSec * STANDARD_G0 * Math.log(mBefore / mAfter);
       }
     }
+    assertMonotonic(cisSnap.state.missionTimeSec);
     propTree.s4bPropKg = cisSnap.cislunar.s4bPropellantKg;
     expect(propTree.s4bPropKg).toBeLessThan(s4bBeforeTli);
-    expect(achievedTliDv).toBeGreaterThan(3_000);
+    expect(achievedTliDv).toBeGreaterThan(3_100);
 
     // TD&E Separation & Docking (CSM extracts LM-5 Eagle from spent S-IVB)
     cisSnap = cislunar.stepCoast(180, { ptcRollActive: false });
@@ -418,6 +489,7 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     cisSnap = cislunar.step(0.05, { ...IDLE_CISLUNAR_ACTUATOR_COMMAND, dockLm: true });
     expect(cisSnap.cislunar.stackConfig).toBe("CSM_LM_DOCKED");
     expect(cisSnap.cislunar.lmDocked).toBe(true);
+    assertMonotonic(cisSnap.state.missionTimeSec);
 
     // If S-IVB depleted slightly short of full TLI energy, execute authentic post-TD&E SPS
     // TLI-completion burn using real carried CSM SPS propellant (zero propellant reset!)
@@ -455,6 +527,7 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
         }
       }
     }
+    assertMonotonic(cisSnap.state.missionTimeSec);
     propTree.spsPropKg = cisSnap.cislunar.spsPropellantKg;
 
     // Coast 26 hours into Translunar Coast -> compute & execute MCC-2 SPS trim!
@@ -462,13 +535,15 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     cisSnap = cislunar.stepCoast(Math.max(60, tMcc2Target - cisSnap.state.missionTimeSec), {
       ptcRollActive: true,
     });
+    assertMonotonic(cisSnap.state.missionTimeSec);
 
     const mcc2 = computeMcc2DeltaVEci(
       cisSnap.state.positionEnuM,
       cisSnap.state.velocityEnuMps,
       cisSnap.state.missionTimeSec,
       110_000,
-      moonPlane
+      moonPlane,
+      { j2Gravity: true }
     );
     expect(mcc2.deltaVMagMps).toBeLessThanOrEqual(80.0);
     expect(mcc2.predictedPeriluneAltM).toBeGreaterThan(90_000);
@@ -500,100 +575,29 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
         mccDvDone += CSM_SPEC.spsIspVacSec * STANDARD_G0 * Math.log(mBefore / mAfter);
       }
     }
+    assertMonotonic(cisSnap.state.missionTimeSec);
     propTree.spsPropKg = cisSnap.cislunar.spsPropellantKg;
 
-    // Coast to far-side lunar perilune and verify exact live arrival state
-    let minMoonDist = Number.POSITIVE_INFINITY;
-    let periluneAltM = 0;
-    let periluneTimeSec = 0;
-    let periluneLos = false;
-    let periluneRetro = false;
-
-    const preLoiSnapshots: {
-      t: number;
-      pos: Vec3;
-      vel: Vec3;
-      sps: number;
-      rcs: number;
-      getSec: number;
-    }[] = [];
-
-    while (cisSnap.state.missionTimeSec < tliPlan.tTliIgnSec + 100 * 3600) {
-      const stepDt = cisSnap.cislunar.moonDistanceM < 10_000_000 ? 1.0 : 10.0;
-      cisSnap = cislunar.stepCoast(stepDt, { ptcRollActive: true });
-
-      if (cisSnap.cislunar.moonDistanceM < 6_000_000) {
-        preLoiSnapshots.push({
-          t: cisSnap.state.missionTimeSec,
-          pos: cisSnap.state.positionEnuM,
-          vel: cisSnap.state.velocityEnuMps,
-          sps: cisSnap.cislunar.spsPropellantKg,
-          rcs: cisSnap.cislunar.smRcsPropellantKg,
-          getSec: cisSnap.state.getSec,
-        });
-      }
-
-      if (cisSnap.cislunar.moonDistanceM < minMoonDist) {
-        minMoonDist = cisSnap.cislunar.moonDistanceM;
-        periluneAltM = cisSnap.cislunar.moonAltitudeM;
-        periluneTimeSec = cisSnap.state.missionTimeSec;
-        periluneLos = cisSnap.cislunar.losBehindMoon;
-        periluneRetro = computeLunarOrbitElements(
-          cisSnap.state.positionEnuM,
-          cisSnap.state.velocityEnuMps,
-          cisSnap.state.missionTimeSec,
-          moonPlane
-        ).isRetrograde;
-      } else if (
-        minMoonDist < LUNAR_SOI_RADIUS_M &&
-        cisSnap.cislunar.moonDistanceM > minMoonDist + 50_000
-      ) {
-        break;
-      }
-    }
-
-    expect(periluneAltM).toBeGreaterThan(90_000);
-    expect(periluneAltM).toBeLessThan(140_000);
-    expect(periluneLos).toBe(true);
-    expect(periluneRetro).toBe(true);
-
     // -----------------------------------------------------------------------
-    // LOI-1 & LOI-2: Execute retrograde SPS capture + circularization into ~105-120 km lunar orbit
+    // STRICTLY MONOTONIC COAST TO LOI-1 IGNITION (perilune - 185 s) -> FAR-SIDE LOI-1 & LOI-2
     // -----------------------------------------------------------------------
-    // Re-enter exact pre-perilune trajectory point (perilune - 185 s) with zero state alteration
-    const loiIgnTarget = periluneTimeSec - 185;
-    const loiStart = preLoiSnapshots.find((s) => s.t >= loiIgnTarget) ?? preLoiSnapshots[0];
-    expect(loiStart).toBeDefined();
+    const loi1IgnTimeSec = mcc2.predictedPeriluneTimeSec - 185;
+    expect(loi1IgnTimeSec).toBeGreaterThan(cisSnap.state.missionTimeSec);
+    cisSnap = cislunar.stepCoast(loi1IgnTimeSec - cisSnap.state.missionTimeSec, {
+      ptcRollActive: true,
+    });
+    assertMonotonic(cisSnap.state.missionTimeSec);
 
-    cisSnap = cislunar.resetFromExactEciState(
-      {
-        missionTimeSec: loiStart.t,
-        getSec: loiStart.getSec,
-        positionEciM: loiStart.pos,
-        velocityEciMps: loiStart.vel,
-        attitude: buildCislunarAttitude(
-          vecScale(
-            vecSub(loiStart.vel, getMoonStateInPlaneEci(loiStart.t, moonPlane).velocityEciMps),
-            -1
-          ),
-          moonPlane.basisZ
-        ),
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        stackConfig: "CSM_LM_DOCKED",
-        activeEngine: "SPS",
-        engineIgnited: false,
-        s4bPropellantKg: 0,
-        spsPropellantKg: loiStart.sps,
-        smRcsPropellantKg: loiStart.rcs,
-        slaPanelsDeployed: true,
-        lmDocked: true,
-        ptcRollActive: false,
-      },
-      moonPlane
-    );
+    // Verify approach trajectory predicts 90-140 km perilune & far-side LOS during LOI-1 burn
+    const preLoiPred = cislunar.predictTrajectory(80);
+    expect(preLoiPred.entersLunarSoi).toBe(true);
+    expect(preLoiPred.lunarPeriluneAltM).not.toBeNull();
+    expect(preLoiPred.lunarPeriluneAltM!).toBeGreaterThan(90_000);
+    expect(preLoiPred.lunarPeriluneAltM!).toBeLessThan(140_000);
 
-    // Burn SPS retrograde until captured with apolune <= 315 km (LOI-1 elliptical capture)
+    // Burn SPS retrograde continuously forward in time until captured (apolune <= 315 km)
     const loiDt = 0.05;
+    let sawFarSideLosDuringLoi1 = false;
     for (let i = 0; i < Math.round(450 / loiDt); i++) {
       const moon = getMoonStateInPlaneEci(cisSnap.state.missionTimeSec, moonPlane);
       const vRel = vecSub(cisSnap.state.velocityEnuMps, moon.velocityEciMps);
@@ -603,6 +607,9 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
         cisSnap.state.missionTimeSec,
         moonPlane
       );
+      if (cisSnap.cislunar.losBehindMoon) {
+        sawFarSideLosDuringLoi1 = true;
+      }
       if (elems.isClosedOrbit && elems.apoluneAltM <= 315_000) {
         break;
       }
@@ -616,6 +623,8 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
         rcsTranslationCmdBodyN: ZERO_VEC3,
       });
     }
+    assertMonotonic(cisSnap.state.missionTimeSec);
+    expect(sawFarSideLosDuringLoi1).toBe(true);
 
     let lunarElems = computeLunarOrbitElements(
       cisSnap.state.positionEnuM,
@@ -626,7 +635,7 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     expect(lunarElems.isClosedOrbit).toBe(true);
     expect(lunarElems.isRetrograde).toBe(true);
 
-    // Coast to next perilune (where radial velocity flips negative -> positive) for LOI-2 circularization
+    // Coast forward to next far-side perilune for LOI-2 circularization & Tranquility overflight alignment
     let prevVr = Number.POSITIVE_INFINITY;
     for (let i = 0; i < 12_000; i++) {
       cisSnap = cislunar.stepCoast(1.0, { ptcRollActive: false });
@@ -639,23 +648,31 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
       }
       prevVr = vr;
     }
+    assertMonotonic(cisSnap.state.missionTimeSec);
 
-    // LOI-2 circularization burn at perilune targeting ~110 km circular orbit
-    for (let i = 0; i < Math.round(120 / loiDt); i++) {
-      const moon = getMoonStateInPlaneEci(cisSnap.state.missionTimeSec, moonPlane);
-      const rRel = vecSub(cisSnap.state.positionEnuM, moon.positionEciM);
-      const vRel = vecSub(cisSnap.state.velocityEnuMps, moon.velocityEciMps);
-      const rMag = vecNorm(rRel);
-      const uR = vecScale(rRel, 1 / rMag);
-      const vHoriz = vecAddScaled(vRel, uR, -vecDot(vRel, uR));
-      const vCircTarget = Math.sqrt(MOON_MU / rMag);
-      const dvNeeded = vecSub(vecScale(vecNormalize(vHoriz), vCircTarget), vRel);
-      const dvMag = vecNorm(dvNeeded);
-      if (dvMag < 0.25) break;
+    // LOI-2 circularization + 0.67408 deg Tranquility Base overflight plane alignment
+    // Lock the exact LOI-2 target plane at burn start so finite-burn drift doesn't chase its own apex
+    const moonAtLoi2Start = getMoonStateInPlaneEci(cisSnap.state.missionTimeSec, moonPlane);
+    const initialLoi2Plan = computeLoi2CircularizationDeltaVMci(
+      vecSub(cisSnap.state.positionEnuM, moonAtLoi2Start.positionEciM),
+      vecSub(cisSnap.state.velocityEnuMps, moonAtLoi2Start.velocityEciMps),
+      moonPlane,
+      true,
+      480_000
+    );
+    expect(initialLoi2Plan.doiTriggerLonRad).not.toBeNull();
+    const doiTriggerLonRad = initialLoi2Plan.doiTriggerLonRad!;
 
-      const aMax = CSM_SPEC.spsThrustVacN / cisSnap.state.mass.totalMassKg;
-      const throttle = clamp(dvMag / (aMax * loiDt), 0.05, 1.0);
-      cislunar.setAttitude(buildCislunarAttitude(vecNormalize(dvNeeded), moonPlane.basisZ));
+    let loi2DvDone = 0;
+    const loi2Dir = vecNormalize(initialLoi2Plan.deltaVMciMps);
+    for (let i = 0; i < Math.round(160 / loiDt); i++) {
+      const dvRem = initialLoi2Plan.deltaVMagMps - loi2DvDone;
+      if (dvRem < 0.05) break;
+
+      const mBefore = cisSnap.state.mass.totalMassKg;
+      const aMax = CSM_SPEC.spsThrustVacN / mBefore;
+      const throttle = clamp(dvRem / (aMax * loiDt), 0.05, 1.0);
+      cislunar.setAttitude(buildCislunarAttitude(loi2Dir, moonPlane.basisZ));
       cisSnap = cislunar.step(loiDt, {
         engineId: "SPS",
         ignited: true,
@@ -665,9 +682,15 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
         rcsTorqueCmdBodyNm: ZERO_VEC3,
         rcsTranslationCmdBodyN: ZERO_VEC3,
       });
+      const mAfter = cisSnap.state.mass.totalMassKg;
+      loi2DvDone += CSM_SPEC.spsIspVacSec * STANDARD_G0 * Math.log(mBefore / mAfter);
     }
+    assertMonotonic(cisSnap.state.missionTimeSec);
     propTree.spsPropKg = cisSnap.cislunar.spsPropellantKg;
     propTree.smRcsPropKg = cisSnap.cislunar.smRcsPropellantKg;
+
+    // Healthy residual SPS propellant margin in lunar orbit (sufficient for TEI!)
+    expect(propTree.spsPropKg).toBeGreaterThan(4_000);
 
     lunarElems = computeLunarOrbitElements(
       cisSnap.state.positionEnuM,
@@ -679,6 +702,23 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     expect(lunarElems.isRetrograde).toBe(true);
     expect(lunarElems.periluneAltM).toBeGreaterThan(95_000);
     expect(lunarElems.apoluneAltM).toBeLessThan(125_000);
+
+    // Coast in circular 0.67408 deg lunar orbit to the exact DOI ignition longitude (`180 deg` ahead
+    // of PDI so PDI and Statio Tranquillitatis lie right on the orbit's northern overflight corridor!)
+    let prevLonDiff = Number.NaN;
+    for (let i = 0; i < 10_000; i++) {
+      cisSnap = cislunar.stepCoast(1.0, { ptcRollActive: false });
+      const moonNow = getMoonStateInPlaneEci(cisSnap.state.missionTimeSec, moonPlane);
+      const rRel = vecSub(cisSnap.state.positionEnuM, moonNow.positionEciM);
+      const lonNow = Math.atan2(vecDot(rRel, moonPlane.basisY), vecDot(rRel, moonPlane.basisX));
+      const lonDiff = wrapAngleRad(lonNow - doiTriggerLonRad);
+      // Retrograde orbit decreases lonNow -> crosses 0 from positive to negative
+      if (Number.isFinite(prevLonDiff) && prevLonDiff >= 0 && lonDiff < 0 && prevLonDiff < 0.5) {
+        break;
+      }
+      prevLonDiff = lonDiff;
+    }
+    assertMonotonic(cisSnap.state.missionTimeSec);
 
     // -----------------------------------------------------------------------
     // LM UNDOCKING + DOI BURN + HALF-ORBIT COAST TO PDI (3-body ECI)
@@ -736,6 +776,7 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
         LM5_DRY_PLUS_ASCENT_KG + propTree.lmDpsFuelKg + propTree.lmDpsOxKg + propTree.lmRcsPropKg;
       doiDvDone += DPS_ISP_MAX_SEC * STANDARD_G0 * Math.log(lmMassKg / lmMassAfter);
     }
+    assertMonotonic(tCur);
 
     const dpsAfterDoiKg = propTree.lmDpsFuelKg + propTree.lmDpsOxKg;
     expect(dpsBeforeDoiKg - dpsAfterDoiKg).toBeGreaterThan(80);
@@ -745,7 +786,7 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     expect(postDoiElems.periluneAltM).toBeGreaterThan(14_800);
     expect(postDoiElems.periluneAltM).toBeLessThan(15_800);
 
-    // Coast half-orbit in exact 3-body gravity to actual PDI perilune (while CSM Columbia coasts in 110 km orbit!)
+    // Coast half-orbit in exact 3-body gravity to actual PDI perilune (while CSM Columbia coasts in ~105 km orbit!)
     let bestPdiDist = Number.POSITIVE_INFINITY;
     let pdiState = { lmPosEci, lmVelEci, csmPosEci, csmVelEci, tCur, getCur };
     const coastStepSec = 0.5;
@@ -768,6 +809,7 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
         break;
       }
     }
+    assertMonotonic(pdiState.tCur);
 
     // -----------------------------------------------------------------------
     // HANDOFF 2: Exact MOON_INERTIAL -> MOON_TRANQUILITY_ENU conversion at PDI (ZERO reset!)
@@ -778,7 +820,12 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     const csmPosMci = vecSub(pdiState.csmPosEci, moonAtPdi.positionEciM);
     const csmVelMci = vecSub(pdiState.csmVelEci, moonAtPdi.velocityEciMps);
 
-    const pdiAttMci = buildCislunarAttitude(vecScale(pdiVelMci, -1), moonPlane.basisZ);
+    // Face-up braking attitude matching LmPhysicsEngine / LUMINARY-099 convention:
+    // +Z DPS thrust axis retrograde (-vel), +Y port pointing South (-moonPlane.basisZ), +X windows up!
+    const pdiAttMci = buildCislunarAttitude(
+      vecScale(pdiVelMci, -1),
+      vecScale(moonPlane.basisZ, -1)
+    );
     const siteEpochLonRad = computeTranquilitySiteEpochLonRad(
       pdiPosMci,
       pdiVelMci,
@@ -819,11 +866,13 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
       MOON_TRANQUILITY_GRAVITY_FRAME
     );
 
-    // Verify exact PDI orbital state & zero propellant reset
+    // Verify exact PDI orbital state, near-zero crossrange & lateral velocity, and zero propellant reset!
     expect(pdiDatumAltM).toBeGreaterThan(14_800);
     expect(pdiDatumAltM).toBeLessThan(15_800);
     expect(pdiDownrangeM).toBeGreaterThan(475_000);
     expect(pdiDownrangeM).toBeLessThan(485_000);
+    expect(Math.abs(pdiSnap.crossrangeToTargetM)).toBeLessThan(1_000);
+    expect(Math.abs(pdiSnap.velocityEnuMps[1])).toBeLessThan(5);
     expect(pdiSnap.horizontalSpeedMps).toBeGreaterThan(1_680);
     expect(pdiSnap.horizontalSpeedMps).toBeLessThan(1_705);
     expect(pdiSnap.velocityEnuMps[0]).toBeLessThan(-1_600); // Westward pass!
@@ -835,14 +884,14 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     );
     expect(pdiSnap.getSec).toBeCloseTo(pdiState.getCur, 6);
 
-    // CSM-107 Columbia continues overhead in its actual ~105-120 km circular lunar orbit
+    // CSM-107 Columbia continues overhead in its actual ~100-120 km circular lunar orbit
     expect(handoff.csmCompanion.vehicleModel).toBe("CSM_COLUMBIA");
     expect(handoff.csmCompanion.docked).toBe(false);
     expect(csmDatumAltM).toBeGreaterThan(95_000);
     expect(csmDatumAltM).toBeLessThan(125_000);
   }, 60_000);
 
-  it("verifies sufficient-S-IVB TLI planning, exact 110 km DOI delta-V, and default overhead CSM companion", () => {
+  it("verifies sufficient-S-IVB TLI planning, exact 110 km DOI delta-V, default overhead CSM companion, and non-finite domain guards", () => {
     const plane = createApollo11InclinedMoonPlane();
     const r0 = EARTH_RADIUS + 185_200;
     const v0 = Math.sqrt(EARTH_MU / r0);
@@ -853,9 +902,17 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     const plan = computeDynamicTliPlan(pos0, vel0, 720, 71_000, plane);
     expect(plan.s4bMarginSufficient).toBe(true);
     expect(plan.spsCompletionDvMps).toBe(0);
+    expect(plan.spsCompletionBurnSec).toBe(0);
+    expect(plan.estimatedBurnSec).toBeGreaterThan(250);
+    expect(plan.estimatedBurnSec).toBeLessThan(310);
     expect(plan.targetVgoMps).toBeGreaterThanOrEqual(3_130);
     expect(plan.targetVgoMps).toBeLessThanOrEqual(3_170);
     expect(plan.predictedPeriluneAltM).not.toBeNull();
+
+    // Non-finite tSec & propellant inputs produce finite TLI plan without NaN
+    const guardedPlan = computeDynamicTliPlan(pos0, vel0, Number.NaN, Number.NaN, plane);
+    expect(Number.isFinite(guardedPlan.tTliIgnSec)).toBe(true);
+    expect(Number.isFinite(guardedPlan.targetVgoMps)).toBe(true);
 
     // Exact 110 km circular retrograde lunar orbit DOI burn
     const rOrb = MOON_RADIUS + 110_000;
@@ -867,19 +924,42 @@ describe("Zero-Reset Continuous End-to-End Apollo 11 Mission Physics Proof (LC-3
     expect(doi.coastToPdiSec).toBeGreaterThan(3_350);
     expect(doi.coastToPdiSec).toBeLessThan(3_500);
 
-    // Default overhead CSM companion when csmStateMci is omitted
+    // DOI domain guards: radial-only velocity (vHoriz === 0) & out-of-range targetPeriluneAltM
+    const radialOnlyDoi = computeDoiBurnDeltaVMci(
+      [0, 0, MOON_RADIUS + 100_000],
+      [0, 0, 5],
+      500_000
+    );
+    expect(Number.isFinite(radialOnlyDoi.deltaVMagMps)).toBe(true);
+    expect(radialOnlyDoi.targetPeriluneAltM).toBe(100_000);
+    // Resulting tangent velocity must be orthogonal to radial [0, 0, 1]
+    expect(Math.abs(radialOnlyDoi.deltaVMciMps[2] + 5)).toBeLessThan(1e-6);
+
+    // Non-finite energy guard in computeSpsTliCompletionDeltaVEci
+    const badComp = computeSpsTliCompletionDeltaVEci(pos0, vel0, Number.NaN);
+    expect(badComp.deltaVMagMps).toBe(0);
+
+    // Default overhead CSM companion + unnormalized quaternion & negative/NaN propellant guards
     const propTree = createInitialFullPropellantTree();
     const siteLon = computeTranquilitySiteEpochLonRad(posMci, velMci, 360_000, plane, 480_000);
     const handoff = convertLunarOrbitToLmInitial(
       posMci,
       velMci,
-      buildCislunarAttitude(vecScale(velMci, -1), plane.basisZ),
+      [2, 0, 0, 0], // unnormalized quaternion
       ZERO_VEC3,
       360_000,
       plane,
       siteLon,
-      propTree
+      {
+        ...propTree,
+        lmDpsFuelKg: Number.NaN,
+        lmDpsOxKg: -50,
+        lmRcsPropKg: Number.POSITIVE_INFINITY,
+      }
     );
+    expect(handoff.lmInitial.dpsFuelKg).toBe(0);
+    expect(handoff.lmInitial.dpsOxidizerKg).toBe(0);
+    expect(handoff.lmInitial.rcsPropellantKg).toBe(0);
     expect(handoff.csmCompanion.id).toBe("csm-columbia");
     expect(handoff.csmCompanion.vehicleModel).toBe("CSM_COLUMBIA");
     expect(

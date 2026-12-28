@@ -6,8 +6,8 @@
  * Zero background resets or checkpoint value-warping! Every coordinate conversion
  * (`EARTH_KSC_ENU <-> ECI`, `ECI <-> MCI`, `MCI <-> MOON_TRANQUILITY_ENU`) is an exact
  * mathematical rigid/rotating-frame transform preserving actual position, actual velocity,
- * actual attitude, actual angular velocity, actual GET/MET, and actual propellant masses
- * carried from `T+0` on KSC LC-39A.
+ * actual attitude, actual angular velocity, actual GET/MET, total vehicle mass, and actual
+ * propellant masses carried from `T+0` on KSC LC-39A.
  *
  * 100% pure float64 TypeScript with zero React or DOM dependencies.
  */
@@ -15,6 +15,7 @@
 import {
   CSM_SPEC,
   DEFAULT_PERTURBATIONS,
+  DEG_TO_RAD,
   EARTH_MU,
   EARTH_OMEGA,
   LM_STACK_MASS_KG,
@@ -26,6 +27,7 @@ import {
   SATURN_V_STAGES,
   SIVB_TLI_SPEC,
   STANDARD_G0,
+  TRANQUILITY_LAT_DEG,
   ZERO_VEC3,
   type CompanionBodyState,
   type FullVehiclePropellantTree,
@@ -57,6 +59,7 @@ import {
 import {
   clamp,
   quatInvRotateVec,
+  quatNormalize,
   vecAdd,
   vecAddScaled,
   vecCross,
@@ -70,7 +73,7 @@ import {
 } from "./vecMath";
 
 // ---------------------------------------------------------------------------
-// Authentic Apollo 11 Continuous Mission Constants
+// Authentic Apollo 11 Continuous Mission Constants & Numeric Guards
 // ---------------------------------------------------------------------------
 
 /** LM-5 Eagle Ascent Propulsion System propellant mass (892 kg fuel + 1,427 kg oxidizer, kg). */
@@ -88,16 +91,28 @@ export const APOLLO11_PDI_DOWNRANGE_ARC_M = 480_000;
 /** Default circular CSM-107 Columbia lunar orbit altitude during LM descent (110 km, m). */
 export const APOLLO11_CSM_LUNAR_ORBIT_ALT_M = 110_000;
 
-/** Combined dry mass of the S-IVB + SLA + wet CSM + wet LM stack during TLI (kg). */
-const SIVB_TLI_DRY_STACK_KG =
-  SIVB_TLI_SPEC.dryMassKg + CSM_SPEC.dryMassKg + CSM_SPEC.spsPropellantLoadedKg + LM_STACK_MASS_KG;
-
 /** Nominal S-IVB J-2 vacuum propellant mass flow rate during TLI (kg / s). */
 const SIVB_TLI_MDOT_KG_S = SIVB_TLI_SPEC.thrustVacN / (SIVB_TLI_SPEC.ispVacSec * STANDARD_G0);
+
+function finiteOrZero(value: number): number {
+  return Number.isFinite(value) ? value : 0;
+}
+
+function finiteNonNeg(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
 
 // ---------------------------------------------------------------------------
 // Public Plan & Handoff Result Interfaces
 // ---------------------------------------------------------------------------
+
+/** Optional mass/propellant parameters for `computeDynamicTliPlan`. */
+export interface DynamicTliPlanOptions {
+  /** Available CSM SPS propellant mass for optional post-TD&E completion (kg). */
+  readonly spsPropKg?: number;
+  /** Reconciled S-IVB + IU + SLA dry mass (kg; defaults to `SIVB_TLI_SPEC.dryMassKg`). */
+  readonly s4bDryMassKg?: number;
+}
 
 /** Dynamically computed S-IVB Trans-Lunar Injection window and delta-V plan from live EPO state. */
 export interface DynamicTliPlan {
@@ -105,10 +120,12 @@ export interface DynamicTliPlan {
   readonly tTliIgnSec: number;
   /** EPO coast wait duration from current `tSec` to `tTliIgnSec` (s). */
   readonly coastDurationSec: number;
-  /** Target prograde delta-V for S-IVB J-2 TLI burn (m / s). */
+  /** Target prograde delta-V for TLI completion (m / s). */
   readonly targetVgoMps: number;
-  /** Estimated finite J-2 burn duration (s). */
+  /** Estimated finite S-IVB J-2 burn duration (s). */
   readonly estimatedBurnSec: number;
+  /** Estimated post-TD&E SPS completion burn duration (`0` when `s4bMarginSufficient`, s). */
+  readonly spsCompletionBurnSec: number;
   /** Maximum ideal delta-V physically available from actual `s4bPropKg` (m / s). */
   readonly maxAvailableDvMps: number;
   /** True when `s4bPropKg` covers the nominal TLI delta-V without depletion. */
@@ -141,6 +158,28 @@ export interface Mcc2BurnSolution {
   readonly predictedOutOfPlaneM: number;
   /** Differential corrector iterations executed. */
   readonly iterations: number;
+}
+
+/** Computed LOI-2 circularization & Tranquility Base overflight plane-alignment burn in MCI. */
+export interface Loi2BurnPlan {
+  /** Required velocity impulse vector in `MOON_INERTIAL` (m / s). */
+  readonly deltaVMciMps: Vec3;
+  /** Magnitude `||deltaVMciMps||` (m / s). */
+  readonly deltaVMagMps: number;
+  /** Target circular lunar orbit altitude (m). */
+  readonly circularAltM: number;
+  /** Resulting circular orbital speed (m / s). */
+  readonly circularSpeedMps: number;
+  /**
+   * Inertial selenographic longitude (rad in `plane`) of the orbit's northern apex (`+0.67408 deg N`,
+   * Statio Tranquillitatis overflight point), or `null` when plane alignment is disabled.
+   */
+  readonly tranquilityApexLonRad: number | null;
+  /**
+   * Optimal inertial selenographic longitude (rad in `plane`) for executing the DOI burn
+   * (`180 deg` ahead of PDI, which is `downrangeArcM` East of `tranquilityApexLonRad`).
+   */
+  readonly doiTriggerLonRad: number | null;
 }
 
 /** Computed Descent Orbit Insertion (DOI) retrograde burn in `MOON_INERTIAL` (MCI). */
@@ -207,19 +246,22 @@ export function createInitialFullPropellantTree(): FullVehiclePropellantTree {
  * `CislunarInitialCondition` (`EARTH_INERTIAL`, `stackConfig: "SIVB_STACK"`).
  *
  * Preserves exact ECI position, velocity, attitude, inertial angular velocity, `missionTimeSec`,
- * `getSec`, and actual carried propellant masses (`s4bPropKg`, `spsPropKg`, `smRcsPropKg`)
- * with zero checkpoint resets or value warping.
+ * `getSec`, total stack mass (`s4bDryMassKg` reconciled to eliminate any SLA double-counting),
+ * and actual carried propellant masses (`s4bPropKg`, `spsPropKg`, `smRcsPropKg`).
  */
 export function convertLaunchStateToCislunarInitial(
   launchState: VehicleState6Dof,
   launchTelemetry: LaunchVehicleTelemetry,
   propTree: FullVehiclePropellantTree
 ): CislunarInitialCondition {
+  const missionTimeSec = finiteOrZero(launchState.missionTimeSec);
+  const getSec = finiteOrZero(launchState.getSec);
+
   const eci = kscEnuToEci(
     launchState.positionEnuM,
     launchState.velocityEnuMps,
     launchState.attitude,
-    launchState.missionTimeSec
+    missionTimeSec
   );
 
   // Convert body angular rate from rotating EARTH_KSC_ENU frame to inertial EARTH_INERTIAL frame
@@ -232,12 +274,23 @@ export function convertLaunchStateToCislunarInitial(
   // Preserve exact residual S-IVB propellant from live Stage 3/4 telemetry when available
   const s4bPropellantKg =
     launchTelemetry.activeStage >= 3
-      ? Math.max(0, launchTelemetry.stagePropellantKg)
-      : Math.max(0, propTree.s4bPropKg);
+      ? finiteNonNeg(launchTelemetry.stagePropellantKg)
+      : finiteNonNeg(propTree.s4bPropKg);
+  const spsPropellantKg = finiteNonNeg(propTree.spsPropKg);
+  const smRcsPropellantKg = finiteNonNeg(propTree.smRcsPropKg);
+
+  // Reconcile S-IVB + IU + SLA structural dry mass so total vehicle mass is strictly continuous
+  // across the Saturn V -> Cislunar handoff (eliminates any SLA double-counting mass jump).
+  const smStructDryKg = CSM_SPEC.smDryMassKg - CSM_SPEC.smRcsPropellantInitialKg;
+  const csmWetPlusLmKg =
+    CSM_SPEC.cmDryMassKg + smStructDryKg + smRcsPropellantKg + spsPropellantKg + LM_STACK_MASS_KG;
+  const launchTotalMassKg = finiteNonNeg(launchState.mass.totalMassKg);
+  const reconciledS4bDryKg = launchTotalMassKg - s4bPropellantKg - csmWetPlusLmKg;
+  const s4bDryMassKg = reconciledS4bDryKg > 1_000 ? reconciledS4bDryKg : SIVB_TLI_SPEC.dryMassKg;
 
   return {
-    missionTimeSec: launchState.missionTimeSec,
-    getSec: launchState.getSec,
+    missionTimeSec,
+    getSec,
     positionEciM: eci.positionEciM,
     velocityEciMps: eci.velocityEciMps,
     attitude: eci.attitudeEci,
@@ -246,8 +299,9 @@ export function convertLaunchStateToCislunarInitial(
     activeEngine: "NONE",
     engineIgnited: false,
     s4bPropellantKg,
-    spsPropellantKg: Math.max(0, propTree.spsPropKg),
-    smRcsPropellantKg: Math.max(0, propTree.smRcsPropKg),
+    s4bDryMassKg,
+    spsPropellantKg,
+    smRcsPropellantKg,
     slaPanelsDeployed: false,
     lmDocked: false,
     ptcRollActive: false,
@@ -307,7 +361,7 @@ function propagate3BodyEci(
   let pos = pos0;
   let vel = vel0;
   let t = t0;
-  let rem = Math.max(0, durationSec);
+  let rem = finiteNonNeg(durationSec);
   while (rem > 1e-9) {
     const rE = vecNorm(pos);
     const rM = vecDistance(pos, getMoonStateInPlaneEci(t, plane).positionEciM);
@@ -336,27 +390,32 @@ function simulateFiniteProgradeTliBurn(
   targetVgoMps: number,
   plane: MoonOrbitPlane,
   pert: Pick<PerturbationConfig, "j2Gravity">,
-  continueWithSpsMakeup = false
+  continueWithSpsMakeup: boolean,
+  s4bDryMassKg: number,
+  spsPropKg0: number
 ): {
   readonly pos: Vec3;
   readonly vel: Vec3;
   readonly t: number;
   readonly s4bPropKg: number;
-  readonly burnSec: number;
+  readonly s4bBurnSec: number;
+  readonly spsBurnSec: number;
   readonly achievedDvMps: number;
 } {
   let pos = pos0;
   let vel = vel0;
   let t = t0;
-  let prop = Math.max(0, s4bPropKg0);
-  let spsProp = CSM_SPEC.spsPropellantLoadedKg;
+  let prop = finiteNonNeg(s4bPropKg0);
+  let spsProp = finiteNonNeg(spsPropKg0);
   let dv = 0;
-  let burnSec = 0;
+  let s4bBurnSec = 0;
+  let spsBurnSec = 0;
   const maxStep = 1.0;
   const csmLmDryKg = CSM_SPEC.dryMassKg + LM_STACK_MASS_KG;
+  const sivbDryStackKg = s4bDryMassKg + csmLmDryKg + spsProp;
   const spsMdot = CSM_SPEC.spsThrustVacN / (CSM_SPEC.spsIspVacSec * STANDARD_G0);
 
-  while (dv < targetVgoMps - 1e-6 && burnSec < 900) {
+  while (dv < targetVgoMps - 1e-6 && s4bBurnSec + spsBurnSec < 900) {
     const usingS4b = prop > 1e-6;
     if (!usingS4b && (!continueWithSpsMakeup || spsProp <= 10)) {
       break;
@@ -366,7 +425,7 @@ function simulateFiniteProgradeTliBurn(
     const ispSec = usingS4b ? SIVB_TLI_SPEC.ispVacSec : CSM_SPEC.spsIspVacSec;
     const mdot = usingS4b ? SIVB_TLI_MDOT_KG_S : spsMdot;
     const availProp = usingS4b ? prop : spsProp;
-    const massNow = usingS4b ? SIVB_TLI_DRY_STACK_KG + prop : csmLmDryKg + spsProp;
+    const massNow = usingS4b ? sivbDryStackKg + prop : csmLmDryKg + spsProp;
 
     const accelMag = thrustN / massNow;
     const dvRem = targetVgoMps - dv;
@@ -384,18 +443,19 @@ function simulateFiniteProgradeTliBurn(
     pos = next.pos;
     vel = next.vel;
     t += h;
-    burnSec += h;
 
     const massEnd = massNow - dm;
     dv += ispSec * STANDARD_G0 * Math.log(massNow / massEnd);
     if (usingS4b) {
       prop = Math.max(0, prop - dm);
+      s4bBurnSec += h;
     } else {
       spsProp = Math.max(0, spsProp - dm);
+      spsBurnSec += h;
     }
   }
 
-  return { pos, vel, t, s4bPropKg: prop, burnSec, achievedDvMps: dv };
+  return { pos, vel, t, s4bPropKg: prop, s4bBurnSec, spsBurnSec, achievedDvMps: dv };
 }
 
 interface LunarClosestApproach {
@@ -535,7 +595,7 @@ function findLunarClosestApproach(
     t = nextT;
   }
 
-  // Refine closest approach inside [bracketStart.t, bracketEndT] with fine RK4 scan + golden refinement
+  // Refine closest approach inside [bracketStart.t, bracketEndT] with two fine RK4 passes
   if (foundLocalMin || bestDist < LUNAR_SOI_RADIUS_M * 3) {
     let fPos = bracketStart.pos;
     let fVel = bracketStart.vel;
@@ -598,9 +658,10 @@ function findLunarClosestApproach(
 // ---------------------------------------------------------------------------
 
 /**
- * Dynamically compute the optimal Earth-departure TLI ignition time (`tTliIgnSec`, ~0.75–1.75
- * orbits after SECO-1) and required prograde `targetVgoMps` (`~3,130–3,170 m/s`, physically
- * verified against actual residual `s4bPropKg`) directly from the live ECI Earth Parking Orbit.
+ * Dynamically compute the optimal Earth-departure TLI ignition time (`tTliIgnSec`, ~0.70–1.75
+ * orbits after SECO-1) and required prograde `targetVgoMps` (computed at the actual departure
+ * state and physically verified against actual residual `s4bPropKg`) directly from the live ECI
+ * Earth Parking Orbit.
  */
 export function computeDynamicTliPlan(
   posEciM: Vec3,
@@ -608,13 +669,27 @@ export function computeDynamicTliPlan(
   tSec: number,
   s4bPropKg: number,
   moonPlane: MoonOrbitPlane,
-  perturbations: Pick<PerturbationConfig, "j2Gravity"> = DEFAULT_PERTURBATIONS
+  perturbations: Pick<PerturbationConfig, "j2Gravity"> = DEFAULT_PERTURBATIONS,
+  options?: DynamicTliPlanOptions
 ): DynamicTliPlan {
-  const safePropKg = Math.max(0, Number.isFinite(s4bPropKg) ? s4bPropKg : 0);
+  const safeTSec = finiteOrZero(tSec);
+  const safePropKg = finiteNonNeg(s4bPropKg);
+  const safeSpsPropKg =
+    options?.spsPropKg !== undefined
+      ? finiteNonNeg(options.spsPropKg)
+      : CSM_SPEC.spsPropellantLoadedKg;
+  const safeS4bDryKg =
+    options?.s4bDryMassKg !== undefined &&
+    Number.isFinite(options.s4bDryMassKg) &&
+    options.s4bDryMassKg > 0
+      ? options.s4bDryMassKg
+      : SIVB_TLI_SPEC.dryMassKg;
+
+  const sivbDryStackKg = safeS4bDryKg + CSM_SPEC.dryMassKg + safeSpsPropKg + LM_STACK_MASS_KG;
   const maxAvailableDvMps =
     SIVB_TLI_SPEC.ispVacSec *
     STANDARD_G0 *
-    Math.log((SIVB_TLI_DRY_STACK_KG + safePropKg) / SIVB_TLI_DRY_STACK_KG);
+    Math.log((sivbDryStackKg + safePropKg) / sivbDryStackKg);
 
   // Compute osculating Earth Parking Orbit period
   const r0 = Math.max(vecNorm(posEciM), 1e6);
@@ -623,20 +698,20 @@ export function computeDynamicTliPlan(
   const a0 = eps0 < -1e3 ? -EARTH_MU / (2 * eps0) : r0;
   const orbitPeriodSec = clamp(2 * Math.PI * Math.sqrt(a0 ** 3 / EARTH_MU), 4_800, 6_500);
 
-  // Estimate required prograde TLI delta-V from actual EPO energy to a ~73.5h translunar transfer
-  const rTransferApogee = 445_000_000; // Slightly super-lunar apogee for authentic ~73-74h Apollo transit
-  const aTransfer = 0.5 * (r0 + rTransferApogee);
-  const vTransferNeeded = Math.sqrt(EARTH_MU * (2 / r0 - 1 / aTransfer));
-  // Add ~18 m/s finite-burn gravity loss for ~275 s J-2 burn
-  const nominalVgoMps = clamp(vTransferNeeded - v0 + 18.0, 3_130, 3_170);
-
-  // Scan EPO between 0.70 and 1.75 orbits after tSec to find the optimal Earth departure phase
+  // Scan EPO between 0.70 and 1.75 orbits after safeTSec to find the optimal Earth departure phase
   // opposite the Moon's 74-hour arrival position in moonPlane.
   const minWaitSec = 0.7 * orbitPeriodSec;
   const maxWaitSec = 1.75 * orbitPeriodSec;
   const transferGuessSec = 74.0 * 3600;
 
-  let scanState = propagate3BodyEci(posEciM, velEciMps, tSec, minWaitSec, moonPlane, perturbations);
+  let scanState = propagate3BodyEci(
+    posEciM,
+    velEciMps,
+    safeTSec,
+    minWaitSec,
+    moonPlane,
+    perturbations
+  );
   let bestPhaseAbs = Number.POSITIVE_INFINITY;
   let bestIgnState = scanState;
 
@@ -669,6 +744,15 @@ export function computeDynamicTliPlan(
     }
   }
 
+  // Estimate required prograde TLI delta-V at the actual departure state (`bestIgnState`)
+  const rIgn = Math.max(vecNorm(bestIgnState.pos), 1e6);
+  const vIgn = vecNorm(bestIgnState.vel);
+  const rTransferApogee = 445_000_000; // Slightly super-lunar apogee for authentic ~73-74h Apollo transit
+  const aTransfer = 0.5 * (rIgn + rTransferApogee);
+  const vTransferNeeded = Math.sqrt(EARTH_MU * Math.max(0, 2 / rIgn - 1 / aTransfer));
+  // Add ~18 m/s finite-burn gravity loss for ~275 s J-2 burn; wide clamp supports dispersed EPOs
+  const nominalVgoMps = clamp(vTransferNeeded - vIgn + 18.0, 2_800, 3_400);
+
   // Refine ignition time tTliIgnSec around bestIgnState.t by evaluating real finite-burn TLI +
   // 3-body lunar encounter across a coarse-to-fine 1D grid targeting ~110 km far-side retrograde perilune.
   const targetR = MOON_RADIUS + APOLLO11_TARGET_PERILUNE_ALT_M;
@@ -677,8 +761,8 @@ export function computeDynamicTliPlan(
     const pre = propagate3BodyEci(
       posEciM,
       velEciMps,
-      tSec,
-      Math.max(0, tIgn - tSec),
+      safeTSec,
+      Math.max(0, tIgn - safeTSec),
       moonPlane,
       perturbations
     );
@@ -690,7 +774,9 @@ export function computeDynamicTliPlan(
       vgo,
       moonPlane,
       perturbations,
-      true
+      true,
+      safeS4bDryKg,
+      safeSpsPropKg
     );
     const ca = findLunarClosestApproach(
       post.pos,
@@ -710,7 +796,7 @@ export function computeDynamicTliPlan(
   let bestEval = evalCandidate(bestIgnState.t, nominalVgoMps);
   for (const offsetSec of [-480, -360, -240, -120, 120, 240, 360, 480]) {
     const tCand = bestIgnState.t + offsetSec;
-    if (tCand < tSec + 0.5 * orbitPeriodSec) continue;
+    if (tCand < safeTSec + 0.5 * orbitPeriodSec) continue;
     const ev = evalCandidate(tCand, nominalVgoMps);
     if (ev.score < bestEval.score) {
       bestEval = ev;
@@ -718,7 +804,7 @@ export function computeDynamicTliPlan(
   }
 
   // Fine golden-section refinement over [bestT - 120 s, bestT + 120 s]
-  let loT = Math.max(tSec + 0.5 * orbitPeriodSec, bestEval.tIgn - 120);
+  let loT = Math.max(safeTSec + 0.5 * orbitPeriodSec, bestEval.tIgn - 120);
   let hiT = bestEval.tIgn + 120;
   const phi = 0.6180339887498949;
   let cT = hiT - phi * (hiT - loT);
@@ -746,9 +832,9 @@ export function computeDynamicTliPlan(
     }
   }
 
-  // Optional 1D refinement of targetVgoMps within [3130, 3170]
+  // Optional 1D refinement of targetVgoMps across physical envelope [2800, 3400]
   for (const dvOffset of [-12, -6, 6, 12]) {
-    const vCand = clamp(bestEval.vgo + dvOffset, 3_130, 3_170);
+    const vCand = clamp(bestEval.vgo + dvOffset, 2_800, 3_400);
     const ev = evalCandidate(bestEval.tIgn, vCand);
     if (ev.score < bestEval.score) {
       bestEval = ev;
@@ -765,9 +851,10 @@ export function computeDynamicTliPlan(
 
   return {
     tTliIgnSec: bestEval.tIgn,
-    coastDurationSec: Math.max(0, bestEval.tIgn - tSec),
+    coastDurationSec: Math.max(0, bestEval.tIgn - safeTSec),
     targetVgoMps: bestEval.vgo,
-    estimatedBurnSec: bestEval.post.burnSec,
+    estimatedBurnSec: bestEval.post.s4bBurnSec,
+    spsCompletionBurnSec: s4bMarginSufficient ? 0 : bestEval.post.spsBurnSec,
     maxAvailableDvMps,
     s4bMarginSufficient,
     spsCompletionDvMps,
@@ -788,6 +875,9 @@ export function computeSpsTliCompletionDeltaVEci(
   velEciMps: Vec3,
   targetTransferEnergyJPerKg: number
 ): { readonly deltaVEciMps: Vec3; readonly deltaVMagMps: number } {
+  if (!Number.isFinite(targetTransferEnergyJPerKg)) {
+    return { deltaVEciMps: ZERO_VEC3, deltaVMagMps: 0 };
+  }
   const r = Math.max(vecNorm(posEciM), 1e6);
   const v = vecNorm(velEciMps);
   const curEnergy = 0.5 * v * v - EARTH_MU / r;
@@ -809,13 +899,31 @@ export function computeSpsTliCompletionDeltaVEci(
 // ---------------------------------------------------------------------------
 
 /**
+ * Compute the authentic Apollo 11 far-side perilune out-of-plane target (`m`, negative = South
+ * of lunar equator) so that the captured retrograde lunar orbit (`i = TRANQUILITY_LAT_DEG =
+ * 0.67408 deg`) overflies Statio Tranquillitatis (`+0.67408 deg N`) with zero crossrange on the
+ * near side `180 deg` past DOI + `downrangeArcM` (`480 km`) West of PDI.
+ */
+export function computeApollo11FarSidePeriluneOutOfPlaneM(
+  periluneAltM: number = APOLLO11_TARGET_PERILUNE_ALT_M,
+  downrangeArcM: number = APOLLO11_PDI_DOWNRANGE_ARC_M
+): number {
+  const rP = MOON_RADIUS + finiteNonNeg(periluneAltM);
+  const latRad = TRANQUILITY_LAT_DEG * DEG_TO_RAD;
+  const arcRad = finiteNonNeg(downrangeArcM) / MOON_RADIUS;
+  return -rP * Math.sin(latRad) * Math.cos(arcRad);
+}
+
+/**
  * Compute the exact minimum-norm SPS Midcourse Correction (`MCC-2`) velocity impulse
  * `deltaVEciMps` in `EARTH_INERTIAL` that steers ANY real Launch + TLI dispersion straight
  * onto a `targetPeriluneAltM` (`110 km`) far-side retrograde lunar perilune (`losBehindMoon === true`)
- * lying cleanly in `moonPlane`.
+ * with optional out-of-plane target `targetOutOfPlaneM` (e.g., `computeApollo11FarSidePeriluneOutOfPlaneM()`
+ * for exact `+0.67408 deg N` Statio Tranquillitatis overflight).
  *
  * Uses a fast damped minimum-norm Levenberg-Marquardt differential corrector over 3-body ECI
- * finite-difference propagations targeting `(retroCoord = MOON_RADIUS + targetPeriluneAltM, outOfPlane = 0)`.
+ * finite-difference propagations targeting `(retroCoord = MOON_RADIUS + targetPeriluneAltM,
+ * outOfPlane = targetOutOfPlaneM)`.
  */
 export function computeMcc2DeltaVEci(
   posEciM: Vec3,
@@ -823,18 +931,24 @@ export function computeMcc2DeltaVEci(
   tSec: number,
   targetPeriluneAltM: number = APOLLO11_TARGET_PERILUNE_ALT_M,
   moonPlane: MoonOrbitPlane,
-  perturbations: Pick<PerturbationConfig, "j2Gravity"> = DEFAULT_PERTURBATIONS
+  perturbations: Pick<PerturbationConfig, "j2Gravity"> = DEFAULT_PERTURBATIONS,
+  targetOutOfPlaneM = 0
 ): Mcc2BurnSolution {
-  const targetR = MOON_RADIUS + targetPeriluneAltM;
+  const safeTSec = finiteOrZero(tSec);
+  const safeTargetAltM = Number.isFinite(targetPeriluneAltM)
+    ? Math.max(1_000, targetPeriluneAltM)
+    : APOLLO11_TARGET_PERILUNE_ALT_M;
+  const safeTargetOutOfPlaneM = finiteOrZero(targetOutOfPlaneM);
+  const targetR = MOON_RADIUS + safeTargetAltM;
   const maxTotalDvMps = 80.0;
   const maxStepDvMps = 22.0;
 
   let dv: Vec3 = ZERO_VEC3;
-  let ca = findLunarClosestApproach(posEciM, velEciMps, tSec, moonPlane, perturbations);
+  let ca = findLunarClosestApproach(posEciM, velEciMps, safeTSec, moonPlane, perturbations);
 
   const residualOf = (c: LunarClosestApproach): readonly [number, number] => [
     c.retroCoordM - targetR,
-    c.outOfPlaneCoordM,
+    c.outOfPlaneCoordM - safeTargetOutOfPlaneM,
   ];
   const errNorm = (r: readonly [number, number]): number => Math.hypot(r[0], r[1]);
 
@@ -856,21 +970,21 @@ export function computeMcc2DeltaVEci(
     const caX = findLunarClosestApproach(
       posEciM,
       [vCur[0] + epsDv, vCur[1], vCur[2]],
-      tSec,
+      safeTSec,
       moonPlane,
       perturbations
     );
     const caY = findLunarClosestApproach(
       posEciM,
       [vCur[0], vCur[1] + epsDv, vCur[2]],
-      tSec,
+      safeTSec,
       moonPlane,
       perturbations
     );
     const caZ = findLunarClosestApproach(
       posEciM,
       [vCur[0], vCur[1], vCur[2] + epsDv],
-      tSec,
+      safeTSec,
       moonPlane,
       perturbations
     );
@@ -924,7 +1038,7 @@ export function computeMcc2DeltaVEci(
       const candCa = findLunarClosestApproach(
         posEciM,
         vecAdd(velEciMps, candDv),
-        tSec,
+        safeTSec,
         moonPlane,
         perturbations
       );
@@ -961,12 +1075,92 @@ export function computeMcc2DeltaVEci(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Descent Orbit Insertion (DOI) & Tranquility Base Landing Epoch Lock
+// 4. LOI-2 Circularization / Plane Alignment, DOI & Tranquility Landing Epoch
 // ---------------------------------------------------------------------------
 
 /**
+ * Compute the exact LOI-2 SPS velocity impulse in `MOON_INERTIAL` (MCI) at the far-side
+ * perilune to circularize the lunar orbit and (when `alignTranquilityOverflight = true`)
+ * align the retrograde orbital plane to the exact `0.67408 deg` Statio Tranquillitatis
+ * great-circle overflight plane so both CSM-107 Columbia and LM-5 Eagle pass directly over
+ * Tranquility Base with near-zero crossrange and lateral velocity at PDI.
+ */
+export function computeLoi2CircularizationDeltaVMci(
+  posMciM: Vec3,
+  velMciMps: Vec3,
+  plane: MoonOrbitPlane,
+  alignTranquilityOverflight = true,
+  downrangeArcM: number = APOLLO11_PDI_DOWNRANGE_ARC_M
+): Loi2BurnPlan {
+  const r = Math.max(vecNorm(posMciM), MOON_RADIUS + 1_000);
+  const uR = vecNormalize(posMciM, plane.basisX);
+  const circularSpeedMps = Math.sqrt(MOON_MU / r);
+
+  let uT: Vec3;
+  let tranquilityApexLonRad: number | null = null;
+  let doiTriggerLonRad: number | null = null;
+
+  if (alignTranquilityOverflight) {
+    const lon0 = Math.atan2(vecDot(posMciM, plane.basisY), vecDot(posMciM, plane.basisX));
+    const lat0 = Math.asin(clamp(vecDot(uR, plane.basisZ), -1, 1));
+    const targetIncRad = Math.max(TRANQUILITY_LAT_DEG * DEG_TO_RAD, Math.abs(lat0) + 1e-6);
+
+    // Solve exact great circle of inclination `targetIncRad` passing through `posMciM`:
+    // posMciM · northApex = 0  <=>  cos(lon0 - lonApex) = tan(lat0) / tan(targetIncRad)
+    const cosDelta = clamp(Math.tan(lat0) / Math.tan(targetIncRad), -1, 1);
+    const deltaLon = Math.acos(cosDelta);
+    // Retrograde orbit decreases longitude: pick northern apex ahead in retrograde sense
+    const lonApex = wrapAngleRad(lon0 - deltaLon);
+    const arcRad = finiteNonNeg(downrangeArcM) / MOON_RADIUS;
+    tranquilityApexLonRad = lonApex;
+    // PDI sits `arcRad` East (+lon) of Tranquility apex; DOI sits 180 deg (+pi) before PDI
+    doiTriggerLonRad = wrapAngleRad(lonApex + arcRad + Math.PI);
+
+    const sinInc = Math.sin(targetIncRad);
+    const cosInc = Math.cos(targetIncRad);
+    const cosApex = Math.cos(lonApex);
+    const sinApex = Math.sin(lonApex);
+
+    // Local North unit vector at the northern apex (+0.67408 deg N, lon = lonApex) in MCI:
+    // A retrograde orbit with angular momentum normal `-northApex` lies identically in
+    // Statio Tranquillitatis's East-Up plane (y_ENU = 0, v_north_ENU = 0)!
+    const northApex: Vec3 = vecNormalize([
+      -sinInc * cosApex * plane.basisX[0] -
+        sinInc * sinApex * plane.basisY[0] +
+        cosInc * plane.basisZ[0],
+      -sinInc * cosApex * plane.basisX[1] -
+        sinInc * sinApex * plane.basisY[1] +
+        cosInc * plane.basisZ[1],
+      -sinInc * cosApex * plane.basisX[2] -
+        sinInc * sinApex * plane.basisY[2] +
+        cosInc * plane.basisZ[2],
+    ]);
+
+    // uR x northApex gives exact retrograde tangent (h = uR x (uR x northApex) = -northApex)
+    uT = vecNormalize(vecCross(uR, northApex), plane.basisY);
+  } else {
+    const vHoriz = vecAddScaled(velMciMps, uR, -vecDot(velMciMps, uR));
+    const fallbackRef: Vec3 = Math.abs(uR[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const orthoFallback = vecNormalize(vecCross(fallbackRef, uR), [1, 0, 0]);
+    uT = vecNormalize(vHoriz, orthoFallback);
+  }
+
+  const vDesired = vecScale(uT, circularSpeedMps);
+  const deltaVMciMps = vecSub(vDesired, velMciMps);
+
+  return {
+    deltaVMciMps,
+    deltaVMagMps: vecNorm(deltaVMciMps),
+    circularAltM: r - MOON_RADIUS,
+    circularSpeedMps,
+    tranquilityApexLonRad,
+    doiTriggerLonRad,
+  };
+}
+
+/**
  * From a captured near-circular lunar orbit (`~100–120 km` altitude) in `MOON_INERTIAL` (MCI),
- * compute the exact retrograde **Descent Orbit Insertion (`DOI`)** burn (`~22–25 m/s` DPS) that
+ * compute the exact retrograde **Descent Orbit Insertion (`DOI`)** burn (`~20–24 m/s` DPS) that
  * nulls any residual radial velocity and lowers perilune to `targetPeriluneAltM` (`15,240 m` /
  * `50,000 ft`) exactly `180 deg` ahead.
  */
@@ -976,14 +1170,21 @@ export function computeDoiBurnDeltaVMci(
   targetPeriluneAltM: number = APOLLO11_DOI_PERILUNE_ALT_M
 ): DoiBurnPlan {
   const r1 = Math.max(vecNorm(posMciM), MOON_RADIUS + 1_000);
-  const rP = MOON_RADIUS + targetPeriluneAltM;
   const apoluneAltM = r1 - MOON_RADIUS;
+  const clampedTargetAltM = clamp(
+    Number.isFinite(targetPeriluneAltM) ? targetPeriluneAltM : APOLLO11_DOI_PERILUNE_ALT_M,
+    1_000,
+    Math.max(1_000, apoluneAltM)
+  );
+  const rP = MOON_RADIUS + clampedTargetAltM;
 
   // Decompose current velocity into radial and transverse (horizontal orbital) directions
   const uR = vecNormalize(posMciM, [1, 0, 0]);
   const vRadial = vecDot(velMciMps, uR);
   const vHoriz = vecAddScaled(velMciMps, uR, -vRadial);
-  const uT = vecNormalize(vHoriz, [0, 1, 0]);
+  const fallbackRef: Vec3 = Math.abs(uR[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const orthoFallback = vecNormalize(vecCross(fallbackRef, uR), [1, 0, 0]);
+  const uT = vecNormalize(vHoriz, orthoFallback);
 
   const aDoi = 0.5 * (r1 + rP);
   const vTargetAtApolune = Math.sqrt(Math.max(0, MOON_MU * (2 / r1 - 1 / aDoi)));
@@ -994,7 +1195,7 @@ export function computeDoiBurnDeltaVMci(
   return {
     deltaVMciMps,
     deltaVMagMps: vecNorm(deltaVMciMps),
-    targetPeriluneAltM,
+    targetPeriluneAltM: clampedTargetAltM,
     apoluneAltM,
     semiMajorAxisM: aDoi,
     coastToPdiSec,
@@ -1016,16 +1217,18 @@ export function computeTranquilitySiteEpochLonRad(
   plane: MoonOrbitPlane,
   downrangeArcM: number = APOLLO11_PDI_DOWNRANGE_ARC_M
 ): number {
+  const safeTimeSec = finiteOrZero(pdiTimeSec);
+  const safeDownrangeM = finiteNonNeg(downrangeArcM);
   const lonPdiInertial = Math.atan2(
     vecDot(pdiPosMci, plane.basisY),
     vecDot(pdiPosMci, plane.basisX)
   );
-  const arcRad = downrangeArcM / MOON_RADIUS;
+  const arcRad = safeDownrangeM / MOON_RADIUS;
   const hNormal = vecDot(vecCross(pdiPosMci, pdiVelMci), plane.basisZ);
   // Retrograde lunar orbit (hNormal < 0) travels East -> West (decreasing selenographic longitude),
   // so Statio Tranquillitatis lies `arcRad` West (at smaller longitude) of PDI!
   const lonSiteAtPdi = hNormal <= 0 ? lonPdiInertial - arcRad : lonPdiInertial + arcRad;
-  return wrapAngleRad(lonSiteAtPdi - MOON_OMEGA * pdiTimeSec);
+  return wrapAngleRad(lonSiteAtPdi - MOON_OMEGA * safeTimeSec);
 }
 
 // ---------------------------------------------------------------------------
@@ -1052,29 +1255,33 @@ export function convertLunarOrbitToLmInitial(
   propTree: FullVehiclePropellantTree,
   options?: LunarOrbitToLmOptions
 ): LunarOrbitToLmHandoff {
+  const safeTSec = finiteOrZero(tSec);
+  const safeSiteEpochLonRad = finiteOrZero(siteEpochLonRad);
+  const qAttMci = quatNormalize(attMci);
+
   const enu = moonInertialToTranquilityEnu(
     posMciM,
     velMciMps,
-    attMci,
-    tSec,
+    qAttMci,
+    safeTSec,
     plane,
-    siteEpochLonRad
+    safeSiteEpochLonRad
   );
 
   // Convert body angular rate from inertial MCI into rotating MOON_TRANQUILITY_ENU
-  const omegaMoonBody = quatInvRotateVec(attMci, vecScale(plane.basisZ, MOON_OMEGA));
+  const omegaMoonBody = quatInvRotateVec(qAttMci, vecScale(plane.basisZ, MOON_OMEGA));
   const angularVelocityBodyRadPerSec = vecSub(omegaBody, omegaMoonBody);
 
   const lmInitial: LmInitialCondition = {
-    missionTimeSec: tSec,
-    getSec: options?.getSec ?? tSec,
+    missionTimeSec: safeTSec,
+    getSec: options?.getSec !== undefined ? finiteOrZero(options.getSec) : safeTSec,
     positionEnuM: enu.positionEnuM,
     velocityEnuMps: enu.velocityEnuMps,
     attitude: enu.attitudeEnu,
     angularVelocityBodyRadPerSec,
-    dpsFuelKg: Math.max(0, propTree.lmDpsFuelKg),
-    dpsOxidizerKg: Math.max(0, propTree.lmDpsOxKg),
-    rcsPropellantKg: Math.max(0, propTree.lmRcsPropKg),
+    dpsFuelKg: finiteNonNeg(propTree.lmDpsFuelKg),
+    dpsOxidizerKg: finiteNonNeg(propTree.lmDpsOxKg),
+    rcsPropellantKg: finiteNonNeg(propTree.lmRcsPropKg),
     dpsIgnited: false,
     dpsThrottle: 0,
     radarAntennaPos: 1,
@@ -1088,14 +1295,18 @@ export function convertLunarOrbitToLmInitial(
   if (options?.csmStateMci) {
     csmPosMci = options.csmStateMci.positionMciM;
     csmVelMci = options.csmStateMci.velocityMciMps;
-    csmAttMci = options.csmStateMci.attitudeMci ?? buildCislunarAttitude(csmVelMci, plane.basisZ);
+    csmAttMci = options.csmStateMci.attitudeMci
+      ? quatNormalize(options.csmStateMci.attitudeMci)
+      : buildCislunarAttitude(csmVelMci, plane.basisZ);
   } else {
     const uRadial = vecNormalize(posMciM, plane.basisX);
     const rCsm = MOON_RADIUS + APOLLO11_CSM_LUNAR_ORBIT_ALT_M;
     const vCsmMag = Math.sqrt(MOON_MU / rCsm);
+    const fallbackRef: Vec3 = Math.abs(uRadial[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const orthoFallback = vecNormalize(vecCross(uRadial, fallbackRef), plane.basisY);
     const vTangential = vecNormalize(
       vecAddScaled(velMciMps, uRadial, -vecDot(velMciMps, uRadial)),
-      vecCross(uRadial, plane.basisZ)
+      orthoFallback
     );
     csmPosMci = vecScale(uRadial, rCsm);
     csmVelMci = vecScale(vTangential, vCsmMag);
@@ -1106,9 +1317,9 @@ export function convertLunarOrbitToLmInitial(
     csmPosMci,
     csmVelMci,
     csmAttMci,
-    tSec,
+    safeTSec,
     plane,
-    siteEpochLonRad
+    safeSiteEpochLonRad
   );
 
   const csmCompanion: CompanionBodyState = {

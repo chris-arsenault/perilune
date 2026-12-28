@@ -31,6 +31,7 @@ export interface ControlPanelProps {
   dps: DpsState | null;
   klumpp: KlumppState | null;
   stageId?: MissionStageId;
+  smJettisoned?: boolean;
   onCommand: (command: SimCommand) => void;
 }
 
@@ -63,6 +64,7 @@ export function ControlPanel({
   dps,
   klumpp,
   stageId = "POWERED_DESCENT",
+  smJettisoned = false,
   onCommand,
 }: ControlPanelProps) {
   const isAuto = operationMode === "AUTO";
@@ -499,16 +501,21 @@ export function ControlPanel({
             )}
             <button
               type="button"
-              className="obs-btn obs-btn--xxs obs-btn--crimson"
-              onClick={() => onCommand({ type: "ENGINE_STOP" })}
+              className={`obs-btn obs-btn--xxs ${smJettisoned ? "obs-btn--disabled" : "obs-btn--crimson"}`}
+              aria-disabled={smJettisoned || undefined}
+              onClick={() => {
+                if (!smJettisoned) {
+                  onCommand({ type: "ENGINE_STOP" });
+                }
+              }}
               data-testid="btn-engine-stop"
               {...explain(
                 "btn-eng-stop",
-                () => buildManualActionPopup("ENGINE_STOP", controlMode, stageId),
+                () => buildManualActionPopup("ENGINE_STOP", controlMode, stageId, smJettisoned),
                 "right"
               )}
             >
-              ENG STOP
+              {smJettisoned ? "NO MAIN ENG" : "ENG STOP"}
             </button>
           </div>
         </div>

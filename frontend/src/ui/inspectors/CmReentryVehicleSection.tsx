@@ -37,6 +37,9 @@ const RCS_QUADS: readonly RcsQuadId[] = [1, 2, 3, 4];
 
 function formatDrogueStatus(reentry: ReentryTelemetry): { label: string; toneClass: string } {
   const frac = Math.max(0, Math.min(1, safeFinite(reentry.drogueDeployFrac, 0)));
+  if (reentry.splashedDown || (reentry.mainChutesDeployed && frac < 0.05)) {
+    return { label: "CUT AWAY", toneClass: "obs-txt-dim" };
+  }
   if (!reentry.drogueDeployed && frac <= 0.001) {
     return { label: "STOWED", toneClass: "obs-txt-dim" };
   }
@@ -449,34 +452,42 @@ export function CmReentryVehicleSection({
           </span>
         </header>
 
-        <div className="obs-rcs-quads" aria-label="CM and SM RCS Quads">
-          {(activeQuads.length > 0 ? activeQuads : RCS_QUADS).map((quadId) => {
-            const jets = rcsJets.filter((j) => j.quad === quadId);
-            return (
-              <div key={quadId} className="obs-rcs-quad">
-                <span className="obs-rcs-quad-title">
-                  {reentry.smJettisoned ? `RING ${quadId}` : `QUAD ${quadId}`}
-                </span>
-                <div className="obs-rcs-jet-row">
-                  {jets.map((jet) => (
-                    <div
-                      key={jet.id}
-                      className={`obs-rcs-jet ${jet.firing ? "is-firing" : ""}`}
-                      {...explain(
-                        `cm-jet-${jet.id}`,
-                        () => buildCsmRcsJetPopup(jet, reentry.smJettisoned),
-                        "left"
-                      )}
-                    >
-                      <span className="obs-rcs-jet-id">{jet.id.replace(/^Q\d-/, "")}</span>
-                      <span className="obs-rcs-jet-pulses">{jet.pulseCount}</span>
-                    </div>
-                  ))}
+        {rcsJets.length === 0 ? (
+          <div className="obs-rcs-standby" data-testid="reentry-rcs-standby">
+            RCS MANIFOLD STANDBY — COASTING
+          </div>
+        ) : (
+          <div className="obs-rcs-quads" aria-label="CM and SM RCS Quads">
+            {(activeQuads.length > 0 ? activeQuads : RCS_QUADS).map((quadId) => {
+              const jets = rcsJets.filter((j) => j.quad === quadId);
+              return (
+                <div key={quadId} className="obs-rcs-quad">
+                  <span className="obs-rcs-quad-title">
+                    {reentry.smJettisoned ? `CM-Q${quadId}` : `QUAD ${quadId}`}
+                  </span>
+                  <div className="obs-rcs-jet-row">
+                    {jets.map((jet) => (
+                      <div
+                        key={jet.id}
+                        className={`obs-rcs-jet ${jet.firing ? "is-firing" : ""}`}
+                        {...explain(
+                          `cm-jet-${jet.id}`,
+                          () => buildCsmRcsJetPopup(jet, reentry.smJettisoned),
+                          "left"
+                        )}
+                      >
+                        <span className="obs-rcs-jet-id">
+                          {jet.id.replace(/^(?:(?:SM-)?Q\d-|CM-)/, "")}
+                        </span>
+                        <span className="obs-rcs-jet-pulses">{jet.pulseCount}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {mission && <MissionContinuitySection mission={mission} reentry={reentry} />}

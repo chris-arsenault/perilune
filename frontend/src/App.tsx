@@ -734,6 +734,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       eulerAnglesRad={snapshot?.vehicle.eulerAnglesRad ?? null}
       imu={snapshot?.vehicle.imu ?? null}
       attitudeErrorDeg={snapshot?.klumpp.attitudeErrorDeg ?? null}
+      stageId={activeStage}
+      frame={snapshot?.stage?.frame}
     />
   );
   const controlPanel = (
@@ -745,6 +747,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       dps={snapshot?.vehicle.dps ?? null}
       klumpp={snapshot?.klumpp ?? null}
       stageId={activeStage}
+      smJettisoned={Boolean(activeReentry?.smJettisoned)}
       onCommand={sendCommand}
     />
   );
@@ -956,7 +959,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             )}
           </main>
 
-          <CrewBanner callout={snapshot?.activeCrewCallout ?? null} />
+          <CrewBanner
+            callout={snapshot?.activeCrewCallout ?? null}
+            stageId={activeStage}
+            commBlackout={Boolean(activeReentry?.commBlackout)}
+          />
         </div>
         {dialogs}
       </div>

@@ -749,7 +749,7 @@ const SM_RCS_BLUEPRINTS: readonly SmRcsJetBlueprint[] = [
   },
 ];
 
-function createInitialSmRcsJets(stackConfig: CislunarStackConfig): RcsJetState[] {
+export function createInitialSmRcsJets(stackConfig: CislunarStackConfig): RcsJetState[] {
   const zQuad = (stackConfig === "SIVB_STACK" ? 27.0 : 0.0) + SM_RCS_QUAD_Z_OFFSET_M;
   return SM_RCS_BLUEPRINTS.map((bp) => ({
     id: bp.id,

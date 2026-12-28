@@ -34,15 +34,15 @@ const LAMP_DOCS: Record<
   compActy: {
     title: "COMP ACTY (COMPUTER ACTIVITY)",
     what: "Green annunciator driven directly by AGC hardware indicating the CPU is actively executing flight software jobs.",
-    read: "Flickers continuously during normal powered descent; goes dark only in standby or hardware halt.",
-    litMeaning: "Block II AGC is actively cycling through SERVICER, guidance, and DAP tasks.",
+    read: "Flickers continuously during active flight; goes dark only in standby or hardware halt.",
+    litMeaning: "Block II AGC is actively cycling through navigation, guidance, and DAP tasks.",
     darkMeaning: "CPU activity pulse is currently idle or paused.",
     litTone: "emerald",
   },
   uplinkActy: {
     title: "UPLINK ACTY",
     what: "Lights whenever Mission Control in Houston transmits telemetry updates or state vectors up to the AGC.",
-    read: "Flashes briefly during ground uplink bursts; normally dark during autonomous powered descent.",
+    read: "Flashes briefly during ground uplink bursts; normally dark during autonomous burns and coasting.",
     litMeaning: "Receiving live uplink telemetry frames from Mission Control.",
     darkMeaning: "No ground uplink transmission in progress.",
     litTone: "cyan",
@@ -50,7 +50,7 @@ const LAMP_DOCS: Record<
   noAtt: {
     title: "NO ATT (NO ATTITUDE)",
     what: "Warns that the Inertial Measurement Unit (IMU) stable platform has lost alignment or is slewing to a new reference.",
-    read: "Must remain dark throughout powered descent so Klumpp guidance has a valid inertial attitude frame.",
+    read: "Must remain dark throughout active flight so guidance has a valid inertial attitude frame.",
     litMeaning:
       "IMU attitude reference is invalid or coarse-aligning — guidance cannot trust gimbal angles.",
     darkMeaning: "IMU stable member is aligned and providing valid attitude to the AGC.",
@@ -58,8 +58,8 @@ const LAMP_DOCS: Record<
   },
   stby: {
     title: "STBY (STANDBY)",
-    what: "Indicates the AGC is in low-power standby mode with main processing halted to conserve LM battery amps.",
-    read: "Always dark during active powered descent.",
+    what: "Indicates the AGC is in low-power standby mode with main processing halted to conserve spacecraft power.",
+    read: "Always dark during active mission operations.",
     litMeaning: "Computer is in low-power standby — flight programs are halted.",
     darkMeaning: "Computer is fully powered and running active flight software.",
     litTone: "amber",
@@ -69,7 +69,7 @@ const LAMP_DOCS: Record<
     what: "Signals that an internal AGC program wants control of the DSKY display currently held by an astronaut or alarm readout.",
     read: "Press the KEY REL key to release the display back to the active flight program (automated in AUTO mode).",
     litMeaning:
-      "Display contention active — press KEY REL to restore the live descent telemetry display.",
+      "Display contention active — press KEY REL to restore the live flight telemetry display.",
     darkMeaning: "Active flight program has clean control of the DSKY display.",
     litTone: "amber",
   },
@@ -117,7 +117,7 @@ const LAMP_DOCS: Record<
   restart: {
     title: "RESTART (HARDWARE/SW RESTART)",
     what: "Red indicator that the AGC executed an automatic hardware or software warm restart (BAILOUT) to recover from an overload or fault.",
-    read: "Because Luminary uses restart-protected phasing tables, high-priority guidance and DAP resume seamlessly in milliseconds.",
+    read: "Because Apollo flight software uses restart-protected phasing tables, high-priority guidance and DAP resume seamlessly in milliseconds.",
     litMeaning:
       "AGC warm restart just occurred — critical guidance tasks resumed while lower-priority displays reset.",
     darkMeaning: "No restart in progress; Executive running smoothly.",
@@ -322,6 +322,7 @@ export function buildDskyDisplayPopup(
   const prog = dsky.prog.trim();
   const verb = dsky.verb.trim();
   const noun = dsky.noun.trim();
+  const isLaunch = stageId ? getStageUiMeta(stageId).capabilities.hasAero : false;
   const isCislunar = stageId ? getStageUiMeta(stageId).capabilities.hasCislunar : false;
   const isLunarAscent = stageId ? getStageUiMeta(stageId).capabilities.hasAscent : false;
   const isReentry = stageId ? getStageUiMeta(stageId).capabilities.hasReentry : false;
@@ -332,20 +333,24 @@ export function buildDskyDisplayPopup(
       category: "DSKY",
       title: "PROG (MAJOR PROGRAM NUMBER)",
       badge: { label: prog ? `P${prog}` : "IDLE", tone: "emerald" },
-      what: isReentry
-        ? "Two-digit electroluminescent code showing which Return & Atmospheric Entry program is currently executing inside Block II CMC Colossus (P40 TEI/MCC-5, P00/P23 Transearth Coast, P61 Entry Prep, P62 CM/SM Sep, P63 Entry Init, P64 Entry Guid, P67 Final Phase)."
-        : isCislunar
-          ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
-          : isLunarAscent
-            ? "Two-digit electroluminescent code showing which Lunar Ascent & Rendezvous program is currently executing inside Block II LGC Luminary (P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI, P35 TPF / Docking)."
-            : "Two-digit electroluminescent code showing which Apollo flight program is currently executing (Colossus P11 Monitor during Launch; P15/P20/P00/P30/P40 during Cislunar & DOI; Luminary P63–P68 during Lunar Descent; P12/P32–P35 during Lunar Ascent; Colossus P40/P61–P67 during TEI & Reentry).",
-      howToRead: isReentry
-        ? "Earth Return progresses P40 (Far-Side TEI SPS) → P00/P23 (Transearth Coast & MCC-5) → P61/P62 (Entry Prep & SM Jettison) → P63 (400,000 ft EI) → P64 (Hypersonic Entry Guidance) → P67 (Final Phase & Chutes)."
-        : isCislunar
-          ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
-          : isLunarAscent
-            ? "Lunar Ascent progresses P12 (RS-18 APS Powered Ascent) → P32 (CSI) → P33 (CDH) → P34 (26.6° TPI) → P35 (TPF Braking & Hard Dock with Columbia)."
-            : "Saturn V Launch runs P11 (EOI Monitor while LVDC steers). Cislunar runs P15/P20/P00/P30/P40. Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Landing) → P68 (Landed).",
+      what: isLaunch
+        ? "Two-digit electroluminescent code showing Block II CMC Colossus running P11 Earth Orbit Insertion Monitor on its own IMU while IBM LVDC steers Saturn V (and taking over as CMC BACKUP in MANUAL)."
+        : isReentry
+          ? "Two-digit electroluminescent code showing which Return & Atmospheric Entry program is currently executing inside Block II CMC Colossus (P40 TEI/MCC-5, P00/P23 Transearth Coast, P61 Entry Prep, P62 CM/SM Sep, P63 Entry Init, P64 Entry Guid, P67 Final Phase)."
+          : isCislunar
+            ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
+            : isLunarAscent
+              ? "Two-digit electroluminescent code showing which Lunar Ascent & Rendezvous program is currently executing inside Block II LGC Luminary (P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI, P35 TPF / Docking)."
+              : "Two-digit electroluminescent code showing which Apollo flight program is currently executing inside Block II LGC Luminary (P63 Braking, P64 Approach, P65 Auto Land, P66 Manual ROD, P68 Touchdown).",
+      howToRead: isLaunch
+        ? "Saturn V Launch runs P11 (EOI Monitor) from Pad 39A through S-IC/S-II/S-IVB staging into 185 km Earth Parking Orbit, then hands off into P15 TLI Monitor."
+        : isReentry
+          ? "Earth Return progresses P40 (Far-Side TEI SPS) → P00/P23 (Transearth Coast & MCC-5) → P61/P62 (Entry Prep & SM Jettison) → P63 (400,000 ft EI) → P64 (Hypersonic Entry Guidance) → P67 (Final Phase & Chutes)."
+          : isCislunar
+            ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
+            : isLunarAscent
+              ? "Lunar Ascent progresses P12 (RS-18 APS Powered Ascent) → P32 (CSI) → P33 (CDH) → P34 (26.6° TPI) → P35 (TPF Braking & Hard Dock with Columbia)."
+              : "Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Terminal Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:
         (isReentry ? REENTRY_PROG_MEANINGS[prog] : undefined) ??
@@ -453,7 +458,7 @@ const DSKY_KEY_DOCS: Record<DskyKey, { title: string; what: string; read: string
   KEY_REL: {
     title: "KEY REL (KEY RELEASE) KEY",
     what: "Releases the DSKY display back to the background flight program and clears display contention.",
-    read: "Press whenever the KEY REL lamp lights (including after 1202/1201 alarms) to restore live descent telemetry.",
+    read: "Press whenever the KEY REL lamp lights (including after 1202/1201 alarms) to restore live flight telemetry.",
   },
   ENTR: {
     title: "ENTR (ENTER) KEY",
@@ -539,7 +544,7 @@ export function buildDskyKeyPopup(
         : "READY FOR MANUAL INPUT",
     means:
       operationMode === "AUTO"
-        ? "In AUTO mode, keys light up automatically as AutomatedCrew keys real DSKY commands across Launch, Cislunar, and Descent — you can still click any key directly."
+        ? "In AUTO mode, keys light up automatically as AutomatedCrew keys real DSKY commands across Launch, Cislunar, Descent, Ascent, and Return — you can still click any key directly."
         : "Click to transmit this authentic 5-bit keycode into the AGC KEYRUPT1 interrupt.",
     tone: isHighlighted ? "emerald" : "cyan",
   };
@@ -594,8 +599,12 @@ export function buildFdaiSpherePopup(
   euler: Vec3,
   errDeg: Vec3,
   imu: ImuState | null,
-  gimbalLock: boolean
+  gimbalLock: boolean,
+  stageId: MissionStageId = "POWERED_DESCENT",
+  frameTag: "ECI" | "MCI" | "ENU" = "ENU"
 ): PopupContent {
+  const stageMeta = getStageUiMeta(stageId);
+  const vehicleName = stageMeta.vehicleFullName;
   const r = formatRadAsDeg(euler[0]);
   const p = formatRadAsDeg(euler[1]);
   const y = formatRadAsDeg(euler[2]);
@@ -606,15 +615,15 @@ export function buildFdaiSpherePopup(
     category: "ATTITUDE",
     title: "FDAI 8-BALL ATTITUDE INDICATOR",
     badge: { label: gimbalLock ? "GIMBAL LOCK" : "IMU ALIGNED", tone },
-    what: "3D wireframe Flight Director Attitude Indicator ('8-Ball') projecting Eagle's inertial orientation, Klumpp attitude-error needles, and P/Q/R rotation rate bars.",
+    what: `3D wireframe Flight Director Attitude Indicator ('8-Ball') projecting ${vehicleName}'s orientation in the active ${frameTag} reference frame, steering error needles, and P/Q/R rotation rate bars.`,
     howToRead:
-      "Cyan equator = local horizon, red dashed ±70° rings = IMU gimbal-lock danger zone. Center the cyan/violet/amber error needles on the white aircraft reticle.",
+      "Cyan equator = reference horizon plane, red dashed ±70° rings = IMU gimbal-lock danger zone. Center the cyan/violet/amber error needles on the white spacecraft reticle.",
     now: `R ${r} · P ${p} · Y ${y}  (ERR ${totalErr.toFixed(1)}° · MID ${midGimbalDeg.toFixed(0)}°)`,
     means: gimbalLock
       ? "CRITICAL: Middle IMU gimbal exceeded ±70° — pitch/roll back out of the red zone immediately!"
       : totalErr < 2.5
-        ? "Attitude is tightly locked onto the AGC's commanded Klumpp thrust vector."
-        : "Eagle is actively slewing toward the AGC's commanded pitch/roll/yaw orientation.",
+        ? `${vehicleName}'s attitude is tightly locked onto the active guidance steering vector.`
+        : `${vehicleName} is actively slewing toward the commanded pitch/roll/yaw orientation.`,
     tone,
   };
 }
@@ -623,26 +632,67 @@ export function buildFdaiMetricsPopup(
   kind: "EULER" | "ERR_RATE",
   euler: Vec3,
   errDeg: Vec3,
-  imu: ImuState | null
+  imu: ImuState | null,
+  stageId: MissionStageId = "POWERED_DESCENT",
+  frameTag: "ECI" | "MCI" | "ENU" = "ENU"
 ): PopupContent {
+  const stageMeta = getStageUiMeta(stageId);
+  const vehicleName = stageMeta.vehicleFullName;
+  const { capabilities } = stageMeta;
   const rates = imu?.bodyRatesRadPerSec ?? [0, 0, 0];
   const pDeg = safeFinite(rates[0], 0) * RAD_TO_DEG;
   const qDeg = safeFinite(rates[1], 0) * RAD_TO_DEG;
   const rDeg = safeFinite(rates[2], 0) * RAD_TO_DEG;
 
   if (kind === "EULER") {
+    const frameBadge =
+      frameTag === "ECI" ? "EARTH INERTIAL" : frameTag === "MCI" ? "MOON INERTIAL" : "LOCAL HORIZ";
+    const frameDesc =
+      frameTag === "ECI"
+        ? "Earth-Centered Inertial (ECI) reference frame"
+        : frameTag === "MCI"
+          ? "Moon-Centered Inertial (MCI) reference frame"
+          : capabilities.hasAero
+            ? "KSC Pad 39A local East-North-Up (ENU) horizon plane"
+            : capabilities.hasReentry
+              ? "Pacific Recovery Zone East-North-Up (ENU) horizon plane"
+              : "local lunar East-North-Up (ENU) horizontal plane";
+    const howToRead = capabilities.hasAero
+      ? "On Pad 39A Saturn V stands vertical, executes the 72° roll program after tower clear, and pitches gradually toward the Atlantic horizon during gravity turn and IGM."
+      : capabilities.hasCislunar
+        ? "Tracks inertial pointing across S-IVB TLI prograde, 180° TD&E turnaround, PTC barbecue roll, far-side retrograde LOI-1, and DOI."
+        : capabilities.hasAscent
+          ? "Eagle lifts off vertically from Tranquility Base, pitches downrange toward the lunar horizon under P12, then aligns nose-to-nose with Columbia for docking."
+          : capabilities.hasReentry
+            ? "Tracks retrograde TEI alignment, blunt-heat-shield-forward SM separation, and lifting bank-angle roll reversals during hypersonic reentry."
+            : "During P63 braking, Eagle flies nearly horizontal (pitched back for braking). At P64 High Gate it pitches upright near 0° for landing.";
+    const pitchDeg = Math.abs(euler[1] * RAD_TO_DEG);
+    const means = capabilities.hasReentry
+      ? frameTag === "ENU"
+        ? `${vehicleName} is oriented in Pacific Recovery ENU — roll angle modulates the hypersonic lift vector for range and G-load control.`
+        : `${vehicleName} is tracking its Earth-inertial return attitude across TEI, Transearth Coast, and SM separation.`
+      : capabilities.hasCislunar
+        ? `${vehicleName} is maintaining its Earth–Moon inertial attitude for the active cislunar flight phase.`
+        : capabilities.hasAero
+          ? pitchDeg < 18
+            ? `${vehicleName} is near vertical / early climb alignment.`
+            : `${vehicleName} is pitched downrange along the eastward orbital insertion trajectory.`
+          : capabilities.hasAscent
+            ? frameTag === "MCI"
+              ? `${vehicleName} is tracking selenocentric inertial attitude for coelliptic rendezvous and docking.`
+              : `${vehicleName} is pitching along the P12 powered lunar ascent trajectory.`
+            : pitchDeg < 18
+              ? `${vehicleName} is upright — descent engine pointed downward toward the lunar surface.`
+              : `${vehicleName} is pitched into a braking/approach attitude to kill horizontal orbital velocity.`;
+
     return {
       category: "ATTITUDE",
-      title: "EULER ATTITUDE ANGLES (ENU)",
-      badge: { label: "LOCAL HORIZ", tone: "cyan" },
-      what: "Spacecraft Roll, Pitch, and Yaw orientation relative to the local lunar East-North-Up (ENU) horizontal plane.",
-      howToRead:
-        "During P63 braking, Eagle flies nearly horizontal (pitched back for braking). At P64 High Gate it pitches upright near 0° for landing.",
+      title: `EULER ATTITUDE ANGLES (${frameTag})`,
+      badge: { label: frameBadge, tone: "cyan" },
+      what: `${vehicleName} Roll, Pitch, and Yaw orientation relative to the ${frameDesc}.`,
+      howToRead,
       now: `ROLL ${formatRadAsDeg(euler[0])} · PITCH ${formatRadAsDeg(euler[1])} · YAW ${formatRadAsDeg(euler[2])}`,
-      means:
-        Math.abs(euler[1] * RAD_TO_DEG) < 18
-          ? "Eagle is upright — descent engine pointed downward toward the lunar surface."
-          : "Eagle is pitched into a braking/approach attitude to kill horizontal orbital velocity.",
+      means,
       tone: "cyan",
     };
   }
@@ -652,14 +702,14 @@ export function buildFdaiMetricsPopup(
     category: "ATTITUDE",
     title: "ATTITUDE ERROR & BODY RATES",
     badge: { label: maxRate > 6 ? "SLEWING" : "STABLE", tone },
-    what: "Displays Klumpp steering error (ΔR, ΔP, ΔY in degrees) beside live gyroscope body rotation rates (P roll, Q pitch, R yaw in °/s).",
+    what: `Displays ${vehicleName} guidance steering error (ΔR, ΔP, ΔY in degrees) beside live gyroscope body rotation rates (P roll, Q pitch, R yaw in °/s).`,
     howToRead:
-      "The Digital Autopilot fires RCS thrusters whenever error or rate crosses the phase-plane switching parabolas.",
+      "The flight autopilot fires RCS thrusters or commands TVC gimbals whenever error or rate crosses the phase-plane switching boundaries.",
     now: `Δ ${formatSigned(errDeg[0], 1)}°/${formatSigned(errDeg[1], 1)}°/${formatSigned(errDeg[2], 1)}° · ω ${formatSigned(pDeg, 1)}/${formatSigned(qDeg, 1)}/${formatSigned(rDeg, 1)} °/s`,
     means:
       maxRate < 1.0
-        ? "Spacecraft rotation is well-damped and holding steady on target attitude."
-        : "RCS jets are actively slewing or damping angular rate across the body axes.",
+        ? `${vehicleName} rotation is well-damped and holding steady on target attitude.`
+        : `Control actuators are actively slewing or damping ${vehicleName}'s angular rate across the body axes.`,
     tone,
   };
 }
@@ -812,7 +862,8 @@ export function buildLpdOffsetPopup(offsetE: number, offsetN: number): PopupCont
 export function buildManualActionPopup(
   kind: "ROD_MINUS" | "ROD_PLUS" | "ENGAGE_P66" | "ENGINE_STOP" | ControlMode,
   currentMode: ControlMode,
-  stageId: MissionStageId = "POWERED_DESCENT"
+  stageId: MissionStageId = "POWERED_DESCENT",
+  smJettisoned = false
 ): PopupContent {
   const { popupCopy } = getStageUiMeta(stageId);
   if (kind === "ROD_MINUS" || kind === "ROD_PLUS") {
@@ -845,6 +896,19 @@ export function buildManualActionPopup(
     };
   }
   if (kind === "ENGINE_STOP") {
+    if (smJettisoned) {
+      return {
+        category: "CONTROL",
+        title: "NO MAIN ENGINE (SM JETTISONED)",
+        badge: { label: "CM-107 SOLO", tone: "muted" },
+        what: "The Service Module and its AJ10-137 SPS main engine have been jettisoned prior to atmospheric Entry Interface.",
+        howToRead:
+          "CM-107 Columbia has no main propulsion engine left — steer hypersonic reentry exclusively by rolling the capsule's lifting bank angle (A/D or ACA stick) using the 12-jet CM-RCS.",
+        now: "INACTIVE — SERVICE MODULE SEPARATED",
+        means: "Engine cutoff is unavailable in CM-107 solo entry configuration.",
+        tone: "muted",
+      };
+    }
     return {
       category: "CONTROL",
       title: popupCopy.engineStopTitle,
@@ -1011,6 +1075,35 @@ const CISLUNAR_PERTURB_OVERRIDES: Partial<
   },
 };
 
+const ASCENT_PERTURB_OVERRIDES: Partial<
+  Record<
+    keyof PerturbationConfig,
+    { title: string; what: string; read: string; onMeans: string; offMeans: string }
+  >
+> = {
+  j2Gravity: {
+    title: "LUNAR J2 OBLATENESS GRAVITY (ASCENT)",
+    what: "Includes the Moon's equatorial bulge (J₂ zonal harmonic) on top of point-mass lunar gravity during P12 ascent and coelliptic rendezvous.",
+    read: "Toggle off to compare pure spherical lunar gravity against oblate J₂ orbital perturbation.",
+    onMeans: "Real J₂ lunar gravity harmonics are acting on LM-5 Ascent Stage's lunar orbit.",
+    offMeans: "Simplified spherical point-mass lunar gravity only.",
+  },
+  coriolisAndCentrifugal: {
+    title: "LUNAR ROTATION CORIOLIS & CENTRIFUGAL",
+    what: "Models fictitious accelerations from the Moon's 27.3-day sidereal rotation during liftoff from Tranquility Base ENU prior to MCI insertion.",
+    read: "Toggle off to compare rotating-Moon surface launch dynamics against an inertial frame.",
+    onMeans: "Rotating-Moon Coriolis and centrifugal accelerations are enabled.",
+    offMeans: "Inertial non-rotating lunar frame simplification.",
+  },
+  cgShiftWithBurn: {
+    title: "ASCENT STAGE CG & INERTIA SHIFT (RS-18 APS)",
+    what: "Recomputes LM-5 Ascent Stage's center of mass and inertia tensor continuously as ~2.3 tonnes of hypergolic RS-18 APS propellant burn from the asymmetric twin ascent tanks. Because the RS-18 engine bell is fixed (no gimbal), the 16-jet LM RCS actively trims the CG offset torque.",
+    read: "Watch the 16-jet RCS pulses in VEHICLE & 6-DOF compensate for asymmetric APS tank burn-down throughout P12 powered ascent.",
+    onMeans: "Asymmetric RS-18 APS burn CG shift is active and compensated by the 16-jet LM RCS.",
+    offMeans: "Constant nominal Ascent Stage CG offset (no burn-induced CG drift).",
+  },
+};
+
 const REENTRY_PERTURB_OVERRIDES: Partial<
   Record<
     keyof PerturbationConfig,
@@ -1042,16 +1135,19 @@ export function buildPerturbationPopup(
 ): PopupContent {
   const stageMeta = getStageUiMeta(stageId);
   const isCislunar = stageMeta.capabilities.hasCislunar;
+  const isAscent = stageMeta.capabilities.hasAscent;
   const isReentry = stageMeta.capabilities.hasReentry;
   const isEarth = stageMeta.descriptor.primaryBody === "EARTH";
   const doc =
     (isReentry
       ? REENTRY_PERTURB_OVERRIDES[key]
-      : isCislunar
-        ? CISLUNAR_PERTURB_OVERRIDES[key]
-        : isEarth
-          ? EARTH_PERTURB_OVERRIDES[key]
-          : undefined) ?? PERTURB_DOCS[key];
+      : isAscent
+        ? ASCENT_PERTURB_OVERRIDES[key]
+        : isCislunar
+          ? CISLUNAR_PERTURB_OVERRIDES[key]
+          : isEarth
+            ? EARTH_PERTURB_OVERRIDES[key]
+            : undefined) ?? PERTURB_DOCS[key];
   const tone: PopupTone = key === "rrSlewAlarm1202" && active ? "amber" : active ? "cyan" : "muted";
   return {
     category: "PHYSICS LAB",

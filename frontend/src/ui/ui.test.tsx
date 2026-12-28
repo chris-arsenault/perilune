@@ -50,10 +50,12 @@ import {
 import { createDefaultOverlayFlags } from "../renderer";
 import { AgcInspector } from "./AgcInspector";
 import { ControlPanel } from "./ControlPanel";
+import { CrewBanner } from "./CrewBanner";
 import { DskyPanel } from "./DskyPanel";
 import { FdaiBall } from "./FdaiBall";
 import { FlightStatsBar } from "./FlightStatsBar";
 import { GuidanceInspector } from "./GuidanceInspector";
+import { PHONE_TOUR } from "./guidedTour";
 import { ObservatoryPopupProvider } from "./ObservatoryPopup";
 import { ScaleBar } from "./ScaleBar";
 import { SCALE_STEPS_M, computeScaleBar, formatScaleReferencePlane } from "./scaleBarMath";
@@ -82,10 +84,16 @@ import {
 import {
   buildAcaStickPopup,
   buildDskyDisplayPopup,
+  buildDskyKeyPopup,
+  buildFdaiMetricsPopup,
+  buildFdaiSpherePopup,
+  buildManualActionPopup,
   buildPerturbationPopup,
 } from "./popupContentFlightDeck";
 import { buildCsmRcsJetPopup, buildKlumppPopup } from "./popupContentInspectors";
 import {
+  buildAudioPopup,
+  buildCrewBannerPopup,
   buildDockTogglePopup,
   buildFlightStatPopup,
   buildOperationModePopup,
@@ -4474,7 +4482,7 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
     });
 
     expect(container.querySelector('[data-testid="ascent-staged-badge"]')?.textContent).toContain(
-      "STAGED · DESCENT LEFT BEHIND"
+      "STAGED · SOLO"
     );
     // Fixed 82px right column shows mass only (avoiding overflow); paired % · mass appears in KV row
     expect(
@@ -5519,5 +5527,250 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
     expect(
       buildDskyDisplayPopup("NOUN", makeMockDsky({ noun: "67" }), "TEI_REENTRY_SPLASHDOWN").means
     ).toContain("USS Hornet");
+  });
+
+  it("Final Polish regressions: drogue CUT AWAY, CM-RCS standby & CM-Q/stripped IDs, stage-aware CrewBanner, DSKY stageId popups, FDAI frame labels, 5-leg progress strip, SM jettison NO MAIN ENG, dynamic soundtrack count, and phone tour copy", () => {
+    const vehicle = makeMockVehicle();
+
+    // 1. Drogue status CUT AWAY on splashdown or main-chutes with frac < 0.05, preserving DEPLOYING 65% mid-handoff
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <VehicleInspector
+            vehicle={{ ...vehicle, rcsJets: [] }}
+            events={[]}
+            stageId="TEI_REENTRY_SPLASHDOWN"
+            reentry={makeMockReentry({
+              smJettisoned: true,
+              drogueDeployed: true,
+              drogueDeployFrac: 0.65,
+              mainChutesDeployed: true,
+              mainChutesDeployFrac: 0.2,
+              splashedDown: false,
+            })}
+            mission={makeMockMission({ activeLeg: "RETURN", handoffCount: 4 })}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="reentry-drogue-status"]')?.textContent).toContain(
+      "DEPLOYING 65%"
+    );
+    // Empty RCS jets render crisp standby row instead of 4 empty boxes
+    expect(container.querySelector('[data-testid="reentry-rcs-standby"]')?.textContent).toContain(
+      "RCS MANIFOLD STANDBY — COASTING"
+    );
+    // 5-leg mission progress strip highlights RETURN active and LAUNCH..ASCENT done
+    expect(
+      container.querySelector('[data-testid="mission-leg-launch"]')?.getAttribute("data-leg-state")
+    ).toBe("done");
+    expect(
+      container.querySelector('[data-testid="mission-leg-ascent"]')?.getAttribute("data-leg-state")
+    ).toBe("done");
+    expect(
+      container.querySelector('[data-testid="mission-leg-return"]')?.getAttribute("data-leg-state")
+    ).toBe("active");
+
+    // Drogue CUT AWAY once mainChutesDeployed && frac < 0.05, and CM-Q labels + stripped CM- IDs
+    const cmJets = [
+      { ...vehicle.rcsJets[0], id: "CM-R1+", quad: 1 as const, thrustN: 414 },
+      { ...vehicle.rcsJets[0], id: "CM-P1-", quad: 1 as const, thrustN: 414 },
+      { ...vehicle.rcsJets[0], id: "CM-Y2+", quad: 4 as const, thrustN: 414 },
+    ];
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <VehicleInspector
+            vehicle={{ ...vehicle, rcsJets: cmJets }}
+            events={[]}
+            stageId="TEI_REENTRY_SPLASHDOWN"
+            reentry={makeMockReentry({
+              smJettisoned: true,
+              drogueDeployed: true,
+              drogueDeployFrac: 0.01,
+              mainChutesDeployed: true,
+              mainChutesDeployFrac: 1,
+              splashedDown: false,
+            })}
+            mission={makeMockMission({ activeLeg: "DESCENT", handoffCount: 2 })}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="reentry-drogue-status"]')?.textContent).toContain(
+      "CUT AWAY"
+    );
+    const quadTitles = Array.from(container.querySelectorAll(".obs-rcs-quad-title")).map(
+      (el) => el.textContent
+    );
+    expect(quadTitles).toContain("CM-Q1");
+    expect(quadTitles).toContain("CM-Q4");
+    expect(quadTitles.some((t) => t?.includes("RING"))).toBe(false);
+    const jetIds = Array.from(container.querySelectorAll(".obs-rcs-jet-id")).map(
+      (el) => el.textContent
+    );
+    expect(jetIds).toEqual(["R1+", "P1-", "Y2+"]);
+    // Mid-mission leg progress strip (DESCENT active -> LAUNCH/CISLUNAR done, ASCENT/RETURN upcoming)
+    expect(
+      container
+        .querySelector('[data-testid="mission-leg-cislunar"]')
+        ?.getAttribute("data-leg-state")
+    ).toBe("done");
+    expect(
+      container.querySelector('[data-testid="mission-leg-descent"]')?.getAttribute("data-leg-state")
+    ).toBe("active");
+    expect(
+      container.querySelector('[data-testid="mission-leg-ascent"]')?.getAttribute("data-leg-state")
+    ).toBe("upcoming");
+
+    // 2. Stage-aware CrewBanner standby channel + S-band blackout warning style
+    const stageBannerCases: [
+      Parameters<typeof CrewBanner>[0]["stageId"],
+      boolean,
+      string,
+      boolean,
+    ][] = [
+      ["LAUNCH_TLI", false, "CAPE KENNEDY LAUNCH CONTROL VOICE LOOP // STANDBY", false],
+      ["CISLUNAR_LOI", false, "DEEP SPACE NETWORK S-BAND VOICE LOOP // STANDBY", false],
+      ["POWERED_DESCENT", false, "STATIO TRANQUILLITATIS VOICE CHANNEL // STANDBY", false],
+      ["LUNAR_ASCENT_RENDEZVOUS", false, "LUNAR ORBIT RENDEZVOUS VOICE LOOP // STANDBY", false],
+      ["TEI_REENTRY_SPLASHDOWN", false, "PACIFIC RECOVERY S-BAND VOICE LOOP // STANDBY", false],
+      ["TEI_REENTRY_SPLASHDOWN", true, "S-BAND PLASMA IONIZATION // COMM BLACKOUT", true],
+    ];
+    for (const [stageId, commBlackout, expectedText, expectBlackoutClass] of stageBannerCases) {
+      act(() => {
+        root.render(
+          <ObservatoryPopupProvider>
+            <CrewBanner callout={null} stageId={stageId} commBlackout={commBlackout} />
+          </ObservatoryPopupProvider>
+        );
+      });
+      const banner = container.querySelector('[data-testid="crew-banner-idle"]');
+      expect(banner?.textContent).toContain(expectedText);
+      expect(banner?.classList.contains("obs-crew-banner--blackout")).toBe(expectBlackoutClass);
+    }
+    expect(buildCrewBannerPopup(null, "TEI_REENTRY_SPLASHDOWN", true).badge?.label).toBe(
+      "BLACKOUT"
+    );
+    expect(buildCrewBannerPopup(null).what).toContain("FLIGHT");
+
+    // 3. ControlPanel disables ENG STOP as NO MAIN ENG after SM Jettison
+    const onCmd = vi.fn();
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider openDelayMs={0}>
+          <ControlPanel
+            operationMode="MANUAL"
+            controlMode="PGNS_ATT_HOLD"
+            perturbations={makeMockSnapshot().perturbations}
+            stick={{ pitch: 0, roll: 0, yaw: 0 }}
+            dps={vehicle.dps}
+            klumpp={makeMockSnapshot().klumpp}
+            stageId="TEI_REENTRY_SPLASHDOWN"
+            smJettisoned={true}
+            onCommand={onCmd}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    const engStopBtn = container.querySelector(
+      '[data-testid="btn-engine-stop"]'
+    ) as HTMLButtonElement;
+    expect(engStopBtn.disabled).toBe(false);
+    expect(engStopBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(engStopBtn.textContent).toBe("NO MAIN ENG");
+    act(() => {
+      engStopBtn.click();
+    });
+    expect(onCmd).not.toHaveBeenCalled();
+    act(() => {
+      engStopBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const noMainEngPopup = document.body.querySelector('[data-testid="observatory-popup"]');
+    expect(noMainEngPopup?.textContent).toContain("NO MAIN ENGINE (SM JETTISONED)");
+    expect(
+      buildManualActionPopup("ENGINE_STOP", "PGNS_ATT_HOLD", "TEI_REENTRY_SPLASHDOWN", true).title
+    ).toContain("NO MAIN ENGINE");
+
+    // 4. FdaiBall displays frame-aware EULER (ECI) / (MCI) / (ENU) & stage-contextual popups
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <FdaiBall
+            attitude={IDENTITY_QUAT}
+            eulerAnglesRad={[0, 0, 0]}
+            imu={vehicle.imu}
+            attitudeErrorDeg={[0, 0, 0]}
+            stageId="CISLUNAR_LOI"
+            frame={EARTH_INERTIAL_FRAME_DESCRIPTOR}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="fdai-euler-subhead"]')?.textContent).toBe(
+      "EULER (ECI)"
+    );
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <FdaiBall
+            attitude={IDENTITY_QUAT}
+            eulerAnglesRad={[0, 0, 0]}
+            imu={vehicle.imu}
+            attitudeErrorDeg={[0, 0, 0]}
+            stageId="LUNAR_ASCENT_RENDEZVOUS"
+            frame={MOON_INERTIAL_FRAME_DESCRIPTOR}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="fdai-euler-subhead"]')?.textContent).toBe(
+      "EULER (MCI)"
+    );
+    expect(
+      buildFdaiSpherePopup([0, 0, 0], [0, 0, 0], vehicle.imu, false, "LAUNCH_TLI", "ENU").what
+    ).toContain("Saturn V SA-506");
+    expect(
+      buildFdaiMetricsPopup("EULER", [0, 0, 0], [0, 0, 0], vehicle.imu, "CISLUNAR_LOI", "ECI").title
+    ).toBe("EULER ATTITUDE ANGLES (ECI)");
+
+    // 5. Dynamic 13-track soundtrack count, Stage 1 PROG branch, Stage 4 CG Shift override, 5-stage DSKY key copy, CISLUNAR accent class & Phone tour copy
+    const audioPopup = buildAudioPopup("MASTER", {
+      muted: false,
+      unlocked: true,
+      musicEnabled: true,
+      sfxEnabled: true,
+      activeStage: "return-reentry",
+      activeTrackTitle: "Homeward Plasma",
+    });
+    expect(audioPopup.what).toContain("13-track");
+    expect(audioPopup.howToRead).toContain("13 mission cues");
+    expect(
+      buildAudioPopup("BGM", {
+        muted: false,
+        unlocked: true,
+        musicEnabled: true,
+        sfxEnabled: true,
+        activeStage: "ascent-liftoff",
+        activeTrackTitle: "Tranquility Liftoff",
+      }).what
+    ).toContain("13-track");
+
+    expect(
+      buildDskyDisplayPopup("PROG", makeMockDsky({ prog: "11" }), "LAUNCH_TLI").what
+    ).toContain("Saturn V");
+    expect(
+      buildDskyDisplayPopup("R1", makeMockDsky({ noun: "64" }), "TEI_REENTRY_SPLASHDOWN").means
+    ).toContain("Sensed Drag Deceleration");
+    expect(buildDskyKeyPopup("PRO", "AUTO", false).means).toContain(
+      "Launch, Cislunar, Descent, Ascent, and Return"
+    );
+    expect(
+      buildPerturbationPopup("cgShiftWithBurn", true, "LUNAR_ASCENT_RENDEZVOUS").what
+    ).toContain("RS-18 APS");
+    expect(STAGE_UI_META.CISLUNAR_LOI.stageAccentClass).toBe("is-active-cislunar");
+    expect(STAGE_UI_META.LAUNCH_TLI.popupCopy.stageStandbyMeans).toContain("Pacific Splashdown");
+    const phoneMoreStep = PHONE_TOUR.find((s) => s.phonePanel === "MORE");
+    expect(phoneMoreStep?.text).toContain("Switch to VEHICLE");
   });
 });

@@ -354,37 +354,50 @@ export function buildLaunchGLoadPopup(launch: LaunchVehicleTelemetry | null): Po
 
 export function buildCislunarStatusBadgePopup(
   phase: GuidancePhase,
-  cislunar: CislunarTelemetry | null
+  cislunar: CislunarTelemetry | null,
+  vehicle: VehicleState6Dof | null = null
 ): PopupContent {
   if (!cislunar) {
     return {
       category: "MISSION",
       title: "CISLUNAR FLIGHT & STACK STATUS",
       badge: { label: "STANDBY", tone: "muted" },
-      what: "Summarizes CSM-107 Columbia's active cislunar mission segment (TLI, TD&E, Translunar Coast, MCC, LOI-1, or Lunar Orbit) and spacecraft stack configuration.",
+      what: "Summarizes CSM-107 Columbia's active cislunar mission segment (TLI, TD&E, Translunar Coast, MCC, LOI-1, LM Undocking, or DOI) and spacecraft stack configuration.",
       howToRead:
-        "Tracks the transition from S-IVB TLI stack → CSM free TD&E docking → docked CSM+LM translunar transfer → closed retrograde lunar orbit.",
+        "Tracks the transition from S-IVB TLI stack → CSM free TD&E docking → docked CSM+LM translunar transfer → lunar orbit → LM-5 undocked DOI.",
       now: "INITIALIZING CISLUNAR STATE",
       means: "Loading CSM-107 Columbia in 185.2 km Earth Parking Orbit prior to TLI.",
       tone: "muted",
     };
   }
-  const stackLabel =
-    cislunar.stackConfig === "SIVB_STACK"
+  const isLmUndockedPhase = phase === "LM_UNDOCKING" || phase === "DOI_BURN";
+  const stackLabel = isLmUndockedPhase
+    ? "LM-5 UNDOCKED"
+    : cislunar.stackConfig === "SIVB_STACK"
       ? "S-IVB + CSM + LM"
       : cislunar.stackConfig === "CSM_FREE_TDE"
         ? "CSM FREE · TD&E"
         : "CSM + LM DOCKED";
+  const dpsBurnActive = phase === "DOI_BURN" && Boolean(vehicle?.dps.ignited);
+  const burnActive = cislunar.engineIgnited || dpsBurnActive;
+  const activeThrustN =
+    dpsBurnActive && !cislunar.engineIgnited ? (vehicle?.dps.thrustN ?? 0) : cislunar.engineThrustN;
+  const activeEngineLabel =
+    phase === "DOI_BURN"
+      ? "LM-5 Eagle DPS"
+      : cislunar.activeEngine === "J2_TLI"
+        ? "S-IVB J-2"
+        : "CSM AJ10-137 SPS";
   const tone: PopupTone =
     phase === "LUNAR_ORBIT"
       ? "emerald"
-      : cislunar.engineIgnited
+      : burnActive
         ? "amber"
         : phase === "TDE_DOCKING" || phase === "LM_UNDOCKING"
           ? "amber"
           : "cyan";
-  const means = cislunar.engineIgnited
-    ? `${cislunar.activeEngine === "J2_TLI" ? "S-IVB J-2" : "CSM AJ10-137 SPS"} firing at ${formatThrust(cislunar.engineThrustN)} with ${Math.round(cislunar.vgoMps)} m/s Vgo remaining.`
+  const means = burnActive
+    ? `${activeEngineLabel} firing at ${formatThrust(activeThrustN)} with ${Math.round(cislunar.vgoMps)} m/s Vgo remaining.`
     : phase === "LUNAR_ORBIT"
       ? "LOI-1 capture complete — CSM-107 Columbia and LM-5 Eagle are orbiting the Moon."
       : phase === "LM_UNDOCKING"
@@ -402,9 +415,9 @@ export function buildCislunarStatusBadgePopup(
     category: "MISSION",
     title: "CISLUNAR STACK & BURN STATUS",
     badge: { label: stackLabel, tone },
-    what: "Displays CSM-107 Columbia's live stack configuration, active main engine (S-IVB J-2 or CSM SPS), and cislunar mission phase.",
+    what: "Displays live stack configuration, active main engine (S-IVB J-2, CSM SPS, or LM-5 DPS during DOI), and cislunar / lunar-orbit mission phase.",
     howToRead:
-      "Amber during active TLI/SPS burns or TD&E docking; cyan during coast; emerald once captured in lunar orbit.",
+      "Amber during active TLI/SPS/DOI burns or TD&E / LM undocking; cyan during coast; emerald once captured in lunar orbit.",
     now: `${formatPhaseLabel(phase)} · ${stackLabel}${cislunar.ptcRollActive ? " · PTC ROLL" : ""}`,
     means,
     tone,
@@ -593,12 +606,12 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     what: isLaunchPhase
       ? "Displays the active Apollo 11 Saturn V launch phase flown by IBM LVDC and monitored by Block II CMC Colossus Program 11 (Pre-Launch → S-IC → S-II → S-IVB → Earth Parking Orbit)."
       : isCislunarPhase
-        ? "Displays the active Apollo 11 cislunar phase (LVDC-steered S-IVB TLI with CMC P15 Monitor → CMC Primary P20 TD&E Docking → P00 Coast & PTC → P40 MCC/LOI-1 → P20 Lunar Orbit)."
+        ? "Displays the active Apollo 11 cislunar & lunar-orbit phase (LVDC-steered S-IVB TLI with CMC P15 Monitor → CMC Primary P20 TD&E Docking → P00 Coast & PTC → P40 MCC/LOI-1 → P20 Lunar Orbit → LM Undocking → P30/P40 DOI)."
         : "Displays the current Apollo 11 Powered Descent program executing inside the Block II LGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
     howToRead: isLaunchPhase
       ? "Muted on pad, cyan during active S-IC/S-II/S-IVB powered ascent, emerald upon SECO-1 Earth Parking Orbit insertion."
       : isCislunarPhase
-        ? "Cyan during active TLI/MCC/LOI-1 burns, amber during TD&E docking, muted during long coast, emerald once captured in Lunar Orbit."
+        ? "Cyan during active TLI/MCC/LOI-1/DOI burns, amber during TD&E docking & LM Undocking, muted during long coast, emerald once captured in Lunar Orbit."
         : "Cyan marks nominal powered guidance, amber signals manual P66 terminal flight, emerald confirms touchdown, crimson indicates an abort.",
     now: `${formatPhaseLabel(phase)} — ${info.prog}`,
     means: info.summary,

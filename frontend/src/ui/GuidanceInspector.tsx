@@ -647,17 +647,16 @@ export function GuidanceInspector({
             mission.mcc2DeltaVMps !== null ||
             mission.doiWindowSec !== null ||
             mission.handoffCount > 0) && (
-            <div
-              className="obs-kv-group"
-              data-testid="guidance-mission-windows"
-              {...explain(
-                "guidance-mission-windows",
-                () => buildMissionManeuverWindowsPopup(mission),
-                "left"
-              )}
-            >
+            <div className="obs-kv-group" data-testid="guidance-mission-windows">
               {mission.tliWindowSec !== null && (
-                <div className="obs-kv">
+                <div
+                  className="obs-kv"
+                  {...explain(
+                    "guidance-mission-tli",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
                   <span>TLI WINDOW</span>
                   <span className="obs-val obs-txt-cyan">
                     GET {formatGet(mission.tliWindowSec)}
@@ -665,7 +664,14 @@ export function GuidanceInspector({
                 </div>
               )}
               {mission.mcc2DeltaVMps !== null && (
-                <div className="obs-kv">
+                <div
+                  className="obs-kv"
+                  {...explain(
+                    "guidance-mission-mcc2",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
                   <span>MCC-2 ΔV</span>
                   <span className="obs-val obs-txt-amber">
                     {safeFinite(mission.mcc2DeltaVMps, 0).toFixed(2)} m/s
@@ -673,7 +679,14 @@ export function GuidanceInspector({
                 </div>
               )}
               {mission.doiWindowSec !== null && (
-                <div className="obs-kv">
+                <div
+                  className="obs-kv"
+                  {...explain(
+                    "guidance-mission-doi",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
                   <span>DOI WINDOW</span>
                   <span className="obs-val obs-txt-emerald">
                     GET {formatGet(mission.doiWindowSec)}

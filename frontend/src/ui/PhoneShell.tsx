@@ -251,6 +251,8 @@ function PhoneTransport({
   const effectiveMaxTimeScale =
     snapshot?.stage.id === activeStage ? snapshot.stage.maxTimeScale : undefined;
   const stageTimeScales = timeScalesForStage(activeStage, effectiveMaxTimeScale);
+  const showCustomScaleOption =
+    !auto && !stageTimeScales.some((s) => Math.abs(s - timeScale) < 1e-4);
 
   return (
     <div className="obs-phone-transport" role="group" aria-label="Playback and Camera">
@@ -281,6 +283,9 @@ function PhoneTransport({
         data-testid="phone-time-scale"
       >
         <option value="AUTO">{auto ? `AUTO ${formatAutoScale(timeScale)}` : "AUTO"}</option>
+        {showCustomScaleOption && (
+          <option value={String(timeScale)}>{formatAutoScale(timeScale)}</option>
+        )}
         {stageTimeScales.map((scale) => (
           <option key={scale} value={scale}>
             {scale}×

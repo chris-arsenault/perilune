@@ -313,7 +313,8 @@ describe("Phone layout", () => {
     );
     expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
 
-    // Seamless transition to CISLUNAR_LOI exposes 4096× without sending LOAD_STAGE
+    // Seamless transition to CISLUNAR_LOI exposes 4096× without sending LOAD_STAGE,
+    // and preserves a manual non-table scale (e.g. 16×) cleanly as an option in the select
     act(() =>
       emit({
         type: "SNAPSHOT",
@@ -321,15 +322,18 @@ describe("Phone layout", () => {
           ...baseLaunch,
           stage: CISLUNAR_LOI_STAGE,
           phase: "LM_UNDOCKING",
+          autoTimeScale: false,
+          timeScale: 16,
           mission: { ...baseMission, activeLeg: "CISLUNAR", handoffCount: 1 },
         },
       })
     );
     expect(sent.filter((c) => c.type === "LOAD_STAGE")).toHaveLength(0);
-    const cislunarOptions = Array.from((get("phone-time-scale") as HTMLSelectElement).options).map(
-      (o) => o.value
-    );
+    const cislunarSelect = get("phone-time-scale") as HTMLSelectElement;
+    const cislunarOptions = Array.from(cislunarSelect.options).map((o) => o.value);
     expect(cislunarOptions).toContain("4096");
+    expect(cislunarOptions).toContain("16");
+    expect(cislunarSelect.value).toBe("16");
 
     // Seamless transition to POWERED_DESCENT clamps warp options back to 16×
     act(() =>

@@ -995,13 +995,6 @@ export class PeriluneSoundEngine {
         : snapshot.cislunar
           ? "CISLUNAR_LOI"
           : "POWERED_DESCENT");
-    const continuousHandoff =
-      Boolean(mission?.continuousMission) &&
-      handoffCount !== null &&
-      this.prevHandoffCount !== null &&
-      handoffCount > this.prevHandoffCount;
-    const stageChanged =
-      this.prevStageId !== null && stageId !== this.prevStageId && !continuousHandoff;
     const safeTimeScale =
       Number.isFinite(snapshot.timeScale) && snapshot.timeScale > 0 ? snapshot.timeScale : 1;
     const effectiveScale = Math.max(safeTimeScale, this.prevTimeScale);
@@ -1012,11 +1005,22 @@ export class PeriluneSoundEngine {
       this.prevMissionElapsedSec >= 0;
     const clockNow = useMissionClock ? mission.missionElapsedSec : snapshot.simTimeSec;
     const clockPrev = useMissionClock ? this.prevMissionElapsedSec : this.prevSimTime;
+    const continuousHandoff =
+      handoffCount !== null &&
+      this.prevHandoffCount !== null &&
+      handoffCount > this.prevHandoffCount &&
+      (!useMissionClock || clockNow >= clockPrev - 0.5);
+    const handoffReset =
+      handoffCount !== null &&
+      this.prevHandoffCount !== null &&
+      handoffCount < this.prevHandoffCount;
+    const stageChanged =
+      this.prevStageId !== null && stageId !== this.prevStageId && !continuousHandoff;
     const timeJumped =
       this.prevPhase !== null &&
       !continuousHandoff &&
       (clockPrev > clockNow + 0.5 || Math.abs(clockNow - clockPrev) > maxContinuousStepSec);
-    const isReset = this.prevPhase === null || stageChanged || timeJumped;
+    const isReset = this.prevPhase === null || stageChanged || timeJumped || handoffReset;
     this.prevSimTime = snapshot.simTimeSec;
     this.prevMissionElapsedSec =
       mission !== null && Number.isFinite(mission.missionElapsedSec)
@@ -1064,7 +1068,11 @@ export class PeriluneSoundEngine {
         }
       } else if (
         snapshot.cislunar &&
-        (Boolean(snapshot.cislunar.engineIgnited) || !snapshot.vehicle.dps.ignited)
+        !(
+          snapshot.phase === "DOI_BURN" &&
+          !snapshot.cislunar.engineIgnited &&
+          snapshot.vehicle.dps.ignited
+        )
       ) {
         const cislunar = snapshot.cislunar;
         if (snapshot.paused) {

@@ -102,7 +102,8 @@ function formatLaunchStageBadge(launch: LaunchVehicleTelemetry | null, altitudeM
 
 function formatCislunarStatusBadge(
   phase: GuidancePhase,
-  cislunar: CislunarTelemetry | null
+  cislunar: CislunarTelemetry | null,
+  dpsIgnited = false
 ): string {
   switch (phase) {
     case "TLI_BURN":
@@ -120,7 +121,7 @@ function formatCislunarStatusBadge(
     case "LM_UNDOCKING":
       return "LM UNDOCK";
     case "DOI_BURN":
-      return cislunar?.engineIgnited ? "DOI · DPS" : "DOI";
+      return cislunar?.engineIgnited || dpsIgnited ? "DOI · DPS" : "DOI";
     default:
       return "CISLUNAR";
   }
@@ -207,10 +208,14 @@ export function TopBar({
 
   const touchdownTone = touchdownStatusTone(touchdownStatus);
   const phaseTone = guidancePhaseTone(phase);
+  const doiDpsIgnited = phase === "DOI_BURN" && Boolean(snapshot?.vehicle.dps.ignited);
   const cislunarStatusTone =
     phase === "LUNAR_ORBIT"
       ? "emerald"
-      : cislunar?.engineIgnited || phase === "TDE_DOCKING" || phase === "LM_UNDOCKING"
+      : cislunar?.engineIgnited ||
+          doiDpsIgnited ||
+          phase === "TDE_DOCKING" ||
+          phase === "LM_UNDOCKING"
         ? "amber"
         : "cyan";
   const cislunarSoiTone = cislunar?.losBehindMoon
@@ -403,11 +408,11 @@ export function TopBar({
                 aria-live="polite"
                 {...explain(
                   "cislunar-status-badge",
-                  () => buildCislunarStatusBadgePopup(phase, cislunar),
+                  () => buildCislunarStatusBadgePopup(phase, cislunar, snapshot?.vehicle ?? null),
                   "bottom"
                 )}
               >
-                {formatCislunarStatusBadge(phase, cislunar)}
+                {formatCislunarStatusBadge(phase, cislunar, Boolean(snapshot?.vehicle.dps.ignited))}
               </span>
 
               <span

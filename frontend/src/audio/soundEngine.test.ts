@@ -661,6 +661,76 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(engine.getState().activeStage).toBe("launch-ascent");
     expect(phaseSpy).not.toHaveBeenCalled();
 
+    // 7. Checkpoint-started continuous flight (`continuousMission: false`, e.g. LUNAR_ORBIT_DOI)
+    // crossing DOI_BURN (handoffCount: 0) -> P63_BRAKING (handoffCount: 1) preserves continuity!
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        100,
+        "DOI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ dominantBody: "MOON", lmDocked: false }),
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "CISLUNAR",
+            missionElapsedSec: 364_200,
+            handoffCount: 0,
+          },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "P63_BRAKING",
+        undefined,
+        POWERED_DESCENT_STAGE,
+        undefined,
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "DESCENT",
+            missionElapsedSec: 364_201,
+            handoffCount: 1,
+          },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-braking");
+    expect(phaseSpy).toHaveBeenCalledTimes(1);
+    expect(phaseSpy).toHaveBeenCalledWith("P63_BRAKING");
+
+    // Decreasing handoffCount (1 -> 0) is treated as a reset -> suppresses spurious chime
+    phaseSpy.mockClear();
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "DOI_BURN",
+        undefined,
+        CISLUNAR_LOI_STAGE,
+        makeCislunarAudioState({ dominantBody: "MOON", lmDocked: false }),
+        1,
+        mkMission(
+          {
+            continuousMission: false,
+            activeLeg: "CISLUNAR",
+            missionElapsedSec: 364_202,
+            handoffCount: 0,
+          },
+          { lmUndocked: true, lmGearDeployFrac: 1.0 }
+        )
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
     engine.playUndockingRelease();
     engine.playGearDeployLock();
     engine.dispose();

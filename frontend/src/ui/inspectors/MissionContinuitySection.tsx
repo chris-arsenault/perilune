@@ -77,10 +77,9 @@ export function MissionContinuitySection({
   const { propellants } = mission;
   const gear = formatGearStatus(propellants.lmGearDeployFrac);
   const dock = formatDockStatus(mission, cislunar);
-  const lmDpsTotalKg = Math.max(
-    0,
-    safeFinite(propellants.lmDpsFuelKg, 0) + safeFinite(propellants.lmDpsOxKg, 0)
-  );
+  const lmDpsTotalKg =
+    Math.max(0, safeFinite(propellants.lmDpsFuelKg, 0)) +
+    Math.max(0, safeFinite(propellants.lmDpsOxKg, 0));
   const hasWindows =
     mission.tliWindowSec !== null ||
     mission.mcc2DeltaVMps !== null ||
@@ -241,9 +240,13 @@ export function MissionContinuitySection({
 
         {propRows.map((row) => {
           const pct = pctOf(row.massKg, row.initialKg);
-          const depleted = row.massKg <= 0.5;
+          const depleted = safeFinite(row.massKg, 0) <= 0.5;
           return (
-            <div key={row.id} className="obs-exec-bar-row" data-testid={`prop-tree-${row.id}`}>
+            <div
+              key={row.id}
+              className="obs-exec-bar-row obs-exec-bar-row--prop-tree"
+              data-testid={`prop-tree-${row.id}`}
+            >
               <span className="obs-micro-label">{row.label}</span>
               <div className="obs-meter">
                 <div

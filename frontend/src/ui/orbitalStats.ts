@@ -25,6 +25,7 @@ import {
   ZERO_VEC3,
   localEnuToBodyInertial,
   type CislunarTelemetry,
+  type GuidancePhase,
   type LaunchVehicleTelemetry,
   type ReferenceFrameDescriptor,
   type Vec3,
@@ -143,12 +144,16 @@ export function resolveActivePropulsion(
   vehicle: VehicleState6Dof,
   launch: LaunchVehicleTelemetry | null | undefined,
   localGravityMps2: number,
-  cislunar?: CislunarTelemetry | null
+  cislunar?: CislunarTelemetry | null,
+  phase?: GuidancePhase
 ): ActivePropulsionSummary {
   const totalMassKg = Math.max(0, finiteOr(vehicle.mass.totalMassKg, 0));
   const safeG = Math.max(0, finiteOr(localGravityMps2, 0));
 
-  if (cislunar) {
+  const doiDpsOverride =
+    phase === "DOI_BURN" && Boolean(cislunar) && !cislunar?.engineIgnited && vehicle.dps.ignited;
+
+  if (cislunar && !doiDpsOverride) {
     const isSivb = cislunar.stackConfig === "SIVB_STACK";
     const ignited = Boolean(cislunar.engineIgnited);
     const thrustN = ignited ? Math.max(0, finiteOr(cislunar.engineThrustN, 0)) : 0;
@@ -283,7 +288,8 @@ export function computeOrbitalFlightStats(
   targetSiteEnuM: Vec3 = ZERO_VEC3,
   frame: ReferenceFrameDescriptor = MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   launch: LaunchVehicleTelemetry | null = null,
-  cislunar: CislunarTelemetry | null = null
+  cislunar: CislunarTelemetry | null = null,
+  phase?: GuidancePhase
 ): OrbitalFlightStats {
   const px = finiteOr(vehicle.positionEnuM[0], 0);
   const py = finiteOr(vehicle.positionEnuM[1], 0);
@@ -370,7 +376,8 @@ export function computeOrbitalFlightStats(
     vehicle,
     cislunar ? null : launch,
     localGravityMps2,
-    cislunar
+    cislunar,
+    phase
   );
   const thrustN = propulsion.thrustN;
   const thrustKn = thrustN / 1000;

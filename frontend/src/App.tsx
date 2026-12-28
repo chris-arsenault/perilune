@@ -2,13 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
 import {
+  CISLUNAR_LOI_STAGE,
   DEFAULT_PERTURBATIONS,
   DEFAULT_STAGE_ID,
+  LAUNCH_TLI_STAGE,
+  POWERED_DESCENT_STAGE,
+  TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
   getDefaultPresetForStage,
   type CameraMode,
   type CameraState,
   type DskyKey,
+  type FlightComputerId,
   type MissionStageId,
   type ObservatorySnapshot,
   type OperationMode,
@@ -145,8 +150,35 @@ function InspectorTabBar({
 
 const DEFAULT_STAGE_META = getStageUiMeta(DEFAULT_STAGE_ID);
 
+const STAGE_DESCRIPTOR_LIST = [
+  LAUNCH_TLI_STAGE,
+  CISLUNAR_LOI_STAGE,
+  POWERED_DESCENT_STAGE,
+] as const;
+
+function findStageForPreset(preset: SimScenarioPreset): MissionStageId | null {
+  for (const stage of STAGE_DESCRIPTOR_LIST) {
+    if (stage.presets.includes(preset)) {
+      return stage.id;
+    }
+  }
+  return null;
+}
+
+function fallbackRomNameForComputer(computer: FlightComputerId): string {
+  switch (computer) {
+    case "LVDC":
+      return "COLOSSUS-249-SATURN";
+    case "CMC_COLOSSUS":
+      return "COLOSSUS-249-CISLUNAR";
+    case "LGC_LUMINARY":
+      return "LUMINARY-099-PERILUNE";
+  }
+}
+
 export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const [romName, setRomName] = useState<string | null>(null);
+  const [romStageId, setRomStageId] = useState<MissionStageId | null>(null);
   const [romVersion, setRomVersion] = useState<string | null>(null);
   const [terrainMeta, setTerrainMeta] = useState<TerrainPatchMeta | null>(null);
   const [snapshot, setSnapshot] = useState<ObservatorySnapshot | null>(null);
@@ -240,23 +272,38 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
     const unsubscribe = client.subscribe((msg: WorkerToUiMessage) => {
       switch (msg.type) {
-        case "READY":
+        case "READY": {
+          if (
+            pendingStageSwitchRef.current !== null &&
+            msg.stage &&
+            msg.stage.id !== pendingStageSwitchRef.current
+          ) {
+            break;
+          }
           setRomName(msg.romName);
           setRomVersion(msg.romVersion);
           setTerrainMeta(msg.terrainMeta);
-          pendingStageSwitchRef.current = null;
           if (msg.stage) {
             const stage = msg.stage;
+            pendingStageSwitchRef.current = null;
             activeStageRef.current = stage.id;
+            setRomStageId(stage.id);
             setActiveStage(stage.id);
             setActivePreset((prev) =>
-              prev === "FULL_MISSION" || prev === "LUNAR_ORBIT_DOI" || stage.presets.includes(prev)
+              prev === "FULL_MISSION" ||
+              (prev === "LUNAR_ORBIT_DOI" &&
+                (stage.id === "CISLUNAR_LOI" || stage.id === "POWERED_DESCENT")) ||
+              stage.presets.includes(prev)
                 ? prev
                 : (stage.presets[0] ?? prev)
             );
+          } else {
+            pendingStageSwitchRef.current = null;
+            setRomStageId(null);
           }
           setWorkerError(null);
           break;
+        }
         case "SNAPSHOT": {
           const snap = msg.snapshot;
           // Push straight to 60fps WebGL2 canvas & audio with zero React overhead
@@ -487,12 +534,13 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const handleSelectPreset = useCallback(
     (preset: SimScenarioPreset) => {
-      if (preset === "FULL_MISSION" && activeStageRef.current !== "LAUNCH_TLI") {
-        pendingStageSwitchRef.current = "LAUNCH_TLI";
-        activeStageRef.current = "LAUNCH_TLI";
-        setActiveStage("LAUNCH_TLI");
+      const targetStage = findStageForPreset(preset);
+      if (targetStage && targetStage !== activeStageRef.current) {
+        pendingStageSwitchRef.current = targetStage;
+        activeStageRef.current = targetStage;
+        setActiveStage(targetStage);
         setActivePreset(preset);
-        sendCommand({ type: "LOAD_STAGE", stageId: "LAUNCH_TLI", preset });
+        sendCommand({ type: "LOAD_STAGE", stageId: targetStage, preset });
         return;
       }
       setActivePreset(preset);
@@ -617,11 +665,19 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     snapshot?.stage.id === activeStage
       ? snapshot.stage.activeVehicle
       : activeStageMeta.descriptor.activeVehicle;
+  const effectiveTerrainMeta =
+    terrainMeta ?? (activeStage === "POWERED_DESCENT" ? TRANQUILITY_TERRAIN_META : null);
+  const effectiveRomName =
+    romName !== null && (romStageId === null || romStageId === activeStage)
+      ? romName
+      : snapshot?.stage.id === activeStage
+        ? fallbackRomNameForComputer(snapshot.stage.flightComputer)
+        : romName;
 
   const viewport = (
     <ViewportCanvas
       snapshot={snapshot}
-      terrainMeta={terrainMeta}
+      terrainMeta={effectiveTerrainMeta}
       cameraMode={cameraMode}
       overlays={overlays}
       leftDockOpen={leftDockOpen}
@@ -664,11 +720,12 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const flightStats = (
     <FlightStatsBar
       vehicle={snapshot?.vehicle ?? null}
-      targetSiteEnuM={terrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
+      targetSiteEnuM={effectiveTerrainMeta?.actualTranquilityBaseEnuM ?? ZERO_VEC3}
       frame={snapshot?.stage?.frame}
       launch={activeLaunch}
       cislunar={activeCislunar}
       stageId={activeStage}
+      phase={snapshot?.phase}
     />
   );
   const scaleBar = (
@@ -738,7 +795,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
         >
           {viewport}
           <PhoneShell
-            romName={romName}
+            romName={effectiveRomName}
             snapshot={snapshot}
             activeStage={activeStage}
             activePreset={activePreset}
@@ -784,7 +841,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
         {/* Floating Observatory HUD Chrome */}
         <div className="obs-hud-layer">
           <TopBar
-            romName={romName}
+            romName={effectiveRomName}
             romVersion={romVersion}
             snapshot={snapshot}
             activeStage={activeStage}

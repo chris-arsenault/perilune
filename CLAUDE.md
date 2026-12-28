@@ -38,7 +38,7 @@ Allowed imports between these modules are listed in `ALLOWED_IMPORTS` in `fronte
 ### Flight Computer & Crew Authority Rules
 
 - **Saturn V Ascent & S-IVB TLI (`AUTO` / `LVDC_PRIMARY`)**: The IBM Saturn V LVDC (`src/lvdc/`) steers F-1/J-2 TVC gimbals and commands staging & engine cutoffs, while the Block II AGC (CMC `COLOSSUS`) executes real `.agc` opcodes in **P11/P15 Monitor** (and takes over as **CMC Backup** in `MANUAL` via the hand controller).
-- **TD&E (`P20`), Translunar Coast (`P00`), LOI-1 (`P40`), and Powered Descent (`P63`–`P68`)**: The Block II AGC (CMC / LGC) is 100% in command strictly through hardware I/O channels, counters, and interrupts. The AGC learns about the vehicle only through I/O channels, counter cells, and interrupts, and the vehicle obeys only AGC output channels. Outcomes such as program alarms come out of the flight software; the simulation never dictates them.
+- **TD&E (`P20`), Translunar Coast (`P00`), LOI-1 (`P40`), DOI (`P30`/`P40`), and Powered Descent (`P63`–`P68`)**: The Block II AGC (CMC / LGC) is 100% in command strictly through hardware I/O channels, counters, and interrupts. The AGC learns about the vehicle only through I/O channels, counter cells, and interrupts, and the vehicle obeys only AGC output channels. Outcomes such as program alarms come out of the flight software; the simulation never dictates them.
 - **All stages (`AUTO` vs `MANUAL`)**: In `AUTO`, the scripted `AutomatedCrew` (`src/crew/`) observes the clock and DSKY and enters real cockpit commands (`DSKY_KEY`, alarm `KEY_REL`); in `MANUAL`, the human at the page operates them.
 
 ## Coordinate Conventions

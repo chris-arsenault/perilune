@@ -357,6 +357,8 @@ export interface ContinuousAutoTimeScaleInput {
   readonly surfaceStayElapsedSec?: number;
   /** Elapsed time in the current orbital coast during Leg 4 (`ASCENT_ORBIT`, s). */
   readonly ascentCoastElapsedSec?: number;
+  /** Elapsed time in Earth Parking Orbit (`EARTH_ORBIT` coast) during Leg 2 (`CISLUNAR`, s). */
+  readonly epoCoastElapsedSec?: number;
   /** Elapsed time in the current coast/entry leg during Leg 5 (`RETURN`, s). */
   readonly returnCoastElapsedSec?: number;
   /** Remaining time to next upcoming maneuver/event window (TLI, MCC-2, LOI-2, Undocking, DOI, PDI, Liftoff, CSI/CDH/TPI/TPF, s). */
@@ -417,11 +419,18 @@ export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInp
   const c = input.cislunar;
 
   if (phase === "EARTH_ORBIT") {
-    // EPO coast waiting for dynamic TLI ignition window
+    // EPO coast waiting for dynamic TLI ignition window: gentle 1x (8 s hold) -> 32x -> 64x cap
     if (tEvent === null || tEvent <= 45) return 1;
+    const epoElapsed = input.epoCoastElapsedSec ?? vehicle.missionTimeSec;
+    if (epoElapsed < 8) return 1;
     if (tEvent <= 180) return 8;
-    if (tEvent <= 900) return 64;
-    return 256;
+    if (
+      tEvent <= 600 ||
+      (input.epoCoastElapsedSec !== undefined && input.epoCoastElapsedSec < 24)
+    ) {
+      return 32;
+    }
+    return 64;
   }
 
   if (phase === "TDE_DOCKING" || phase === "MCC_BURN" || phase === "LM_UNDOCKING") {

@@ -412,14 +412,20 @@ export function buildMoonGlobeGeometry(): CelestialBodyGeometry {
 /**
  * Compute an angular-size-preserving proxy center & radius for a celestial body
  * in camera-relative coordinates so that Earth & Moon ALWAYS render crisply with
- * **100% physically exact apparent angular size**, **crisp 24-bit Float32 depth
+ * **physically accurate apparent angular size** (optionally bounded by
+ * `[minAngularRadiusRad, maxAngularRadiusRad]`), **crisp 24-bit Float32 depth
  * separation** between front hemisphere, `0.996` solid occluder, and back
- * hemisphere, and ZERO far-plane clipping across `6 m -> 600,000 km` camera zoom!
+ * hemisphere, and ZERO far-plane clipping across `6 m -> 2,500,000 km` camera zoom!
  *
  * - Caps `dProxy` to a `nearPlaneM`-safe depth ceiling (`nearPlaneM * 800`) unless
  *   `minSurfaceClearanceM` requires a larger center distance (for nearby planets
  *   or wide cislunar zooms where `dTrue` stays completely unscaled!).
- * - Preserves `arcsin(rProxy / dProxy) === arcsin(trueRadiusM / dTrue)` identically.
+ * - When `maxAngularRadiusRad` / `minAngularRadiusRad` are omitted, preserves
+ *   `arcsin(rProxy / dProxy) === arcsin(trueRadiusM / dTrue)` identically.
+ * - When `maxAngularRadiusRad` is provided, clamps `effectiveAlpha <= sin(maxAngularRadiusRad)`
+ *   so Earth & Moon remain crisp, contained globes even from 185 km LEO or 110 km LLO.
+ * - When `minAngularRadiusRad` is provided, clamps `effectiveAlpha >= sin(minAngularRadiusRad)`
+ *   so both bodies stay legible in wide 2-body Earth-Moon overview views.
  *
  * Writes directly into `outCenter` (zero per-frame heap allocations) and returns `proxyRadiusM`.
  */
@@ -429,23 +435,45 @@ export function computeAngularPreservingBodyProxy(
   farPlaneM: number,
   outCenter: Vec3Mut,
   nearPlaneM = 0.36,
-  minSurfaceClearanceM = 120
+  minSurfaceClearanceM = 120,
+  maxAngularRadiusRad?: number,
+  minAngularRadiusRad?: number
 ): number {
   const dx = bodyCamRelM[0];
   const dy = bodyCamRelM[1];
   const dz = bodyCamRelM[2];
   const dTrue = Math.hypot(dx, dy, dz);
 
-  if (!Number.isFinite(dTrue) || dTrue <= trueRadiusM * 1.001) {
+  const hasMax =
+    maxAngularRadiusRad !== undefined &&
+    Number.isFinite(maxAngularRadiusRad) &&
+    maxAngularRadiusRad > 0;
+  const hasMin =
+    minAngularRadiusRad !== undefined &&
+    Number.isFinite(minAngularRadiusRad) &&
+    minAngularRadiusRad > 0;
+
+  if (!Number.isFinite(dTrue) || dTrue <= 1e-3 || (!hasMax && dTrue <= trueRadiusM * 1.001)) {
     outCenter[0] = dx;
     outCenter[1] = dy;
     outCenter[2] = dz;
     return trueRadiusM;
   }
 
-  const alpha = trueRadiusM / dTrue;
+  const rawAlpha = Math.min(0.9995, trueRadiusM / dTrue);
+  let effectiveAlpha = rawAlpha;
+  if (hasMax) {
+    const maxSin = Math.sin(clamp(maxAngularRadiusRad, 1e-4, Math.PI * 0.49));
+    effectiveAlpha = Math.min(effectiveAlpha, maxSin);
+  }
+  if (hasMin) {
+    const minSin = Math.sin(clamp(minAngularRadiusRad, 1e-4, Math.PI * 0.49));
+    effectiveAlpha = Math.max(effectiveAlpha, minSin);
+  }
+  const angularClamped = effectiveAlpha !== rawAlpha;
+
   const nearSafeMaxM = Math.max(nearPlaneM, 0.05) * 800;
-  const clearanceCenterM = Math.max(0, minSurfaceClearanceM) / Math.max(1e-4, 1 - alpha);
+  const clearanceCenterM = Math.max(0, minSurfaceClearanceM) / Math.max(1e-4, 1 - effectiveAlpha);
   const maxProxyM = Math.min(farPlaneM * 0.72, Math.max(nearSafeMaxM, clearanceCenterM));
   const triggerM = maxProxyM * 0.72;
 
@@ -453,17 +481,21 @@ export function computeAngularPreservingBodyProxy(
     outCenter[0] = dx;
     outCenter[1] = dy;
     outCenter[2] = dz;
-    return trueRadiusM;
+    return angularClamped ? dTrue * effectiveAlpha : trueRadiusM;
   }
 
   const excess = dTrue - triggerM;
-  const dProxy = triggerM + (maxProxyM - triggerM) * (excess / (excess + triggerM * 2.5));
+  let dProxy = triggerM + (maxProxyM - triggerM) * (excess / (excess + triggerM * 2.5));
+  const minClearCenterM = Math.min(dTrue, Math.min(farPlaneM * 0.72, clearanceCenterM));
+  if (dProxy < minClearCenterM) {
+    dProxy = minClearCenterM;
+  }
   const ratio = dProxy / dTrue;
 
   outCenter[0] = dx * ratio;
   outCenter[1] = dy * ratio;
   outCenter[2] = dz * ratio;
-  return trueRadiusM * ratio;
+  return angularClamped ? dProxy * effectiveAlpha : trueRadiusM * ratio;
 }
 
 /**

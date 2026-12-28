@@ -595,10 +595,17 @@ export class CmReentryScene implements SceneDriver {
     const companionClearanceM = Math.min(maxNearCompanionCamDistM * 1.5, trueSurfaceAltM * 0.85);
     const baseClearanceM =
       camera.mode === "COCKPIT_LPD"
-        ? Math.max(100, companionClearanceM)
+        ? Math.max(250, companionClearanceM)
         : camera.distanceM > 50_000
           ? Math.max(camera.distanceM * 2.0, companionClearanceM)
-          : Math.max(120, camera.distanceM * 5, companionClearanceM);
+          : Math.max(500, camera.distanceM * 6, companionClearanceM);
+
+    // Contain Earth & Moon angular radii so neither body ever swallows the sky from lunar orbit
+    // or Earth approach, and ensure both globes remain legible in wide 2-body 384,400 km overview!
+    const maxAngularRad = camera.mode === "COCKPIT_LPD" ? 0.24 : 0.2;
+    const overviewBlend = clamp((camera.distanceM - 25_000_000) / 150_000_000, 0, 1);
+    const earthMinAngularRad = overviewBlend > 0 ? 0.055 * overviewBlend : undefined;
+    const moonMinAngularRad = overviewBlend > 0 ? 0.024 * overviewBlend : undefined;
 
     let earthProxyR: number;
     let moonProxyR: number;
@@ -609,7 +616,9 @@ export class CmReentryScene implements SceneDriver {
         farPlaneM,
         this.moonProxyCenter,
         nearPlaneM,
-        baseClearanceM
+        baseClearanceM,
+        maxAngularRad,
+        moonMinAngularRad
       );
       const moonProxyDist = Math.hypot(
         this.moonProxyCenter[0],
@@ -624,7 +633,9 @@ export class CmReentryScene implements SceneDriver {
         farPlaneM,
         this.earthProxyCenter,
         nearPlaneM,
-        Math.max(baseClearanceM, moonLimbDepthM * 1.06)
+        Math.max(baseClearanceM, moonLimbDepthM * 1.06),
+        maxAngularRad,
+        earthMinAngularRad
       );
     } else {
       earthProxyR = computeAngularPreservingBodyProxy(
@@ -633,7 +644,9 @@ export class CmReentryScene implements SceneDriver {
         farPlaneM,
         this.earthProxyCenter,
         nearPlaneM,
-        baseClearanceM
+        baseClearanceM,
+        maxAngularRad,
+        earthMinAngularRad
       );
       const earthProxyDist = Math.hypot(
         this.earthProxyCenter[0],
@@ -648,7 +661,9 @@ export class CmReentryScene implements SceneDriver {
         farPlaneM,
         this.moonProxyCenter,
         nearPlaneM,
-        Math.max(baseClearanceM, earthLimbDepthM * 1.06)
+        Math.max(baseClearanceM, earthLimbDepthM * 1.06),
+        maxAngularRad,
+        moonMinAngularRad
       );
     }
 

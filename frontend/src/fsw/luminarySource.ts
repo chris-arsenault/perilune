@@ -1826,6 +1826,7 @@ RADARBLD_SUB:
         BZMF    RAD_S4_LOCK
 
         # A. Check RANGE_GOOD (bit 0 = 0 => locked)
+        CA      M_TMP8
         MASK    N_BIT0
         BZF     RAD_RNG_OK
         TCF     RAD_CHK_VEL
@@ -2020,6 +2021,7 @@ RAD_VEL_OK:
         TC      CLAMP15
         MP      N_K512
         DAS     NAV_VZ
+        TCF     RAD_DONE
 
 RAD_S4_LOCK:
         CA      M_TMP8

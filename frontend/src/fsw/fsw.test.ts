@@ -420,6 +420,15 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(e[FSW_ERASABLE.RADAR_LOCKF]).toBe(0o00003);
     expect(cpu.getChannel(AgcChannelIds.CHAN_RADAR_CTRL) & RADAR_CTRL_BITS.MUX_MASK).toBe(0);
     expect(fromAgc15(e[FSW_ERASABLE.RESTART_CNT])).toBe(0);
+
+    // 3. Verify P63 Powered Descent Landing Radar lock preserves RADAR_LOCKF === 0o00003
+    //    (no fallthrough double-add into RAD_S4_LOCK and M_TMP8 reloaded before MASK N_BIT0)
+    const p63Cpu = bootCpu(6);
+    p63Cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, 0o77777 & ~0o00003);
+    p63Cpu.advanceMcts(40_000);
+    expect(p63Cpu.memory.erasable[FSW_ERASABLE.RADAR_LOCKF]).toBe(0o00003);
+    expect(p63Cpu.dsky.getState().lamps.alt).toBe(false);
+    expect(p63Cpu.dsky.getState().lamps.vel).toBe(false);
   });
 });
 

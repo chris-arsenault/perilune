@@ -6337,9 +6337,14 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
     );
     expect(cislunarMapCam?.label).toBe("MAP");
     expect(cislunarMapCam?.keyHint).toBe("5 · M");
-    expect(cislunarMapCam?.title).toBe("SYSTEM MAP VIEW (1:1 REAL SCALE)");
+    expect(cislunarMapCam?.title).toBe("SYSTEM MAP (1:1 SCALE)");
     expect(returnMapCam?.label).toBe("MAP");
     expect(returnMapCam?.keyHint).toBe("5 · M");
+    expect(returnMapCam?.title).toBe("SYSTEM MAP (1:1 SCALE)");
+    expect(buildMapFocusPopup("SYSTEM", "SYSTEM").title).toBe("MAP FOCUS: EARTH–MOON (1:1)");
+    expect(buildMapFocusPopup("EARTH", "EARTH").title).toBe("MAP FOCUS: EARTH (1:1)");
+    expect(buildMapFocusPopup("SHIP", "SYSTEM").title).toBe("MAP FOCUS: SPACECRAFT (1:1)");
+    expect(buildMapFocusPopup("MOON", "SYSTEM").title).toBe("MAP FOCUS: MOON (1:1)");
     expect(buildMapFocusPopup("MOON", "SYSTEM").what).toContain("1,737 km");
     expect(buildMapFocusPopup("EARTH", "EARTH").badge?.label).toBe("FOCUSED");
     expect(buildMapReturnChasePopup().badge?.label).toBe("KEY M");
@@ -6614,6 +6619,108 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
       (
         container.querySelector('[data-testid="btn-map-return-chase"]') as HTMLButtonElement
       ).click();
+    });
+    expect(mockRenderer.setCameraMode).toHaveBeenLastCalledWith("CHASE_ORBIT");
+    expect(container.querySelector('[data-testid="map-focus-bar"]')).toBeNull();
+  });
+
+  it("pins user MAP override across warp thresholds (1× -> 32×/64×) within EARTH_ORBIT, returns to CHASE on TLI_BURN, and keeps Tab free on focused HUD controls", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    // 1. Start in CISLUNAR_LOI EARTH_ORBIT at 1× (auto CHASE_ORBIT)
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "EARTH_ORBIT",
+          timeScale: 1,
+        }),
+      });
+    });
+    expect(mockRenderer.setCameraMode).toHaveBeenLastCalledWith("CHASE_ORBIT");
+
+    // 2. Manually enter MAP and select MOON focus while in EARTH_ORBIT at 1×
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "m" }));
+    });
+    expect(mockRenderer.setCameraMode).toHaveBeenLastCalledWith("FREE_ORBIT");
+    expect(mockRenderer.setMapFocus).toHaveBeenLastCalledWith("SYSTEM");
+    act(() => {
+      (container.querySelector('[data-testid="map-focus-MOON"]') as HTMLButtonElement).click();
+    });
+    expect(mockRenderer.setMapFocus).toHaveBeenLastCalledWith("MOON");
+
+    // 3. Tab dispatched from a focused TopBar button must NOT hijack focus cycling (WCAG 2.1.2)
+    const playPauseBtn = container.querySelector(
+      '[data-testid="btn-play-pause"]'
+    ) as HTMLButtonElement;
+    const tabFromBtn = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      playPauseBtn.focus();
+      playPauseBtn.dispatchEvent(tabFromBtn);
+    });
+    expect(tabFromBtn.defaultPrevented).toBe(false);
+    expect(mockRenderer.setMapFocus).toHaveBeenLastCalledWith("MOON");
+
+    // 4. Held repeat Tab on viewport still prevents browser tabbing without advancing focus
+    const repeatTab = new KeyboardEvent("keydown", {
+      key: "Tab",
+      repeat: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(repeatTab);
+    });
+    expect(repeatTab.defaultPrevented).toBe(true);
+    expect(mockRenderer.setMapFocus).toHaveBeenLastCalledWith("MOON");
+
+    // 5. Warp rises to 32× and 64× inside EARTH_ORBIT -> user's MOON Map override is preserved (NOT overwritten to EARTH)
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "EARTH_ORBIT",
+          timeScale: 32,
+        }),
+      });
+    });
+    expect(mockRenderer.setCameraMode).toHaveBeenLastCalledWith("FREE_ORBIT");
+    expect(mockRenderer.setMapFocus).toHaveBeenLastCalledWith("MOON");
+
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "EARTH_ORBIT",
+          timeScale: 64,
+        }),
+      });
+    });
+    expect(mockRenderer.setCameraMode).toHaveBeenLastCalledWith("FREE_ORBIT");
+    expect(mockRenderer.setMapFocus).toHaveBeenLastCalledWith("MOON");
+
+    // 6. Phase advances to TLI_BURN -> pin clears and camera returns cleanly to CHASE_ORBIT
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: CISLUNAR_LOI_STAGE,
+          phase: "TLI_BURN",
+          timeScale: 1,
+        }),
+      });
     });
     expect(mockRenderer.setCameraMode).toHaveBeenLastCalledWith("CHASE_ORBIT");
     expect(container.querySelector('[data-testid="map-focus-bar"]')).toBeNull();

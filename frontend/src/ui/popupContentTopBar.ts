@@ -1213,28 +1213,28 @@ export function buildMapFocusPopup(
     { title: string; label: string; what: string; read: string; activeMeans: string }
   > = {
     SYSTEM: {
-      title: "MAP FOCUS: EARTH–MOON SYSTEM (1:1)",
+      title: "MAP FOCUS: EARTH–MOON (1:1)",
       label: "SYS",
       what: "Frames the entire 384,400 km Earth–Moon corridor at true 1:1 real scale (Earth 6,371 km radius, Moon 1,737 km radius), including the Lunar SOI and complete 3-body transfer arc.",
       read: "Drag to inspect inclination and perilune geometry; scroll freely from close-up out to 3,500,000 km from any target.",
       activeMeans: "1:1 System Map is centered on the full Earth–Moon cislunar corridor.",
     },
     EARTH: {
-      title: "MAP FOCUS: EARTH (1:1 REAL SCALE)",
+      title: "MAP FOCUS: EARTH (1:1)",
       label: "EARTH",
       what: "Centers the 1:1 System Map on Earth (6,371 km true radius) to inspect the 185 km Earth Parking Orbit, TLI departure hyperbola, or incoming Transearth Entry Interface corridor.",
       read: "Zoom in tight on Earth's Rayleigh atmosphere and orbit track, or scroll out up to 3,500,000 km across cislunar space.",
       activeMeans: "1:1 System Map is focused on Earth at true planetary scale.",
     },
     SHIP: {
-      title: "MAP FOCUS: SPACECRAFT (1:1 MAP)",
+      title: "MAP FOCUS: SPACECRAFT (1:1)",
       label: "SHIP",
       what: "Centers the 1:1 System Map directly on the active Apollo spacecraft icon while preserving true-scale Earth, Moon, and 3-body trajectory arcs.",
       read: "Scroll in toward the vehicle or zoom smoothly out to 3,500,000 km; press M or click CHASE for close-up 6 m–2,500 m spacecraft inspection.",
       activeMeans: "1:1 System Map is tracking the spacecraft's live orbital position.",
     },
     MOON: {
-      title: "MAP FOCUS: MOON (1:1 REAL SCALE)",
+      title: "MAP FOCUS: MOON (1:1)",
       label: "MOON",
       what: "Centers the 1:1 System Map on the Moon (1,737 km true radius) to inspect Lunar SOI entry, far-side LOI-1 capture, 110 km lunar orbit, DOI, and TEI departure.",
       read: "Zoom in close to lunar perilune and far-side occultation geometry, or scroll out up to 3,500,000 km to see Earth across the void.",

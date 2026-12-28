@@ -103,6 +103,15 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+const HUD_INTERACTIVE_TAB_GUARD_SELECTOR =
+  'button, a[href], summary, [tabindex], [role="tab"], [role="switch"], [role="button"], .obs-topbar, .obs-dock, .obs-map-focus-bar, .obs-phone-header, .obs-phone-transport, .obs-phone-sheet, .obs-phone-tabs';
+
+function isInteractiveHudControl(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement && target.closest(HUD_INTERACTIVE_TAB_GUARD_SELECTOR) !== null
+  );
+}
+
 const HUD_THROTTLE_MS = 80; // ~12.5 Hz React DOM telemetry updates (WebGL2 runs unthrottled)
 
 function InspectorTabBar({
@@ -241,8 +250,8 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const activeStageRef = useRef<MissionStageId>(DEFAULT_STAGE_ID);
   const pendingStageSwitchRef = useRef<MissionStageId | null>(null);
   const lastAutoCameraRegimeRef = useRef<string | null>(null);
-  const userPinnedRegimeRef = useRef<string | null>(null);
-  const currentRegimeKeyRef = useRef<string | null>(null);
+  const userPinnedPhaseRef = useRef<string | null>(null);
+  const currentPhaseKeyRef = useRef<string | null>(null);
   const cameraModeRef = useRef<CameraMode>("CHASE_ORBIT");
   const mapFocusRef = useRef<MapFocusTarget>("SYSTEM");
   const keyFlashTimerRef = useRef<number | null>(null);
@@ -272,7 +281,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   }, []);
 
   const handleUserCameraModeChange = useCallback((mode: CameraMode) => {
-    userPinnedRegimeRef.current = currentRegimeKeyRef.current;
+    userPinnedPhaseRef.current = currentPhaseKeyRef.current;
     const snap = lastHudSnapRef.current;
     const frameId: ReferenceFrameId | undefined =
       snap && snap.stage.id === activeStageRef.current ? snap.stage.frame.id : undefined;
@@ -289,7 +298,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   }, []);
 
   const handleSelectMapFocus = useCallback((focus: MapFocusTarget) => {
-    userPinnedRegimeRef.current = currentRegimeKeyRef.current;
+    userPinnedPhaseRef.current = currentPhaseKeyRef.current;
     mapFocusRef.current = focus;
     setMapFocus(focus);
     if (cameraModeRef.current !== "FREE_ORBIT") {
@@ -599,14 +608,22 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   }, [crewKey, crewKeySeq, flashDskyKey]);
 
   // KSP-style automatic CHASE <-> MAP camera switching on regime transitions,
-  // preserving full user override within the active regime.
+  // preserving full user override at stage:phase:frame granularity.
   useEffect(() => {
     if (!snapshot) {
       return;
     }
     const snapStageId = snapshot.stage.id;
-    if (pendingStageSwitchRef.current !== null && snapStageId !== pendingStageSwitchRef.current) {
+    if (
+      snapStageId !== activeStageRef.current ||
+      (pendingStageSwitchRef.current !== null && snapStageId !== pendingStageSwitchRef.current)
+    ) {
       return;
+    }
+    const phaseKey = `${snapStageId}:${snapshot.phase}:${snapshot.stage.frame.id}`;
+    if (phaseKey !== currentPhaseKeyRef.current) {
+      userPinnedPhaseRef.current = null;
+      currentPhaseKeyRef.current = phaseKey;
     }
     const rec = computeRecommendedCameraForMissionState(
       snapStageId,
@@ -614,11 +631,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       snapshot.timeScale,
       snapshot.stage.frame.id
     );
-    currentRegimeKeyRef.current = rec.regimeKey;
     if (rec.regimeKey !== lastAutoCameraRegimeRef.current) {
       lastAutoCameraRegimeRef.current = rec.regimeKey;
-      if (userPinnedRegimeRef.current !== rec.regimeKey) {
-        userPinnedRegimeRef.current = null;
+      if (userPinnedPhaseRef.current !== phaseKey) {
         cameraModeRef.current = rec.mode;
         setCameraMode(rec.mode);
         if (rec.mode === "FREE_ORBIT" && rec.mapFocus) {
@@ -632,8 +647,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const handleSelectStage = useCallback(
     (stageId: MissionStageId) => {
       const preset = getDefaultPresetForStage(stageId);
-      userPinnedRegimeRef.current = null;
+      userPinnedPhaseRef.current = null;
       lastAutoCameraRegimeRef.current = null;
+      currentPhaseKeyRef.current = null;
       pendingStageSwitchRef.current = stageId;
       activeStageRef.current = stageId;
       setActiveStage(stageId);
@@ -645,10 +661,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   const handleSelectPreset = useCallback(
     (preset: SimScenarioPreset) => {
-      userPinnedRegimeRef.current = null;
+      userPinnedPhaseRef.current = null;
       lastAutoCameraRegimeRef.current = null;
       const targetStage = findStageForPreset(preset);
       if (targetStage && targetStage !== activeStageRef.current) {
+        currentPhaseKeyRef.current = null;
         pendingStageSwitchRef.current = targetStage;
         activeStageRef.current = targetStage;
         setActiveStage(targetStage);
@@ -751,22 +768,25 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
         return;
       }
 
-      if (e.key === "Tab" && !e.repeat && cameraModeRef.current === "FREE_ORBIT") {
+      if (e.key === "Tab" && cameraModeRef.current === "FREE_ORBIT") {
         const snap = lastHudSnapRef.current;
         const frameId: ReferenceFrameId | undefined =
           snap && snap.stage.id === activeStageRef.current ? snap.stage.frame.id : undefined;
         if (
+          !isInteractiveHudControl(e.target) &&
           isEciMapAvailable(activeStageRef.current, frameId) &&
           document.querySelector('[role="dialog"]') === null
         ) {
           e.preventDefault();
-          const curIdx = MAP_FOCUS_TARGETS.indexOf(mapFocusRef.current);
-          const step = e.shiftKey ? -1 : 1;
-          const nextFocus =
-            MAP_FOCUS_TARGETS[
-              (curIdx + step + MAP_FOCUS_TARGETS.length) % MAP_FOCUS_TARGETS.length
-            ];
-          handleSelectMapFocus(nextFocus);
+          if (!e.repeat) {
+            const curIdx = MAP_FOCUS_TARGETS.indexOf(mapFocusRef.current);
+            const step = e.shiftKey ? -1 : 1;
+            const nextFocus =
+              MAP_FOCUS_TARGETS[
+                (curIdx + step + MAP_FOCUS_TARGETS.length) % MAP_FOCUS_TARGETS.length
+              ];
+            handleSelectMapFocus(nextFocus);
+          }
           return;
         }
       }

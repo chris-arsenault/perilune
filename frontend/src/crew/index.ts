@@ -1,3 +1,4 @@
+export * from "./ascentCrewTape";
 export * from "./automatedCrew";
 export * from "./cislunarCrewTape";
 export * from "./crewTape";

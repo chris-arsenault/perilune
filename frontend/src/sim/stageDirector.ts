@@ -12,6 +12,7 @@ import {
   DEFAULT_STAGE_ID,
   getDefaultPresetForStage,
   LAUNCH_TLI_STAGE,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
   type AgcRomImage,
   type MissionStageDescriptor,
@@ -71,6 +72,14 @@ const STAGE_REGISTRY: ReadonlyMap<MissionStageId, StageRegistration> = new Map([
       descriptor: POWERED_DESCENT_STAGE,
       create: (preset, perturbations) =>
         new UnifiedMissionSimulation(preset ?? "PDI_FULL", perturbations),
+    },
+  ],
+  [
+    "LUNAR_ASCENT_RENDEZVOUS",
+    {
+      descriptor: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+      create: (preset, perturbations) =>
+        new UnifiedMissionSimulation(preset ?? "ASCENT_FULL", perturbations),
     },
   ],
 ]);

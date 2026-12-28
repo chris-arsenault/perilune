@@ -33,7 +33,7 @@ import {
   readWaitlist,
 } from "./agcDownlink";
 import type { AgcDapRecorder, AgcExecutiveMonitor } from "./agcDownlinkBase";
-import { AgcVehicleInterface } from "./agcInterface";
+import { AgcVehicleInterface, type AscentAgcSensorInputs } from "./agcInterface";
 import type { BaseAgcHardwareInterface, CockpitSwitches } from "./agcInterfaceBase";
 import { uplinkInitialState } from "./agcUplink";
 
@@ -251,6 +251,14 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
 
   public pushSensors(vehicle: VehicleState6Dof, pipaDeltaPulses: Vec3): void {
     this.io.pushSensors(vehicle, pipaDeltaPulses);
+  }
+
+  public pushAscentSensors(
+    vehicle: VehicleState6Dof,
+    pipaDeltaPulses: Vec3,
+    ascent: AscentAgcSensorInputs
+  ): void {
+    this.io.pushAscentSensors(vehicle, pipaDeltaPulses, ascent);
   }
 
   public pushDiscretes(vehicle: VehicleState6Dof): void {

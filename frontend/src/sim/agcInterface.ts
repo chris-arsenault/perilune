@@ -19,6 +19,7 @@ import {
   MODE_FLAG_BITS,
   RADAR_CTRL_BITS,
   RADAR_DATA_BITS,
+  radToCduWord,
 } from "../fsw";
 import { clamp, type LmActuatorCommand } from "../physics";
 import {
@@ -29,6 +30,19 @@ import {
 } from "./agcInterfaceBase";
 
 export { NEUTRAL_INPUT, type CockpitSwitches };
+
+/** Hardware-counter inputs for Stage 4 Lunar Ascent & Rendezvous (`P12`/`P32..P35`, `N76`/`N81`). */
+export interface AscentAgcSensorInputs {
+  readonly horizVelMps: number;
+  readonly radialVelMps: number;
+  readonly altitudeM: number;
+  readonly csmRangeM: number;
+  readonly csmRangeRateMps: number;
+  /** Value for N81 R3 in 0.1 units (maneuver ΔV in 0.1 m/s or CSM elevation in 0.1 deg). */
+  readonly n81R3Tenths: number;
+  readonly radarLocked: boolean;
+  readonly desiredCduAnglesRad: Vec3;
+}
 
 export class AgcVehicleInterface extends BaseAgcHardwareInterface {
   private radar: LandingRadarState | null = null;
@@ -132,6 +146,65 @@ export class AgcVehicleInterface extends BaseAgcHardwareInterface {
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, radarDataWord);
 
     // 3. Discrete mode flags & ACA hand controller counters
+    this.pushDiscretes(vehicle);
+  }
+
+  /**
+   * Push Stage 4 Lunar Ascent & Rendezvous sensor telemetry strictly through Block II AGC
+   * hardware input counters (`PIPAX/Y/Z`, `CDUX/Y/Z`, `CDU*CMD`, `OPTY`, `INLINK`, `ALTM`,
+   * `RNRAD`, `RADARVEL`, `OPTX`) and external channels (`CHAN_RADAR_DATA`, `CHAN_MODE_FLAGS`).
+   * Zero writes to AGC erasable software memory!
+   */
+  public pushAscentSensors(
+    vehicle: VehicleState6Dof,
+    pipaDeltaPulses: Vec3,
+    ascent: AscentAgcSensorInputs
+  ): void {
+    // 1. IMU PIPA pulses & CDU gimbal angles
+    this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
+
+    // 2. Hardware CDU command counters (0o51..0o53) mirrored by LGC P12/P32-P35 into DAPEXEC
+    this.cpu.setInputCounter(AgcAddr.CDUXCMD, radToCduWord(ascent.desiredCduAnglesRad[0]));
+    this.cpu.setInputCounter(AgcAddr.CDUYCMD, radToCduWord(ascent.desiredCduAnglesRad[1]));
+    this.cpu.setInputCounter(AgcAddr.CDUZCMD, radToCduWord(ascent.desiredCduAnglesRad[2]));
+
+    // 3. V16 N76 Ascent counters: OPTY = V_horiz (m/s), INLINK = H_dot (0.1 m/s), ALTM = Alt (10 m)
+    this.cpu.setInputCounter(
+      AgcAddr.OPTY,
+      toAgc15(Math.round(clamp(ascent.horizVelMps, -16_383, 16_383)))
+    );
+    this.cpu.setInputCounter(
+      AgcAddr.INLINK,
+      toAgc15(Math.round(clamp(ascent.radialVelMps * 10, -16_383, 16_383)))
+    );
+    this.cpu.setInputCounter(
+      AgcAddr.ALTM,
+      toAgc15(Math.round(clamp(ascent.altitudeM / 10, 0, 16_383)))
+    );
+
+    // 4. V16 N81 Rendezvous counters: RNRAD = Range (100 m), RADARVEL = Range Rate (0.1 m/s), OPTX = dV/Elev (0.1)
+    this.cpu.setInputCounter(
+      AgcAddr.RNRAD,
+      toAgc15(Math.round(clamp(ascent.csmRangeM / 100, 0, 16_383)))
+    );
+    this.cpu.setInputCounter(
+      AgcAddr.RADARVEL,
+      toAgc15(Math.round(clamp(ascent.csmRangeRateMps * 10, -16_383, 16_383)))
+    );
+    this.cpu.setInputCounter(
+      AgcAddr.OPTX,
+      toAgc15(Math.round(clamp(ascent.n81R3Tenths, -16_383, 16_383)))
+    );
+
+    // 5. Rendezvous Radar lock discretes on Channel 0o33 (active-low: 0 = locked, 1 = unlocked)
+    this.radar = null;
+    let radarDataWord = 0o77777;
+    if (ascent.radarLocked) {
+      radarDataWord &= ~(RADAR_DATA_BITS.RANGE_GOOD | RADAR_DATA_BITS.VEL_GOOD);
+    }
+    this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, radarDataWord);
+
+    // 6. Discrete mode flags & ACA hand controller counters
     this.pushDiscretes(vehicle);
   }
 

@@ -79,6 +79,16 @@ const LUMINARY_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
 /** Map AGC `PROG_ID` integer to `GuidancePhase` enum. */
 export function programToPhase(progId: number): GuidancePhase {
   switch (progId) {
+    case 12:
+      return "ASCENT_BURN";
+    case 32:
+      return "CSI_BURN";
+    case 33:
+      return "CDH_BURN";
+    case 34:
+      return "TPI_BURN";
+    case 35:
+      return "TPF_BRAKING";
     case 63:
       return "P63_BRAKING";
     case 64:
@@ -101,7 +111,12 @@ export function programToPhase(progId: number): GuidancePhase {
 function clampProgramId(progId: number): KlumppState["program"] {
   if (
     progId === 11 ||
+    progId === 12 ||
     progId === 15 ||
+    progId === 32 ||
+    progId === 33 ||
+    progId === 34 ||
+    progId === 35 ||
     progId === 63 ||
     progId === 64 ||
     progId === 65 ||

@@ -218,7 +218,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(getAtHandoff2).toBeGreaterThan(getAtHandoff1);
   }, 180_000);
 
-  it("flies LUNAR_ORBIT_DOI preset seamlessly from 110 km lunar orbit through LM_UNDOCKING, gear deploy, DOI_BURN, Handoff 2, and Powered Descent to LANDED_NOMINAL", async () => {
+  it("flies LUNAR_ORBIT_DOI preset seamlessly from 110 km lunar orbit through LM_UNDOCKING, gear deploy, DOI_BURN, Handoff 2, Powered Descent touchdown, Surface Stay, P12 Ascent, Handoff 3, CSI/CDH/TPI/TPF, and DOCKED_LUNAR_ORBIT with ZERO resets", async () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
     let snap = sim.getSnapshot();
 
@@ -269,6 +269,9 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     }
 
     const dpsFinalKg = snap.mission!.propellants.lmDpsFuelKg + snap.mission!.propellants.lmDpsOxKg;
+    const spsAtLandingKg = snap.mission!.propellants.spsPropKg;
+    const apsAtLandingKg = snap.mission!.propellants.lmApsPropKg;
+    const rcsAtLandingKg = snap.mission!.propellants.lmRcsPropKg;
     expect(sawGearFull).toBe(true);
     expect(sawDoiBurn).toBe(true);
     expect(sawDoiPropulsionContract).toBe(true);
@@ -279,7 +282,69 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.companionBodies?.some((b) => b.id === "csm-columbia")).toBe(true);
     expect(dpsFinalKg).toBeGreaterThan(100);
     expect(dpsFinalKg).toBeLessThan(dpsInitialKg - 5_000);
-  }, 90_000);
+
+    // Continue seamlessly right past P68_LANDED -> Stage 4 SURFACE_STAY -> P12 ASCENT_BURN ->
+    // Handoff 3 -> CSI -> CDH -> TPI -> TPF -> DOCKED_LUNAR_ORBIT with ZERO resets and the
+    // exact same live CSM-107 Columbia carried unbroken across ALL legs!
+    let sawSurfaceStay = false;
+    let sawAscentBurn = false;
+    let sawCsi = false;
+    let sawCdh = false;
+    let sawTpi = false;
+    let sawTpf = false;
+    let sawDocking = false;
+    let prevGetSec = snap.mission!.missionElapsedSec;
+
+    for (let iter = 0; iter < 25_000; iter++) {
+      const dt =
+        snap.mission!.activeLeg === "ASCENT" && snap.timeScale > 16
+          ? Math.min(snap.timeScale * 0.05, 40)
+          : 1.0;
+      snap = sim.step(dt);
+
+      expect(snap.mission!.missionElapsedSec).toBeGreaterThanOrEqual(prevGetSec - 1e-6);
+      prevGetSec = snap.mission!.missionElapsedSec;
+
+      if (snap.mission!.activeLeg === "ASCENT") {
+        expect(snap.vehicle.dps.ignited).toBe(false);
+        if (snap.phase === "SURFACE_STAY") sawSurfaceStay = true;
+        if (snap.phase === "ASCENT_BURN") sawAscentBurn = true;
+        if (snap.phase === "CSI_BURN") sawCsi = true;
+        if (snap.phase === "CDH_BURN") sawCdh = true;
+        if (snap.phase === "TPI_BURN") sawTpi = true;
+        if (snap.phase === "TPF_BRAKING") sawTpf = true;
+        if (snap.phase === "LUNAR_DOCKING") sawDocking = true;
+        if (snap.phase === "DOCKED_LUNAR_ORBIT" && snap.ascent?.docked) {
+          break;
+        }
+      }
+
+      if ((iter + 1) % 30 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    expect(sawSurfaceStay).toBe(true);
+    expect(sawAscentBurn).toBe(true);
+    expect(sawCsi).toBe(true);
+    expect(sawCdh).toBe(true);
+    expect(sawTpi).toBe(true);
+    expect(sawTpf).toBe(true);
+    expect(sawDocking).toBe(true);
+    expect(snap.stage.id).toBe("LUNAR_ASCENT_RENDEZVOUS");
+    expect(snap.stage.frame.id).toBe("MOON_INERTIAL");
+    expect(snap.phase).toBe("DOCKED_LUNAR_ORBIT");
+    expect(snap.ascent!.docked).toBe(true);
+    expect(snap.ascent!.csmRangeM).toBeLessThan(2.0);
+    expect(Math.abs(snap.ascent!.csmRangeRateMps)).toBeLessThan(0.25);
+    expect(snap.mission!.handoffCount).toBe(2); // Handoff 2 (DOI->PDI) + Handoff 3 (Ascent->MCI)
+    expect(snap.mission!.propellants.spsPropKg).toBeCloseTo(spsAtLandingKg, 4);
+    expect(snap.mission!.propellants.lmApsPropKg).toBeLessThan(apsAtLandingKg - 1_800);
+    expect(snap.mission!.propellants.lmApsPropKg).toBeGreaterThan(75);
+    expect(snap.mission!.propellants.lmRcsPropKg).toBeLessThan(rcsAtLandingKg - 20);
+    expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(30);
+    expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
+  }, 180_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");

@@ -20,6 +20,30 @@ export const MONITOR_N40_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "
 /** `V16N81E`: monitor delta-V and rendezvous/docking range continuously. */
 export const MONITOR_N81_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "8", "1", "ENTR"];
 
+/** `V37E 12E`: select LGC Program P12 (Powered Ascent Guidance). */
+export const SELECT_P12_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "1", "2", "ENTR"];
+
+/** `V37E 32E`: select LGC Program P32 (Concentric Sequence Initiation — CSI). */
+export const SELECT_P32_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3", "2", "ENTR"];
+
+/** `V37E 33E`: select LGC Program P33 (Constant Delta Height — CDH). */
+export const SELECT_P33_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3", "3", "ENTR"];
+
+/** `V37E 34E`: select LGC Program P34 (Terminal Phase Initiation — TPI). */
+export const SELECT_P34_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3", "4", "ENTR"];
+
+/** `V37E 35E`: select LGC Program P35 (Terminal Phase Finalization — TPF / Braking). */
+export const SELECT_P35_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3", "5", "ENTR"];
+
+/** `V16N76E`: monitor P12 Powered Ascent horizontal velocity, radial rate, and altitude continuously. */
+export const MONITOR_N76_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "7", "6", "ENTR"];
+
+/** `PRO`: acknowledge flashing LGC V06/V37 prompt (e.g., P12 ignition proceed). */
+export const PROCEED_KEYS: readonly DskyKey[] = ["PRO"];
+
+/** `KEY REL`: release DSKY alarm / keyboard lock. */
+export const KEY_REL_KEYS: readonly DskyKey[] = ["KEY_REL"];
+
 export interface CrewProcedure {
   id: string;
   /** Mission time at which the first key is pressed (s). */
@@ -70,3 +94,28 @@ export const CONTINUOUS_MILESTONE_KEYS = {
   LM_UNDOCKING: MONITOR_N81_KEYS,
   DOI_BURN: MONITOR_N40_KEYS,
 } as const;
+
+/**
+ * Dynamic Stage 4 Lunar Ascent & Rendezvous DSKY procedure templates keyed by milestone.
+ * Typed through real Block II CH15 / CH32 DSKY keystrokes by `AutomatedCrew` in `AUTO`.
+ */
+export const ASCENT_MILESTONE_KEYS = {
+  P12_SELECT_AND_MONITOR: [...SELECT_P12_KEYS, ...MONITOR_N76_KEYS] as readonly DskyKey[],
+  P12_PROCEED: PROCEED_KEYS,
+  P32_CSI_SELECT: [...SELECT_P32_KEYS, ...MONITOR_N81_KEYS] as readonly DskyKey[],
+  P33_CDH_SELECT: [...SELECT_P33_KEYS, ...MONITOR_N81_KEYS] as readonly DskyKey[],
+  P34_TPI_SELECT: [...SELECT_P34_KEYS, ...MONITOR_N81_KEYS] as readonly DskyKey[],
+  P35_TPF_SELECT: [...SELECT_P35_KEYS, ...MONITOR_N81_KEYS] as readonly DskyKey[],
+  RENDEZVOUS_MONITOR: MONITOR_N81_KEYS,
+  KEY_REL: KEY_REL_KEYS,
+} as const;
+
+/**
+ * Standard Apollo 11 Stage 4 Lunar Ascent crew DSKY procedures for nominal `ASCENT_FULL`
+ * timeline (`V37E 12E`, `V16N76E`, ignition `PRO`, and `V16N81E` orbital rendezvous monitor).
+ */
+export const ASCENT_PROCEDURES: readonly CrewProcedure[] = [
+  { id: "ascent-p12-select", missionTimeSec: 2.0, keys: SELECT_P12_KEYS },
+  { id: "ascent-n76-monitor", missionTimeSec: 6.0, keys: MONITOR_N76_KEYS },
+  { id: "ascent-pro-ign", missionTimeSec: 114.0, keys: PROCEED_KEYS },
+];

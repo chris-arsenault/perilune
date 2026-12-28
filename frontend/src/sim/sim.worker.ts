@@ -11,6 +11,7 @@ import {
   getDefaultPresetForStage,
   type MissionStageId,
   type PerturbationConfig,
+  type ReferenceFrameId,
   type SimCommand,
   type SimScenarioPreset,
   type WorkerToUiMessage,
@@ -24,6 +25,7 @@ const MAX_WALL_DT_SEC = 0.05; // Cap wall-clock dt to prevent spiral of death on
 
 let sim: MissionStageController | null = null;
 let lastReadyStageId: MissionStageId | null = null;
+let lastReadyFrameId: ReferenceFrameId | null = null;
 let lastReadyRomName: string | null = null;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 let lastTickWallMs = 0;
@@ -35,6 +37,7 @@ function postMsg(msg: WorkerToUiMessage): void {
 
 function emitReady(activeSim: MissionStageController): void {
   lastReadyStageId = activeSim.stage.id;
+  lastReadyFrameId = activeSim.stage.frame.id;
   lastReadyRomName = activeSim.rom.name;
   postMsg({
     type: "READY",
@@ -46,7 +49,11 @@ function emitReady(activeSim: MissionStageController): void {
 }
 
 function syncReadyIfStageChanged(activeSim: MissionStageController): boolean {
-  if (activeSim.stage.id !== lastReadyStageId || activeSim.rom.name !== lastReadyRomName) {
+  if (
+    activeSim.stage.id !== lastReadyStageId ||
+    activeSim.stage.frame.id !== lastReadyFrameId ||
+    activeSim.rom.name !== lastReadyRomName
+  ) {
     emitReady(activeSim);
     return true;
   }

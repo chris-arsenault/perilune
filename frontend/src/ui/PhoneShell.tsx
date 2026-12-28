@@ -175,11 +175,17 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
           ? "DROGUES"
           : phase === "ENTRY_PLASMA"
             ? `PLASMA · ${safeFinite(reentry?.gLoad ?? 0, 0).toFixed(1)}G`
-            : reentry?.smJettisoned || phase === "SM_JETTISON"
-              ? "SM JETTISON"
-              : reentry?.spsIgnited || phase === "TEI_BURN"
-                ? "TEI SPS"
-                : "TEC COAST";
+            : phase === "ENTRY_INTERFACE"
+              ? "ENTRY EI"
+              : reentry?.smJettisoned || phase === "SM_JETTISON"
+                ? "SM JETTISON"
+                : reentry?.spsIgnited || phase === "TEI_BURN"
+                  ? "TEI SPS"
+                  : phase === "MCC_RETURN_BURN"
+                    ? "MCC-5"
+                    : phase === "TRANSEARTH_COAST"
+                      ? "TEC COAST"
+                      : "LM JETTISON";
   const reentryBadgeTone = reentryBadgeBlackout
     ? "crimson"
     : reentry?.splashedDown ||
@@ -194,9 +200,12 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
           : reentry?.smJettisoned ||
               reentry?.spsIgnited ||
               phase === "SM_JETTISON" ||
+              phase === "ENTRY_INTERFACE" ||
               phase === "TEI_BURN"
             ? "amber"
-            : "cyan";
+            : phase === "MCC_RETURN_BURN" || phase === "TRANSEARTH_COAST"
+              ? "cyan"
+              : "muted";
   const ascentBadgeLabel =
     ascent?.docked || phase === "DOCKED_LUNAR_ORBIT"
       ? "HARD DOCK"

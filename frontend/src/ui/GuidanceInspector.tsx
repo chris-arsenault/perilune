@@ -34,6 +34,7 @@ import {
   buildMissionManeuverWindowsPopup,
   buildPhasePlanePopup,
   buildRadarBeamPopup,
+  buildReentryElsPopup,
   buildReentryThermalPopup,
   buildSensorPopup,
 } from "./popupContentInspectors";
@@ -329,6 +330,8 @@ function formatReentryProgramTitle(program: number): string {
       return "P64 ENTRY GUID";
     case 65:
       return "P65 ENTRY UPCTRL";
+    case 66:
+      return "P66 ENTRY BALLISTIC";
     case 67:
       return "P67 FINAL PHASE";
     case 0:
@@ -803,7 +806,15 @@ export function GuidanceInspector({
                       : `LIVE γ ${formatSigned(reentry.flightPathAngleDeg, 2)}°`}
                   </span>
                 </div>
-                <div className="obs-kv" data-testid="reentry-guidance-hornet">
+                <div
+                  className="obs-kv"
+                  data-testid="reentry-guidance-hornet"
+                  {...explain(
+                    "reentry-guidance-hornet",
+                    () => buildReentryElsPopup(reentry),
+                    "left"
+                  )}
+                >
                   <span>RANGE TO HORNET</span>
                   <span className="obs-val obs-txt-amber">
                     {formatDistance(reentry.rangeToHornetM)}

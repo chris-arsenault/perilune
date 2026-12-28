@@ -178,7 +178,11 @@ export function resolveActivePropulsion(
         propellantKg > 0 && ispSec > 0 && totalMassKg > burnoutMassKg
           ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
           : 0;
-      const statusTag = ignited ? "TEI BURN" : "SPS STBY";
+      const statusTag = ignited
+        ? phase === "MCC_RETURN_BURN"
+          ? "MCC-5 BURN"
+          : "TEI BURN"
+        : "SPS STBY";
 
       return {
         thrustN,
@@ -571,8 +575,8 @@ export function computeOrbitalFlightStats(
       : finiteOr(cislunar.earthAltitudeM, r - bodyRadius)
     : reentry
       ? isRecoveryEnu
-        ? finiteOr(vehicle.altitudeM, reentry.earthAltitudeM)
-        : finiteOr(reentry.earthAltitudeM, r - bodyRadius)
+        ? finiteOr(vehicle.altitudeM, finiteOr(reentry.earthAltitudeM, 0))
+        : finiteOr(reentry.earthAltitudeM, finiteOr(r - bodyRadius, 0))
       : isBodyInertial
         ? finiteOr(vehicle.altitudeM, r - bodyRadius)
         : finiteOr(vehicle.altitudeM, 0);

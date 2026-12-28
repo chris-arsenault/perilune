@@ -56,7 +56,7 @@ import { FlightStatsBar } from "./FlightStatsBar";
 import { GuidanceInspector } from "./GuidanceInspector";
 import { ObservatoryPopupProvider } from "./ObservatoryPopup";
 import { ScaleBar } from "./ScaleBar";
-import { SCALE_STEPS_M, computeScaleBar } from "./scaleBarMath";
+import { SCALE_STEPS_M, computeScaleBar, formatScaleReferencePlane } from "./scaleBarMath";
 import { VehicleInspector } from "./VehicleInspector";
 import { ViewportCanvas } from "./ViewportCanvas";
 import {
@@ -79,9 +79,20 @@ import {
   presetsForStage,
   timeScalesForStage,
 } from "./missionControls";
-import { buildDskyDisplayPopup } from "./popupContentFlightDeck";
-import { buildKlumppPopup } from "./popupContentInspectors";
-import { buildOperationModePopup, buildPhasePopup } from "./popupContentTopBar";
+import {
+  buildAcaStickPopup,
+  buildDskyDisplayPopup,
+  buildPerturbationPopup,
+} from "./popupContentFlightDeck";
+import { buildCsmRcsJetPopup, buildKlumppPopup } from "./popupContentInspectors";
+import {
+  buildDockTogglePopup,
+  buildFlightStatPopup,
+  buildOperationModePopup,
+  buildPhasePopup,
+  buildReentryCommBadgePopup,
+  buildRomBadgePopup,
+} from "./popupContentTopBar";
 import {
   computeOrbitalFlightStats,
   formatApsisLabel,
@@ -5128,8 +5139,34 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       teiReentry
     );
     expect(teiProp.engineLabel).toBe("AJ10-137 SPS");
+    expect(teiProp.statusTag).toBe("TEI BURN");
     expect(teiProp.thrustN).toBeCloseTo(CSM_SPEC.spsThrustVacN, 0);
     expect(teiProp.remainingDeltaVMps).toBeGreaterThan(0);
+
+    const mcc5Prop = resolveActivePropulsion(
+      vehicle,
+      null,
+      EARTH_BODY.surfaceGravityMps2,
+      null,
+      "MCC_RETURN_BURN",
+      null,
+      teiReentry
+    );
+    expect(mcc5Prop.statusTag).toBe("MCC-5 BURN");
+
+    // Nested NaN altitudeM + earthAltitudeM never produces NaN
+    const nanAltStats = computeOrbitalFlightStats(
+      { ...vehicle, altitudeM: Number.NaN },
+      [0, 0, 0],
+      EARTH_RECOVERY_FRAME_DESCRIPTOR,
+      null,
+      null,
+      "ENTRY_PLASMA",
+      null,
+      makeMockReentry({ smJettisoned: true, earthAltitudeM: Number.NaN })
+    );
+    expect(Number.isFinite(nanAltStats.altitudeM)).toBe(true);
+    expect(nanAltStats.altitudeM).toBe(0);
 
     act(() => {
       root.render(
@@ -5193,11 +5230,37 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
     expect(container.querySelector('[data-testid="fs-reentry-gload"]')?.textContent).toContain(
       "6.30"
     );
+    expect(container.querySelector('[data-testid="fs-reentry-gload-tag"]')?.textContent).toBe(
+      "RCS"
+    );
     expect(container.querySelector('[data-testid="fs-reentry-alt-sub"]')?.textContent).toContain(
       "2650K"
     );
 
-    // Chutes sink rate & SPLASHDOWN Pacific regime
+    // When all CM-RCS jets are idle during lifting entry, compact tag shows LIFT
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <FlightStatsBar
+            vehicle={{
+              ...vehicle,
+              altitudeM: 58_000,
+              velocityEnuMps: [4_200, 0, -420],
+              rcsJets: vehicle.rcsJets.map((j) => ({ ...j, firing: false })),
+            }}
+            frame={EARTH_RECOVERY_FRAME_DESCRIPTOR}
+            reentry={entryReentry}
+            stageId="TEI_REENTRY_SPLASHDOWN"
+            phase="ENTRY_PLASMA"
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="fs-reentry-gload-tag"]')?.textContent).toBe(
+      "LIFT"
+    );
+
+    // Chutes sink rate, compact MAINS tag (no "RCS " prefix), & SPLASHDOWN Pacific regime
     act(() => {
       root.render(
         <ObservatoryPopupProvider>
@@ -5224,6 +5287,10 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       );
     });
     expect(container.querySelector('[data-testid="fs-chute-sink"]')?.textContent).toContain("-9.1");
+    expect(container.querySelector('[data-testid="fs-reentry-gload-tag"]')?.textContent).toBe(
+      "MAINS"
+    );
+    expect(container.querySelector('[data-testid="fs-thrust"]')?.textContent).not.toContain("RCS ");
 
     act(() => {
       root.render(
@@ -5244,6 +5311,9 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       );
     });
     expect(container.querySelector('[data-testid="fs-orbit-regime"]')?.textContent).toBe("PACIFIC");
+    expect(container.querySelector('[data-testid="fs-reentry-gload-tag"]')?.textContent).toBe(
+      "SPLSH"
+    );
   });
 
   it("GuidanceInspector, ScaleBar, DskyPanel, and popups support ECI X/Y/Z vs Recovery ENU E/N/U axes, P40/P61-P67 programs, N64/N67, and Stage 5 macros", () => {
@@ -5255,7 +5325,16 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       predictedEntryGammaDeg: -6.48,
     });
 
-    // 1. EARTH_INERTIAL renders X/Y/Z POS & P40 TEI
+    // 1. EARTH_INERTIAL renders X/Y/Z POS, P40 TEI, and suppresses ScaleBar SURF projection
+    const eciCam: CameraState = {
+      mode: "CHASE_ORBIT",
+      azimuthRad: 0.4,
+      elevationRad: 0.3,
+      distanceM: 35,
+      fovDeg: 46,
+      targetEnuM: [384_400_000, 0, 0],
+      positionEnuM: [384_400_035, 0, 12],
+    };
     act(() => {
       root.render(
         <ObservatoryPopupProvider>
@@ -5267,6 +5346,13 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
             frame={EARTH_INERTIAL_FRAME_DESCRIPTOR}
             reentry={reentryTei}
           />
+          <ScaleBar
+            cameraState={eciCam}
+            viewportHeightPx={900}
+            altitudeM={378_029_000}
+            stageId="TEI_REENTRY_SPLASHDOWN"
+            frame={EARTH_INERTIAL_FRAME_DESCRIPTOR}
+          />
         </ObservatoryPopupProvider>
       );
     });
@@ -5277,6 +5363,15 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       container.querySelector('[data-testid="guidance-state-table"]')?.textContent ?? "";
     expect(eciTableText).toContain("X POS");
     expect(eciTableText).not.toContain("E POS");
+    expect(container.querySelector('[data-testid="scale-bar-surf"]')).toBeNull();
+    expect(
+      formatScaleReferencePlane(
+        "COCKPIT_LPD",
+        378_029_000,
+        "TEI_REENTRY_SPLASHDOWN",
+        EARTH_INERTIAL_FRAME_DESCRIPTOR
+      )
+    ).toBe("AT FOCUS");
 
     // 2. EARTH_RECOVERY_ENU renders E/N/U POS, P64 ENTRY GUID, bank cmd/act, and Stage 5 DSKY macros
     const klumppEntry = { ...makeMockKlumpp(), program: 64, tgoSec: 215.0 };
@@ -5342,21 +5437,79 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
     expect(enuTableText).toContain("E POS");
     expect(enuTableText).toContain("N POS");
     expect(enuTableText).toContain("U POS");
+    // ScaleBar renders projected SURF span in EARTH_RECOVERY_ENU when airborne
+    expect(container.querySelector('[data-testid="scale-bar-surf"]')).not.toBeNull();
 
     expect(container.querySelector('[data-testid="dsky-macro-v16n64"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dsky-macro-v16n40"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dsky-macro-v37e63e"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dsky-macro-key-rel"]')).not.toBeNull();
 
-    // Popups: Stage 5 phase, operation mode, and DSKY PROG 61/62/63/64/67 & NOUN 64/67
+    // Popups: Stage 5 phase, operation mode, dock/rom/stick/perturb/RCS/comm/TGT & DSKY PROG 61-67 / NOUN 64/67
     expect(buildPhasePopup("ENTRY_PLASMA").what).toContain("CMC Colossus");
     const opPopup = buildOperationModePopup("MANUAL", "MANUAL", "TEI_REENTRY_SPLASHDOWN");
     expect(opPopup.howToRead).toContain("Block II CMC Colossus");
     expect(opPopup.howToRead).toContain("12-jet CM-RCS");
 
+    expect(buildDockTogglePopup("right", true, "TEI_REENTRY_SPLASHDOWN").what).toContain(
+      "CM-107 Columbia"
+    );
+    expect(buildRomBadgePopup("COLOSSUS-249", "249", "TEI_REENTRY_SPLASHDOWN").howToRead).toContain(
+      "12-jet CM-RCS"
+    );
+    expect(buildAcaStickPopup(true, "PGNS_AUTO", 0.5, 0, "TEI_REENTRY_SPLASHDOWN").means).toContain(
+      "12-jet CM-RCS"
+    );
+    expect(
+      buildPerturbationPopup("coriolisAndCentrifugal", true, "TEI_REENTRY_SPLASHDOWN").what
+    ).toContain("Pacific Recovery Zone");
+    expect(
+      buildCsmRcsJetPopup(
+        {
+          ...vehicle.rcsJets[0],
+          id: "Q1-P+",
+          quad: 1,
+          firing: true,
+          thrustN: 414,
+          dutyCycle: 0.5,
+          pulseCount: 7,
+        },
+        true
+      ).title
+    ).toContain("CM-RCS THRUSTER");
+    expect(
+      buildReentryCommBadgePopup(
+        "DROGUE_DEPLOY",
+        makeMockReentry({ smJettisoned: true, drogueDeployed: true })
+      ).tone
+    ).toBe("cyan");
+    const smJettTgtPopup = buildFlightStatPopup(
+      "TGT",
+      computeOrbitalFlightStats(
+        vehicle,
+        [0, 0, 0],
+        EARTH_INERTIAL_FRAME_DESCRIPTOR,
+        null,
+        null,
+        "SM_JETTISON",
+        null,
+        makeMockReentry({ smJettisoned: true, rangeToHornetM: 2_400_000 })
+      ),
+      vehicle,
+      null,
+      null,
+      null,
+      makeMockReentry({ smJettisoned: true, rangeToHornetM: 2_400_000 }),
+      false
+    );
+    expect(smJettTgtPopup.title).toContain("USS HORNET");
+
     expect(
       buildDskyDisplayPopup("PROG", makeMockDsky({ prog: "63" }), "TEI_REENTRY_SPLASHDOWN").means
     ).toContain("Entry Initialization");
+    expect(
+      buildDskyDisplayPopup("PROG", makeMockDsky({ prog: "66" }), "TEI_REENTRY_SPLASHDOWN").means
+    ).toContain("Entry Ballistic");
     expect(
       buildDskyDisplayPopup("PROG", makeMockDsky({ prog: "67" }), "TEI_REENTRY_SPLASHDOWN").means
     ).toContain("Final Phase");

@@ -37,7 +37,7 @@ export function ScaleBar({
   const barWidthPx = Math.round(metrics.widthPx);
   const halfX = Math.round(barWidthPx / 2) + 0.5;
   const showMidLabel = barWidthPx >= (metrics.stepMeters >= 10_000_000 ? 112 : 96);
-  const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM, stageId);
+  const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM, stageId, frame);
   const stageMeta = getStageUiMeta(stageId);
   const isCislunar = stageMeta.capabilities.hasCislunar;
   const isBodyInertial = (frame ?? stageMeta.descriptor.frame).kind === "BODY_INERTIAL";

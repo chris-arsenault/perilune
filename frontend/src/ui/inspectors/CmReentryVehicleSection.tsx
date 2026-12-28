@@ -462,7 +462,11 @@ export function CmReentryVehicleSection({
                     <div
                       key={jet.id}
                       className={`obs-rcs-jet ${jet.firing ? "is-firing" : ""}`}
-                      {...explain(`cm-jet-${jet.id}`, () => buildCsmRcsJetPopup(jet), "left")}
+                      {...explain(
+                        `cm-jet-${jet.id}`,
+                        () => buildCsmRcsJetPopup(jet, reentry.smJettisoned),
+                        "left"
+                      )}
                     >
                       <span className="obs-rcs-jet-id">{jet.id.replace(/^Q\d-/, "")}</span>
                       <span className="obs-rcs-jet-pulses">{jet.pulseCount}</span>

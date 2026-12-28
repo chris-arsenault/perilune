@@ -1411,6 +1411,13 @@ export class PeriluneSoundEngine {
     const clockPrev = useMissionClock ? this.prevMissionElapsedSec : this.prevSimTime;
     const clockMonotonicInStep =
       clockNow >= clockPrev - 0.5 && clockNow - clockPrev <= maxContinuousStepSec;
+    // Cap same-handoffCount fallback steps at 150 s (>2x a single 4096x frame, while rejecting
+    // manual ~900 s preset jumps such as SM_JETTISON -> ENTRY_INTERFACE at 4096x warp).
+    const sameCountFallbackMaxStepSec = Math.min(maxContinuousStepSec, 150);
+    const sameCountClockMonotonic =
+      useMissionClock &&
+      clockNow >= clockPrev - 0.5 &&
+      clockNow - clockPrev <= sameCountFallbackMaxStepSec;
     const handoffNonDecreasing =
       handoffCount === null ||
       this.prevHandoffCount === null ||
@@ -1428,14 +1435,14 @@ export class PeriluneSoundEngine {
       (snapshot.phase === "SURFACE_STAY" || snapshot.phase === "ASCENT_BURN");
     const continuousDockedTeiHandoff =
       handoffNonDecreasing &&
-      clockMonotonicInStep &&
+      sameCountClockMonotonic &&
       this.prevStageId === "LUNAR_ASCENT_RENDEZVOUS" &&
       stageId === "TEI_REENTRY_SPLASHDOWN" &&
       this.prevPhase === "DOCKED_LUNAR_ORBIT" &&
       (snapshot.phase === "LM_JETTISON" || snapshot.phase === "TEI_BURN");
     const continuousSmEiHandoff =
       handoffNonDecreasing &&
-      clockMonotonicInStep &&
+      sameCountClockMonotonic &&
       this.prevStageId === "TEI_REENTRY_SPLASHDOWN" &&
       stageId === "TEI_REENTRY_SPLASHDOWN" &&
       this.prevPhase === "SM_JETTISON" &&
@@ -1454,10 +1461,21 @@ export class PeriluneSoundEngine {
       handoffCount < this.prevHandoffCount;
     const stageChanged =
       this.prevStageId !== null && stageId !== this.prevStageId && !continuousHandoff;
+    const smEiPresetJump =
+      this.prevStageId === "TEI_REENTRY_SPLASHDOWN" &&
+      stageId === "TEI_REENTRY_SPLASHDOWN" &&
+      this.prevPhase === "SM_JETTISON" &&
+      (snapshot.phase === "ENTRY_INTERFACE" || snapshot.phase === "ENTRY_PLASMA") &&
+      !continuousHandoff &&
+      Math.abs(clockNow - clockPrev) > sameCountFallbackMaxStepSec;
+    const simTimeRewound = this.prevSimTime >= 0 && snapshot.simTimeSec < this.prevSimTime - 0.5;
     const timeJumped =
       this.prevPhase !== null &&
       !continuousHandoff &&
-      (clockPrev > clockNow + 0.5 || Math.abs(clockNow - clockPrev) > maxContinuousStepSec);
+      (clockPrev > clockNow + 0.5 ||
+        Math.abs(clockNow - clockPrev) > maxContinuousStepSec ||
+        smEiPresetJump ||
+        simTimeRewound);
     const isReset = this.prevPhase === null || stageChanged || timeJumped || handoffReset;
     this.prevSimTime = snapshot.simTimeSec;
     this.prevMissionElapsedSec =

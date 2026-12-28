@@ -1365,8 +1365,8 @@ const RETURN_META: StageUiMeta = {
   surfaceName: "the Pacific Ocean",
   siteStandbyLabel: "USS HORNET",
   altitudeStandbyLabel: "EARTH ALT",
-  initialSoundTrackId: "cislunar-loi",
-  initialSoundTrackTitle: SOUNDTRACK_TRACKS["cislunar-loi"].title,
+  initialSoundTrackId: "cislunar-coast",
+  initialSoundTrackTitle: SOUNDTRACK_TRACKS["cislunar-coast"].title,
   capabilities: {
     hasLandingRadar: false,
     hasLpd: false,

@@ -322,7 +322,9 @@ export function TopBar({
               phase === "ENTRY_INTERFACE" ||
               phase === "TEI_BURN"
             ? "amber"
-            : "cyan";
+            : phase === "MCC_RETURN_BURN" || phase === "TRANSEARTH_COAST"
+              ? "cyan"
+              : "muted";
   const reentryCommBlackout = Boolean(reentry?.commBlackout);
   const reentryCommTone = reentryCommBlackout
     ? "crimson"

@@ -1708,7 +1708,24 @@ export function buildCsmPropulsionPopup(
   };
 }
 
-export function buildCsmRcsJetPopup(jet: RcsJetState): PopupContent {
+export function buildCsmRcsJetPopup(jet: RcsJetState, cmMode = false): PopupContent {
+  const thrustN = safeFinite(jet.thrustN, cmMode ? 414 : 445);
+  const dutyPct = Math.max(0, Math.min(100, safeFinite(jet.dutyCycle, 0) * 100));
+  if (cmMode) {
+    return {
+      category: "VEHICLE",
+      title: `CM-RCS THRUSTER ${jet.id} (RING ${jet.quad})`,
+      badge: { label: jet.firing ? "FIRING" : "IDLE", tone: jet.firing ? "amber" : "muted" },
+      what: "One of 12 CM-107 Command Module 414 N (93 lbf) Aerojet SE-8 hypergolic entry thrusters arranged in two redundant 6-jet aft rings for hypersonic lifting bank control and attitude damping.",
+      howToRead:
+        "Lights amber whenever CMC Colossus fires a bank-reversal or rate-damping pulse during atmospheric reentry; bottom number tracks cumulative pulses.",
+      now: `${jet.firing ? "VALVE OPEN" : "CLOSED"} · ${thrustN.toFixed(0)} N · Duty ${dutyPct.toFixed(0)}% · ${jet.pulseCount} pulses`,
+      means: jet.firing
+        ? `Actively firing ${thrustN.toFixed(0)} N SE-8 CM-RCS pulse under CMC entry bank command.`
+        : `Command Module SE-8 thruster idle (${jet.pulseCount} pulses fired so far).`,
+      tone: jet.firing ? "amber" : "muted",
+    };
+  }
   return {
     category: "VEHICLE",
     title: `SM RCS THRUSTER ${jet.id} (QUAD ${jet.quad})`,
@@ -1716,9 +1733,9 @@ export function buildCsmRcsJetPopup(jet: RcsJetState): PopupContent {
     what: "One of 16 CSM-107 Service Module 445 N (100 lbf) Marquardt R-4D Reaction Control System thrusters arranged in four external 4-jet quads.",
     howToRead:
       "Lights amber whenever CMC Colossus opens its valve for TD&E docking, PTC roll, or burn attitude trim; bottom number tracks cumulative pulses.",
-    now: `${jet.firing ? "VALVE OPEN" : "CLOSED"} · ${jet.thrustN.toFixed(0)} N · Duty ${(jet.dutyCycle * 100).toFixed(0)}% · ${jet.pulseCount} pulses`,
+    now: `${jet.firing ? "VALVE OPEN" : "CLOSED"} · ${thrustN.toFixed(0)} N · Duty ${dutyPct.toFixed(0)}% · ${jet.pulseCount} pulses`,
     means: jet.firing
-      ? `Actively firing ${jet.thrustN.toFixed(0)} N hypergolic pulse under CMC attitude command.`
+      ? `Actively firing ${thrustN.toFixed(0)} N hypergolic pulse under CMC attitude command.`
       : `Service Module R-4D thruster idle (${jet.pulseCount} pulses fired so far).`,
     tone: jet.firing ? "amber" : "muted",
   };
@@ -2275,12 +2292,12 @@ export function buildMissionPropellantTreePopup(mission: MissionContinuityTeleme
     category: "VEHICLE",
     title: "UNIFIED MISSION STACK PROPELLANT TREE",
     badge: { label: "ZERO RESET", tone: "emerald" },
-    what: "Tracks every propellant tank across the entire Saturn V + CSM-107 + LM-5 stack from Pad 39A T+0 through Tranquility Base touchdown: S-IC, S-II, S-IVB, CSM SPS, LM DPS, and LM APS.",
+    what: "Tracks every propellant tank across the entire Saturn V + CSM-107 + LM-5 stack from Pad 39A T+0 through Tranquility Base touchdown, lunar ascent & docking, far-side TEI, and Pacific Ocean splashdown: S-IC, S-II, S-IVB, CSM SPS, LM DPS, and LM APS.",
     howToRead:
-      "Notice S-IVB fuel is shared continuously between Earth Orbit Insertion (Burn 1) and TLI (Burn 2), while CSM SPS and LM-5 DPS/APS tanks ride fully loaded from T+0 with zero refills or resets.",
+      "Notice S-IVB fuel is shared continuously between Earth Orbit Insertion (Burn 1) and TLI (Burn 2), CSM SPS is conserved across MCC-2, LOI-1, and far-side TEI until SM jettison, and LM-5 DPS/APS tanks ride from T+0 with zero refills or resets.",
     now: `S-IC ${formatMass(p.s1cPropKg)} · S-II ${formatMass(p.s2PropKg)} · S-IVB ${formatMass(p.s4bPropKg)} · SPS ${formatMass(p.spsPropKg)} · LM DPS ${formatMass(lmDpsKg)} · LM APS ${formatMass(p.lmApsPropKg)}`,
     means:
-      "All vehicle masses and propellant budgets remain strictly conserved across every coordinate handoff from liftoff to lunar touchdown.",
+      "All vehicle masses and propellant budgets remain strictly conserved across every coordinate handoff across the full 195-hour Apollo 11 mission.",
     tone: "emerald",
   };
 }

@@ -223,6 +223,7 @@ const REENTRY_PROG_MEANINGS: Record<string, string> = {
   "63": "P63 Entry Initialization — acquires 400,000 ft Entry Interface (121.92 km), senses 0.05 G atmospheric drag onset, and commands initial lifting bank attitude.",
   "64": "P64 Post-0.05 G Entry Guidance — active hypersonic lifting bank-angle guidance capping peak deceleration near ~6.5 G through ~2,700 K AVCOAT plasma heating.",
   "65": "P65 Entry Upcontrol Phase — damps skip-out lofting to keep CM-107 cleanly inside Earth's capture corridor.",
+  "66": "P66 Entry Ballistic — Block II CMC Colossus ballistic spin/roll fallback mode when lifting entry bank guidance is bypassed.",
   "67": "P67 Entry Final Phase — terminal bank-angle range steering toward USS Hornet (CV-12) ahead of 24,000 ft drogue and 10,000 ft main Ringsail deployment.",
 };
 
@@ -694,9 +695,11 @@ export function buildAcaStickPopup(
           ? "IBM LVDC PRIMARY is actively commanding Saturn V TVC attitude torque along the ascent profile."
           : capabilities.hasCislunar
             ? "IBM LVDC (S-IVB TLI) or CMC Colossus (P20 / P00 / P40) is actively commanding TVC & 16-jet SM RCS attitude torque."
-            : capabilities.hasAscent
-              ? "Block II LGC Digital Autopilot is actively firing the 16-jet LM RCS to steer P12 Ascent & P32–P35 Rendezvous."
-              : "Block II LGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
+            : capabilities.hasReentry
+              ? "Block II CMC Colossus Digital Autopilot is actively firing 16-jet SM-RCS / 12-jet CM-RCS to steer P40 TEI and P61–P67 lifting entry bank angles."
+              : capabilities.hasAscent
+                ? "Block II LGC Digital Autopilot is actively firing the 16-jet LM RCS to steer P12 Ascent & P32–P35 Rendezvous."
+                : "Block II LGC Digital Autopilot is actively commanding attitude torque to track Klumpp guidance."
         : "Attitude is inside the autopilot deadband — holding current steering vector."
       : mag > 0.05
         ? capabilities.hasAero
@@ -1008,6 +1011,30 @@ const CISLUNAR_PERTURB_OVERRIDES: Partial<
   },
 };
 
+const REENTRY_PERTURB_OVERRIDES: Partial<
+  Record<
+    keyof PerturbationConfig,
+    { title: string; what: string; read: string; onMeans: string; offMeans: string }
+  >
+> = {
+  j2Gravity: {
+    title: "EARTH J2 OBLATENESS GRAVITY (RETURN)",
+    what: "Includes Earth's equatorial bulge (J₂ zonal harmonic) on top of point-mass gravity during Transearth return and atmospheric entry into the Pacific Recovery Zone.",
+    read: "Toggle off to compare pure spherical Earth gravity against oblate J₂ perturbation along the -6.48° entry corridor.",
+    onMeans:
+      "Real J₂ Earth gravity harmonics are acting on CM-107 Columbia's return & entry trajectory.",
+    offMeans: "Simplified spherical point-mass Earth gravity only.",
+  },
+  coriolisAndCentrifugal: {
+    title: "EARTH ROTATION CORIOLIS & CENTRIFUGAL",
+    what: "Models rotating-Earth Coriolis and centrifugal accelerations in the Pacific Recovery Zone ENU frame anchored near USS Hornet (CV-12).",
+    read: "Essential over a 2,400 km hypersonic atmospheric entry arc — Earth rotates beneath CM-107 during the ~15-minute descent.",
+    onMeans:
+      "Rotating-Earth Coriolis and centrifugal accelerations are enabled in Pacific Recovery ENU.",
+    offMeans: "Inertial non-rotating Pacific frame simplification.",
+  },
+};
+
 export function buildPerturbationPopup(
   key: keyof PerturbationConfig,
   active: boolean,
@@ -1015,13 +1042,16 @@ export function buildPerturbationPopup(
 ): PopupContent {
   const stageMeta = getStageUiMeta(stageId);
   const isCislunar = stageMeta.capabilities.hasCislunar;
+  const isReentry = stageMeta.capabilities.hasReentry;
   const isEarth = stageMeta.descriptor.primaryBody === "EARTH";
   const doc =
-    (isCislunar
-      ? CISLUNAR_PERTURB_OVERRIDES[key]
-      : isEarth
-        ? EARTH_PERTURB_OVERRIDES[key]
-        : undefined) ?? PERTURB_DOCS[key];
+    (isReentry
+      ? REENTRY_PERTURB_OVERRIDES[key]
+      : isCislunar
+        ? CISLUNAR_PERTURB_OVERRIDES[key]
+        : isEarth
+          ? EARTH_PERTURB_OVERRIDES[key]
+          : undefined) ?? PERTURB_DOCS[key];
   const tone: PopupTone = key === "rrSlewAlarm1202" && active ? "amber" : active ? "cyan" : "muted";
   return {
     category: "PHYSICS LAB",

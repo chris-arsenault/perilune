@@ -1572,4 +1572,81 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(smJettSpy).not.toHaveBeenCalled();
     engine.dispose();
   });
+
+  it("rejects manual 900 s SM_JETTISON -> ENTRY_INTERFACE preset jump at 4096× warp so spurious SFX never fire", () => {
+    const engine = new PeriluneSoundEngine();
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+    const smJettSpy = vi.spyOn(engine, "playSmJettison");
+    const blackoutStartSpy = vi.spyOn(engine, "playCommBlackoutStart");
+
+    const recoveryStage: MissionStageDescriptor = {
+      ...TEI_REENTRY_SPLASHDOWN_STAGE,
+      frame: EARTH_RECOVERY_FRAME_DESCRIPTOR,
+      maxTimeScale: 16,
+    };
+
+    const mkMission = (
+      missionElapsedSec: number,
+      smJettisoned: boolean
+    ): MissionContinuityTelemetry => ({
+      continuousMission: false,
+      activeLeg: "RETURN",
+      missionElapsedSec,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: smJettisoned ? 0 : 1_800,
+        smRcsPropKg: smJettisoned ? 0 : 210,
+        lmDpsFuelKg: 0,
+        lmDpsOxKg: 0,
+        lmApsPropKg: 0,
+        lmRcsPropKg: 0,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+        lmStaged: true,
+        smJettisoned,
+      },
+      handoffCount: 0,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+      smJettisoned,
+    });
+
+    // Baseline in SM_JETTISON at 4096× warp (GET 194:48 = 701,280 s)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "SM_JETTISON",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        4096,
+        mkMission(701_280, false),
+        undefined,
+        makeReentryAudioState({ smJettisoned: false, commBlackout: false })
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // User clicks ENTRY_INTERFACE preset (+905 s jump to GET 195:03:05 = 702,185 s, same handoffCount 0)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "ENTRY_INTERFACE",
+        undefined,
+        recoveryStage,
+        undefined,
+        16,
+        mkMission(702_185, true),
+        undefined,
+        makeReentryAudioState({ smJettisoned: true, commBlackout: true })
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+    expect(smJettSpy).not.toHaveBeenCalled();
+    expect(blackoutStartSpy).not.toHaveBeenCalled();
+    engine.dispose();
+  });
 });

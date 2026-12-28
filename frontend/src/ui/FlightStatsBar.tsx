@@ -537,8 +537,16 @@ export function FlightStatsBar({
                 <span className="obs-fs-sub-key">PK</span>{" "}
                 {safeFinite(reentry.peakGLoad, 0).toFixed(1)}G
               </span>
-              <span className="obs-fs-sub-item">
-                <span className="obs-fs-sub-key">RCS</span> {propulsion.statusTag}
+              <span className="obs-fs-sub-item" data-testid="fs-reentry-gload-tag">
+                {reentry.splashedDown
+                  ? "SPLSH"
+                  : reentry.mainChutesDeployed
+                    ? "MAINS"
+                    : reentry.drogueDeployed
+                      ? "DRG"
+                      : propulsion.thrustN > 50
+                        ? "RCS"
+                        : "LIFT"}
               </span>
             </div>
           </>

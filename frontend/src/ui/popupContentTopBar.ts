@@ -582,6 +582,60 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
         "LM-5 Eagle fires a brief retrograde DPS burn (~22 m/s) in circular lunar orbit to lower perilune to 15.2 km (50,000 ft) for Powered Descent Initiation.",
       tone: "cyan",
     },
+    SURFACE_STAY: {
+      prog: "Statio Tranquillitatis Surface Stay & Liftoff Prep",
+      summary:
+        "LM-5 Eagle rests on Tranquility Base preparing the Ascent Stage while tracking CSM-107 Columbia overhead for the optimal lunar liftoff window.",
+      tone: "emerald",
+    },
+    ASCENT_BURN: {
+      prog: "P12 Powered Ascent (RS-18 APS · LGC Primary)",
+      summary:
+        "Pyrotechnic bolts separate the Ascent Stage and the fixed 15.57 kN RS-18 engine climbs through vertical rise and pitchover into lunar orbit.",
+      tone: "cyan",
+    },
+    ASCENT_ORBIT: {
+      prog: "Lunar Ascent Insertion Orbit Coast",
+      summary:
+        "APS cutoff achieved in ~16.7 × 87 km retrograde lunar orbit; Eagle coasts toward first apolune for Concentric Sequence Initiation (CSI).",
+      tone: "muted",
+    },
+    CSI_BURN: {
+      prog: "P32/P41 Concentric Sequence Initiation (CSI)",
+      summary:
+        "At first apolune, Eagle fires a prograde RCS burn to raise perilune and establish the coelliptic rendezvous catch-up corridor below Columbia.",
+      tone: "cyan",
+    },
+    CDH_BURN: {
+      prog: "P33/P41 Constant Delta Height (CDH)",
+      summary:
+        "Half an orbit after CSI, Eagle circularizes at constant altitude separation (~27.8 km) below Columbia and nulls relative orbital inclination.",
+      tone: "cyan",
+    },
+    TPI_BURN: {
+      prog: "P34/P41 Terminal Phase Initiation (TPI)",
+      summary:
+        "With Columbia at 26.6° elevation above the local horizon, Eagle executes the Lambert intercept burn to close onto CSM-107 over a 130° arc.",
+      tone: "cyan",
+    },
+    TPF_BRAKING: {
+      prog: "P35 Terminal Phase Finalization (Braking Gates)",
+      summary:
+        "Eagle executes multi-gate RCS braking burns to null relative velocity and line-of-sight drift as range closes inside 200 m.",
+      tone: "amber",
+    },
+    LUNAR_DOCKING: {
+      prog: "Lunar Orbit Stationkeeping & Final Docking",
+      summary:
+        "Nose-to-nose RCS closure brings Eagle's docking drogue gently onto CSM-107 Columbia's probe at < 0.15 m/s.",
+      tone: "amber",
+    },
+    DOCKED_LUNAR_ORBIT: {
+      prog: "Hard Dock Confirmed — Lunar Orbit",
+      summary:
+        "LM-5 Eagle and CSM-107 Columbia are hard-docked in lunar orbit ready for crew and lunar sample transfer.",
+      tone: "emerald",
+    },
   };
   const info = details[phase];
   const isLaunchPhase =
@@ -936,6 +990,36 @@ export function buildPresetPopup(
       what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, and seamless transition into PDI.",
       read: "Watch Columbia remain overhead in 110 km orbit as Eagle deploys its landing gear, lowers perilune to 15.2 km, and flies Powered Descent continuously.",
       start: "110 km Lunar Orbit · Undock, DOI → Landing",
+    },
+    ASCENT_FULL: {
+      title: "FULL LUNAR ASCENT & RENDEZVOUS",
+      what: "Starts on Statio Tranquillitatis awaiting the live CSM-107 Columbia overflight liftoff window, then executes pyrotechnic staging, P12 ascent, CSI, CDH, TPI, TPF braking, and lunar orbit docking.",
+      read: "Track APS propellant burn, coelliptic catch-up, 26.6° TPI elevation trigger, and nose-to-nose hard dock with Columbia.",
+      start: "GET 124:20 · Tranquility Base · Ascent Prep",
+    },
+    ASCENT_LIFTOFF: {
+      title: "P12 LUNAR LIFTOFF & ORBIT INSERTION",
+      what: "Starts at pyrotechnic staging and RS-18 APS ignition (15.57 kN fixed thrust) from Tranquility Base into a 16.7 × 87 km retrograde lunar orbit.",
+      read: "Watch vertical rise, pitchover linear-tangent PEG steering, RCS CG-offset compensation, and APS orbit insertion cutoff.",
+      start: "GET 124:22:00 · Tranquility Base · APS Ignition",
+    },
+    CSI_BURN: {
+      title: "CONCENTRIC SEQUENCE INITIATION (CSI)",
+      what: "Starts approaching first apolune (~85 km) after ascent insertion with CSM-107 Columbia ~16.5° ahead in 110 km lunar orbit.",
+      read: "Observe the prograde CSI RCS burn raising perilune into the coelliptic rendezvous corridor below Columbia.",
+      start: "GET 125:19 · ~85 km Apolune · Pre-CSI",
+    },
+    TPI_RENDEZVOUS: {
+      title: "TERMINAL PHASE INITIATION (TPI · 26.6°)",
+      what: "Starts in the 82.2 km coelliptic orbit (27.8 km below Columbia) moments before Columbia rises to the classic 26.6° TPI elevation angle.",
+      read: "Watch the universal-variable Lambert intercept burn, midcourse trim, and 130° orbital transfer into TPF braking.",
+      start: "GET 127:02 · 82.2 km Coelliptic · Pre-TPI",
+    },
+    LUNAR_DOCKING: {
+      title: "LUNAR ORBIT BRAKING & HARD DOCK",
+      what: "Starts 120 m aft and below CSM-107 Columbia in 110 km circular lunar orbit for final braking gates and probe-and-drogue docking.",
+      read: "Observe smooth multi-gate RCS braking, lateral drift nulling, and < 0.15 m/s capture onto Columbia.",
+      start: "GET 127:49 · 110 km Lunar Orbit · 120 m Range",
     },
   };
   const info = details[preset];

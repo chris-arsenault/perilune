@@ -125,10 +125,28 @@ export const CISLUNAR_LOI_STAGE: MissionStageDescriptor = {
   },
 };
 
+/** Canonical stage descriptor for Apollo 11 Stage 4: Lunar Ascent & Rendezvous. */
+export const LUNAR_ASCENT_RENDEZVOUS_STAGE: MissionStageDescriptor = {
+  id: "LUNAR_ASCENT_RENDEZVOUS",
+  label: "Apollo 11 Lunar Ascent & Rendezvous",
+  shortLabel: "ASCENT",
+  primaryBody: "MOON",
+  frame: MOON_TRANQUILITY_FRAME_DESCRIPTOR,
+  activeVehicle: "LM_EAGLE_ASCENT",
+  flightComputer: "LGC_LUMINARY",
+  presets: ["ASCENT_FULL", "ASCENT_LIFTOFF", "CSI_BURN", "TPI_RENDEZVOUS", "LUNAR_DOCKING"],
+  maxTimeScale: 256,
+  defaultControlMode: {
+    AUTO: "PGNS_AUTO",
+    MANUAL: "MANUAL_DIRECT",
+  },
+};
+
 const STAGE_DESCRIPTORS: Readonly<Partial<Record<MissionStageId, MissionStageDescriptor>>> = {
   LAUNCH_TLI: LAUNCH_TLI_STAGE,
   CISLUNAR_LOI: CISLUNAR_LOI_STAGE,
   POWERED_DESCENT: POWERED_DESCENT_STAGE,
+  LUNAR_ASCENT_RENDEZVOUS: LUNAR_ASCENT_RENDEZVOUS_STAGE,
 };
 
 /** Look up the canonical `MissionStageDescriptor` for a defined mission stage ID. */

@@ -4,6 +4,7 @@
  */
 
 import type { AgcSnapshot, DskyKey } from "./agc";
+import type { AscentPhase, AscentRendezvousTelemetry, AscentScenarioPreset } from "./ascent";
 import type { CislunarPhase, CislunarScenarioPreset, CislunarTelemetry } from "./cislunar";
 import type { CrewTelemetry, OperationMode } from "./crew";
 import type {
@@ -24,7 +25,7 @@ import type {
 } from "./physics";
 import type { CompanionBodyState, MissionStageDescriptor, MissionStageId } from "./stages";
 
-/** Powered Descent guidance phase (Luminary 099 programs P63–P68, P70/71), Saturn V Launch, or Cislunar phase. */
+/** Powered Descent guidance phase (Luminary 099 programs P63–P68, P70/71), Saturn V Launch, Cislunar, or Ascent/Rendezvous phase. */
 export type GuidancePhase =
   | "PRE_PDI"
   | "P63_BRAKING"
@@ -36,14 +37,19 @@ export type GuidancePhase =
   | "LM_UNDOCKING"
   | "DOI_BURN"
   | LaunchPhase
-  | CislunarPhase;
+  | CislunarPhase
+  | AscentPhase;
 
 /** Active flight control authority mode. */
 export type ControlMode = "PGNS_AUTO" | "PGNS_ATT_HOLD" | "P66_ROD" | "MANUAL_DIRECT";
 
 /** Entry-point scenario presets for instant exploration of key Apollo 11 moments. */
 export type SimScenarioPreset =
-  PoweredDescentPreset | LaunchScenarioPreset | CislunarScenarioPreset | ContinuousMissionPreset;
+  | PoweredDescentPreset
+  | LaunchScenarioPreset
+  | CislunarScenarioPreset
+  | AscentScenarioPreset
+  | ContinuousMissionPreset;
 
 /** Allan Klumpp quartic/quadratic Powered Descent / Launch guidance telemetry. */
 export interface KlumppState {
@@ -143,6 +149,8 @@ export interface ObservatorySnapshot {
   launch?: LaunchVehicleTelemetry;
   /** Cislunar 3-body navigation, propulsion, docking, and LOS telemetry (present during TLI/Coast/LOI). */
   readonly cislunar?: CislunarTelemetry;
+  /** Lunar Ascent & Rendezvous propulsion, CSM radar, and docking telemetry (present during Stage 4). */
+  readonly ascent?: AscentRendezvousTelemetry;
   /** IBM Saturn V LVDC + ST-124M flight computer telemetry (present during Saturn V Launch & S-IVB TLI). */
   readonly lvdc?: LvdcSnapshot;
   /** Unified continuous-mission continuity, propellant tree, and dynamic maneuver telemetry. */

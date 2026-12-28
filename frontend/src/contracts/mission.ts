@@ -8,7 +8,7 @@
  */
 
 /** Major leg identifier along the continuous Apollo 11 mission timeline. */
-export type MissionLegId = "LAUNCH" | "CISLUNAR" | "DESCENT";
+export type MissionLegId = "LAUNCH" | "CISLUNAR" | "DESCENT" | "ASCENT";
 
 /** Continuous-mission scenario presets spanning multiple mission legs seamlessly. */
 export type ContinuousMissionPreset = "FULL_MISSION" | "LUNAR_ORBIT_DOI";
@@ -45,6 +45,8 @@ export interface FullVehiclePropellantTree {
   readonly lmGearDeployFrac: number;
   /** True once LM-5 Eagle has undocked from CSM-107 Columbia in Lunar Orbit. */
   readonly lmUndocked: boolean;
+  /** True once LM-5 Eagle pyrotechnic staging bolts have separated the Ascent Stage from the Descent Stage. */
+  readonly lmStaged?: boolean;
 }
 
 /** Mutable working variant of `FullVehiclePropellantTree` for internal simulation state updates. */
@@ -69,4 +71,6 @@ export interface MissionContinuityTelemetry {
   readonly mcc2DeltaVMps: number | null;
   /** Computed Descent Orbit Insertion (DOI) burn time in Lunar Orbit (s), or `null`. */
   readonly doiWindowSec: number | null;
+  /** Computed optimal lunar liftoff window time on Tranquility Base (s), or `null`. */
+  readonly ascentWindowSec?: number | null;
 }

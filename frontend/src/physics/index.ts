@@ -5,6 +5,7 @@
  * closed-loop IMU & 4-beam Landing Radar sensor models.
  */
 
+export * from "./ascentPhysics";
 export * from "./atmosphere";
 export * from "./cislunarPhysics";
 export * from "./ephemeris";
@@ -14,6 +15,7 @@ export * from "./landingGear";
 export * from "./lmPhysics";
 export * from "./massProperties";
 export * from "./propulsion";
+export * from "./rendezvousTargeting";
 export * from "./saturnVPhysics";
 export * from "./sensors";
 export * from "./terrain";

@@ -33,7 +33,9 @@ import {
   isAscentStageSnapshot,
   isCislunarStageSnapshot,
   isLaunchStageSnapshot,
+  isReentryStageSnapshot,
 } from "./dynamicOverlay";
+import { CM_REENTRY_GEOMETRY_CONSTANTS } from "./geometry/cmReentryGeometry";
 import {
   CSM_GEOMETRY_CONSTANTS,
   isCsmCompanion,
@@ -891,6 +893,9 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
     if (mode === "COCKPIT_LPD") {
       return [0.2, far];
     }
+    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
+      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
+    }
     const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
     return [near, far];
   },
@@ -1289,6 +1294,430 @@ const LUNAR_ASCENT_CAMERA_PROFILE: CameraStageProfile = {
   },
 };
 
+/** Clamp a world position strictly above Earth's mean sea-level surface (`z = 0` MSL) by `minClearanceM`. */
+function clampAboveOceanSurface(posEnuM: Vec3Mut, minClearanceM: number): Vec3Mut {
+  if (minClearanceM <= 0) {
+    return posEnuM;
+  }
+  const rx = posEnuM[0];
+  const ry = posEnuM[1];
+  const rz = posEnuM[2] + EARTH_RADIUS;
+  const r = Math.hypot(rx, ry, rz);
+  const minR = EARTH_RADIUS + minClearanceM;
+  if (r < minR && r > 1) {
+    const scale = minR / r;
+    return [rx * scale, ry * scale, rz * scale - EARTH_RADIUS];
+  }
+  return posEnuM;
+}
+
+/**
+ * Camera profile for Apollo 11 Stage 5: TEI, Reentry & Splashdown
+ * (`TEI_REENTRY_SPLASHDOWN`), seamlessly spanning BOTH:
+ * - `EARTH_INERTIAL` (`LM_JETTISON`, `TEI_BURN`, `TRANSEARTH_COAST`, `MCC_RETURN_BURN`,
+ *   `SM_JETTISON`): strictly vehicle-relative coordinates (`vehicle CG = [0, 0, 0]`)
+ *   for zero Float32 jitter across the 384,400 km return corridor.
+ * - `EARTH_RECOVERY_ENU` (`ENTRY_INTERFACE`, `ENTRY_PLASMA`, `DROGUE_DEPLOY`,
+ *   `MAIN_CHUTES`, `SPLASHDOWN`): world Pacific Recovery ENU coordinates with
+ *   exact ocean-surface clearance and USS Hornet (CV-12) carrier tracking!
+ */
+const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
+  stageId: "TEI_REENTRY_SPLASHDOWN",
+  bodyRadiusM: EARTH_RADIUS,
+
+  getVehicleBoundingRadiusM(snapshot): number {
+    if (!snapshot) {
+      return 7.0;
+    }
+    const phase = snapshot.phase;
+    if (phase === "SPLASHDOWN" || snapshot.reentry?.splashedDown) {
+      return 7.5;
+    }
+    if (phase === "MAIN_CHUTES") {
+      // CM-107 + three massive 25.4 m Ringsail main parachutes (full 3-chute canopy!)
+      return 34.0;
+    }
+    if (phase === "DROGUE_DEPLOY") {
+      // CM-107 + twin conical ribbon drogue parachutes & risers
+      return 14.0;
+    }
+    if (phase === "ENTRY_INTERFACE" || phase === "ENTRY_PLASMA") {
+      // CM-107 Solo + hypersonic plasma bow shock & turbulent wake
+      return 6.5;
+    }
+    if (phase === "SM_JETTISON") {
+      // CM-107 + separating Service Module framing
+      return 9.5;
+    }
+    if (phase === "LM_JETTISON" && snapshot.reentry?.lmJettisoned === false) {
+      // Docked CSM-107 + LM-5 Ascent Stage (exact match to Stage 4 DOCKED_LUNAR_ORBIT 10.5 m!)
+      return 10.5;
+    }
+    // LM_JETTISON (post-sep), TEI_BURN, TRANSEARTH_COAST, MCC_RETURN_BURN: full CSM-107 Columbia
+    return 7.0;
+  },
+
+  createInitialModeParams(): Record<CameraMode, ModeOrbitParams> {
+    return {
+      CHASE_ORBIT: {
+        azimuthRad: -0.76,
+        elevationRad: 0.28,
+        distanceM: 32,
+        fovDeg: 46,
+        minDistM: 5.5,
+        maxDistM: 600_000_000,
+        minElRad: -1.46,
+        maxElRad: 1.48,
+      },
+      COCKPIT_LPD: {
+        // CM window view looking out through space, entry plasma, horizon, and Pacific Ocean
+        azimuthRad: 0,
+        elevationRad: 0,
+        distanceM: 180,
+        fovDeg: 58,
+        minDistM: 10,
+        maxDistM: 50_000,
+        minElRad: -0.45,
+        maxElRad: 0.45,
+      },
+      SURFACE_TRACK: {
+        // Earth/Moon corridor tracker in ECI, or USS Hornet (CV-12) recovery ship tracker in ENU
+        azimuthRad: 0.34,
+        elevationRad: 0.14,
+        distanceM: 42,
+        fovDeg: 42,
+        minDistM: 8,
+        maxDistM: 600_000_000,
+        minElRad: -1.35,
+        maxElRad: 1.35,
+      },
+      RADAR_BEAM: {
+        // Burn / Entry velocity axis view framing SPS plume, bow shock wake, or chute risers
+        azimuthRad: -0.62,
+        elevationRad: 0.22,
+        distanceM: 36,
+        fovDeg: 48,
+        minDistM: 8,
+        maxDistM: 600_000_000,
+        minElRad: -1.35,
+        maxElRad: 1.35,
+      },
+      FREE_ORBIT: {
+        // Wide transearth return or Pacific splashdown & USS Hornet overview
+        azimuthRad: -0.92,
+        elevationRad: 0.42,
+        distanceM: 480,
+        fovDeg: 50,
+        minDistM: 12,
+        maxDistM: 600_000_000,
+        minElRad: -1.48,
+        maxElRad: 1.48,
+      },
+    };
+  },
+
+  evaluateLocalUp(posEnuM): Vec3Mut {
+    return evaluateEarthLocalUpEnu(posEnuM);
+  },
+
+  clampAboveSurface(posEnuM, clearanceM): Vec3Mut {
+    return clampAboveOceanSurface(posEnuM, clearanceM);
+  },
+
+  computeDesiredPose(mode, p, snapshot, _terrainMeta, framedChaseDistanceM): CameraDesiredPose {
+    const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 120_000];
+    const attitude: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
+    const reentry = snapshot?.reentry;
+    const cislunar = snapshot?.cislunar;
+    const phase = snapshot?.phase;
+    const isRecoveryEnu =
+      snapshot?.stage?.frame?.id === "EARTH_RECOVERY_ENU" ||
+      (snapshot?.stage?.frame?.id !== "EARTH_INERTIAL" &&
+        (phase === "ENTRY_INTERFACE" ||
+          phase === "ENTRY_PLASMA" ||
+          phase === "DROGUE_DEPLOY" ||
+          phase === "MAIN_CHUTES" ||
+          phase === "SPLASHDOWN"));
+    const isCmSolo = isRecoveryEnu || reentry?.smJettisoned === true;
+    const rawCg: Vec3 = snapshot ? snapshot.vehicle.mass.cgBodyM : [0, 0, 0];
+    const safeCg: Vec3 =
+      isCmSolo && Math.hypot(rawCg[0], rawCg[1], rawCg[2]) > 2.0 ? [0, 0, 0] : rawCg;
+
+    // -------------------------------------------------------------------------
+    // FRAME A: `EARTH_INERTIAL` (LM_JETTISON -> TEI -> COAST -> MCC -> SM_JETTISON)
+    // Strictly vehicle-relative coordinates (`vehicle CG = [0, 0, 0]`)
+    // -------------------------------------------------------------------------
+    if (!isRecoveryEnu) {
+      const originEci = vehiclePos;
+      const moonPosEci: Vec3 = cislunar ? cislunar.moonPositionEciM : [EARTH_MOON_DISTANCE_M, 0, 0];
+      const distToEarth = vec3Length(originEci);
+      const distToMoon = vec3Length(vec3Sub(moonPosEci, originEci));
+      const isMoonDom = distToMoon < 66_000_000 && distToMoon < distToEarth;
+      const toDominantBody = vec3Normalize(
+        isMoonDom ? vec3Sub(moonPosEci, originEci) : [-originEci[0], -originEci[1], -originEci[2]],
+        [-1, 0, 0]
+      );
+      const awayBodyAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
+      const orbitalUp: Vec3Mut = [0, 0, 1];
+      const cgRot = quatRotateVec3(attitude, safeCg);
+      const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
+
+      switch (mode) {
+        case "CHASE_ORBIT": {
+          const target: Vec3Mut = [0, 0, 0];
+          const effDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
+          const offset = computeEnuOrbitOffset(awayBodyAz + p.azimuthRad, p.elevationRad, effDist);
+          return {
+            pos: vec3Add(target, offset),
+            target,
+            up: orbitalUp,
+            fovDeg: p.fovDeg,
+            floorClearanceM: 0,
+          };
+        }
+
+        case "COCKPIT_LPD": {
+          const eyeBody = isCmSolo
+            ? CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowEyeBodyM
+            : CSM_GEOMETRY_CONSTANTS.cmRendezvousEyeBodyM;
+          const pos = bodyPointToWorldEnu(eyeBody, structOriginVehRel, attitude);
+          const lookDirBody: Vec3 = vec3Normalize([
+            Math.sin(p.elevationRad),
+            Math.sin(p.azimuthRad) * Math.cos(p.elevationRad),
+            Math.cos(p.elevationRad) * Math.cos(p.azimuthRad),
+          ]);
+          const dirEci = vec3Normalize(quatRotateVec3(attitude, lookDirBody), [0, 0, 1]);
+          const target = vec3Add(pos, vec3Scale(dirEci, p.distanceM));
+          const up = vec3Normalize(quatRotateVec3(attitude, [1, 0, 0]), [0, 0, 1]);
+          return { pos, target, up, fovDeg: p.fovDeg, floorClearanceM: 0 };
+        }
+
+        case "SURFACE_TRACK": {
+          const target: Vec3Mut = [0, 0, 0];
+          const dist = clamp(
+            Math.max(p.distanceM, framedChaseDistanceM ?? 32),
+            p.minDistM,
+            p.maxDistM
+          );
+          const offset = computeEnuOrbitOffset(awayBodyAz + p.azimuthRad, p.elevationRad, dist);
+          return {
+            pos: vec3Add(target, offset),
+            target,
+            up: orbitalUp,
+            fovDeg: p.fovDeg,
+            floorClearanceM: 0,
+          };
+        }
+
+        case "RADAR_BEAM": {
+          let target: Vec3Mut = [0, 0, 0];
+          let axisDir: Vec3Mut = vec3Normalize(quatRotateVec3(attitude, [0, 0, 1]), [1, 0, 0]);
+          if (snapshot) {
+            const vel = snapshot.vehicle.velocityEnuMps;
+            if (vec3Length(vel) > 1.0) {
+              axisDir = vec3Normalize(vel, axisDir);
+            }
+          }
+          if (phase === "SM_JETTISON" && snapshot?.companionBodies) {
+            for (let i = 0; i < snapshot.companionBodies.length; i++) {
+              const comp = snapshot.companionBodies[i];
+              if (!comp.docked && comp.id === "sm-jettisoned") {
+                const sepRel: Vec3Mut = [
+                  comp.positionM[0] - originEci[0],
+                  comp.positionM[1] - originEci[1],
+                  comp.positionM[2] - originEci[2],
+                ];
+                const sepDist = vec3Length(sepRel);
+                if (sepDist > 1 && sepDist < 2_000) {
+                  target = vec3Scale(sepRel, 0.35);
+                  axisDir = vec3Normalize(sepRel, axisDir);
+                }
+                break;
+              }
+            }
+          }
+          const baseAz = Math.atan2(-axisDir[1], -axisDir[0]);
+          const dist = clamp(
+            Math.max(p.distanceM, framedChaseDistanceM ?? 36),
+            p.minDistM,
+            p.maxDistM
+          );
+          const offset = computeEnuOrbitOffset(baseAz + p.azimuthRad, p.elevationRad, dist);
+          return {
+            pos: vec3Add(target, offset),
+            target,
+            up: orbitalUp,
+            fovDeg: p.fovDeg,
+            floorClearanceM: 0,
+          };
+        }
+
+        case "FREE_ORBIT": {
+          const target: Vec3Mut = [0, 0, 0];
+          const dist = clamp(
+            Math.max(p.distanceM, framedChaseDistanceM ?? 45),
+            p.minDistM,
+            p.maxDistM
+          );
+          const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, dist);
+          return {
+            pos: vec3Add(target, offset),
+            target,
+            up: orbitalUp,
+            fovDeg: p.fovDeg,
+            floorClearanceM: 0,
+          };
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // FRAME B: `EARTH_RECOVERY_ENU` (ENTRY_INTERFACE -> PLASMA -> CHUTES -> SPLASHDOWN)
+    // World Pacific Recovery ENU coordinates (`z = 0` MSL, USS Hornet at `[420, 140, 0]`)
+    // -------------------------------------------------------------------------
+    const localUp = evaluateEarthLocalUpEnu(vehiclePos);
+    const drogueF = reentry && !reentry.splashedDown ? clamp(reentry.drogueDeployFrac, 0, 1) : 0;
+    const mainF = reentry && !reentry.splashedDown ? clamp(reentry.mainChutesDeployFrac, 0, 1) : 0;
+    // Shift look-at target gently upward under parachutes so massive 25.4 m canopies stay centered!
+    const chuteCenterBiasM = mainF * 18.0 + drogueF * (1 - mainF) * 6.0;
+    const focusPos = vec3Add(vehiclePos, vec3Scale(localUp, chuteCenterBiasM));
+
+    switch (mode) {
+      case "CHASE_ORBIT": {
+        const chaseDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
+        const offset = computeLocalTangentOrbitOffset(
+          p.azimuthRad,
+          p.elevationRad,
+          chaseDist,
+          localUp
+        );
+        const pos = clampAboveOceanSurface(vec3Add(focusPos, offset), 1.8);
+        return { pos, target: focusPos, up: localUp, fovDeg: p.fovDeg, floorClearanceM: 1.8 };
+      }
+
+      case "COCKPIT_LPD": {
+        // Mounted at CM-107 Solo crew window looking outward through plasma / horizon / Pacific Ocean
+        const structOrigin = lmStructuralOriginEnu(vehiclePos, attitude, safeCg);
+        const pos = bodyPointToWorldEnu(
+          CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowEyeBodyM,
+          structOrigin,
+          attitude
+        );
+        const basePitchRad = CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowPitchRad + p.elevationRad;
+        const lookYawRad = CM_REENTRY_GEOMETRY_CONSTANTS.cmSoloWindowYawRad + p.azimuthRad;
+        const dirBody: Vec3 = [
+          Math.cos(basePitchRad) * Math.cos(lookYawRad),
+          Math.cos(basePitchRad) * Math.sin(lookYawRad),
+          Math.sin(basePitchRad),
+        ];
+        const dirEnu = vec3Normalize(quatRotateVec3(attitude, dirBody), [1, 0, 0]);
+        const target = vec3Add(pos, vec3Scale(dirEnu, Math.max(80, p.distanceM)));
+        const up = vec3Normalize(quatRotateVec3(attitude, [0, 0, 1]), localUp);
+        return { pos, target, up, fovDeg: p.fovDeg, floorClearanceM: 0 };
+      }
+
+      case "SURFACE_TRACK": {
+        // Recovery observer aboard USS Hornet (CV-12) flight deck tracking CM-107 within recovery
+        // horizon (~180 km), and an Earth-limb corridor tracker when CM-107 is still over the horizon!
+        const hornet = CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM;
+        const obsDist = clamp(p.distanceM, 12, 160);
+        const obsX = hornet[0] + Math.cos(p.azimuthRad) * obsDist * 0.25;
+        const obsY = hornet[1] + Math.sin(p.azimuthRad) * obsDist * 0.25;
+        const seaZ = earthCurvatureDropM(obsX, obsY);
+        const eyeHeight =
+          CM_REENTRY_GEOMETRY_CONSTANTS.hornetDeckHeightM +
+          6.0 +
+          Math.sin(clamp(p.elevationRad, 0, 0.75)) * 24.0;
+        const hornetEye: Vec3Mut = [obsX, obsY, seaZ + eyeHeight];
+        const slantDist = vec3Length(vec3Sub(focusPos, hornetEye));
+
+        if (slantDist > 180_000) {
+          // Over-the-horizon high-altitude entry: sit behind/above CM-107 looking through the
+          // capsule toward the curved Earth limb & Pacific recovery zone with zero Earth occlusion!
+          const localEast = vec3Normalize(vec3Cross([0, 1, 0], localUp), [1, 0, 0]);
+          const localNorth = vec3Cross(localUp, localEast);
+          const toZone = vec3Sub(hornetEye, focusPos);
+          const zEast =
+            toZone[0] * localEast[0] + toZone[1] * localEast[1] + toZone[2] * localEast[2];
+          const zNorth =
+            toZone[0] * localNorth[0] + toZone[1] * localNorth[1] + toZone[2] * localNorth[2];
+          const backAz = Math.atan2(-zNorth, -zEast);
+          const corridorDist = clamp(
+            Math.max(p.distanceM, framedChaseDistanceM ?? 32),
+            p.minDistM,
+            500_000
+          );
+          const offset = computeLocalTangentOrbitOffset(
+            backAz + p.azimuthRad,
+            Math.max(0.18, p.elevationRad),
+            corridorDist,
+            localUp
+          );
+          const pos = clampAboveOceanSurface(vec3Add(focusPos, offset), 10.0);
+          return { pos, target: focusPos, up: localUp, fovDeg: p.fovDeg, floorClearanceM: 10.0 };
+        }
+
+        const teleT = clamp((slantDist - 250) / 16_000, 0, 1);
+        const fovDeg = clamp(44 - teleT * 26, 18, 46);
+        return { pos: hornetEye, target: focusPos, up: [0, 0, 1], fovDeg, floorClearanceM: 0 };
+      }
+
+      case "RADAR_BEAM": {
+        // Entry / Wake Axis view: sits obliquely forward/quartering +vel during entry so the camera
+        // frames the glowing AVCOAT heat shield, detached plasma bow shock & trailing ionized wake!
+        let axisAz = p.azimuthRad;
+        if (snapshot && mainF < 0.2 && !reentry?.splashedDown) {
+          const vel = snapshot.vehicle.velocityEnuMps;
+          const localEast = vec3Normalize(vec3Cross([0, 1, 0], localUp), [1, 0, 0]);
+          const localNorth = vec3Cross(localUp, localEast);
+          const vEast = vel[0] * localEast[0] + vel[1] * localEast[1] + vel[2] * localEast[2];
+          const vNorth = vel[0] * localNorth[0] + vel[1] * localNorth[1] + vel[2] * localNorth[2];
+          if (Math.hypot(vEast, vNorth) > 10) {
+            axisAz = Math.atan2(vNorth, vEast) + p.azimuthRad;
+          }
+        }
+        const dist = clamp(
+          Math.max(p.distanceM, framedChaseDistanceM ?? 24),
+          p.minDistM,
+          2_500_000
+        );
+        const offset = computeLocalTangentOrbitOffset(axisAz, p.elevationRad, dist, localUp);
+        const pos = clampAboveOceanSurface(vec3Add(focusPos, offset), 2.0);
+        return { pos, target: focusPos, up: localUp, fovDeg: p.fovDeg, floorClearanceM: 2.0 };
+      }
+
+      case "FREE_ORBIT": {
+        // Wide Pacific recovery overview blending smoothly toward recovery zone near splashdown
+        const hornet = CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM;
+        const distToZone = vec3Length(vehiclePos);
+        const zoneBlend = 0.35 * clamp((2_400 - distToZone) / 1_600, 0, 1);
+        const midZone: Vec3 = [hornet[0] * 0.45, hornet[1] * 0.45, 0];
+        const target = vec3Lerp(focusPos, midZone, zoneBlend);
+        const dist = clamp(
+          Math.max(p.distanceM, framedChaseDistanceM ?? 45),
+          p.minDistM,
+          2_500_000
+        );
+        const offset = computeLocalTangentOrbitOffset(p.azimuthRad, p.elevationRad, dist, localUp);
+        const pos = clampAboveOceanSurface(vec3Add(target, offset), 3.0);
+        return { pos, target, up: localUp, fovDeg: p.fovDeg, floorClearanceM: 3.0 };
+      }
+    }
+  },
+
+  computeNearFar(mode, activeDistanceM): [number, number] {
+    const far = Math.max(120_000_000, activeDistanceM * 40);
+    if (mode === "COCKPIT_LPD") {
+      return [0.2, far];
+    }
+    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
+      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
+    }
+    const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
+    return [near, far];
+  },
+};
+
 /** Registry of data-driven camera profiles keyed by `MissionStageId`. */
 export const CAMERA_STAGE_PROFILES: Readonly<Partial<Record<MissionStageId, CameraStageProfile>>> =
   {
@@ -1296,6 +1725,7 @@ export const CAMERA_STAGE_PROFILES: Readonly<Partial<Record<MissionStageId, Came
     LAUNCH_TLI: LAUNCH_TLI_CAMERA_PROFILE,
     CISLUNAR_LOI: CISLUNAR_LOI_CAMERA_PROFILE,
     LUNAR_ASCENT_RENDEZVOUS: LUNAR_ASCENT_CAMERA_PROFILE,
+    TEI_REENTRY_SPLASHDOWN: TEI_REENTRY_CAMERA_PROFILE,
   };
 
 /** Look up the `CameraStageProfile` for `stageId` (falling back to `POWERED_DESCENT`). */
@@ -1309,6 +1739,9 @@ function resolveCameraStageId(snapshot: ObservatorySnapshot | null): MissionStag
   }
   if (snapshot.stage?.id) {
     return snapshot.stage.id;
+  }
+  if (isReentryStageSnapshot(snapshot)) {
+    return "TEI_REENTRY_SPLASHDOWN";
   }
   if (isAscentStageSnapshot(snapshot)) {
     return "LUNAR_ASCENT_RENDEZVOUS";

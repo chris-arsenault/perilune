@@ -7,10 +7,13 @@
 import { describe, expect, it } from "vitest";
 import {
   CISLUNAR_LOI_STAGE,
+  CM_REENTRY_SPEC,
   CSM_SPEC,
   DEG_TO_RAD,
+  EARTH_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_MOON_DISTANCE_M,
   EARTH_RADIUS,
+  EARTH_RECOVERY_FRAME_DESCRIPTOR,
   IDENTITY_QUAT,
   LAUNCH_TLI_STAGE,
   LM_ASCENT_SPEC,
@@ -20,6 +23,7 @@ import {
   POWERED_DESCENT_STAGE,
   SATURN_V_GEOMETRY,
   SIVB_TLI_SPEC,
+  TEI_REENTRY_SPLASHDOWN_STAGE,
   evaluateCanonicalTranquilityReliefM,
   evaluateLunarCurvatureDropM,
   APOLLO11_REGIONAL_CRATERS,
@@ -42,6 +46,8 @@ import {
   type MissionContinuityTelemetry,
   type ObservatorySnapshot,
   type RcsJetState,
+  type ReentryPhase,
+  type ReentryTelemetry,
   type SaturnVStageIndex,
   type TerrainPatchMeta,
   type Vec3,
@@ -59,11 +65,20 @@ import {
   isAscentStageSnapshot,
   isCislunarStageSnapshot,
   isLaunchStageSnapshot,
+  isReentryStageSnapshot,
   pushCgTriad,
   pushFlightVectors,
   pushPredictedTrajectory,
   pushTrajectoryRibbon,
 } from "./dynamicOverlay";
+import {
+  CM_REENTRY_GEOMETRY_CONSTANTS,
+  buildCmSoloGeometry,
+  buildPacificRecoveryGeometry,
+  buildSmOnlyGeometry,
+  pushElsParachutes,
+  pushEntryPlasmaBowShock,
+} from "./geometry/cmReentryGeometry";
 import {
   buildCelestialSphereOccluder,
   buildEarthGlobeGeometry,
@@ -142,6 +157,7 @@ import { LINE_INSTANCE_STRIDE_FLOATS, LineSegmentBatch, SolidMeshBuilder } from 
 import type { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "./linePipeline";
 import {
   bodyPointToWorldEnu,
+  clamp,
   lmStructuralOriginEnu,
   mat4Identity,
   mat4LookAtCameraRelative,
@@ -159,6 +175,7 @@ import {
 import { PALETTE, XRAY_RGB } from "./palette";
 import {
   CislunarScene,
+  CmReentryScene,
   LunarAscentScene,
   LunarDescentScene,
   SaturnLaunchScene,
@@ -1942,11 +1959,11 @@ describe("CameraStageProfile registry & dynamic near/far scaling", () => {
     expect(CAMERA_STAGE_PROFILES.LAUNCH_TLI?.stageId).toBe("LAUNCH_TLI");
     expect(CAMERA_STAGE_PROFILES.CISLUNAR_LOI?.stageId).toBe("CISLUNAR_LOI");
     expect(CAMERA_STAGE_PROFILES.LUNAR_ASCENT_RENDEZVOUS?.stageId).toBe("LUNAR_ASCENT_RENDEZVOUS");
+    expect(CAMERA_STAGE_PROFILES.TEI_REENTRY_SPLASHDOWN?.stageId).toBe("TEI_REENTRY_SPLASHDOWN");
 
     const lunarProfile = getCameraStageProfile("POWERED_DESCENT");
     const launchProfile = getCameraStageProfile("LAUNCH_TLI");
-    // Unregistered future stage falls back gracefully to POWERED_DESCENT
-    expect(getCameraStageProfile("TEI_REENTRY_SPLASHDOWN").stageId).toBe("POWERED_DESCENT");
+    expect(getCameraStageProfile("TEI_REENTRY_SPLASHDOWN").stageId).toBe("TEI_REENTRY_SPLASHDOWN");
 
     // Lunar near/far precision at close chase distance vs cislunar scale
     const [lunarCloseNear, lunarCloseFar] = lunarProfile.computeNearFar("CHASE_ORBIT", 18.5);
@@ -2166,13 +2183,13 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
     expect(hasSceneDriver("LAUNCH_TLI")).toBe(true);
     expect(hasSceneDriver("CISLUNAR_LOI")).toBe(true);
     expect(hasSceneDriver("LUNAR_ASCENT_RENDEZVOUS")).toBe(true);
-    expect(hasSceneDriver("TEI_REENTRY_SPLASHDOWN")).toBe(false);
+    expect(hasSceneDriver("TEI_REENTRY_SPLASHDOWN")).toBe(true);
 
     expect(createSceneDriver("POWERED_DESCENT")).toBeInstanceOf(LunarDescentScene);
     expect(createSceneDriver("LAUNCH_TLI")).toBeInstanceOf(SaturnLaunchScene);
     expect(createSceneDriver("CISLUNAR_LOI")).toBeInstanceOf(CislunarScene);
     expect(createSceneDriver("LUNAR_ASCENT_RENDEZVOUS")).toBeInstanceOf(LunarAscentScene);
-    expect(createSceneDriver("TEI_REENTRY_SPLASHDOWN")).toBeInstanceOf(LunarDescentScene);
+    expect(createSceneDriver("TEI_REENTRY_SPLASHDOWN")).toBeInstanceOf(CmReentryScene);
 
     expect(resolveSceneStageId(null)).toBe("POWERED_DESCENT");
     expect(resolveSceneStageId(makeMockSnapshot())).toBe("POWERED_DESCENT");
@@ -2298,18 +2315,20 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
 
   it("reuses a single fallback SceneDriver across repeated frames for an unregistered future stage without thrashing", () => {
     const stub = createStubSceneContext();
-    const futureTeiSnap: ObservatorySnapshot = {
+    const futureStageId =
+      "FUTURE_UNREGISTERED_STAGE" as unknown as ObservatorySnapshot["stage"]["id"];
+    const futureSnap: ObservatorySnapshot = {
       ...makeMockSnapshot([10_000, 2_000, 5_000]),
       stage: {
         ...POWERED_DESCENT_STAGE,
-        id: "TEI_REENTRY_SPLASHDOWN",
-        label: "TEI & Reentry",
-        shortLabel: "REENTRY",
+        id: futureStageId,
+        label: "Future Stage",
+        shortLabel: "FUTURE",
       },
     };
 
-    expect(resolveSceneStageId(futureTeiSnap)).toBe("TEI_REENTRY_SPLASHDOWN");
-    expect(resolveSceneDriverStageId(futureTeiSnap)).toBe("POWERED_DESCENT");
+    expect(resolveSceneStageId(futureSnap)).toBe(futureStageId);
+    expect(resolveSceneDriverStageId(futureSnap)).toBe("POWERED_DESCENT");
     expect(resolveSceneDriverStageId(null)).toBe("POWERED_DESCENT");
     expect(resolveSceneDriverStageId(makeMockLaunchSnapshot())).toBe("LAUNCH_TLI");
 
@@ -2319,12 +2338,12 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
     const drawLists = new SceneDrawLists();
     drawLists.prewarm();
     const camCtrl = new CameraController();
-    camCtrl.update(futureTeiSnap, 1 / 60);
+    camCtrl.update(futureSnap, 1 / 60);
     const cam = camCtrl.getCameraState();
     const vp = mat4Identity();
 
     for (let frame = 0; frame < 5; frame++) {
-      const nextStageId = resolveSceneDriverStageId(futureTeiSnap);
+      const nextStageId = resolveSceneDriverStageId(futureSnap);
       if (!activeScene || activeScene.stageId !== nextStageId) {
         if (activeScene) {
           activeScene.dispose();
@@ -2337,7 +2356,7 @@ describe("SceneDriver registry, lazy GPU lifecycle, disposal & zero-allocation d
       drawLists.reset();
       activeScene.prepareFrame(
         stub.ctx,
-        futureTeiSnap,
+        futureSnap,
         cam,
         createDefaultOverlayFlags(),
         vp,
@@ -4931,6 +4950,929 @@ describe("Stage 4 Phase 2 — Lunar Ascent & Rendezvous Renderer", () => {
       drawLists
     );
     expect(drawLists.companionCount).toBe(1);
+
+    scene.dispose();
+    expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
+    expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
+  });
+});
+
+// ============================================================================
+// STAGE 5: TEI, REENTRY & SPLASHDOWN (`TEI_REENTRY_SPLASHDOWN`) RENDERER SUITE
+// ============================================================================
+
+function makeMockReentrySnapshot(
+  opts: {
+    phase?: ReentryPhase;
+    recoveryEnu?: boolean;
+    lmJettisoned?: boolean;
+    smJettisoned?: boolean;
+    spsIgnited?: boolean;
+    plasmaIntensity?: number;
+    heatShieldTempK?: number;
+    drogueDeployFrac?: number;
+    mainChutesDeployFrac?: number;
+    splashedDown?: boolean;
+    bankAngleDeg?: number;
+    commandedBankAngleDeg?: number;
+    liftToDrag?: number;
+    positionM?: Vec3;
+    velocityMps?: Vec3;
+    companions?: readonly CompanionBodyState[];
+    continuousMission?: boolean;
+  } = {}
+): ObservatorySnapshot {
+  const phase: ReentryPhase = opts.phase ?? "TEI_BURN";
+  const recoveryEnu =
+    opts.recoveryEnu ??
+    (phase === "ENTRY_INTERFACE" ||
+      phase === "ENTRY_PLASMA" ||
+      phase === "DROGUE_DEPLOY" ||
+      phase === "MAIN_CHUTES" ||
+      phase === "SPLASHDOWN");
+  const smJettisoned = opts.smJettisoned ?? (recoveryEnu || phase === "SM_JETTISON");
+  const base = makeMockSnapshot(
+    opts.positionM ??
+      (recoveryEnu ? [-40_000, 0, 58_000] : [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0])
+  );
+  const pos = base.vehicle.positionEnuM;
+  const vel: Vec3 = opts.velocityMps ?? (recoveryEnu ? [6_200, 0, -680] : [-1_250, -1_400, 0]);
+  const reentry: ReentryTelemetry = {
+    lmJettisoned: opts.lmJettisoned ?? true,
+    smJettisoned,
+    spsIgnited: opts.spsIgnited ?? phase === "TEI_BURN",
+    spsThrustN: (opts.spsIgnited ?? phase === "TEI_BURN") ? 91_190 : 0,
+    spsPropellantKg: smJettisoned ? 0 : 4_200,
+    teiVgoMps: phase === "TEI_BURN" ? 420 : 0,
+    teiBurnTimeRemSec: phase === "TEI_BURN" ? 75 : 0,
+    earthDistanceM: recoveryEnu
+      ? EARTH_RADIUS + Math.max(0, pos[2])
+      : Math.hypot(pos[0], pos[1], pos[2]),
+    earthAltitudeM: recoveryEnu
+      ? Math.max(0, pos[2])
+      : Math.hypot(pos[0], pos[1], pos[2]) - EARTH_RADIUS,
+    earthSpeedMps: Math.hypot(vel[0], vel[1], vel[2]),
+    flightPathAngleDeg: recoveryEnu ? -6.48 : -2.5,
+    predictedEntryPerigeeAltM: recoveryEnu ? null : 52_000,
+    predictedEntryGammaDeg: recoveryEnu ? null : -6.48,
+    machNumber: recoveryEnu
+      ? phase === "SPLASHDOWN"
+        ? 0
+        : phase === "MAIN_CHUTES"
+          ? 0.03
+          : 24
+      : 0,
+    dynamicPressurePa: phase === "ENTRY_PLASMA" ? 18_500 : 0,
+    gLoad: phase === "ENTRY_PLASMA" ? 5.8 : phase === "SPLASHDOWN" ? 1.0 : 0,
+    peakGLoad:
+      phase === "ENTRY_PLASMA" || phase === "MAIN_CHUTES" || phase === "SPLASHDOWN" ? 6.5 : 0,
+    bankAngleDeg: opts.bankAngleDeg ?? 35,
+    commandedBankAngleDeg: opts.commandedBankAngleDeg ?? 45,
+    liftToDrag: opts.liftToDrag ?? (phase === "ENTRY_PLASMA" ? 0.3 : 0),
+    heatFluxWcm2: phase === "ENTRY_PLASMA" ? 320 : 0,
+    heatLoadJcm2: phase === "SPLASHDOWN" ? 28_000 : phase === "ENTRY_PLASMA" ? 14_000 : 0,
+    heatShieldTempK:
+      opts.heatShieldTempK ??
+      (phase === "SPLASHDOWN" ? 296 : phase === "ENTRY_PLASMA" ? 2_650 : 300),
+    avcoatAblatedKg: phase === "ENTRY_PLASMA" ? 24 : 0,
+    plasmaIntensity: opts.plasmaIntensity ?? (phase === "ENTRY_PLASMA" ? 0.92 : 0),
+    commBlackout: phase === "ENTRY_PLASMA",
+    drogueDeployed: (opts.drogueDeployFrac ?? (phase === "DROGUE_DEPLOY" ? 0.85 : 0)) > 0,
+    drogueDeployFrac: opts.drogueDeployFrac ?? (phase === "DROGUE_DEPLOY" ? 0.85 : 0),
+    mainChutesDeployed: (opts.mainChutesDeployFrac ?? (phase === "MAIN_CHUTES" ? 0.95 : 0)) > 0,
+    mainChutesDeployFrac: opts.mainChutesDeployFrac ?? (phase === "MAIN_CHUTES" ? 0.95 : 0),
+    splashedDown: opts.splashedDown ?? phase === "SPLASHDOWN",
+    splashdownSpeedMps: (opts.splashedDown ?? phase === "SPLASHDOWN") ? 9.1 : null,
+    rangeToHornetM: recoveryEnu ? Math.hypot(pos[0], pos[1]) : 350_000_000,
+    cmRcsPropellantKg: 92,
+    cmRcsPropellantInitialKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
+  };
+
+  return {
+    ...base,
+    stage: {
+      ...TEI_REENTRY_SPLASHDOWN_STAGE,
+      frame: recoveryEnu ? EARTH_RECOVERY_FRAME_DESCRIPTOR : EARTH_INERTIAL_FRAME_DESCRIPTOR,
+    },
+    phase,
+    reentry,
+    companionBodies: opts.companions,
+    vehicle: {
+      ...base.vehicle,
+      positionEnuM: pos,
+      velocityEnuMps: vel,
+      altitudeM: reentry.earthAltitudeM,
+      mass: {
+        ...base.vehicle.mass,
+        cgBodyM: smJettisoned ? [-0.18, 0, -0.35] : [0, 0, 5.0],
+      },
+      rcsJets: base.vehicle.rcsJets.map((j, idx) => ({
+        ...j,
+        positionBodyM: smJettisoned ? [1.65, 0, -0.45] : [1.98, 0, 4.1],
+        firing: idx === 0,
+        dutyCycle: idx === 0 ? 0.85 : 0,
+      })),
+    },
+    trajectoryHistoryEnuM: [
+      [pos[0] - 8_000, pos[1] - 2_000, pos[2] + 3_000],
+      [pos[0] - 4_000, pos[1] - 1_000, pos[2] + 1_500],
+      pos,
+    ],
+    predictedTrajectoryEnuM: [
+      pos,
+      [pos[0] + 6_000, pos[1] + 1_000, Math.max(0, pos[2] - 2_000)],
+      [pos[0] + 12_000, pos[1] + 2_000, Math.max(0, pos[2] - 4_000)],
+    ],
+    mission: opts.continuousMission
+      ? {
+          continuousMission: true,
+          activeLeg: "RETURN",
+          missionElapsedSec: 490_000,
+          handoffCount: 4,
+          tliWindowSec: null,
+          mcc2DeltaVMps: null,
+          doiWindowSec: null,
+          ascentWindowSec: null,
+          propellants: {
+            s1cPropKg: 0,
+            s2PropKg: 0,
+            s4bPropKg: 0,
+            spsPropKg: reentry.spsPropellantKg,
+            smRcsPropKg: smJettisoned ? 0 : 180,
+            lmDpsFuelKg: 0,
+            lmDpsOxKg: 0,
+            lmApsPropKg: 0,
+            lmRcsPropKg: 0,
+            lmUndocked: true,
+            lmGearDeployFrac: 1,
+          },
+        }
+      : undefined,
+  };
+}
+
+describe("Stage 5: TEI, Reentry & Splashdown (CM-107, Plasma, ELS Parachutes, Pacific/Hornet, CmReentryScene & Camera)", () => {
+  interface ReentryStubTracker {
+    lineBuffersCreated: number;
+    lineBuffersDisposed: number;
+    solidMeshesCreated: number;
+    solidMeshesDisposed: number;
+    ctx: SceneContext;
+  }
+
+  function createReentryStubContext(): ReentryStubTracker {
+    const tracker: ReentryStubTracker = {
+      lineBuffersCreated: 0,
+      lineBuffersDisposed: 0,
+      solidMeshesCreated: 0,
+      solidMeshesDisposed: 0,
+      ctx: null as unknown as SceneContext,
+    };
+
+    const fakePipeline = {
+      createLineBuffer: () => {
+        tracker.lineBuffersCreated += 1;
+        let segs = 0;
+        let disposed = false;
+        return {
+          get segmentCount() {
+            return segs;
+          },
+          upload(batch: LineSegmentBatch) {
+            segs = batch.segmentCount;
+          },
+          dispose() {
+            if (!disposed) {
+              disposed = true;
+              tracker.lineBuffersDisposed += 1;
+            }
+          },
+        } as unknown as GpuLineBuffer;
+      },
+      createSolidMesh: (data: { indices: Uint32Array }) => {
+        tracker.solidMeshesCreated += 1;
+        let idxCount = data.indices.length;
+        let disposed = false;
+        return {
+          get indexCount() {
+            return idxCount;
+          },
+          upload(nextData: { indices: Uint32Array }) {
+            idxCount = nextData.indices.length;
+          },
+          dispose() {
+            if (!disposed) {
+              disposed = true;
+              tracker.solidMeshesDisposed += 1;
+            }
+          },
+        } as unknown as GpuSolidMesh;
+      },
+    } as unknown as LinePipeline;
+
+    const fakeGl = {
+      STATIC_DRAW: 0x88e4,
+      DYNAMIC_DRAW: 0x88e8,
+    } as unknown as WebGL2RenderingContext;
+
+    tracker.ctx = { gl: fakeGl, linePipeline: fakePipeline };
+    return tracker;
+  }
+
+  it("builds finite, non-empty CM-107 Solo, SM-Only, Plasma Bow Shock, ELS Parachutes & Pacific/USS Hornet geometries", () => {
+    // 1. buildCmSoloGeometry (cold vs hot AVCOAT heat shield + watertight occluder)
+    const cmColdBatch = new LineSegmentBatch(1024);
+    const cmOccBuilder = new SolidMeshBuilder();
+    buildCmSoloGeometry(cmColdBatch, cmOccBuilder, 0);
+    const cmOcc = cmOccBuilder.build();
+    expect(cmColdBatch.segmentCount).toBeGreaterThan(250);
+    expect(cmOcc.positions.length).toBeGreaterThan(100);
+    expect(cmOcc.indices.length).toBeGreaterThan(100);
+    assertAllFinite(cmColdBatch.getDataView());
+    assertAllFinite(cmOcc.positions);
+
+    const cmHotBatch = new LineSegmentBatch(1024);
+    buildCmSoloGeometry(cmHotBatch, null, 0.95);
+    expect(cmHotBatch.segmentCount).toBe(cmColdBatch.segmentCount);
+    assertAllFinite(cmHotBatch.getDataView());
+
+    // 2. buildSmOnlyGeometry (exposed forward separation bulkhead + cold SPS bell + occluder)
+    const smBatch = new LineSegmentBatch(1536);
+    const smOccBuilder = new SolidMeshBuilder();
+    buildSmOnlyGeometry(smBatch, smOccBuilder);
+    const smOcc = smOccBuilder.build();
+    expect(smBatch.segmentCount).toBeGreaterThan(500);
+    expect(smOcc.positions.length).toBeGreaterThan(60);
+    expect(smOcc.indices.length).toBeGreaterThan(60);
+    assertAllFinite(smBatch.getDataView());
+    assertAllFinite(smOcc.positions);
+
+    // 3. pushEntryPlasmaBowShock (zero when inactive; blazing luminous shells & wake at 2,700 K)
+    const plasmaIdle = new LineSegmentBatch(64);
+    pushEntryPlasmaBowShock(plasmaIdle, [0, 0, 0], IDENTITY_QUAT, [1, 0, -0.2], 0.005, 300, 1_000);
+    expect(plasmaIdle.segmentCount).toBe(0);
+
+    const plasmaPeak = new LineSegmentBatch(1024);
+    pushEntryPlasmaBowShock(
+      plasmaPeak,
+      [2, -3, 1],
+      IDENTITY_QUAT,
+      [0.95, 0, -0.31],
+      0.95,
+      2_700,
+      4_500
+    );
+    expect(plasmaPeak.segmentCount).toBeGreaterThan(200);
+    assertAllFinite(plasmaPeak.getDataView());
+
+    // 4. pushElsParachutes (drogues, 3 25.4 m Ringsails, and clean cut-away on splashdown)
+    const drogueBatch = new LineSegmentBatch(512);
+    pushElsParachutes(drogueBatch, [0, 0, 0], IDENTITY_QUAT, [0, 0, 1], 0.9, 0, false, 2_000);
+    expect(drogueBatch.segmentCount).toBeGreaterThan(120);
+    assertAllFinite(drogueBatch.getDataView());
+
+    const mainsBatch = new LineSegmentBatch(1024);
+    pushElsParachutes(mainsBatch, [0, 0, 0], IDENTITY_QUAT, [0, 0, 1], 0, 1.0, false, 3_000);
+    expect(mainsBatch.segmentCount).toBeGreaterThan(300);
+    assertAllFinite(mainsBatch.getDataView());
+
+    const splashChuteBatch = new LineSegmentBatch(64);
+    pushElsParachutes(splashChuteBatch, [0, 0, 0], IDENTITY_QUAT, [0, 0, 1], 1.0, 1.0, true, 4_000);
+    expect(splashChuteBatch.segmentCount).toBe(0);
+
+    // 5. buildPacificRecoveryGeometry (Earth sphere-cap occluder + ocean grid + recovery rings + USS Hornet)
+    const pacificBatch = new LineSegmentBatch(4096);
+    const pacificOccBuilder = new SolidMeshBuilder();
+    buildPacificRecoveryGeometry(pacificBatch, pacificOccBuilder);
+    const pacificOcc = pacificOccBuilder.build();
+    expect(pacificBatch.segmentCount).toBeGreaterThan(1_200);
+    expect(pacificOcc.positions.length).toBeGreaterThan(5_000);
+    expect(pacificOcc.indices.length).toBeGreaterThan(5_000);
+    assertAllFinite(pacificBatch.getDataView());
+    assertAllFinite(pacificOcc.positions);
+    // Verify USS Hornet is safely offset from [0, 0, 0] splashdown target (~443 m)
+    const hornetDist = Math.hypot(
+      CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM[0],
+      CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM[1]
+    );
+    expect(hornetDist).toBeGreaterThan(350);
+  });
+
+  it("CmReentryScene renders TEI_BURN, SM_JETTISON, ENTRY_PLASMA, MAIN_CHUTES & SPLASHDOWN with 1:1 GPU cleanup", () => {
+    const stub = createReentryStubContext();
+    const scene = new CmReentryScene();
+    scene.initGpu(stub.ctx);
+
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+    const camCtrl = new CameraController();
+    camCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+
+    // 1. TEI_BURN (EARTH_INERTIAL: CSM + SPS glow & plume + dual Earth/Moon + lm-ascent-jettisoned)
+    const teiPos: Vec3 = [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0];
+    const teiSnap = makeMockReentrySnapshot({
+      phase: "TEI_BURN",
+      recoveryEnu: false,
+      smJettisoned: false,
+      spsIgnited: true,
+      positionM: teiPos,
+      companions: [
+        {
+          id: "lm-ascent-jettisoned",
+          label: "LM-5 Eagle Ascent (Jettisoned)",
+          vehicleModel: "LM_EAGLE_ASCENT",
+          positionM: [teiPos[0] + 45, teiPos[1] - 18, teiPos[2] + 6],
+          velocityMps: [1.5, -0.5, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+    expect(isReentryStageSnapshot(teiSnap)).toBe(true);
+    expect(resolveSceneStageId(teiSnap)).toBe("TEI_REENTRY_SPLASHDOWN");
+    expect(resolveSceneDriverStageId(teiSnap)).toBe("TEI_REENTRY_SPLASHDOWN");
+
+    camCtrl.update(teiSnap, 1 / 60);
+    const teiCam = camCtrl.getCameraState();
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      teiSnap,
+      teiCam,
+      createDefaultOverlayFlags(),
+      vp,
+      1_000,
+      drawLists
+    );
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + lm-ascent-jettisoned
+    expect(drawLists.companionCount).toBe(1);
+    expect(drawLists.additiveLineCount).toBe(1); // Active AJ10-137 SPS + SM RCS plumes!
+    assertAllFinite(drawLists.companions[0].mvp);
+
+    // 2. SM_JETTISON (EARTH_INERTIAL: switches to CM Solo + sm-jettisoned companion!)
+    const smJetPos: Vec3 = [EARTH_RADIUS + 420_000, -120_000, 0];
+    const smJetSnap = makeMockReentrySnapshot({
+      phase: "SM_JETTISON",
+      recoveryEnu: false,
+      smJettisoned: true,
+      spsIgnited: false,
+      positionM: smJetPos,
+      companions: [
+        {
+          id: "sm-jettisoned",
+          label: "SM-107 Service Module (Jettisoned)",
+          vehicleModel: "CSM_COLUMBIA",
+          positionM: [smJetPos[0] - 24, smJetPos[1] + 8, smJetPos[2] - 12],
+          velocityMps: [-2.0, 0.4, -1.0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+    camCtrl.update(smJetSnap, 1 / 60);
+    const smJetCam = camCtrl.getCameraState();
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      smJetSnap,
+      smJetCam,
+      createDefaultOverlayFlags(),
+      vp,
+      2_000,
+      drawLists
+    );
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CM Solo + sm-jettisoned
+    expect(drawLists.companionCount).toBe(1);
+    assertAllFinite(drawLists.companions[0].mvp);
+
+    // 3. ENTRY_PLASMA (EARTH_RECOVERY_ENU: CM Solo + plasma bow shock + lift/bank overlay!)
+    const plasmaSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      smJettisoned: true,
+      plasmaIntensity: 0.94,
+      heatShieldTempK: 2_680,
+      bankAngleDeg: 55,
+      commandedBankAngleDeg: 60,
+      liftToDrag: 0.3,
+      positionM: [-180_000, 12_000, 56_000],
+      velocityMps: [6_400, -120, -520],
+    });
+    camCtrl.update(plasmaSnap, 1 / 60);
+    const plasmaCam = camCtrl.getCameraState();
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      plasmaSnap,
+      plasmaCam,
+      createDefaultOverlayFlags(),
+      vp,
+      3_000,
+      drawLists
+    );
+    expect(drawLists.occluderCount).toBe(2); // Pacific/Earth sphere-cap + CM Solo
+    expect(drawLists.additiveLineCount).toBe(1); // Blazing plasma bow shock + CM-RCS plumes!
+    expect(drawLists.bloomIntensity).toBeGreaterThan(1.0);
+
+    // Verify lift/bank overlay & USS Hornet cue in dynamicOverlay
+    const ovBatch = new LineSegmentBatch(2048);
+    const ovPlume = new LineSegmentBatch(512);
+    buildDynamicOverlays(
+      ovBatch,
+      ovPlume,
+      plasmaSnap,
+      plasmaCam.positionEnuM,
+      "CHASE_ORBIT",
+      createDefaultOverlayFlags(),
+      TRANQUILITY_TERRAIN_META,
+      3_000
+    );
+    expect(ovBatch.segmentCount).toBeGreaterThan(45);
+    assertAllFinite(ovBatch.getDataView());
+    assertAllFinite(ovPlume.getDataView());
+
+    // 4. MAIN_CHUTES (EARTH_RECOVERY_ENU: 3 huge 25.4 m Ringsails + 34.0 m bounding-sphere framing!)
+    const chutesSnap = makeMockReentrySnapshot({
+      phase: "MAIN_CHUTES",
+      recoveryEnu: true,
+      smJettisoned: true,
+      plasmaIntensity: 0,
+      heatShieldTempK: 340,
+      drogueDeployFrac: 0,
+      mainChutesDeployFrac: 1.0,
+      positionM: [-25, 10, 1_400],
+      velocityMps: [-2.5, 0, -9.2],
+    });
+    camCtrl.update(chutesSnap, 1 / 60);
+    for (let k = 0; k < 40; k++) {
+      camCtrl.update(chutesSnap, 0.05);
+    }
+    const chutesCam = camCtrl.getCameraState();
+    const expectedChutesDist = computeFramedDistanceM(34.0, 46, 16 / 9, 0.36, 0.56, 0.84);
+    expect(chutesCam.distanceM).toBeCloseTo(expectedChutesDist, 0);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      chutesSnap,
+      chutesCam,
+      createDefaultOverlayFlags(),
+      vp,
+      4_000,
+      drawLists
+    );
+    expect(drawLists.occluderCount).toBe(2); // Pacific/Hornet/Earth + CM Solo
+    expect(drawLists.frontLineCount).toBeGreaterThanOrEqual(3); // Pacific + chutes/overlays + CM Solo
+
+    // 5. SPLASHDOWN (EARTH_RECOVERY_ENU: CM floating on Pacific Ocean + USS Hornet + clean disposal)
+    const splashSnap = makeMockReentrySnapshot({
+      phase: "SPLASHDOWN",
+      recoveryEnu: true,
+      smJettisoned: true,
+      plasmaIntensity: 0,
+      heatShieldTempK: 296,
+      drogueDeployFrac: 0,
+      mainChutesDeployFrac: 0,
+      splashedDown: true,
+      positionM: [12, -8, 0],
+      velocityMps: [0, 0, 0],
+    });
+    camCtrl.update(splashSnap, 1 / 60);
+    const splashCam = camCtrl.getCameraState();
+    expect(splashCam.positionEnuM[2]).toBeGreaterThan(1.5); // Strictly above Pacific Ocean surface!
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      splashSnap,
+      splashCam,
+      createDefaultOverlayFlags(),
+      vp,
+      5_000,
+      drawLists
+    );
+    expect(drawLists.occluderCount).toBe(2);
+
+    // Context loss + restore + exact 1:1 create-to-dispose parity
+    scene.onContextLost();
+    scene.initGpu(stub.ctx);
+    scene.dispose();
+    expect(stub.lineBuffersDisposed).toBeGreaterThan(0);
+    expect(stub.solidMeshesDisposed).toBeGreaterThan(0);
+
+    const stub2 = createReentryStubContext();
+    const scene2 = new CmReentryScene();
+    scene2.initGpu(stub2.ctx);
+    scene2.dispose();
+    expect(stub2.lineBuffersDisposed).toBe(stub2.lineBuffersCreated);
+    expect(stub2.solidMeshesDisposed).toBe(stub2.solidMeshesCreated);
+  });
+
+  it("handles LUNAR_ASCENT_RENDEZVOUS -> TEI_REENTRY_SPLASHDOWN, EARTH_INERTIAL -> EARTH_RECOVERY_ENU & all 5 camera modes cleanly", () => {
+    const profile = getCameraStageProfile("TEI_REENTRY_SPLASHDOWN");
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "LM_JETTISON" }))
+    ).toBe(7.0);
+    expect(profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "TEI_BURN" }))).toBe(
+      7.0
+    );
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "TRANSEARTH_COAST" }))
+    ).toBe(7.0);
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "MCC_RETURN_BURN" }))
+    ).toBe(7.0);
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "SM_JETTISON" }))
+    ).toBe(9.5);
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "ENTRY_INTERFACE" }))
+    ).toBe(6.5);
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "ENTRY_PLASMA" }))
+    ).toBe(6.5);
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "DROGUE_DEPLOY" }))
+    ).toBe(14.0);
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "MAIN_CHUTES" }))
+    ).toBe(34.0);
+    expect(
+      profile.getVehicleBoundingRadiusM(makeMockReentrySnapshot({ phase: "SPLASHDOWN" }))
+    ).toBe(7.5);
+
+    const ctrl = new CameraController();
+    ctrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+
+    // 1. Start in Stage 4 DOCKED_LUNAR_ORBIT (MOON_INERTIAL)
+    const stage4Docked: ObservatorySnapshot = {
+      ...makeMockSnapshot([MOON_RADIUS + 110_000, 0, 0]),
+      stage: {
+        ...LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        frame: MOON_INERTIAL_FRAME_DESCRIPTOR,
+      },
+      phase: "DOCKED_LUNAR_ORBIT",
+      ascent: {
+        staged: true,
+        apsIgnited: false,
+        apsThrustN: 0,
+        apsIspSec: LM_ASCENT_SPEC.apsIspVacSec,
+        apsPropellantKg: 120,
+        apsPropellantInitialKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+        apsPropellantPct: 5,
+        burnElapsedSec: 435,
+        targetInsertionAltM: 18_300,
+        targetHorizVelMps: 1_688,
+        velocityToGoMps: 0,
+        timeToCutoffSec: 0,
+        csmRangeM: 0,
+        csmRangeRateMps: 0,
+        csmElevationDeg: 90,
+        csmPhaseAngleDeg: 0,
+        csmAltitudeM: 110_000,
+        deltaAltitudeM: 0,
+        radarLocked: true,
+        activeManeuver: "DOCKING",
+        nextManeuverEtaSec: null,
+        nextManeuverDvMps: null,
+        docked: true,
+        descentStagePosEnuM: null,
+        lunarOrbitPeriluneAltM: 109_000,
+        lunarOrbitApoluneAltM: 111_000,
+        lunarOrbitEccentricity: 0.0005,
+      },
+      mission: {
+        continuousMission: true,
+        activeLeg: "ASCENT",
+        missionElapsedSec: 486_000,
+        handoffCount: 3,
+        tliWindowSec: null,
+        mcc2DeltaVMps: null,
+        doiWindowSec: null,
+        ascentWindowSec: null,
+        propellants: {
+          s1cPropKg: 0,
+          s2PropKg: 0,
+          s4bPropKg: 0,
+          spsPropKg: 4_800,
+          smRcsPropKg: 210,
+          lmDpsFuelKg: 0,
+          lmDpsOxKg: 0,
+          lmApsPropKg: 120,
+          lmRcsPropKg: 90,
+          lmUndocked: false,
+          lmGearDeployFrac: 1,
+        },
+      },
+    };
+    ctrl.update(stage4Docked, 1 / 60);
+    expect(ctrl.getStageId()).toBe("LUNAR_ASCENT_RENDEZVOUS");
+
+    // 2. Seamless transition LUNAR_ASCENT_RENDEZVOUS -> TEI_REENTRY_SPLASHDOWN (EARTH_INERTIAL)
+    const teiSnap = makeMockReentrySnapshot({
+      phase: "TEI_BURN",
+      recoveryEnu: false,
+      continuousMission: true,
+    });
+    ctrl.update(teiSnap, 1 / 60);
+    expect(ctrl.getStageId()).toBe("TEI_REENTRY_SPLASHDOWN");
+    const teiCam = ctrl.getCameraState();
+    assertAllFinite(teiCam.positionEnuM);
+    assertAllFinite(teiCam.targetEnuM);
+    const expectedTeiDist = computeFramedDistanceM(7.0, 46, 16 / 9, 0.36, 0.56, 0.84);
+    expect(teiCam.distanceM).toBeCloseTo(expectedTeiDist, 0);
+
+    // 3. Push zoom high in ECI, then switch EARTH_INERTIAL -> EARTH_RECOVERY_ENU at Entry Interface!
+    ctrl.zoom(4.5);
+    ctrl.update(teiSnap, 1 / 60);
+    const eiSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_INTERFACE",
+      recoveryEnu: true,
+      positionM: [-450_000, 15_000, 121_920],
+      velocityMps: [10_900, 0, -1_230],
+      continuousMission: true,
+    });
+    ctrl.update(eiSnap, 1 / 60);
+    const eiCam = ctrl.getCameraState();
+    assertAllFinite(eiCam.positionEnuM);
+    assertAllFinite(eiCam.targetEnuM);
+    // Clamped zoomFactor <= 2.5 prevents runaway zoom across frame switch
+    const maxClampedEiDist = computeFramedDistanceM(6.5, 46, 16 / 9, 0.36, 0.56, 0.84) * 2.5;
+    expect(eiCam.distanceM).toBeLessThanOrEqual(maxClampedEiDist + 1);
+
+    // 4. Verify all 5 camera modes in BOTH EARTH_INERTIAL and EARTH_RECOVERY_ENU (zero NaNs, framed!)
+    const chutesSnap = makeMockReentrySnapshot({
+      phase: "MAIN_CHUTES",
+      recoveryEnu: true,
+      mainChutesDeployFrac: 1.0,
+      positionM: [-20, 15, 1_500],
+      velocityMps: [-2, 0, -9.0],
+    });
+    const splashSnap = makeMockReentrySnapshot({
+      phase: "SPLASHDOWN",
+      recoveryEnu: true,
+      splashedDown: true,
+      positionM: [10, -5, 0],
+      velocityMps: [0, 0, 0],
+    });
+    const modes: readonly CameraMode[] = [
+      "CHASE_ORBIT",
+      "COCKPIT_LPD",
+      "SURFACE_TRACK",
+      "RADAR_BEAM",
+      "FREE_ORBIT",
+    ];
+
+    for (const snap of [teiSnap, eiSnap, chutesSnap, splashSnap]) {
+      for (const mode of modes) {
+        ctrl.setMode(mode);
+        ctrl.update(snap, 1 / 60);
+        const st = ctrl.getCameraState();
+        const [near, far] = ctrl.computeNearFar();
+        assertAllFinite(st.positionEnuM);
+        assertAllFinite(st.targetEnuM);
+        assertAllFinite(ctrl.getViewUpEnu());
+        expect(Number.isFinite(st.distanceM) && st.distanceM > 0).toBe(true);
+        expect(Number.isFinite(near) && near > 0).toBe(true);
+        expect(Number.isFinite(far) && far > near).toBe(true);
+
+        // Non-CHASE_ORBIT exterior modes during MAIN_CHUTES must NEVER be zoomed in tighter than 34 m framing!
+        if (snap === chutesSnap && (mode === "RADAR_BEAM" || mode === "FREE_ORBIT")) {
+          const minFramed = computeFramedDistanceM(34.0, st.fovDeg, 16 / 9, 0.36, 0.56, 0.84);
+          expect(st.distanceM).toBeGreaterThanOrEqual(minFramed - 0.5);
+        }
+      }
+    }
+  });
+
+  it("regressions: 22 deg AoA bow-shock clearance, pre-jettison docked LM & 10.5 m continuity, oceanic sagitta, forward RADAR_BEAM, Hornet SURFACE_TRACK & NaN companion guard", () => {
+    // 1. Sev-1 #1: Every plasma bow-shock vertex clears CM-107 heat shield & solid occluder at 22 deg trim AoA
+    const aoaRad = 22 * DEG_TO_RAD;
+    const velDir22: Vec3 = [Math.sin(aoaRad), 0, -Math.cos(aoaRad)];
+    const plasmaBatch = new LineSegmentBatch(1024);
+    pushEntryPlasmaBowShock(plasmaBatch, [0, 0, 0], IDENTITY_QUAT, velDir22, 0.95, 2_700, 1_234);
+    const data = plasmaBatch.getDataView();
+    const c = CM_REENTRY_GEOMETRY_CONSTANTS;
+    let clippedVertices = 0;
+    for (let i = 0; i < plasmaBatch.segmentCount; i++) {
+      const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+      for (const base of [o, o + 3]) {
+        const px = data[base];
+        const py = data[base + 1];
+        const pz = data[base + 2];
+        const r = Math.hypot(px, py);
+        // Check against CM-107 solid occluder envelope (heat shield apex -1.48 .. cone top +2.18)
+        if (pz >= c.cmHeatShieldRimZM && pz <= c.cmTopZM) {
+          const t = (pz - c.cmHeatShieldRimZM) / (c.cmTopZM - c.cmHeatShieldRimZM);
+          const coneR = c.cmBaseRadiusM + (c.cmTopRadiusM - c.cmBaseRadiusM) * t;
+          if (r < coneR - 0.02) {
+            clippedVertices += 1;
+          }
+        } else if (pz >= c.cmHeatShieldApexZM && pz < c.cmHeatShieldRimZM) {
+          const capDepth = c.cmHeatShieldRimZM - c.cmHeatShieldApexZM;
+          const u = clamp((c.cmHeatShieldRimZM - pz) / capDepth, 0, 1);
+          const capR = c.cmBaseRadiusM * Math.sqrt(Math.max(0, 1 - u * u));
+          if (r < capR - 0.02) {
+            clippedVertices += 1;
+          }
+        }
+      }
+    }
+    expect(plasmaBatch.segmentCount).toBeGreaterThan(200);
+    expect(clippedVertices).toBe(0);
+
+    // 2. Sev-1 #3: Pre-jettison LM_JETTISON keeps LM-5 Ascent mounted & matches Stage 4 10.5 m radius!
+    const profile = getCameraStageProfile("TEI_REENTRY_SPLASHDOWN");
+    const preJettisonSnap = makeMockReentrySnapshot({
+      phase: "LM_JETTISON",
+      recoveryEnu: false,
+      lmJettisoned: false,
+      smJettisoned: false,
+      spsIgnited: false,
+      companions: [
+        {
+          id: "lm-ascent-jettisoned",
+          label: "LM-5 Eagle Ascent",
+          vehicleModel: "LM_EAGLE_ASCENT",
+          positionM: [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0],
+          velocityMps: [0, -1_630, 0],
+          attitude: IDENTITY_QUAT,
+          docked: true,
+        },
+      ],
+    });
+    expect(profile.getVehicleBoundingRadiusM(preJettisonSnap)).toBe(10.5);
+    expect(
+      profile.getVehicleBoundingRadiusM(
+        makeMockReentrySnapshot({ phase: "LM_JETTISON", lmJettisoned: true })
+      )
+    ).toBe(7.0);
+
+    const stub = createReentryStubContext();
+    const scene = new CmReentryScene();
+    scene.initGpu(stub.ctx);
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+    const vp = mat4Identity();
+    const ctrl = new CameraController();
+    ctrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+
+    ctrl.update(preJettisonSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      preJettisonSnap,
+      ctrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      1_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1); // Docked LM-5 Ascent rendered via lmDockedLocalMat!
+    expect(drawLists.occluderCount).toBe(4); // Earth + Moon + CSM + Docked LM-5 Ascent
+    assertAllFinite(drawLists.companions[0].mvp);
+
+    // Pre-jettison without explicit companion entry STILL renders mated LM-5 Ascent (zero flicker)
+    const implicitDockedSnap = makeMockReentrySnapshot({
+      phase: "LM_JETTISON",
+      recoveryEnu: false,
+      lmJettisoned: false,
+      smJettisoned: false,
+      spsIgnited: false,
+      companions: undefined,
+    });
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      implicitDockedSnap,
+      ctrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      1_050,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1);
+    assertAllFinite(drawLists.companions[0].mvp);
+
+    // 3. Sev-2 #1: Outer curved oceanic horizon grid chord midpoints sit strictly above -36 m Earth occluder
+    const pacBatch = new LineSegmentBatch(4096);
+    const pacOcc = new SolidMeshBuilder();
+    buildPacificRecoveryGeometry(pacBatch, pacOcc);
+    const pacData = pacBatch.getDataView();
+    let sunkSegments = 0;
+    for (let i = 0; i < pacBatch.segmentCount; i++) {
+      const o = i * LINE_INSTANCE_STRIDE_FLOATS;
+      const mx = 0.5 * (pacData[o] + pacData[o + 3]);
+      const my = 0.5 * (pacData[o + 1] + pacData[o + 4]);
+      const mz = 0.5 * (pacData[o + 2] + pacData[o + 5]);
+      const rFromEarthCenter = Math.hypot(mx, my, mz + EARTH_RADIUS);
+      if (rFromEarthCenter <= CM_REENTRY_GEOMETRY_CONSTANTS.pacificOccluderRadiusM) {
+        sunkSegments += 1;
+      }
+    }
+    expect(sunkSegments).toBe(0);
+
+    // 4. Sev-2 #2: RADAR_BEAM in EARTH_RECOVERY_ENU sits forward/quartering +vel (frames heat shield & bow shock!)
+    const plasmaSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      plasmaIntensity: 0.9,
+      heatShieldTempK: 2_600,
+      positionM: [-90_000, 5_000, 52_000],
+      velocityMps: [6_400, 0, -520],
+    });
+    ctrl.setMode("RADAR_BEAM");
+    ctrl.update(plasmaSnap, 1 / 60);
+    const radarState = ctrl.getCameraState();
+    const camFromTarget = vec3Sub(radarState.positionEnuM, radarState.targetEnuM);
+    expect(vec3Dot(camFromTarget, [1, 0, 0])).toBeGreaterThan(0);
+
+    // 5. Sev-2 #3: SURFACE_TRACK caps near <= 2.0 at recovery range & avoids Earth occlusion over horizon!
+    const [recNear, recFar] = profile.computeNearFar("SURFACE_TRACK", 12_000);
+    expect(recNear).toBeLessThanOrEqual(2.0);
+    expect(recFar).toBeGreaterThan(12_000);
+
+    const overHorizonSnap = makeMockReentrySnapshot({
+      phase: "ENTRY_INTERFACE",
+      recoveryEnu: true,
+      positionM: [-450_000, 10_000, 121_920],
+      velocityMps: [10_900, 0, -1_230],
+    });
+    ctrl.setMode("SURFACE_TRACK");
+    ctrl.update(overHorizonSnap, 1 / 60);
+    const overHorizonCam = ctrl.getCameraState();
+    // Over-the-horizon vantage sits in the upper corridor near CM (NOT occluded 470 km away on Hornet!)
+    expect(
+      vec3Length(vec3Sub(overHorizonCam.positionEnuM, overHorizonSnap.vehicle.positionEnuM))
+    ).toBeLessThan(5_000);
+
+    const nearRecoverySnap = makeMockReentrySnapshot({
+      phase: "MAIN_CHUTES",
+      recoveryEnu: true,
+      mainChutesDeployFrac: 1.0,
+      positionM: [-30, 10, 1_200],
+      velocityMps: [-2, 0, -9.2],
+    });
+    ctrl.update(nearRecoverySnap, 1 / 60);
+    for (let k = 0; k < 40; k++) {
+      ctrl.update(nearRecoverySnap, 0.05);
+    }
+    const hornetTrackCam = ctrl.getCameraState();
+    // Within recovery range, SURFACE_TRACK sits aboard USS Hornet!
+    expect(
+      Math.hypot(
+        hornetTrackCam.positionEnuM[0] - CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM[0],
+        hornetTrackCam.positionEnuM[1] - CM_REENTRY_GEOMETRY_CONSTANTS.hornetPositionEnuM[1]
+      )
+    ).toBeLessThan(60);
+
+    // 6. Sev-2 #4: Non-finite companion positionM is safely skipped & Moon proxy clears nearby companion!
+    const nanCompPos: Vec3 = [EARTH_MOON_DISTANCE_M - MOON_RADIUS - 110_000, 0, 0];
+    const nanCompSnap = makeMockReentrySnapshot({
+      phase: "TEI_BURN",
+      recoveryEnu: false,
+      lmJettisoned: true,
+      smJettisoned: false,
+      positionM: nanCompPos,
+      companions: [
+        {
+          id: "bad-nan-comp",
+          label: "Corrupted Companion",
+          vehicleModel: "LM_EAGLE_ASCENT",
+          positionM: [Number.NaN, 0, 0],
+          velocityMps: [0, 0, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+        {
+          id: "lm-ascent-jettisoned",
+          label: "LM-5 Eagle Ascent",
+          vehicleModel: "LM_EAGLE_ASCENT",
+          positionM: [nanCompPos[0], nanCompPos[1] - 1_200, nanCompPos[2]],
+          velocityMps: [0, -2, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+    ctrl.setMode("CHASE_ORBIT");
+    ctrl.update(nanCompSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      nanCompSnap,
+      ctrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      2_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1); // NaN companion skipped!
+    assertAllFinite(drawLists.companions[0].mvp);
+    // Moon proxy nearest surface stays strictly behind the 1,200 m LM companion!
+    const moonMvp = drawLists.occluders[1].mvp;
+    const moonCenterDist = Math.hypot(moonMvp[12], moonMvp[13], moonMvp[14]);
+    const moonProxyR = moonMvp[10];
+    expect(moonCenterDist - moonProxyR).toBeGreaterThan(1_200 * 1.2);
 
     scene.dispose();
     expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);

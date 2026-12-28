@@ -189,10 +189,15 @@ export function resolveActivePropulsion(
           : clamp(finiteOr(ascent.apsPropellantPct, 0), 0, 100);
       const localTwr =
         ignited && totalMassKg > 0 && safeG > 0 ? thrustN / (totalMassKg * safeG) : 0;
-      const burnoutMassKg = Math.max(dryMassKg, totalMassKg - propellantKg, 1);
+      const rcsKg = Math.max(0, finiteOr(vehicle.propellant.rcsPropellantKg, 0));
+      const postStagingBurnoutKg = Math.max(LM_ASCENT_SPEC.dryMassKg + rcsKg, 1);
+      const effectiveWetMassKg = !ascent.staged ? postStagingBurnoutKg + propellantKg : totalMassKg;
+      const burnoutMassKg = !ascent.staged
+        ? postStagingBurnoutKg
+        : Math.max(dryMassKg, totalMassKg - propellantKg, 1);
       const remainingDeltaVMps =
-        propellantKg > 0 && ispSec > 0 && totalMassKg > burnoutMassKg
-          ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
+        propellantKg > 0 && ispSec > 0 && effectiveWetMassKg > burnoutMassKg
+          ? ispSec * STANDARD_G0 * Math.log(effectiveWetMassKg / burnoutMassKg)
           : 0;
       const statusTag = ignited ? "APS BURN" : !ascent.staged ? "PAD STAY" : "APS CUTOFF";
 

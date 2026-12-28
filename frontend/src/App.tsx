@@ -749,6 +749,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       viewportHeightPx={cameraHud?.viewportHeightPx ?? 900}
       altitudeM={snapshot?.vehicle.altitudeM ?? null}
       stageId={activeStage}
+      frame={snapshot?.stage?.frame}
     />
   );
   const agcInspector = (
@@ -763,6 +764,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       klumpp={snapshot?.klumpp ?? null}
       vehicle={snapshot?.vehicle ?? null}
       stageId={activeStage}
+      frame={snapshot?.stage?.frame}
       launch={activeLaunch}
       cislunar={activeCislunar}
       ascent={activeAscent}

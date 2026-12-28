@@ -75,7 +75,8 @@ import {
   presetsForStage,
   timeScalesForStage,
 } from "./missionControls";
-import { buildPhasePopup } from "./popupContentTopBar";
+import { buildKlumppPopup } from "./popupContentInspectors";
+import { buildOperationModePopup, buildPhasePopup } from "./popupContentTopBar";
 import {
   computeOrbitalFlightStats,
   formatApsisLabel,
@@ -4455,8 +4456,12 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
     expect(container.querySelector('[data-testid="ascent-staged-badge"]')?.textContent).toContain(
       "STAGED · DESCENT LEFT BEHIND"
     );
-    expect(container.querySelector('[data-testid="ascent-aps-prop"]')?.textContent).toContain(
-      "1850 kg"
+    // Fixed 82px right column shows mass only (avoiding overflow); paired % · mass appears in KV row
+    expect(
+      container.querySelector('[data-testid="ascent-aps-prop"] .obs-mono-val')?.textContent
+    ).toBe("1850 kg");
+    expect(container.querySelector('[data-testid="ascent-aps-metrics"]')?.textContent).toContain(
+      "79.8% · 1850 kg"
     );
     expect(container.querySelector('[data-testid="ascent-rr-badge"]')?.textContent).toBe("RR LOCK");
     expect(container.querySelector('[data-testid="ascent-csm-range"]')?.textContent).toContain(
@@ -4563,9 +4568,45 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
     expect(mciStats.propulsion.thrustN).toBeCloseTo(890, 0);
     expect(mciStats.isSurface).toBe(false);
     expect(mciStats.altitudeM).toBeCloseTo(82_200, 0);
+
+    // Pre-staging SURFACE_STAY computes true post-staging APS ΔV (~1,930 m/s), excluding Descent Stage mass
+    const padVehicle = makeMockVehicle();
+    padVehicle.mass = {
+      ...padVehicle.mass,
+      totalMassKg: 7_300,
+      dryMassKg: 4_394,
+    };
+    padVehicle.propellant = {
+      ...padVehicle.propellant,
+      rcsPropellantKg: 260,
+      rcsPropellantInitialKg: 287,
+    };
+    const padAscent = makeMockAscent({
+      staged: false,
+      apsIgnited: false,
+      apsThrustN: 0,
+      apsPropellantKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+      apsPropellantInitialKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+      apsPropellantPct: 100,
+    });
+    const padProp = resolveActivePropulsion(
+      padVehicle,
+      null,
+      MOON_BODY.surfaceGravityMps2,
+      null,
+      "SURFACE_STAY",
+      padAscent
+    );
+    const postStagingBurnout = LM_ASCENT_SPEC.dryMassKg + 260;
+    const expectedPadDv =
+      LM_ASCENT_SPEC.apsIspVacSec *
+      STANDARD_G0 *
+      Math.log((postStagingBurnout + LM_ASCENT_SPEC.apsPropellantLoadedKg) / postStagingBurnout);
+    expect(padProp.remainingDeltaVMps).toBeCloseTo(expectedPadDv, 1);
+    expect(padProp.remainingDeltaVMps).toBeGreaterThan(1_850);
   });
 
-  it("GuidanceInspector and DskyPanel render Stage 4 P12/P32–P35 titles, ASCENT WINDOW, and V16 N76 / V16 N81 / V37E 12E macros", () => {
+  it("GuidanceInspector, ScaleBar, and DskyPanel render Stage 4 MCI X/Y/Z axes, suppress ScaleBar SURF in MCI, and show Stage 4 LGC copy & macros", () => {
     const vehicle = makeMockVehicle();
     const klumpp = { ...makeMockKlumpp(), program: 34, tgoSec: 18.5 };
     const ascent = makeMockAscent({
@@ -4602,6 +4643,16 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
       ascentWindowSec: 447_720,
     };
 
+    const mciCamera: CameraState = {
+      mode: "CHASE_ORBIT",
+      azimuthRad: 0.4,
+      elevationRad: 0.3,
+      distanceM: 45,
+      fovDeg: 46,
+      targetEnuM: [MOON_RADIUS + 82_200, 0, 0],
+      positionEnuM: [MOON_RADIUS + 82_245, 0, 15],
+    };
+
     act(() => {
       root.render(
         <ObservatoryPopupProvider>
@@ -4610,8 +4661,16 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
             klumpp={klumpp}
             vehicle={vehicle}
             stageId="LUNAR_ASCENT_RENDEZVOUS"
+            frame={MOON_INERTIAL_FRAME_DESCRIPTOR}
             ascent={ascent}
             mission={mission}
+          />
+          <ScaleBar
+            cameraState={mciCamera}
+            viewportHeightPx={900}
+            altitudeM={82_200}
+            stageId="LUNAR_ASCENT_RENDEZVOUS"
+            frame={MOON_INERTIAL_FRAME_DESCRIPTOR}
           />
           <DskyPanel
             dsky={makeMockDsky({ prog: "12", verb: "16", noun: "76" })}
@@ -4632,6 +4691,36 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
     expect(container.querySelector('[data-testid="guidance-rr-lock-flag"]')?.textContent).toBe(
       "RR LOCK"
     );
+    // MCI frame renders X/Y/Z POS axes instead of E/N/U POS
+    const stateTableText =
+      container.querySelector('[data-testid="guidance-state-table"]')?.textContent ?? "";
+    expect(stateTableText).toContain("X POS");
+    expect(stateTableText).toContain("Y POS");
+    expect(stateTableText).toContain("Z POS");
+    expect(stateTableText).not.toContain("E POS");
+
+    // MCI state popup reports MCI 3D position/velocity delta
+    const mciStatePopup = buildKlumppPopup(
+      "STATE",
+      klumpp,
+      vehicle,
+      "LUNAR_ASCENT_RENDEZVOUS",
+      null,
+      MOON_INERTIAL_FRAME_DESCRIPTOR
+    );
+    expect(mciStatePopup.title).toContain("MCI");
+    expect(mciStatePopup.now).toContain("Δr");
+    expect(mciStatePopup.now).toContain("Δv");
+
+    // ScaleBar suppresses flat-Z SURF projection in MOON_INERTIAL frame
+    expect(container.querySelector('[data-testid="scale-bar-surf"]')).toBeNull();
+
+    // Operation mode popup references Block II LGC Luminary & 16-jet LM RCS (not CMC)
+    const opPopup = buildOperationModePopup("MANUAL", "MANUAL", "LUNAR_ASCENT_RENDEZVOUS");
+    expect(opPopup.howToRead).toContain("Block II LGC Luminary");
+    expect(opPopup.howToRead).toContain("16-jet LM RCS");
+    expect(opPopup.howToRead).not.toContain("Block II CMC");
+
     expect(container.querySelector('[data-testid="dsky-macro-v16n76"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dsky-macro-v16n81"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="dsky-macro-v37e12e"]')).not.toBeNull();

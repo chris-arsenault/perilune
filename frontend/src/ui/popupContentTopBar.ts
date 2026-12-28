@@ -233,7 +233,7 @@ export function buildContinuousMissionBadgePopup(
       "The LAUNCH · CISLUNAR · DESCENT · ASCENT stage tabs advance automatically as exact coordinate handoffs occur; clicking any stage or preset jumps directly to that exploration/debug checkpoint and continues seamlessly forward from there.",
     now: `ACTIVE LEG: ${mission.activeLeg} (${stageMeta.descriptor.shortLabel}) · GET ${formatGet(mission.missionElapsedSec)} · ${mission.handoffCount} exact handoff${mission.handoffCount === 1 ? "" : "s"}`,
     means: mission.continuousMission
-      ? "Running the unbroken LC-39A → Tranquility Base mission with LM-5 stowed inside the SLA from T+0 and full propellant continuity."
+      ? "Running the unbroken LC-39A → Tranquility Base → Lunar Orbit Hard Dock mission with LM-5 stowed inside the SLA from T+0 and full propellant continuity."
       : "Started from a jump-in checkpoint and flying continuously forward across upcoming mission legs.",
     tone,
   };
@@ -503,14 +503,17 @@ export function buildAscentStatusBadgePopup(
           : phase === "TPI_BURN"
             ? "TPI 26.6°"
             : formatPhaseLabel(phase);
+  const safeApsPct = safeFinite(ascent.apsPropellantPct, 0);
+  const safeVgoMps = safeFinite(ascent.velocityToGoMps, 0);
+  const safeElevDeg = safeFinite(ascent.csmElevationDeg, 0);
   const means = ascent.docked
     ? "Hard dock confirmed — LM-5 Eagle is structurally mated to CSM-107 Columbia in 110 km lunar orbit."
     : ascent.apsIgnited
-      ? `RS-18 APS firing fixed ${formatThrust(ascent.apsThrustN)} (${ascent.apsPropellantPct.toFixed(1)}% prop left, Vgo ${Math.round(ascent.velocityToGoMps)} m/s) after leaving the Descent Stage behind.`
+      ? `RS-18 APS firing fixed ${formatThrust(ascent.apsThrustN)} (${safeApsPct.toFixed(1)}% prop left, Vgo ${Math.round(safeVgoMps)} m/s) after leaving the Descent Stage behind.`
       : phase === "SURFACE_STAY"
         ? "LM-5 Eagle rests on Tranquility Base awaiting CSM-107 Columbia's orbital overflight window for pyrotechnic staging and P12 liftoff."
         : phase === "TPI_BURN"
-          ? `Executing Terminal Phase Initiation at ${ascent.csmElevationDeg.toFixed(1)}° CSM elevation (target 26.6°) for the 130° intercept transfer.`
+          ? `Executing Terminal Phase Initiation at ${safeElevDeg.toFixed(1)}° CSM elevation (target 26.6°) for the 130° intercept transfer.`
           : phase === "LUNAR_DOCKING" || phase === "TPF_BRAKING"
             ? `Final braking & nose-to-nose closure onto CSM-107 Columbia (${formatHudDistance(ascent.csmRangeM)}, ${formatHudSpeed(ascent.csmRangeRateMps, true)} m/s).`
             : `Coelliptic rendezvous orbit (${formatHudDistance(ascent.deltaAltitudeM)} below Columbia, range ${formatHudDistance(ascent.csmRangeM)}).`;
@@ -543,6 +546,7 @@ export function buildAscentRadarBadgePopup(ascent: AscentRendezvousTelemetry | n
   }
   const locked = ascent.radarLocked;
   const docked = ascent.docked;
+  const safeElevDeg = safeFinite(ascent.csmElevationDeg, 0);
   const tone: PopupTone = docked || locked ? "emerald" : "muted";
   const badgeLabel = docked ? "CSM MATED" : locked ? "RR LOCK" : "RR SEARCH";
   return {
@@ -552,11 +556,11 @@ export function buildAscentRadarBadgePopup(ascent: AscentRendezvousTelemetry | n
     what: "Steerable X-band Rendezvous Radar atop Eagle's Ascent Stage interrogating CSM-107 Columbia's transponder for slant range, range rate, and line-of-sight elevation.",
     howToRead:
       "RR LOCK (emerald) confirms solid transponder lock (< 740 km with clear lunar horizon); watch elevation climb toward 26.6° for Terminal Phase Initiation (TPI).",
-    now: `${badgeLabel} · RNG ${formatHudDistance(ascent.csmRangeM)} · RATE ${formatHudSpeed(ascent.csmRangeRateMps, true)} m/s · EL ${ascent.csmElevationDeg.toFixed(1)}°`,
+    now: `${badgeLabel} · RNG ${formatHudDistance(ascent.csmRangeM)} · RATE ${formatHudSpeed(ascent.csmRangeRateMps, true)} m/s · EL ${safeElevDeg.toFixed(1)}°`,
     means: docked
       ? "Eagle is hard-docked to CSM-107 Columbia — radar tracking complete."
       : locked
-        ? `Solid transponder lock on CSM-107 Columbia at ${formatHudDistance(ascent.csmRangeM)} (elevation ${ascent.csmElevationDeg.toFixed(1)}°, Δh ${formatHudDistance(ascent.deltaAltitudeM)}).`
+        ? `Solid transponder lock on CSM-107 Columbia at ${formatHudDistance(ascent.csmRangeM)} (elevation ${safeElevDeg.toFixed(1)}°, Δh ${formatHudDistance(ascent.deltaAltitudeM)}).`
         : "Rendezvous Radar scanning for CSM-107 Columbia transponder lock.",
     tone,
   };
@@ -807,7 +811,9 @@ export function buildOperationModePopup(
     what: isTargetAuto ? popupCopy.autoWhat : popupCopy.manualWhat,
     howToRead: capabilities.hasRod
       ? "In AUTO, LGC Luminary flies and AutomatedCrew keys the DSKY (V16 N68, KEY REL). In MANUAL, AutomatedCrew yields control so you can fly with the stick, W/S/A/D/Q/E, and ROD ±1."
-      : "In AUTO, the primary flight computer steers and AutomatedCrew presses real DSKY keys. In MANUAL, steering transfers to Block II CMC (CMC BACKUP during Saturn V/TLI) and AutomatedCrew yields the stick and DSKY to you.",
+      : capabilities.hasAscent
+        ? "In AUTO, Block II LGC Luminary flies P12 Ascent & P32–P35 Rendezvous while AutomatedCrew keys the DSKY (V16 N76, V16 N81, KEY REL). In MANUAL, AutomatedCrew yields control so you can steer the 16-jet LM RCS with the stick, W/S/A/D/Q/E, and DSKY."
+        : "In AUTO, the primary flight computer steers and AutomatedCrew presses real DSKY keys. In MANUAL, steering transfers to Block II CMC (CMC BACKUP during Saturn V/TLI) and AutomatedCrew yields the stick and DSKY to you.",
     now:
       activeMode === "AUTO" ? "AUTO (Flight Computer + AutomatedCrew)" : "MANUAL (Pilot Override)",
     means: isActive
@@ -1096,16 +1102,16 @@ export function buildPresetPopup(
       start: "GET 77:00 · Lunar SOI · Pre-LOI",
     },
     FULL_MISSION: {
-      title: "FULL MISSION (LC-39A → MOON)",
-      what: "Primary continuous zero-reset Apollo 11 mission from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM-5 undocking & gear deploy, DOI, and Powered Descent touchdown.",
+      title: "FULL MISSION (LC-39A → MOON → DOCK)",
+      what: "Primary continuous zero-reset Apollo 11 mission from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM-5 undocking & gear deploy, DOI, Powered Descent touchdown, lunar liftoff, and lunar-orbit hard dock with CSM-107 Columbia.",
       read: "Every leg transition is an exact mathematical frame handoff preserving 6-DOF state, GET, and all propellant tanks carried from Pad 39A with zero checkpoint resets.",
       start: "GET 00:00:00 · KSC LC-39A · Primary Full Mission",
     },
     LUNAR_ORBIT_DOI: {
       title: "LUNAR ORBIT → UNDOCK & DOI",
-      what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, and seamless transition into PDI.",
-      read: "Watch Columbia remain overhead in 110 km orbit as Eagle deploys its landing gear, lowers perilune to 15.2 km, and flies Powered Descent continuously.",
-      start: "110 km Lunar Orbit · Undock, DOI → Landing",
+      what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, seamless Powered Descent, and lunar ascent & rendezvous back to Columbia.",
+      read: "Watch Columbia remain overhead in 110 km orbit as Eagle deploys its landing gear, lowers perilune to 15.2 km, lands at Tranquility Base, and later lifts off to re-dock.",
+      start: "110 km Lunar Orbit · Undock, DOI → Landing → Ascent",
     },
     ASCENT_FULL: {
       title: "FULL LUNAR ASCENT & RENDEZVOUS",
@@ -1299,9 +1305,9 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS & DPS engine shudders, docking latch) and a 9-track stage-adaptive Voltaflora soundtrack.",
+      what: "Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch) and a 9-track stage-adaptive Voltaflora soundtrack.",
       howToRead:
-        "Music crossfades automatically across all 9 mission cues: Saturn V Launch (3), Cislunar Coast & LOI (2: Translunar Drift, Far Side Capture), and Lunar Powered Descent (4).",
+        "Music crossfades automatically across all 9 mission cues spanning Saturn V Launch, Cislunar Coast & LOI, Lunar Powered Descent, and Lunar Ascent & Rendezvous.",
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked
@@ -1427,7 +1433,7 @@ export function buildFlightStatPopup(
         means: stats.isSurface
           ? "Resting on Tranquility Base awaiting CSM-107 Columbia overflight liftoff window."
           : ascent.apsIgnited
-            ? `RS-18 APS accelerating toward ${Math.round(ascent.targetHorizVelMps)} m/s insertion target (${Math.round(ascent.velocityToGoMps)} m/s Vgo left).`
+            ? `RS-18 APS accelerating toward ${Math.round(safeFinite(ascent.targetHorizVelMps, 0))} m/s insertion target (${Math.round(safeFinite(ascent.velocityToGoMps, 0))} m/s Vgo left).`
             : "Orbiting the Moon along the coelliptic rendezvous corridor toward CSM-107 Columbia.",
         tone,
       };
@@ -1455,6 +1461,8 @@ export function buildFlightStatPopup(
     }
 
     if (cell === "TGT") {
+      const safeElevDeg = safeFinite(ascent.csmElevationDeg, 0);
+      const safePhaseDeg = safeFinite(ascent.csmPhaseAngleDeg, 0);
       const tone: PopupTone = ascent.docked
         ? "emerald"
         : ascent.csmRangeM < 250
@@ -1472,18 +1480,19 @@ export function buildFlightStatPopup(
         what: "3D slant range (RNG) and line-of-sight range rate (CLS; negative = closing, positive = opening) from LM-5 Eagle to CSM-107 Columbia, plus TPI elevation angle.",
         howToRead:
           "During coelliptic catch-up, Columbia rises ahead above Eagle's horizon until reaching 26.6° for TPI. TPF braking nulls closing rate to < 0.15 m/s for soft probe-and-drogue capture.",
-        now: `RNG ${formatHudDistance(ascent.csmRangeM)} · CLS ${formatHudSpeed(ascent.csmRangeRateMps, true)} m/s · EL ${ascent.csmElevationDeg.toFixed(1)}°`,
+        now: `RNG ${formatHudDistance(ascent.csmRangeM)} · CLS ${formatHudSpeed(ascent.csmRangeRateMps, true)} m/s · EL ${safeElevDeg.toFixed(1)}°`,
         means: ascent.docked
           ? "Hard dock confirmed with CSM-107 Columbia!"
           : ascent.csmRangeM < 250
             ? `Final docking closure onto Columbia (${formatHudDistance(ascent.csmRangeM)} at ${formatHudSpeed(ascent.csmRangeRateMps, true)} m/s).`
-            : `Tracking CSM-107 Columbia at ${formatHudDistance(ascent.csmRangeM)} (elevation ${ascent.csmElevationDeg.toFixed(1)}°, phase ${ascent.csmPhaseAngleDeg.toFixed(1)}°).`,
+            : `Tracking CSM-107 Columbia at ${formatHudDistance(ascent.csmRangeM)} (elevation ${safeElevDeg.toFixed(1)}°, phase ${safePhaseDeg.toFixed(1)}°).`,
         tone,
       };
     }
 
     if (cell === "THR") {
       const { thrustN, ispSec, localTwr, statusTag, engineLabel } = stats.propulsion;
+      const safeVgo = Math.round(safeFinite(ascent.velocityToGoMps, 0));
       const active = thrustN > 50;
       const tone: PopupTone = active ? "amber" : ascent.docked ? "emerald" : "muted";
       return {
@@ -1493,9 +1502,9 @@ export function buildFlightStatPopup(
         what: "Instantaneous thrust of the fixed 15.57 kN RS-18 Ascent Propulsion System during P12 liftoff, or active 16-jet Marquardt R-4D LM RCS thrusters (445 N each) during CSI/CDH/TPI/TPF/Docking.",
         howToRead:
           "RS-18 APS is non-throttleable and non-gimbaled (3,500 lbf, 311 s Isp) — LGC steers attitude purely with RCS quads. VGO counts down velocity remaining in the active burn.",
-        now: `${formatThrust(thrustN)} (${engineLabel} · Isp ${ispSec.toFixed(0)} s) · Lunar TWR ${localTwr.toFixed(2)} · Vgo ${Math.round(ascent.velocityToGoMps)} m/s`,
+        now: `${formatThrust(thrustN)} (${engineLabel} · Isp ${safeFinite(ispSec, 0).toFixed(0)} s) · Lunar TWR ${safeFinite(localTwr, 0).toFixed(2)} · Vgo ${safeVgo} m/s`,
         means: active
-          ? `${engineLabel} firing at ${formatThrust(thrustN)} with ${Math.round(ascent.velocityToGoMps)} m/s Vgo remaining.`
+          ? `${engineLabel} firing at ${formatThrust(thrustN)} with ${safeVgo} m/s Vgo remaining.`
           : "Main propulsion off — coasting along lunar rendezvous orbit.",
         tone,
       };

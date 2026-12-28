@@ -1,4 +1,4 @@
-import type { CameraState, MissionStageId } from "../contracts";
+import type { CameraState, MissionStageId, ReferenceFrameDescriptor } from "../contracts";
 import { useExplain } from "./observatoryPopupContext";
 import { buildScaleBarPopup } from "./popupContentTopBar";
 import {
@@ -17,6 +17,8 @@ export interface ScaleBarProps {
   altitudeM?: number | null;
   /** Active mission stage ID for vehicle/surface plane labeling. */
   stageId?: MissionStageId;
+  /** Active reference frame descriptor (suppresses flat-Z surface projection in BODY_INERTIAL). */
+  frame?: ReferenceFrameDescriptor;
 }
 
 export function ScaleBar({
@@ -24,6 +26,7 @@ export function ScaleBar({
   viewportHeightPx,
   altitudeM = null,
   stageId = "POWERED_DESCENT",
+  frame,
 }: ScaleBarProps) {
   const explain = useExplain();
   if (!cameraState) {
@@ -35,9 +38,11 @@ export function ScaleBar({
   const halfX = Math.round(barWidthPx / 2) + 0.5;
   const showMidLabel = barWidthPx >= (metrics.stepMeters >= 10_000_000 ? 112 : 96);
   const refPlane = formatScaleReferencePlane(cameraState.mode, altitudeM, stageId);
-  const isCislunar = getStageUiMeta(stageId).capabilities.hasCislunar;
+  const stageMeta = getStageUiMeta(stageId);
+  const isCislunar = stageMeta.capabilities.hasCislunar;
+  const isBodyInertial = (frame ?? stageMeta.descriptor.frame).kind === "BODY_INERTIAL";
   const surfaceSpanM =
-    isCislunar || cameraState.mode === "COCKPIT_LPD"
+    isCislunar || isBodyInertial || cameraState.mode === "COCKPIT_LPD"
       ? null
       : computeProjectedSurfaceSpanM(
           cameraState.positionEnuM,

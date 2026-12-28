@@ -17,6 +17,7 @@ import {
   type MissionContinuityTelemetry,
   type MissionStageId,
   type RcsJetState,
+  type ReferenceFrameDescriptor,
   type VehicleState6Dof,
 } from "../contracts";
 import {
@@ -750,7 +751,8 @@ export function buildKlumppPopup(
   klumpp: KlumppState,
   vehicle: VehicleState6Dof,
   stageId: MissionStageId = "POWERED_DESCENT",
-  lvdc: LvdcSnapshot | null = null
+  lvdc: LvdcSnapshot | null = null,
+  frame?: ReferenceFrameDescriptor
 ): PopupContent {
   const { capabilities } = getStageUiMeta(stageId);
   const isCislunar = capabilities.hasCislunar;
@@ -880,14 +882,30 @@ export function buildKlumppPopup(
       };
     }
     if (isLunarAscent) {
+      const isMci = (frame ?? getStageUiMeta(stageId).descriptor.frame).kind === "BODY_INERTIAL";
+      const zErr = vehicle.positionEnuM[2] - klumpp.targetPosEnuM[2];
+      const posErr3d = Math.hypot(eErr, nErr, zErr);
+      const dvx = vehicle.velocityEnuMps[0] - klumpp.targetVelEnuMps[0];
+      const dvy = vehicle.velocityEnuMps[1] - klumpp.targetVelEnuMps[1];
+      const dvz = vehicle.velocityEnuMps[2] - klumpp.targetVelEnuMps[2];
+      const velErr3d = Math.hypot(dvx, dvy, dvz);
       return {
         category: "GUIDANCE",
-        title: "LGC P12 / RENDEZVOUS TARGET vs ACTUAL STATE",
-        badge: { label: `P${klumpp.program}`, tone: "emerald" },
-        what: "Live position, velocity, and commanded acceleration comparing LM-5 Eagle Ascent Stage against the active P12 insertion or P32–P35 rendezvous target computed by Block II LGC Luminary.",
+        title: isMci
+          ? "LGC MCI STATE VECTOR & RENDEZVOUS TARGET"
+          : "LGC P12 / RENDEZVOUS TARGET vs ACTUAL STATE",
+        badge: {
+          label: isMci ? `MCI · P${klumpp.program}` : `P${klumpp.program}`,
+          tone: "emerald",
+        },
+        what: isMci
+          ? "Live Moon-Centered Inertial (MCI) X/Y/Z position, velocity, and commanded acceleration comparing LM-5 Eagle Ascent Stage against the active P32–P35 rendezvous target computed by Block II LGC Luminary."
+          : "Live Tranquility Base ENU position, velocity, and commanded acceleration comparing LM-5 Eagle Ascent Stage against the active P12 powered ascent insertion target computed by Block II LGC Luminary.",
         howToRead:
           "CMD ACC (violet) shows active RS-18 APS or RCS burn steering; zero during ballistic lunar orbit coast between CSI, CDH, and TPI.",
-        now: `Horiz offset ${formatDistance(horizErr)} · Vz ${formatSigned(vehicle.velocityEnuMps[2], 1)} vs tgt ${formatSigned(klumpp.targetVelEnuMps[2], 1)} m/s`,
+        now: isMci
+          ? `Pos [${formatDistance(vehicle.positionEnuM[0])}, ${formatDistance(vehicle.positionEnuM[1])}, ${formatDistance(vehicle.positionEnuM[2])}] · Δr ${formatDistance(posErr3d)} · Δv ${formatSpeed(velErr3d)}`
+          : `Horiz offset ${formatDistance(horizErr)} · Vz ${formatSigned(vehicle.velocityEnuMps[2], 1)} vs tgt ${formatSigned(klumpp.targetVelEnuMps[2], 1)} m/s`,
         means:
           "Block II LGC Luminary tracks Eagle's 6-DOF state via IMU PIPAs and Rendezvous Radar through orbit insertion and docking with Columbia.",
         tone: "emerald",
@@ -1900,16 +1918,9 @@ export function buildAscentStagingApsPopup(
     };
   }
   if (kind === "RCS_PROP") {
-    const rcsPct =
-      vehicle.propellant.rcsPropellantInitialKg > 0
-        ? Math.max(
-            0,
-            Math.min(
-              100,
-              (vehicle.propellant.rcsPropellantKg / vehicle.propellant.rcsPropellantInitialKg) * 100
-            )
-          )
-        : 0;
+    const rcsKg = Math.max(0, safeFinite(vehicle.propellant.rcsPropellantKg, 0));
+    const rcsInitKg = Math.max(0, safeFinite(vehicle.propellant.rcsPropellantInitialKg, 0));
+    const rcsPct = rcsInitKg > 0 ? Math.max(0, Math.min(100, (rcsKg / rcsInitKg) * 100)) : 0;
     return {
       category: "VEHICLE",
       title: "LM ASCENT 16-JET RCS PROPELLANT",
@@ -1917,8 +1928,8 @@ export function buildAscentStagingApsPopup(
       what: "Hypergolic propellant feeding the 16 Marquardt R-4D (445 N) attitude and translation thrusters across four Ascent Stage quads.",
       howToRead:
         "During P12 ascent, RCS compensates for the non-gimbaled APS CG offset; in lunar orbit, RCS executes CSI, CDH, TPI, TPF braking, and docking burns.",
-      now: `${formatMass(vehicle.propellant.rcsPropellantKg)} (${rcsPct.toFixed(1)}%)`,
-      means: `Ascent Stage RCS holds ${formatMass(vehicle.propellant.rcsPropellantKg)} across Systems A and B.`,
+      now: `${formatMass(rcsKg)} (${rcsPct.toFixed(1)}%)`,
+      means: `Ascent Stage RCS holds ${formatMass(rcsKg)} across Systems A and B.`,
       tone: "cyan",
     };
   }
@@ -1932,7 +1943,7 @@ export function buildAscentStagingApsPopup(
     what: "Rocketdyne / Bell RS-18 Ascent Engine parameters: fixed 15.57 kN vacuum thrust (non-throttleable, non-gimbaled), 311 s Isp, VGO, burn TGO, and live Ascent Stage mass.",
     howToRead:
       "Because the RS-18 engine has no throttle and no gimbal, LGC P12 steers solely via the 16-jet RCS and cuts off cleanly when target insertion velocity is met.",
-    now: `${formatThrust(ascent.apsIgnited ? ascent.apsThrustN : 0)} · Isp ${ascent.apsIspSec.toFixed(1)} s · Vgo ${safeFinite(ascent.velocityToGoMps, 0).toFixed(1)} m/s · Mass ${formatMass(vehicle.mass.totalMassKg)}`,
+    now: `${formatThrust(ascent.apsIgnited ? ascent.apsThrustN : 0)} · Isp ${safeFinite(ascent.apsIspSec, 311).toFixed(1)} s · Vgo ${safeFinite(ascent.velocityToGoMps, 0).toFixed(1)} m/s · Mass ${formatMass(vehicle.mass.totalMassKg)}`,
     means: ascent.apsIgnited
       ? `RS-18 APS burning nominally (${safeFinite(ascent.timeToCutoffSec, 0).toFixed(1)} s TGO).`
       : `RS-18 APS shut down; Ascent Stage mass ${formatMass(vehicle.mass.totalMassKg)} (dry ${formatMass(vehicle.mass.dryMassKg)}).`,
@@ -1946,6 +1957,11 @@ export function buildAscentRadarTrackPopup(
 ): PopupContent {
   if (kind === "LUNAR_ORBIT") {
     const tone: PopupTone = ascent.docked ? "emerald" : "cyan";
+    const hasNext =
+      ascent.nextManeuverEtaSec !== null &&
+      ascent.nextManeuverDvMps !== null &&
+      Number.isFinite(ascent.nextManeuverEtaSec) &&
+      Number.isFinite(ascent.nextManeuverDvMps);
     return {
       category: "GUIDANCE",
       title: "SELENOCENTRIC ORBIT & COELLIPTIC MANEUVER",
@@ -1954,16 +1970,17 @@ export function buildAscentRadarTrackPopup(
       howToRead:
         "P12 inserts into ~16.7 × 87 km; CSI & CDH establish an ~82.2 km circular coelliptic orbit (Δh = 27.8 km below Columbia); TPI & TPF raise Eagle to match Columbia's ~110 km orbit.",
       now: `Pe ${formatDistance(ascent.lunarOrbitPeriluneAltM)} × Ap ${formatDistance(ascent.lunarOrbitApoluneAltM)} (e = ${safeFinite(ascent.lunarOrbitEccentricity, 0).toFixed(4)})`,
-      means:
-        ascent.nextManeuverEtaSec !== null && ascent.nextManeuverDvMps !== null
-          ? `Next maneuver scheduled in ${Math.round(ascent.nextManeuverEtaSec)} s (planned ΔV ${ascent.nextManeuverDvMps.toFixed(1)} m/s).`
-          : ascent.docked
-            ? "Hard-docked to CSM-107 Columbia in circular lunar orbit."
-            : `Executing active maneuver: ${ascent.activeManeuver}.`,
+      means: hasNext
+        ? `Next maneuver scheduled in ${Math.round(safeFinite(ascent.nextManeuverEtaSec!, 0))} s (planned ΔV ${safeFinite(ascent.nextManeuverDvMps!, 0).toFixed(1)} m/s).`
+        : ascent.docked
+          ? "Hard-docked to CSM-107 Columbia in circular lunar orbit."
+          : `Executing active maneuver: ${ascent.activeManeuver}.`,
       tone,
     };
   }
-  const nearTpi = Math.abs(ascent.csmElevationDeg - 26.6) <= 4.0;
+  const safeElevDeg = safeFinite(ascent.csmElevationDeg, 0);
+  const safePhaseDeg = safeFinite(ascent.csmPhaseAngleDeg, 0);
+  const nearTpi = Math.abs(safeElevDeg - 26.6) <= 4.0;
   const tone: PopupTone = ascent.docked
     ? "emerald"
     : nearTpi
@@ -1981,13 +1998,13 @@ export function buildAscentRadarTrackPopup(
     what: "Live transponder tracking of CSM-107 Columbia from LM-5 Eagle's Rendezvous Radar: slant range, range rate, LOS elevation angle (26.6° TPI trigger), orbital phase ahead, and Δh coelliptic altitude separation.",
     howToRead:
       "In the lower 82.2 km coelliptic orbit, Eagle catches up to Columbia from behind and below. When Columbia rises to 26.6° elevation above local horizontal, LGC P34 fires the TPI Lambert intercept burn.",
-    now: `RNG ${formatDistance(ascent.csmRangeM)} · RATE ${formatSpeed(ascent.csmRangeRateMps, true)} · EL ${ascent.csmElevationDeg.toFixed(1)}° · Δh ${formatDistance(ascent.deltaAltitudeM)}`,
+    now: `RNG ${formatDistance(ascent.csmRangeM)} · RATE ${formatSpeed(ascent.csmRangeRateMps, true)} · EL ${safeElevDeg.toFixed(1)}° · Δh ${formatDistance(ascent.deltaAltitudeM)}`,
     means: ascent.docked
       ? "CSM-107 Columbia hard-docked — zero range, zero relative velocity."
       : nearTpi
-        ? `Columbia is near the classic 26.6° TPI elevation window (${ascent.csmElevationDeg.toFixed(1)}°) — Terminal Phase Initiation corridor!`
+        ? `Columbia is near the classic 26.6° TPI elevation window (${safeElevDeg.toFixed(1)}°) — Terminal Phase Initiation corridor!`
         : ascent.radarLocked
-          ? `Rendezvous Radar locked onto Columbia at ${formatDistance(ascent.csmRangeM)} (${ascent.csmPhaseAngleDeg.toFixed(1)}° phase).`
+          ? `Rendezvous Radar locked onto Columbia at ${formatDistance(ascent.csmRangeM)} (${safePhaseDeg.toFixed(1)}° phase).`
           : "Searching for CSM-107 Columbia transponder lock.",
     tone,
   };

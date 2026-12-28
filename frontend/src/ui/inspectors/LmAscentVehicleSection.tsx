@@ -80,14 +80,12 @@ export function LmAscentVehicleSection({
   const { mass, propellant, rcsJets } = vehicle;
 
   const apsPct = Math.max(0, Math.min(100, safeFinite(ascent.apsPropellantPct, 0)));
+  const rcsPropKg = Math.max(0, safeFinite(propellant.rcsPropellantKg, 0));
+  const rcsPropInitKg = Math.max(0, safeFinite(propellant.rcsPropellantInitialKg, 0));
   const rcsPct =
-    propellant.rcsPropellantInitialKg > 0
-      ? Math.max(
-          0,
-          Math.min(100, (propellant.rcsPropellantKg / propellant.rcsPropellantInitialKg) * 100)
-        )
-      : 0;
-  const nearTpiElevation = !ascent.docked && Math.abs(ascent.csmElevationDeg - 26.6) <= 4.0;
+    rcsPropInitKg > 0 ? Math.max(0, Math.min(100, (rcsPropKg / rcsPropInitKg) * 100)) : 0;
+  const nearTpiElevation =
+    !ascent.docked && Math.abs(safeFinite(ascent.csmElevationDeg, 0) - 26.6) <= 4.0;
   const apsThrustDisplay = ascent.apsIgnited
     ? formatThrust(ascent.apsThrustN || LM_ASCENT_SPEC.apsThrustVacN)
     : "0.0 kN";
@@ -163,9 +161,7 @@ export function LmAscentVehicleSection({
               style={{ width: `${apsPct.toFixed(1)}%` }}
             />
           </div>
-          <span className="obs-mono-val">
-            {apsPct.toFixed(1)}% · {formatMass(ascent.apsPropellantKg)}
-          </span>
+          <span className="obs-mono-val">{formatMass(ascent.apsPropellantKg)}</span>
         </div>
 
         <div
@@ -184,7 +180,7 @@ export function LmAscentVehicleSection({
               style={{ width: `${rcsPct.toFixed(1)}%` }}
             />
           </div>
-          <span className="obs-mono-val">{formatMass(propellant.rcsPropellantKg)}</span>
+          <span className="obs-mono-val">{formatMass(rcsPropKg)}</span>
         </div>
 
         <div
@@ -200,6 +196,12 @@ export function LmAscentVehicleSection({
             <span>RS-18 THRUST</span>
             <span className={`obs-val ${ascent.apsIgnited ? "obs-txt-amber" : "obs-txt-dim"}`}>
               {apsThrustDisplay}
+            </span>
+          </div>
+          <div className="obs-kv">
+            <span>APS REMAINING</span>
+            <span className="obs-val obs-txt-emerald">
+              {apsPct.toFixed(1)}% · {formatMass(ascent.apsPropellantKg)}
             </span>
           </div>
           <div className="obs-kv">

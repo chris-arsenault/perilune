@@ -11,6 +11,7 @@ import {
   type LvdcSnapshot,
   type MissionContinuityTelemetry,
   type MissionStageId,
+  type ReferenceFrameDescriptor,
   type VehicleState6Dof,
 } from "../contracts";
 import {
@@ -41,6 +42,7 @@ export interface GuidanceInspectorProps {
   klumpp: KlumppState | null;
   vehicle: VehicleState6Dof | null;
   stageId?: MissionStageId;
+  frame?: ReferenceFrameDescriptor;
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
   ascent?: AscentRendezvousTelemetry | null;
@@ -311,6 +313,7 @@ export function GuidanceInspector({
   klumpp,
   vehicle,
   stageId = "POWERED_DESCENT",
+  frame,
   launch = null,
   cislunar = null,
   ascent = null,
@@ -318,7 +321,10 @@ export function GuidanceInspector({
   mission = null,
 }: GuidanceInspectorProps) {
   const explain = useExplain();
-  const { capabilities } = getStageUiMeta(stageId);
+  const stageMeta = getStageUiMeta(stageId);
+  const { capabilities } = stageMeta;
+  const effectiveFrame = frame ?? stageMeta.descriptor.frame;
+  const isBodyInertial = capabilities.hasCislunar || effectiveFrame.kind === "BODY_INERTIAL";
   if (!dap || !klumpp || !vehicle) {
     return (
       <div className="obs-empty-state">
@@ -821,7 +827,7 @@ export function GuidanceInspector({
           data-testid="guidance-state-table"
           {...explain(
             "klumpp-state",
-            () => buildKlumppPopup("STATE", klumpp, vehicle, stageId),
+            () => buildKlumppPopup("STATE", klumpp, vehicle, stageId, lvdc, effectiveFrame),
             "left"
           )}
         >
@@ -840,27 +846,26 @@ export function GuidanceInspector({
             </tr>
           </thead>
           <tbody>
-            {(capabilities.hasCislunar
-              ? (["X", "Y", "Z"] as const)
-              : (["E", "N", "U"] as const)
-            ).map((axis, i) => (
-              <tr key={axis}>
-                <td className="obs-txt-cyan">{axis} POS</td>
-                <td>
-                  {capabilities.hasCislunar
-                    ? formatHudDistance(vehicle.positionEnuM[i])
-                    : formatDistance(vehicle.positionEnuM[i])}
-                </td>
-                <td className="obs-txt-dim">
-                  {capabilities.hasCislunar
-                    ? formatHudDistance(klumpp.targetPosEnuM[i])
-                    : formatDistance(klumpp.targetPosEnuM[i])}
-                </td>
-                <td className="obs-txt-violet">
-                  {formatSigned(klumpp.commandedAccelEnuMps2[i], 2)} m/s²
-                </td>
-              </tr>
-            ))}
+            {(isBodyInertial ? (["X", "Y", "Z"] as const) : (["E", "N", "U"] as const)).map(
+              (axis, i) => (
+                <tr key={axis}>
+                  <td className="obs-txt-cyan">{axis} POS</td>
+                  <td>
+                    {isBodyInertial
+                      ? formatHudDistance(vehicle.positionEnuM[i])
+                      : formatDistance(vehicle.positionEnuM[i])}
+                  </td>
+                  <td className="obs-txt-dim">
+                    {isBodyInertial
+                      ? formatHudDistance(klumpp.targetPosEnuM[i])
+                      : formatDistance(klumpp.targetPosEnuM[i])}
+                  </td>
+                  <td className="obs-txt-violet">
+                    {formatSigned(klumpp.commandedAccelEnuMps2[i], 2)} m/s²
+                  </td>
+                </tr>
+              )
+            )}
             {(["Vx", "Vy", "Vz"] as const).map((axis, i) => (
               <tr key={axis}>
                 <td className="obs-txt-amber">{axis}</td>

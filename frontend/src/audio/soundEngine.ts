@@ -1066,8 +1066,9 @@ export class PeriluneSoundEngine {
     if (this.disposed) return;
 
     // Detect scenario reset, preset jump, or manual stage switch to reset edge trackers cleanly.
-    // Continuous mission leg handoffs (`handoffCount` incrementing) are exact frame transforms,
-    // NOT resets, so audio crossfades smoothly across LAUNCH -> CISLUNAR -> DESCENT without glitches.
+    // Continuous mission leg handoffs (`handoffCount` incrementing, or same-frame
+    // POWERED_DESCENT P68_LANDED -> LUNAR_ASCENT_RENDEZVOUS SURFACE_STAY) are NOT resets,
+    // so audio crossfades smoothly across LAUNCH -> CISLUNAR -> DESCENT -> ASCENT without glitches.
     const launchStage = snapshot.launch?.activeStage ?? null;
     const lmDocked = Boolean(snapshot.cislunar?.lmDocked);
     const ascentStaged = Boolean(snapshot.ascent?.staged);
@@ -1096,11 +1097,24 @@ export class PeriluneSoundEngine {
       this.prevMissionElapsedSec >= 0;
     const clockNow = useMissionClock ? mission.missionElapsedSec : snapshot.simTimeSec;
     const clockPrev = useMissionClock ? this.prevMissionElapsedSec : this.prevSimTime;
-    const continuousHandoff =
+    const continuousSurfaceAscentHandoff =
+      mission !== null &&
+      useMissionClock &&
       handoffCount !== null &&
       this.prevHandoffCount !== null &&
-      handoffCount > this.prevHandoffCount &&
-      (!useMissionClock || clockNow >= clockPrev - 0.5);
+      handoffCount >= this.prevHandoffCount &&
+      clockNow >= clockPrev - 0.5 &&
+      clockNow - clockPrev <= maxContinuousStepSec &&
+      this.prevStageId === "POWERED_DESCENT" &&
+      stageId === "LUNAR_ASCENT_RENDEZVOUS" &&
+      this.prevPhase === "P68_LANDED" &&
+      (snapshot.phase === "SURFACE_STAY" || snapshot.phase === "ASCENT_BURN");
+    const continuousHandoff =
+      (handoffCount !== null &&
+        this.prevHandoffCount !== null &&
+        handoffCount > this.prevHandoffCount &&
+        (!useMissionClock || clockNow >= clockPrev - 0.5)) ||
+      continuousSurfaceAscentHandoff;
     const handoffReset =
       handoffCount !== null &&
       this.prevHandoffCount !== null &&

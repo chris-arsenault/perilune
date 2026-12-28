@@ -389,7 +389,7 @@ export function FlightStatsBar({
           </span>
         </div>
         <div className="obs-fs-sub">
-          {ascent && ascent.velocityToGoMps > 0.5 ? (
+          {ascent && Number.isFinite(ascent.velocityToGoMps) && ascent.velocityToGoMps > 0.5 ? (
             <span className="obs-fs-sub-item" data-testid="fs-vgo">
               <span className="obs-fs-sub-key">VGO</span>{" "}
               <span className={thrustActive ? "obs-fs-accent--amber" : ""}>

@@ -3667,6 +3667,9 @@ body,
 }
 
 .obs-phone-header {
+  gap: 5px;
+  padding: 0 6px;
+  overflow: hidden;
   background: rgba(6, 10, 17, 0.9);
 }
 
@@ -3675,8 +3678,23 @@ body,
   white-space: nowrap;
 }
 
+.obs-phone-header .obs-pill {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  padding: 2px 5px;
+}
+
+.obs-phone-header .obs-clock-val {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
 .obs-phone-menu-btn {
   margin-left: auto;
+  flex-shrink: 0;
+  min-height: 44px;
 }
 
 .obs-phone-transport {

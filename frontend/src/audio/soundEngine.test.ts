@@ -1009,4 +1009,97 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     engine.playRendezvousRadarLock();
     engine.dispose();
   });
+
+  it("maintains audio continuity across same-frame P68_LANDED -> SURFACE_STAY when handoffCount remains 2 -> 2", () => {
+    const engine = new PeriluneSoundEngine();
+    const stagingSpy = vi.spyOn(engine, "playAscentStaging");
+    const phaseSpy = vi.spyOn(engine, "playPhaseTransition");
+
+    const mkMission = (
+      overrides: Partial<MissionContinuityTelemetry>,
+      propOverrides: Partial<MissionContinuityTelemetry["propellants"]> = {}
+    ): MissionContinuityTelemetry => ({
+      continuousMission: true,
+      activeLeg: "DESCENT",
+      missionElapsedSec: 370_000,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: 7_500,
+        smRcsPropKg: 540,
+        lmDpsFuelKg: 140,
+        lmDpsOxKg: 224,
+        lmApsPropKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+        lmRcsPropKg: 260,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+        lmStaged: false,
+        ...propOverrides,
+      },
+      handoffCount: 2,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+      ascentWindowSec: 447_720,
+      ...overrides,
+    });
+
+    // 1. Landed on Tranquility Base (handoffCount: 2)
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        760,
+        "P68_LANDED",
+        undefined,
+        POWERED_DESCENT_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "DESCENT", missionElapsedSec: 370_000, handoffCount: 2 })
+      )
+    );
+    expect(phaseSpy).not.toHaveBeenCalled();
+
+    // 2. Same-frame handoff P68_LANDED -> SURFACE_STAY with handoffCount staying 2 -> 2
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        0,
+        "SURFACE_STAY",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission({ activeLeg: "ASCENT", missionElapsedSec: 370_001, handoffCount: 2 }),
+        makeAscentAudioState({ staged: false, apsIgnited: false, radarLocked: false })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("descent-tranquility");
+    expect(phaseSpy).toHaveBeenCalledTimes(1);
+    expect(phaseSpy).toHaveBeenCalledWith("SURFACE_STAY");
+    expect(stagingSpy).not.toHaveBeenCalled();
+
+    // 3. Subsequent staging + APS ignition fires playAscentStaging cleanly
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        1,
+        "ASCENT_BURN",
+        undefined,
+        LUNAR_ASCENT_RENDEZVOUS_STAGE,
+        undefined,
+        1,
+        mkMission(
+          { activeLeg: "ASCENT", missionElapsedSec: 370_002, handoffCount: 2 },
+          { lmStaged: true }
+        ),
+        makeAscentAudioState({
+          staged: true,
+          apsIgnited: true,
+          apsThrustN: LM_ASCENT_SPEC.apsThrustVacN,
+        })
+      )
+    );
+    expect(engine.getState().activeStage).toBe("launch-climb");
+    expect(stagingSpy).toHaveBeenCalledTimes(1);
+
+    engine.dispose();
+  });
 });

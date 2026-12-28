@@ -29,6 +29,7 @@ import {
   TRANQUILITY_TERRAIN_META,
   type CameraState,
   type CompanionBodyState,
+  type GraphicsSettings,
   type MissionStageId,
   type ObservatorySnapshot,
   type Quat,
@@ -71,6 +72,12 @@ import {
   type RegionalLunarPatch,
   type TerrainPatchGeometry,
 } from "../geometry/terrainGeometry";
+import {
+  APOLLO11_SUN_DIR_ECI,
+  TRANQUILITY_SUN_DIR_ENU,
+  computePlanetaryEclipseFactor,
+  transformPointMat4Into,
+} from "../lightingMath";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
@@ -82,8 +89,14 @@ import {
   type Mat4,
   type Vec3Mut,
 } from "../math";
-import { PALETTE, XRAY_RGB } from "../palette";
-import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } from "./types";
+import { PALETTE, RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import {
+  SURFACE_MATERIAL_KIND,
+  type CompanionGpuEntry,
+  type SceneContext,
+  type SceneDrawLists,
+  type SceneDriver,
+} from "./types";
 
 interface LunarAscentGpu {
   readonly fullLmLineGpu: GpuLineBuffer;
@@ -110,6 +123,7 @@ interface LunarAscentGpu {
 
 const DEFAULT_FALLBACK_POS_ENU: Vec3 = [0, 0, 5];
 const DEFAULT_MCI_POS: Vec3 = [MOON_RADIUS + 110_000, 0, 0];
+const MOON_ORIGIN_MCI: Vec3 = [0, 0, 0];
 
 /** CG-centered CSM-107 axial offset (`zOffsetM: -5.0 m`). */
 const CSM_CG_Z_OFFSET_M = -5.0;
@@ -295,13 +309,13 @@ export class LunarAscentScene implements SceneDriver {
   private readonly regionalMvpMat = new Float32Array(16);
   private readonly moonModelMat = new Float32Array(16);
   private readonly moonMvpMat = new Float32Array(16);
-  private readonly compModelMat = new Float32Array(16);
 
   // Pre-allocated Float64 scratch vectors (zero per-frame allocations)
   private readonly structOriginScratch: Vec3Mut = [0, 0, 0];
   private readonly compDrawPosScratch: Vec3Mut = [0, 0, 0];
   private readonly moonCamRel: Vec3Mut = [0, 0, 0];
   private readonly moonProxyCenter: Vec3Mut = [0, 0, 0];
+  private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
 
   constructor() {
     // Constant local transform placing CG-centered CSM-107 Columbia nose-to-drogue
@@ -361,13 +375,14 @@ export class LunarAscentScene implements SceneDriver {
     const terrainCraterGpu = linePipeline.createLineBuffer();
     terrainContourGpu.upload(this.terrainGeo.contourBatch, gl.STATIC_DRAW);
     terrainCraterGpu.upload(this.terrainGeo.craterLabelBatch, gl.STATIC_DRAW);
-    const terrainOccluderGpu = linePipeline.createSolidMesh(this.terrainGeo.occluderMesh);
+    const terrainOccluderGpu = linePipeline.createSolidMesh(this.terrainGeo.occluderMesh, false);
     this.terrainDirty = false;
 
     const regionalWireGpu = linePipeline.createLineBuffer();
     const regionalCraterGpu = linePipeline.createLineBuffer();
     const regionalOccluderGpu = linePipeline.createSolidMesh(
-      this.regionalPatch ? this.regionalPatch.occluderMesh : new SolidMeshBuilder().build()
+      this.regionalPatch ? this.regionalPatch.occluderMesh : new SolidMeshBuilder().build(),
+      false
     );
     if (this.regionalPatch) {
       regionalWireGpu.upload(this.regionalPatch.wireframeBatch, gl.DYNAMIC_DRAW);
@@ -469,7 +484,8 @@ export class LunarAscentScene implements SceneDriver {
     overlays: RenderOverlayFlags,
     viewProjMat: Mat4,
     nowMs: number,
-    drawLists: SceneDrawLists
+    drawLists: SceneDrawLists,
+    _graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
@@ -707,13 +723,8 @@ export class LunarAscentScene implements SceneDriver {
             continue;
           }
           const slot = drawLists.acquireCompanionSlot(res.descentOnlyCompanion);
-          mat4ModelBodyToCamRel(
-            comp.positionM,
-            comp.attitude,
-            camera.positionEnuM,
-            this.compModelMat
-          );
-          mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+          mat4ModelBodyToCamRel(comp.positionM, comp.attitude, camera.positionEnuM, slot.modelMat);
+          mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
           drewDescentStage = true;
           continue;
         }
@@ -725,8 +736,8 @@ export class LunarAscentScene implements SceneDriver {
           if (comp.docked || isDocked) {
             // Hard-docked nose-to-drogue atop Eagle's +Z overhead docking hatch!
             const slot = drawLists.acquireCompanionSlot(res.csmCompanion);
-            mat4Multiply(this.vehicleModelMat, this.csmDockedLocalMat, this.compModelMat);
-            mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+            mat4Multiply(this.vehicleModelMat, this.csmDockedLocalMat, slot.modelMat);
+            mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
             drewCsm = true;
             continue;
           }
@@ -783,9 +794,9 @@ export class LunarAscentScene implements SceneDriver {
             this.compDrawPosScratch,
             comp.attitude,
             camera.positionEnuM,
-            this.compModelMat
+            slot.modelMat
           );
-          mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+          mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
           drewCsm = true;
         }
       }
@@ -804,16 +815,16 @@ export class LunarAscentScene implements SceneDriver {
         Math.hypot(dx, dy, dz) <= maxDrawDistM
       ) {
         const slot = drawLists.acquireCompanionSlot(res.descentOnlyCompanion);
-        mat4ModelBodyToCamRel(dsPos, IDENTITY_QUAT, camera.positionEnuM, this.compModelMat);
-        mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+        mat4ModelBodyToCamRel(dsPos, IDENTITY_QUAT, camera.positionEnuM, slot.modelMat);
+        mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
       }
     }
 
     // Fallback: render mated CSM-107 Columbia when docked even if companionBodies omitted it
     if (isInertial && isDocked && !drewCsm) {
       const slot = drawLists.acquireCompanionSlot(res.csmCompanion);
-      mat4Multiply(this.vehicleModelMat, this.csmDockedLocalMat, this.compModelMat);
-      mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+      mat4Multiply(this.vehicleModelMat, this.csmDockedLocalMat, slot.modelMat);
+      mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
     }
 
     // -------------------------------------------------------------------------
@@ -851,24 +862,105 @@ export class LunarAscentScene implements SceneDriver {
     const isCockpit = camera.mode === "COCKPIT_LPD";
     drawLists.bloomIntensity = 0.92;
 
+    // Lighting context: Tranquility grazing Sun (ENU) or lunar-orbital inertial Sun + Moon eclipse (MCI)
+    if (!isInertial) {
+      drawLists.setSunLighting(TRANQUILITY_SUN_DIR_ENU, 1.0);
+      drawLists.setAmbientBounce(0.32, 0.42, 0.56, 0.16);
+    } else {
+      const moonSunVis = computePlanetaryEclipseFactor(
+        originMci,
+        MOON_ORIGIN_MCI,
+        MOON_RADIUS,
+        APOLLO11_SUN_DIR_ECI
+      );
+      drawLists.setSunLighting(APOLLO11_SUN_DIR_ECI, moonSunVis);
+      drawLists.setAmbientBounce(0.24, 0.36, 0.54, 0.15);
+    }
+    drawLists.lighting.timeSec = nowMs * 0.001;
+
+    // Dynamic RS-18 APS plume spill light illuminating Ascent Stage, Descent Stage & Tranquility Base
+    const apsPlumeActive =
+      overlays.thrustAndRcsPlumes &&
+      isStaged &&
+      (Boolean(ascent?.apsIgnited) || Boolean(snapshot?.vehicle.dps.ignited));
+    if (apsPlumeActive) {
+      transformPointMat4Into(this.vehicleModelMat, 0, 0, -1.6, this.plumeLightPosScratch);
+      drawLists.setPlumeLight(
+        this.plumeLightPosScratch[0],
+        this.plumeLightPosScratch[1],
+        this.plumeLightPosScratch[2],
+        1.0,
+        0.62,
+        0.24,
+        1.15,
+        35
+      );
+    }
+
     // =========================================================================
-    // PASS 1 (+ Pass 4 depth pre-pass): Solid Matte-Void Depth Occluders
+    // PASS 1 (+ Pass 4 depth pre-pass): Lit Dark Technical Surfaces & Occluders
     // =========================================================================
     if (!isInertial) {
       if (this.regionalPatch) {
-        drawLists.pushOccluder(res.regionalOccluderGpu, this.regionalMvpMat);
+        drawLists.pushOccluder(
+          res.regionalOccluderGpu,
+          this.regionalMvpMat,
+          this.regionalModelMat,
+          SURFACE_MATERIAL_KIND.LUNAR_TERRAIN,
+          RIM_RGB.lunarTerrain,
+          0.28,
+          false
+        );
       }
-      drawLists.pushOccluder(res.terrainOccluderGpu, this.terrainMvpMat);
+      drawLists.pushOccluder(
+        res.terrainOccluderGpu,
+        this.terrainMvpMat,
+        this.terrainModelMat,
+        SURFACE_MATERIAL_KIND.LUNAR_TERRAIN,
+        RIM_RGB.lunarTerrain,
+        0.25,
+        false
+      );
     } else {
-      drawLists.pushOccluder(res.moonOccluderGpu, this.moonMvpMat);
+      drawLists.pushOccluder(
+        res.moonOccluderGpu,
+        this.moonMvpMat,
+        this.moonModelMat,
+        SURFACE_MATERIAL_KIND.MOON_GLOBE,
+        RIM_RGB.moon,
+        0.52,
+        true,
+        SILHOUETTE_RGBA.moon,
+        1.25
+      );
     }
     if (!isCockpit) {
-      drawLists.pushOccluder(activeVehicleOccluderGpu, this.vehicleMvpMat);
+      drawLists.pushOccluder(
+        activeVehicleOccluderGpu,
+        this.vehicleMvpMat,
+        this.vehicleModelMat,
+        SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+        RIM_RGB.lm,
+        0.56,
+        true,
+        SILHOUETTE_RGBA.vehicle,
+        1.4
+      );
     }
     for (let i = 0; i < drawLists.companionCount; i++) {
       const item = drawLists.companions[i];
       if (item.gpu) {
-        drawLists.pushOccluder(item.gpu.occluderGpu, item.mvp);
+        drawLists.pushOccluder(
+          item.gpu.occluderGpu,
+          item.mvp,
+          item.modelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          item.gpu === res.csmCompanion ? RIM_RGB.vehicle : RIM_RGB.lm,
+          0.48,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.25
+        );
       }
     }
 

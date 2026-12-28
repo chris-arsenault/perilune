@@ -9,6 +9,7 @@ import {
   IDENTITY_QUAT,
   TRANQUILITY_TERRAIN_META,
   type CameraState,
+  type GraphicsSettings,
   type MissionStageId,
   type ObservatorySnapshot,
   type Quat,
@@ -35,6 +36,7 @@ import {
   type SaturnVGeometryState,
   type SaturnVSubAssemblyId,
 } from "../geometry/saturnVGeometry";
+import { KSC_LAUNCH_SUN_DIR_ENU, transformPointMat4Into } from "../lightingMath";
 import { LineSegmentBatch, SolidMeshBuilder } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
@@ -44,9 +46,16 @@ import {
   mat4ModelBodyToCamRel,
   mat4Multiply,
   type Mat4,
+  type Vec3Mut,
 } from "../math";
-import { XRAY_RGB } from "../palette";
-import type { CompanionGpuEntry, SceneContext, SceneDrawLists, SceneDriver } from "./types";
+import { RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import {
+  SURFACE_MATERIAL_KIND,
+  type CompanionGpuEntry,
+  type SceneContext,
+  type SceneDrawLists,
+  type SceneDriver,
+} from "./types";
 
 interface SaturnLaunchGpu {
   readonly saturnVLineGpu: GpuLineBuffer;
@@ -103,14 +112,14 @@ export class SaturnLaunchScene implements SceneDriver {
     includeStowedLm: false,
   };
 
-  // Pre-allocated float32 matrices
+  // Pre-allocated float32 matrices & scratch vectors
   private readonly vehicleModelMat = new Float32Array(16);
   private readonly vehicleMvpMat = new Float32Array(16);
   private readonly kscModelMat = new Float32Array(16);
   private readonly kscMvpMat = new Float32Array(16);
   private readonly earthModelMat = new Float32Array(16);
   private readonly earthMvpMat = new Float32Array(16);
-  private readonly compModelMat = new Float32Array(16);
+  private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
 
   initGpu(ctx: SceneContext): void {
     if (this.gpu) {
@@ -122,14 +131,14 @@ export class SaturnLaunchScene implements SceneDriver {
     this.gpu = {
       saturnVLineGpu: linePipeline.createLineBuffer(),
       stowedLmLineGpu: linePipeline.createLineBuffer(),
-      saturnVOccluderGpu: linePipeline.createSolidMesh(emptySolid),
+      saturnVOccluderGpu: linePipeline.createSolidMesh(emptySolid, true),
       worldOverlayGpu: linePipeline.createLineBuffer(),
       plumeGpu: linePipeline.createLineBuffer(),
       kscPadLineGpu: linePipeline.createLineBuffer(),
       kscCoastLineGpu: linePipeline.createLineBuffer(),
-      kscPadOccluderGpu: linePipeline.createSolidMesh(emptySolid),
+      kscPadOccluderGpu: linePipeline.createSolidMesh(emptySolid, false),
       earthGridGpu: linePipeline.createLineBuffer(),
-      earthOccluderGpu: linePipeline.createSolidMesh(emptySolid),
+      earthOccluderGpu: linePipeline.createSolidMesh(emptySolid, false),
       detachedSubAssemblies: new Map<SaturnVSubAssemblyId, CompanionGpuEntry>(),
     };
 
@@ -200,7 +209,8 @@ export class SaturnLaunchScene implements SceneDriver {
     overlays: RenderOverlayFlags,
     viewProjMat: Mat4,
     nowMs: number,
-    drawLists: SceneDrawLists
+    drawLists: SceneDrawLists,
+    _graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
@@ -301,13 +311,8 @@ export class SaturnLaunchScene implements SceneDriver {
         }
         const compGpu = this.getOrCreateDetachedCompanionGpu(ctx, res, part);
         const slot = drawLists.acquireCompanionSlot(compGpu);
-        mat4ModelBodyToCamRel(
-          comp.positionM,
-          comp.attitude,
-          camera.positionEnuM,
-          this.compModelMat
-        );
-        mat4Multiply(viewProjMat, this.compModelMat, slot.mvp);
+        mat4ModelBodyToCamRel(comp.positionM, comp.attitude, camera.positionEnuM, slot.modelMat);
+        mat4Multiply(viewProjMat, slot.modelMat, slot.mvp);
       }
     }
 
@@ -332,20 +337,91 @@ export class SaturnLaunchScene implements SceneDriver {
     const isCockpit = camera.mode === "COCKPIT_LPD";
     drawLists.bloomIntensity = 0.95;
 
-    // PASS 1 (+ Pass 4 depth pre-pass): Solid Matte-Void Depth Occluders
+    // Lighting context: KSC morning Sun (13:32 UTC) + dynamic F-1 / J-2 plume spill light
+    drawLists.setSunLighting(KSC_LAUNCH_SUN_DIR_ENU, 1.0);
+    const altFade = clamp(1 - Math.max(0, refPosEnu[2]) / 45_000, 0, 1);
+    drawLists.setAmbientBounce(0.24, 0.38, 0.56, 0.14 + 0.22 * altFade);
+    drawLists.lighting.timeSec = nowMs * 0.001;
+
+    if (overlays.thrustAndRcsPlumes && this.svState.engineThrustN > 1_000) {
+      const isSic = this.svState.activeStage === 1;
+      const plumeZBody = isSic ? -5.0 : this.svState.activeStage === 2 ? 37.5 : 63.5;
+      transformPointMat4Into(this.vehicleModelMat, 0, 0, plumeZBody, this.plumeLightPosScratch);
+      if (isSic) {
+        drawLists.setPlumeLight(
+          this.plumeLightPosScratch[0],
+          this.plumeLightPosScratch[1],
+          this.plumeLightPosScratch[2],
+          1.0,
+          0.62,
+          0.22,
+          1.35,
+          90
+        );
+      } else {
+        drawLists.setPlumeLight(
+          this.plumeLightPosScratch[0],
+          this.plumeLightPosScratch[1],
+          this.plumeLightPosScratch[2],
+          0.42,
+          0.84,
+          1.0,
+          0.95,
+          55
+        );
+      }
+    }
+
+    // PASS 1 (+ Pass 4 depth pre-pass): Lit Dark Technical Surfaces & Depth Occluders
     if (this.earthShell) {
-      drawLists.pushOccluder(res.earthOccluderGpu, this.earthMvpMat);
+      drawLists.pushOccluder(
+        res.earthOccluderGpu,
+        this.earthMvpMat,
+        this.earthModelMat,
+        SURFACE_MATERIAL_KIND.EARTH_GLOBE,
+        RIM_RGB.earth,
+        0.55,
+        false
+      );
     }
     if (this.kscPadGeo) {
-      drawLists.pushOccluder(res.kscPadOccluderGpu, this.kscMvpMat);
+      drawLists.pushOccluder(
+        res.kscPadOccluderGpu,
+        this.kscMvpMat,
+        this.kscModelMat,
+        SURFACE_MATERIAL_KIND.KSC_PAD,
+        RIM_RGB.kscPad,
+        0.24,
+        false
+      );
     }
     if (!isCockpit) {
-      drawLists.pushOccluder(res.saturnVOccluderGpu, this.vehicleMvpMat);
+      drawLists.pushOccluder(
+        res.saturnVOccluderGpu,
+        this.vehicleMvpMat,
+        this.vehicleModelMat,
+        SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+        RIM_RGB.vehicle,
+        0.52,
+        true,
+        SILHOUETTE_RGBA.vehicle,
+        1.45
+      );
     }
     for (let i = 0; i < drawLists.companionCount; i++) {
       const item = drawLists.companions[i];
       if (item.gpu) {
-        drawLists.pushOccluder(item.gpu.occluderGpu, item.mvp);
+        drawLists.pushOccluder(
+          item.gpu.occluderGpu,
+          item.mvp,
+          item.modelMat,
+          SURFACE_MATERIAL_KIND.VEHICLE_HULL,
+          RIM_RGB.vehicle,
+          0.42,
+          true,
+          SILHOUETTE_RGBA.vehicle,
+          1.25
+        );
       }
     }
 

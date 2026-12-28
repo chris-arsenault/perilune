@@ -7,8 +7,10 @@
 import { describe, expect, it } from "vitest";
 import {
   CISLUNAR_LOI_STAGE,
+  CLASSIC_GRAPHICS_SETTINGS,
   CM_REENTRY_SPEC,
   CSM_SPEC,
+  DEFAULT_GRAPHICS_SETTINGS,
   DEG_TO_RAD,
   EARTH_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_MOON_DISTANCE_M,
@@ -24,6 +26,7 @@ import {
   SATURN_V_GEOMETRY,
   SIVB_TLI_SPEC,
   TEI_REENTRY_SPLASHDOWN_STAGE,
+  createDefaultGraphicsSettings,
   evaluateCanonicalTranquilityReliefM,
   evaluateLunarCurvatureDropM,
   APOLLO11_REGIONAL_CRATERS,
@@ -153,7 +156,20 @@ import {
   lunarCurvatureDropM,
   regionalPatchKeysEqual,
 } from "./geometry/terrainGeometry";
-import { LINE_INSTANCE_STRIDE_FLOATS, LineSegmentBatch, SolidMeshBuilder } from "./lineBuffer";
+import {
+  APOLLO11_SUN_DIR_ECI,
+  SOLAR_ANGULAR_RADIUS_RAD,
+  computeCislunarSunVisibility,
+  computePlanetaryEclipseFactor,
+} from "./lightingMath";
+import {
+  LINE_INSTANCE_STRIDE_FLOATS,
+  LineSegmentBatch,
+  SILHOUETTE_INSTANCE_STRIDE_FLOATS,
+  SolidMeshBuilder,
+  computeSolidMeshNormals,
+  extractSilhouetteEdges,
+} from "./lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "./linePipeline";
 import {
   bodyPointToWorldEnu,
@@ -178,6 +194,7 @@ import {
   CmReentryScene,
   LunarAscentScene,
   LunarDescentScene,
+  SURFACE_MATERIAL_KIND,
   SaturnLaunchScene,
   SceneDrawLists,
   createSceneDriver,
@@ -6561,6 +6578,703 @@ describe("Cislunar & Return 2-Body Earth-Moon Overview, Planetary Containment & 
     assertAllFinite(reentryOvBatch.getDataView());
 
     cislunarScene.dispose();
+    reentryScene.dispose();
+  });
+});
+
+// ============================================================================
+// PHASE 1 RENDERING ENGINE UPGRADES: GRAPHICS SETTINGS, NORMALS, SILHOUETTES,
+// ANALYTICAL ECLIPSE SHADOWS & ALL-5-STAGE LIGHTING/SURFACE WIRING
+// ============================================================================
+
+describe("Phase 1 GraphicsSettings contracts", () => {
+  it("defaults all 8 upgrade flags to true and CLASSIC_GRAPHICS_SETTINGS to false", () => {
+    const keys = [
+      "litSurfaces",
+      "dynamicLighting",
+      "rayMarchedAtmosphere",
+      "rayTracedShadows",
+      "volumetricPlumes",
+      "silhouetteContours",
+      "proceduralSurfaceFx",
+      "hdrFilmicBloom",
+    ] as const;
+
+    const defaults = createDefaultGraphicsSettings();
+    expect(Object.keys(defaults).sort()).toEqual([...keys].sort());
+    for (const k of keys) {
+      expect(DEFAULT_GRAPHICS_SETTINGS[k]).toBe(true);
+      expect(defaults[k]).toBe(true);
+      expect(CLASSIC_GRAPHICS_SETTINGS[k]).toBe(false);
+    }
+
+    // Mutating returned object does not mutate shared DEFAULT_GRAPHICS_SETTINGS
+    defaults.litSurfaces = false;
+    defaults.silhouetteContours = false;
+    expect(DEFAULT_GRAPHICS_SETTINGS.litSurfaces).toBe(true);
+    expect(DEFAULT_GRAPHICS_SETTINGS.silhouetteContours).toBe(true);
+  });
+});
+
+describe("computeSolidMeshNormals & extractSilhouetteEdges", () => {
+  it("computes outward unit vertex normals with zero NaNs on spheres, cylinders, boxes, and terrain", () => {
+    // 1. Unit celestial sphere
+    const sphere = buildCelestialSphereOccluder(14, 24, 1.0);
+    const sphereNormals = computeSolidMeshNormals(sphere);
+    expect(sphereNormals.length).toBe(sphere.positions.length);
+    assertAllFinite(sphereNormals);
+    for (let v = 0; v < sphere.positions.length; v += 3) {
+      const len = Math.hypot(sphereNormals[v], sphereNormals[v + 1], sphereNormals[v + 2]);
+      expect(len).toBeCloseTo(1, 5);
+      // Outward normal aligns tightly with radial position on unit sphere
+      const dot =
+        sphere.positions[v] * sphereNormals[v] +
+        sphere.positions[v + 1] * sphereNormals[v + 1] +
+        sphere.positions[v + 2] * sphereNormals[v + 2];
+      expect(dot).toBeGreaterThan(0.95);
+    }
+
+    // 2. Cylinder / frustum
+    const cylBuilder = new SolidMeshBuilder();
+    addSolidFrustum(cylBuilder, -2, 2, 1.5, 1.0, 16);
+    const cyl = cylBuilder.build();
+    const cylNormals = computeSolidMeshNormals(cyl);
+    expect(cylNormals.length).toBe(cyl.positions.length);
+    assertAllFinite(cylNormals);
+    for (let v = 0; v < cylNormals.length; v += 3) {
+      expect(Math.hypot(cylNormals[v], cylNormals[v + 1], cylNormals[v + 2])).toBeCloseTo(1, 5);
+    }
+
+    // 3. Box
+    const boxBuilder = new SolidMeshBuilder();
+    addSolidBox(boxBuilder, -1, 1, -2, 2, -0.5, 0.5);
+    const box = boxBuilder.build();
+    const boxNormals = computeSolidMeshNormals(box);
+    expect(boxNormals.length).toBe(box.positions.length);
+    assertAllFinite(boxNormals);
+    for (let v = 0; v < boxNormals.length; v += 3) {
+      expect(Math.hypot(boxNormals[v], boxNormals[v + 1], boxNormals[v + 2])).toBeCloseTo(1, 5);
+      const dot =
+        box.positions[v] * boxNormals[v] +
+        box.positions[v + 1] * boxNormals[v + 1] +
+        box.positions[v + 2] * boxNormals[v + 2];
+      expect(dot).toBeGreaterThan(0);
+    }
+
+    // 4. Tranquility Base lunar terrain patch (normals point generally upward +Z)
+    const terrain = buildTerrainPatchGeometry(TRANQUILITY_TERRAIN_META);
+    const terrainNormals = computeSolidMeshNormals(terrain.occluderMesh);
+    expect(terrainNormals.length).toBe(terrain.occluderMesh.positions.length);
+    assertAllFinite(terrainNormals);
+    for (let v = 0; v < terrainNormals.length; v += 3) {
+      expect(
+        Math.hypot(terrainNormals[v], terrainNormals[v + 1], terrainNormals[v + 2])
+      ).toBeCloseTo(1, 5);
+      expect(terrainNormals[v + 2]).toBeGreaterThan(0.35);
+    }
+
+    // 5. Degenerate zero-area triangle falls back cleanly to [0, 0, 1] with zero NaNs
+    const degenNormals = computeSolidMeshNormals({
+      positions: new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+    });
+    assertAllFinite(degenNormals);
+    expect(degenNormals[2]).toBe(1);
+  });
+
+  it("extracts silhouette-candidate edges, skips flat coplanar quad diagonals, and marks open boundaries", () => {
+    // 1. Flat 2-triangle quad: interior diagonal is coplanar (skipped!), 4 outer boundary edges kept with nB = -nA
+    const quadBuilder = new SolidMeshBuilder();
+    const i0 = quadBuilder.addVertex(0, 0, 0);
+    const i1 = quadBuilder.addVertex(1, 0, 0);
+    const i2 = quadBuilder.addVertex(1, 1, 0);
+    const i3 = quadBuilder.addVertex(0, 1, 0);
+    quadBuilder.addQuad(i0, i1, i2, i3);
+    const quadSil = extractSilhouetteEdges(quadBuilder.build());
+    assertAllFinite(quadSil);
+    expect(quadSil.length / SILHOUETTE_INSTANCE_STRIDE_FLOATS).toBe(4);
+    for (let e = 0; e < 4; e++) {
+      const o = e * SILHOUETTE_INSTANCE_STRIDE_FLOATS;
+      // Boundary edge: nA = (0, 0, 1), nB = (0, 0, -1)
+      expect(quadSil[o + 8]).toBeCloseTo(1, 5);
+      expect(quadSil[o + 11]).toBeCloseTo(-1, 5);
+    }
+
+    // 2. Closed box: 12 cube crease edges (all 6 face diagonals are coplanar and skipped!)
+    const boxBuilder = new SolidMeshBuilder();
+    addSolidBox(boxBuilder, -1, 1, -1, 1, -1, 1);
+    const boxSil = extractSilhouetteEdges(boxBuilder.build());
+    assertAllFinite(boxSil);
+    expect(boxSil.length / SILHOUETTE_INSTANCE_STRIDE_FLOATS).toBe(12);
+    for (let e = 0; e < 12; e++) {
+      const o = e * SILHOUETTE_INSTANCE_STRIDE_FLOATS;
+      const dotAB =
+        boxSil[o + 6] * boxSil[o + 9] +
+        boxSil[o + 7] * boxSil[o + 10] +
+        boxSil[o + 8] * boxSil[o + 11];
+      expect(Math.abs(dotAB)).toBeLessThan(1e-4);
+    }
+
+    // 3. Curved celestial sphere & spacecraft occluders produce rich silhouette edge sets
+    const sphereSil = extractSilhouetteEdges(buildCelestialSphereOccluder(12, 20, 1.0));
+    assertAllFinite(sphereSil);
+    expect(sphereSil.length / SILHOUETTE_INSTANCE_STRIDE_FLOATS).toBeGreaterThan(200);
+
+    const lmSil = extractSilhouetteEdges(buildLmOccluderMesh());
+    assertAllFinite(lmSil);
+    expect(lmSil.length / SILHOUETTE_INSTANCE_STRIDE_FLOATS).toBeGreaterThan(40);
+  });
+});
+
+describe("Analytical Sun-Earth/Moon eclipse umbra & penumbra shadow math", () => {
+  it("returns 1.0 in full sun, 0.0 in deep umbra, and monotonic (0, 1) across the solar penumbra", () => {
+    const sunDir: Vec3 = [1, 0, 0];
+    const bodyPos: Vec3 = [0, 0, 0];
+    const R = MOON_RADIUS;
+
+    // Sunward side of Moon -> full sunlight
+    expect(computePlanetaryEclipseFactor([R + 110_000, 0, 0], bodyPos, R, sunDir)).toBe(1.0);
+
+    // Directly behind Moon (far-side LLO at 110 km altitude) -> deep umbra (0.0)
+    expect(computePlanetaryEclipseFactor([-(R + 110_000), 0, 0], bodyPos, R, sunDir)).toBe(0.0);
+
+    // Sample across the penumbra cone at constant radial distance d = 4 * R behind the Moon
+    const dist = 4 * R;
+    const thetaBody = Math.asin(R / dist);
+    const sampleAtSep = (sepRad: number): number =>
+      computePlanetaryEclipseFactor(
+        [-dist * Math.cos(sepRad), dist * Math.sin(sepRad), 0],
+        bodyPos,
+        R,
+        sunDir
+      );
+
+    const vUmbra = sampleAtSep(thetaBody - SOLAR_ANGULAR_RADIUS_RAD * 1.15);
+    const vLow = sampleAtSep(thetaBody - SOLAR_ANGULAR_RADIUS_RAD * 0.45);
+    const vMid = sampleAtSep(thetaBody);
+    const vHigh = sampleAtSep(thetaBody + SOLAR_ANGULAR_RADIUS_RAD * 0.45);
+    const vSun = sampleAtSep(thetaBody + SOLAR_ANGULAR_RADIUS_RAD * 1.15);
+
+    expect(vUmbra).toBe(0);
+    expect(vLow).toBeGreaterThan(0);
+    expect(vLow).toBeLessThan(vMid);
+    expect(vMid).toBeCloseTo(0.5, 1);
+    expect(vMid).toBeLessThan(vHigh);
+    expect(vHigh).toBeLessThan(1);
+    expect(vSun).toBe(1);
+
+    // Combined cislunar eclipse detects both Earth shadow and Moon shadow
+    const moonPos: Vec3 = [EARTH_MOON_DISTANCE_M, 0, 0];
+    const behindEarth: Vec3 = [
+      -APOLLO11_SUN_DIR_ECI[0] * (EARTH_RADIUS + 200_000),
+      -APOLLO11_SUN_DIR_ECI[1] * (EARTH_RADIUS + 200_000),
+      -APOLLO11_SUN_DIR_ECI[2] * (EARTH_RADIUS + 200_000),
+    ];
+    expect(computeCislunarSunVisibility(behindEarth, moonPos, APOLLO11_SUN_DIR_ECI)).toBe(0);
+
+    const behindMoon: Vec3 = [
+      moonPos[0] - APOLLO11_SUN_DIR_ECI[0] * (MOON_RADIUS + 110_000),
+      moonPos[1] - APOLLO11_SUN_DIR_ECI[1] * (MOON_RADIUS + 110_000),
+      moonPos[2] - APOLLO11_SUN_DIR_ECI[2] * (MOON_RADIUS + 110_000),
+    ];
+    expect(computeCislunarSunVisibility(behindMoon, moonPos, APOLLO11_SUN_DIR_ECI)).toBe(0);
+
+    const sunlitCoast: Vec3 = [EARTH_MOON_DISTANCE_M * 0.5, 50_000_000, 0];
+    expect(computeCislunarSunVisibility(sunlitCoast, moonPos, APOLLO11_SUN_DIR_ECI)).toBe(1);
+  });
+});
+
+describe("VectorRendererHandle GraphicsSettings & all-5-stage lit/silhouette pipeline", () => {
+  function makeMockWebGL2Context(): {
+    gl: WebGL2RenderingContext;
+    drawInstancedCalls: number;
+    drawElementsCalls: number;
+    uniform1fHistory: Map<string, number[]>;
+  } {
+    const uniform1fHistory = new Map<string, number[]>();
+    const locToName = new WeakMap<object, string>();
+    let drawInstancedCalls = 0;
+    let drawElementsCalls = 0;
+    const noop = () => {};
+
+    const glStub: Record<string, unknown> = {
+      VERTEX_SHADER: 0x8b31,
+      FRAGMENT_SHADER: 0x8b30,
+      COMPILE_STATUS: 0x8b81,
+      LINK_STATUS: 0x8b82,
+      ARRAY_BUFFER: 0x8892,
+      ELEMENT_ARRAY_BUFFER: 0x8893,
+      STATIC_DRAW: 0x88e4,
+      DYNAMIC_DRAW: 0x88e8,
+      FLOAT: 0x1406,
+      UNSIGNED_INT: 0x1405,
+      TRIANGLES: 0x0004,
+      POINTS: 0x0000,
+      FRAMEBUFFER: 0x8d40,
+      RENDERBUFFER: 0x8d41,
+      TEXTURE_2D: 0x0de1,
+      TEXTURE0: 0x84c0,
+      RGBA: 0x1908,
+      RGBA16F: 0x881a,
+      HALF_FLOAT: 0x140b,
+      UNSIGNED_BYTE: 0x1401,
+      DEPTH_COMPONENT24: 0x81a6,
+      COLOR_ATTACHMENT0: 0x8ce0,
+      DEPTH_ATTACHMENT: 0x8d00,
+      FRAMEBUFFER_COMPLETE: 0x8cd5,
+      TEXTURE_MIN_FILTER: 0x2801,
+      TEXTURE_MAG_FILTER: 0x2800,
+      TEXTURE_WRAP_S: 0x2802,
+      TEXTURE_WRAP_T: 0x2803,
+      LINEAR: 0x2601,
+      CLAMP_TO_EDGE: 0x812f,
+      COLOR_BUFFER_BIT: 0x4000,
+      DEPTH_BUFFER_BIT: 0x0100,
+      DEPTH_TEST: 0x0b71,
+      LEQUAL: 0x0203,
+      GREATER: 0x0204,
+      BLEND: 0x0be2,
+      CULL_FACE: 0x0b44,
+      POLYGON_OFFSET_FILL: 0x8037,
+      SRC_ALPHA: 0x0302,
+      ONE_MINUS_SRC_ALPHA: 0x0303,
+      ONE: 1,
+
+      isContextLost: () => false,
+      getExtension: () => null,
+      createShader: () => ({}),
+      shaderSource: noop,
+      compileShader: noop,
+      getShaderParameter: () => true,
+      getShaderInfoLog: () => "",
+      deleteShader: noop,
+      createProgram: () => ({}),
+      attachShader: noop,
+      linkProgram: noop,
+      getProgramParameter: () => true,
+      getProgramInfoLog: () => "",
+      deleteProgram: noop,
+      getUniformLocation: (_prog: unknown, name: string) => {
+        const loc = { name };
+        locToName.set(loc, name);
+        return loc;
+      },
+      createVertexArray: () => ({}),
+      bindVertexArray: noop,
+      deleteVertexArray: noop,
+      createBuffer: () => ({}),
+      bindBuffer: noop,
+      bufferData: noop,
+      bufferSubData: noop,
+      deleteBuffer: noop,
+      enableVertexAttribArray: noop,
+      vertexAttribPointer: noop,
+      vertexAttribDivisor: noop,
+      createFramebuffer: () => ({}),
+      bindFramebuffer: noop,
+      deleteFramebuffer: noop,
+      createRenderbuffer: () => ({}),
+      bindRenderbuffer: noop,
+      renderbufferStorage: noop,
+      framebufferRenderbuffer: noop,
+      deleteRenderbuffer: noop,
+      createTexture: () => ({}),
+      bindTexture: noop,
+      activeTexture: noop,
+      texParameteri: noop,
+      texImage2D: noop,
+      framebufferTexture2D: noop,
+      deleteTexture: noop,
+      checkFramebufferStatus: () => 0x8cd5,
+      viewport: noop,
+      colorMask: noop,
+      depthMask: noop,
+      clearColor: noop,
+      clearDepth: noop,
+      clear: noop,
+      enable: noop,
+      disable: noop,
+      depthFunc: noop,
+      blendFunc: noop,
+      polygonOffset: noop,
+      useProgram: noop,
+      uniformMatrix4fv: noop,
+      uniform1i: noop,
+      uniform1f: (loc: object | null, val: number) => {
+        if (loc) {
+          const name = locToName.get(loc);
+          if (name) {
+            const arr = uniform1fHistory.get(name) ?? [];
+            arr.push(val);
+            uniform1fHistory.set(name, arr);
+          }
+        }
+      },
+      uniform2f: noop,
+      uniform3f: noop,
+      uniform4f: noop,
+      drawArrays: noop,
+      drawElements: () => {
+        drawElementsCalls += 1;
+      },
+      drawArraysInstanced: () => {
+        drawInstancedCalls += 1;
+      },
+    };
+
+    return {
+      gl: glStub as unknown as WebGL2RenderingContext,
+      get drawInstancedCalls() {
+        return drawInstancedCalls;
+      },
+      get drawElementsCalls() {
+        return drawElementsCalls;
+      },
+      uniform1fHistory,
+    };
+  }
+
+  function makePhase1CislunarSnapshot(opts?: {
+    positionEciM?: Vec3;
+    moonPositionEciM?: Vec3;
+    stackConfig?: CislunarStackConfig;
+    engineIgnited?: boolean;
+  }): ObservatorySnapshot {
+    const posEci: Vec3 = opts?.positionEciM ?? [EARTH_MOON_DISTANCE_M - 1_850_000, 120_000, 0];
+    const moonPosEci: Vec3 = opts?.moonPositionEciM ?? [EARTH_MOON_DISTANCE_M, 0, 0];
+    const base = makeMockSnapshot(posEci);
+    const engineIgnited = opts?.engineIgnited ?? true;
+    const earthDist = vec3Length(posEci);
+    const moonDist = vec3Length(vec3Sub(posEci, moonPosEci));
+    return {
+      ...base,
+      stage: { ...CISLUNAR_LOI_STAGE, frame: EARTH_INERTIAL_FRAME_DESCRIPTOR },
+      phase: "LOI_BURN",
+      cislunar: {
+        stackConfig: opts?.stackConfig ?? "CSM_LM_DOCKED",
+        activeEngine: "SPS",
+        engineIgnited,
+        engineThrustN: engineIgnited ? CSM_SPEC.spsThrustVacN : 0,
+        engineIspSec: CSM_SPEC.spsIspVacSec,
+        gimbalPitchRad: 0,
+        gimbalYawRad: 0,
+        s4bPropellantKg: 0,
+        s4bPropellantInitialKg: SIVB_TLI_SPEC.initialPropellantKg,
+        spsPropellantKg: 14_500,
+        spsPropellantInitialKg: CSM_SPEC.spsPropellantLoadedKg,
+        smRcsPropellantKg: 540,
+        dominantBody: "MOON",
+        earthDistanceM: earthDist,
+        earthAltitudeM: earthDist - EARTH_RADIUS,
+        earthSpeedMps: 1_800,
+        moonPositionEciM: moonPosEci,
+        moonVelocityEciMps: [0, 1_022, 0],
+        moonDistanceM: moonDist,
+        moonAltitudeM: moonDist - MOON_RADIUS,
+        moonRelativeSpeedMps: 2_380,
+        lunarPeriluneAltM: 112_000,
+        timeToPeriluneSec: 420,
+        losBehindMoon: true,
+        slaPanelsDeployed: true,
+        lmDocked: true,
+        dockingRangeM: 0,
+        dockingClosureMps: 0,
+        vgoMps: engineIgnited ? 420 : 0,
+        burnDurationSec: engineIgnited ? 185 : 0,
+        ptcRollActive: !engineIgnited,
+        coastIntegratorActive: !engineIgnited,
+      },
+    };
+  }
+
+  function makePhase1AscentSnapshot(opts?: {
+    staged?: boolean;
+    apsIgnited?: boolean;
+  }): ObservatorySnapshot {
+    const base = makeMockSnapshot([0, 0, 240]);
+    const staged = opts?.staged ?? true;
+    const apsIgnited = opts?.apsIgnited ?? true;
+    return {
+      ...base,
+      stage: { ...LUNAR_ASCENT_RENDEZVOUS_STAGE, frame: base.stage.frame },
+      phase: "ASCENT_BURN",
+      ascent: {
+        staged,
+        apsIgnited,
+        apsThrustN: apsIgnited ? LM_ASCENT_SPEC.apsThrustVacN : 0,
+        apsIspSec: LM_ASCENT_SPEC.apsIspVacSec,
+        apsPropellantKg: 1_800,
+        apsPropellantInitialKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+        apsPropellantPct: 76,
+        burnElapsedSec: 40,
+        targetInsertionAltM: LM_ASCENT_SPEC.targetInsertionAltM,
+        targetHorizVelMps: 1_685,
+        velocityToGoMps: 1_200,
+        timeToCutoffSec: 300,
+        csmRangeM: 112_000,
+        csmRangeRateMps: -20,
+        csmElevationDeg: 26,
+        csmPhaseAngleDeg: 8,
+        csmAltitudeM: LM_ASCENT_SPEC.nominalCsmOrbitAltM,
+        deltaAltitudeM: 110_000,
+        radarLocked: false,
+        activeManeuver: "P12_ASCENT",
+        nextManeuverEtaSec: 400,
+        nextManeuverDvMps: 15,
+        docked: false,
+        descentStagePosEnuM: [0, 0, 0],
+        lunarOrbitPeriluneAltM: -1_200_000,
+        lunarOrbitApoluneAltM: 18_300,
+        lunarOrbitEccentricity: 0.9,
+      },
+    };
+  }
+
+  it("round-trips setGraphicsSettings / getGraphicsSettings and toggles all upgrades cleanly across all 5 stages", () => {
+    const mockGl = makeMockWebGL2Context();
+    const stubCanvas = {
+      width: 640,
+      height: 360,
+      clientWidth: 640,
+      clientHeight: 360,
+      getContext: (contextId: string) => (contextId === "webgl2" ? mockGl.gl : null),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = createVectorRenderer(stubCanvas);
+    expect(renderer.getGraphicsSettings()).toEqual(DEFAULT_GRAPHICS_SETTINGS);
+
+    // Partial update preserves other flags and returns defensive copy
+    renderer.setGraphicsSettings({ litSurfaces: false, silhouetteContours: false });
+    const afterPartial = renderer.getGraphicsSettings();
+    expect(afterPartial.litSurfaces).toBe(false);
+    expect(afterPartial.silhouetteContours).toBe(false);
+    expect(afterPartial.dynamicLighting).toBe(true);
+    expect(afterPartial.rayTracedShadows).toBe(true);
+    afterPartial.dynamicLighting = false;
+    expect(renderer.getGraphicsSettings().dynamicLighting).toBe(true);
+
+    // Render all 5 stages with BOTH DEFAULT_GRAPHICS_SETTINGS and CLASSIC_GRAPHICS_SETTINGS
+    const stageSnapshots: ObservatorySnapshot[] = [
+      makeMockLaunchSnapshot({ activeStage: 1, engineThrustN: 34_000_000 }),
+      makePhase1CislunarSnapshot({ stackConfig: "CSM_LM_DOCKED" }),
+      makeMockSnapshot([150, -10, 90]),
+      makePhase1AscentSnapshot({ staged: true, apsIgnited: true }),
+      makeMockReentrySnapshot({
+        phase: "ENTRY_PLASMA",
+        recoveryEnu: true,
+        plasmaIntensity: 0.9,
+        heatShieldTempK: 2_400,
+      }),
+    ];
+
+    renderer.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+
+    // 1. All upgrades ON -> Pass 1 sets uLitSurfaces = 1.0 and Pass 3 renders silhouette contours
+    renderer.setGraphicsSettings(DEFAULT_GRAPHICS_SETTINGS);
+    let nowMs = 100;
+    for (const snap of stageSnapshots) {
+      mockGl.uniform1fHistory.clear();
+      renderer.updateSnapshot(snap);
+      renderer.render(nowMs);
+      nowMs += 16.67;
+
+      const litVals = mockGl.uniform1fHistory.get("uLitSurfaces") ?? [];
+      expect(litVals).toContain(1.0);
+      expect(mockGl.drawElementsCalls).toBeGreaterThan(0);
+      expect(mockGl.drawInstancedCalls).toBeGreaterThan(0);
+    }
+
+    // 2. Classic mode (all upgrades OFF) -> Pass 1 strictly emits uLitSurfaces = 0.0 everywhere
+    renderer.setGraphicsSettings(CLASSIC_GRAPHICS_SETTINGS);
+    for (const snap of stageSnapshots) {
+      mockGl.uniform1fHistory.clear();
+      renderer.updateSnapshot(snap);
+      renderer.render(nowMs);
+      nowMs += 16.67;
+
+      const litVals = mockGl.uniform1fHistory.get("uLitSurfaces") ?? [];
+      expect(litVals.length).toBeGreaterThan(0);
+      expect(litVals.every((v) => v === 0.0)).toBe(true);
+    }
+
+    renderer.dispose();
+  });
+
+  it("populates lighting state and surface kinds across all 5 SceneDrivers", () => {
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+    const stubGl = { STATIC_DRAW: 0, DYNAMIC_DRAW: 1 } as unknown as WebGL2RenderingContext;
+    const stubCtx = {
+      gl: stubGl,
+      linePipeline: {
+        createLineBuffer: () =>
+          ({
+            segmentCount: 0,
+            upload(b: LineSegmentBatch) {
+              (this as { segmentCount: number }).segmentCount = b.segmentCount;
+            },
+            dispose: () => {},
+          }) as unknown as GpuLineBuffer,
+        createSolidMesh: (data: { indices: Uint32Array }) =>
+          ({
+            indexCount: data.indices.length,
+            silhouetteEdgeCount: data.indices.length > 0 ? 12 : 0,
+            upload(next: { indices: Uint32Array }) {
+              (this as { indexCount: number }).indexCount = next.indices.length;
+            },
+            dispose: () => {},
+          }) as unknown as GpuSolidMesh,
+      } as unknown as LinePipeline,
+    };
+
+    const camCtrl = new CameraController();
+    const overlays = createDefaultOverlayFlags();
+
+    // 1. Launch scene: active F-1 plume spill light + Saturn V silhouette
+    const launchScene = new SaturnLaunchScene();
+    launchScene.initGpu(stubCtx);
+    const launchSnap = makeMockLaunchSnapshot({
+      activeStage: 1,
+      engineThrustN: 34_000_000,
+    });
+    camCtrl.update(launchSnap, 1 / 60);
+    drawLists.reset();
+    launchScene.prepareFrame(
+      stubCtx,
+      launchSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      1000,
+      drawLists
+    );
+    expect(drawLists.lighting.plumeLightIntensity).toBeGreaterThan(1.0);
+    expect(
+      drawLists.occluders
+        .slice(0, drawLists.occluderCount)
+        .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.VEHICLE_HULL && o.drawSilhouette)
+    ).toBe(true);
+    launchScene.dispose();
+
+    // 2. Cislunar scene: Earth + Moon globes + eclipse visibility
+    const cislunarScene = new CislunarScene();
+    cislunarScene.initGpu(stubCtx);
+    const moonPos: Vec3 = [EARTH_MOON_DISTANCE_M, 0, 0];
+    const eclipsedSnap = makePhase1CislunarSnapshot({
+      stackConfig: "CSM_LM_DOCKED",
+      positionEciM: [
+        moonPos[0] - APOLLO11_SUN_DIR_ECI[0] * (MOON_RADIUS + 110_000),
+        moonPos[1] - APOLLO11_SUN_DIR_ECI[1] * (MOON_RADIUS + 110_000),
+        moonPos[2] - APOLLO11_SUN_DIR_ECI[2] * (MOON_RADIUS + 110_000),
+      ],
+      moonPositionEciM: moonPos,
+    });
+    camCtrl.update(eclipsedSnap, 1 / 60);
+    drawLists.reset();
+    cislunarScene.prepareFrame(
+      stubCtx,
+      eclipsedSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      2000,
+      drawLists
+    );
+    expect(drawLists.lighting.sunVisibility).toBe(0);
+    expect(
+      drawLists.occluders
+        .slice(0, drawLists.occluderCount)
+        .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.EARTH_GLOBE)
+    ).toBe(true);
+    expect(
+      drawLists.occluders
+        .slice(0, drawLists.occluderCount)
+        .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.MOON_GLOBE)
+    ).toBe(true);
+    cislunarScene.dispose();
+
+    // 3. Lunar Descent scene: 13.8 deg grazing sun + LUNAR_TERRAIN + DPS plume light
+    const descentScene = new LunarDescentScene();
+    descentScene.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    descentScene.initGpu(stubCtx);
+    const descentSnap = makeMockSnapshot([100, 0, 60]);
+    camCtrl.update(descentSnap, 1 / 60);
+    drawLists.reset();
+    descentScene.prepareFrame(
+      stubCtx,
+      descentSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      3000,
+      drawLists
+    );
+    expect(drawLists.lighting.sunDirWorld[0]).toBeGreaterThan(0.9);
+    expect(drawLists.lighting.plumeLightIntensity).toBeGreaterThan(0.5);
+    expect(
+      drawLists.occluders
+        .slice(0, drawLists.occluderCount)
+        .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.LUNAR_TERRAIN)
+    ).toBe(true);
+    descentScene.dispose();
+
+    // 4. Lunar Ascent scene: APS plume light in ENU
+    const ascentScene = new LunarAscentScene();
+    ascentScene.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    ascentScene.initGpu(stubCtx);
+    const ascentSnap = makePhase1AscentSnapshot({
+      staged: true,
+      apsIgnited: true,
+    });
+    camCtrl.update(ascentSnap, 1 / 60);
+    drawLists.reset();
+    ascentScene.prepareFrame(
+      stubCtx,
+      ascentSnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      4000,
+      drawLists
+    );
+    expect(drawLists.lighting.plumeLightIntensity).toBeGreaterThan(1.0);
+    ascentScene.dispose();
+
+    // 5. CM Reentry scene: HEATSHIELD + OCEAN + fiery reentry plasma light
+    const reentryScene = new CmReentryScene();
+    reentryScene.initGpu(stubCtx);
+    const reentrySnap = makeMockReentrySnapshot({
+      phase: "ENTRY_PLASMA",
+      recoveryEnu: true,
+      plasmaIntensity: 0.92,
+      heatShieldTempK: 2_500,
+    });
+    camCtrl.update(reentrySnap, 1 / 60);
+    drawLists.reset();
+    reentryScene.prepareFrame(
+      stubCtx,
+      reentrySnap,
+      camCtrl.getCameraState(),
+      overlays,
+      vp,
+      5000,
+      drawLists
+    );
+    expect(drawLists.lighting.reentryHeatFactor).toBeGreaterThan(0.9);
+    expect(drawLists.lighting.plumeLightIntensity).toBeGreaterThan(1.4);
+    expect(
+      drawLists.occluders
+        .slice(0, drawLists.occluderCount)
+        .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.HEATSHIELD && o.drawSilhouette)
+    ).toBe(true);
+    expect(
+      drawLists.occluders
+        .slice(0, drawLists.occluderCount)
+        .some((o) => o.surfaceKind === SURFACE_MATERIAL_KIND.OCEAN)
+    ).toBe(true);
     reentryScene.dispose();
   });
 });

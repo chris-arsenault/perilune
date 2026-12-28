@@ -39,6 +39,55 @@ export interface RenderOverlayFlags {
   bloomGlow: boolean;
 }
 
+/** User-toggleable rendering engine upgrades (all enabled by default). */
+export interface GraphicsSettings {
+  /** Lit dark technical surfaces: vertex normals, Fresnel silhouette rims, grazing-sun relief & technical hatching. */
+  litSurfaces: boolean;
+  /** Dynamic local spill lighting on hulls from engine plumes, reentry plasma & lunar/earth albedo. */
+  dynamicLighting: boolean;
+  /** Analytical ray-marched Earth Rayleigh/Mie atmosphere, terminator sunset glow & Moon Earthshine limb. */
+  rayMarchedAtmosphere: boolean;
+  /** Analytical ray-traced Sun-Earth/Moon umbra & penumbra eclipses + grazing-sun lunar crater shadows. */
+  rayTracedShadows: boolean;
+  /** Ray-marched volumetric engine Mach-diamond plumes, vacuum bell glow & hypersonic reentry plasma bow shock. */
+  volumetricPlumes: boolean;
+  /** Dynamic view-dependent GPU silhouette & crease contours on curved hulls, nozzles, chutes & globes. */
+  silhouetteContours: boolean;
+  /** Shader-driven infinite-resolution procedural terrain/ocean iso-contours & surface interaction FX (dust, wake, ripples). */
+  proceduralSurfaceFx: boolean;
+  /** Full-scene RGBA16F HDR target with AgX/ACES filmic tone mapping & 4-level Dual-Kawase optical bloom + subtle flare. */
+  hdrFilmicBloom: boolean;
+}
+
+/** Default upgraded Chimera graphics preset with all 8 engine upgrades enabled. */
+export const DEFAULT_GRAPHICS_SETTINGS: Readonly<GraphicsSettings> = {
+  litSurfaces: true,
+  dynamicLighting: true,
+  rayMarchedAtmosphere: true,
+  rayTracedShadows: true,
+  volumetricPlumes: true,
+  silhouetteContours: true,
+  proceduralSurfaceFx: true,
+  hdrFilmicBloom: true,
+};
+
+/** Classic matte-void wireframe preset with all 8 rendering upgrades disabled for clean A/B comparison. */
+export const CLASSIC_GRAPHICS_SETTINGS: Readonly<GraphicsSettings> = {
+  litSurfaces: false,
+  dynamicLighting: false,
+  rayMarchedAtmosphere: false,
+  rayTracedShadows: false,
+  volumetricPlumes: false,
+  silhouetteContours: false,
+  proceduralSurfaceFx: false,
+  hdrFilmicBloom: false,
+};
+
+/** Create a fresh mutable `GraphicsSettings` object with all 8 upgrades enabled. */
+export function createDefaultGraphicsSettings(): GraphicsSettings {
+  return { ...DEFAULT_GRAPHICS_SETTINGS };
+}
+
 /** Snapshot of the active 3D camera geometry in Local ENU coordinates. */
 export interface CameraState {
   mode: CameraMode;
@@ -82,6 +131,10 @@ export interface VectorRendererHandle {
   zoomCamera(factor: number): void;
   /** Toggle one or more vector overlay layers. */
   setOverlays(flags: Partial<RenderOverlayFlags>): void;
+  /** Toggle one or more rendering engine upgrades (lit surfaces, lighting, shadows, silhouettes, bloom). */
+  setGraphicsSettings(settings: Partial<GraphicsSettings>): void;
+  /** Read current active rendering engine upgrade settings. */
+  getGraphicsSettings(): GraphicsSettings;
   /** Read current camera state for HUD projection overlays. */
   getCameraState(): CameraState;
   /** Render a single frame at high-resolution timestamp `nowMs`. */

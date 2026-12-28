@@ -1,22 +1,40 @@
 /**
- * WebGL2 instanced screen-space analytical SDF thick-line pipeline, matte-void
- * solid depth-occluder pipeline, and celestial starfield pipeline.
+ * WebGL2 instanced screen-space analytical SDF thick-line pipeline, lit dark
+ * technical surface / matte-void depth-occluder pipeline, dynamic GPU
+ * view-dependent silhouette contour pipeline, and celestial starfield pipeline.
  *
- * Never uses `gl.LINES`: every wireframe segment is expanded into a screen-space
- * quad with exact analytical capsule-SDF antialiasing and rounded caps.
+ * Never uses `gl.LINES`: every wireframe and silhouette segment is expanded
+ * into a screen-space quad with exact analytical capsule-SDF antialiasing and
+ * rounded caps.
  */
 
+import type { GraphicsSettings } from "../contracts";
 import {
   LINE_INSTANCE_STRIDE_BYTES,
+  SILHOUETTE_INSTANCE_STRIDE_BYTES,
+  SILHOUETTE_INSTANCE_STRIDE_FLOATS,
+  computeSolidMeshNormals,
+  extractSilhouetteEdges,
   type LineSegmentBatch,
   type SolidMeshData,
 } from "./lineBuffer";
 import type { Mat4 } from "./math";
 import type { Rgb, Rgba } from "./palette";
-import { LINE_FS, LINE_VS, OCCLUDER_FS, OCCLUDER_VS, STAR_FS, STAR_VS } from "./shaders";
+import type { SceneLightingState, SurfaceMaterialKind } from "./scenes/types";
+import {
+  LINE_FS,
+  LINE_VS,
+  OCCLUDER_FS,
+  OCCLUDER_VS,
+  SILHOUETTE_FS,
+  SILHOUETTE_VS,
+  STAR_FS,
+  STAR_VS,
+} from "./shaders";
 import { STAR_STRIDE_BYTES, generateStarfieldData } from "./starfield";
 
 const ZERO_RGB: Rgb = [0, 0, 0];
+const IDENTITY_MAT4: Mat4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 /** Compile a GLSL ES 3.00 vertex + fragment shader pair into a linked WebGLProgram. */
 export function createShaderProgram(
@@ -157,34 +175,100 @@ export class GpuLineBuffer {
   }
 }
 
-/** GPU-resident solid depth-occluder mesh (Pass 1 matte-void hidden-line mask). */
+/**
+ * GPU-resident solid mesh with automatic smooth vertex normals (Pass 1 lit
+ * dark technical surfaces & hidden-line mask) and optional instanced
+ * silhouette-edge topology (Pass 3 dynamic GPU silhouette contours).
+ */
 export class GpuSolidMesh {
   readonly vao: WebGLVertexArrayObject;
   readonly vbo: WebGLBuffer;
+  readonly normalVbo: WebGLBuffer;
   readonly ebo: WebGLBuffer;
+  readonly silhouetteVao: WebGLVertexArrayObject | null;
+  readonly silhouetteVbo: WebGLBuffer | null;
+  private readonly extractSilhouettes: boolean;
   private count = 0;
+  private silEdgeCount = 0;
   private gl: WebGL2RenderingContext;
 
-  constructor(gl: WebGL2RenderingContext, data: SolidMeshData, usage: number = gl.STATIC_DRAW) {
+  constructor(
+    gl: WebGL2RenderingContext,
+    data: SolidMeshData,
+    usage: number = gl.STATIC_DRAW,
+    sharedQuadVbo: WebGLBuffer | null = null,
+    extractSilhouettes = false
+  ) {
     this.gl = gl;
+    this.extractSilhouettes = Boolean(extractSilhouettes && sharedQuadVbo);
+
     const vao = gl.createVertexArray();
     const vbo = gl.createBuffer();
+    const normalVbo = gl.createBuffer();
     const ebo = gl.createBuffer();
-    if (!vao || !vbo || !ebo) {
+    if (!vao || !vbo || !normalVbo || !ebo) {
       throw new Error("WebGL2 failed to create GpuSolidMesh buffers.");
     }
     this.vao = vao;
     this.vbo = vbo;
+    this.normalVbo = normalVbo;
     this.ebo = ebo;
 
     gl.bindVertexArray(vao);
+    // Location 0: aPosition (vec3)
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    // Location 1: aNormal (vec3)
+    gl.bindBuffer(gl.ARRAY_BUFFER, normalVbo);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 12, 0);
+
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+
+    if (this.extractSilhouettes && sharedQuadVbo) {
+      const silVao = gl.createVertexArray();
+      const silVbo = gl.createBuffer();
+      if (!silVao || !silVbo) {
+        throw new Error("WebGL2 failed to create GpuSolidMesh silhouette buffers.");
+      }
+      this.silhouetteVao = silVao;
+      this.silhouetteVbo = silVbo;
+
+      gl.bindVertexArray(silVao);
+      // Location 0: shared quad vertices (u in {0, 1}, v in {-1, +1})
+      gl.bindBuffer(gl.ARRAY_BUFFER, sharedQuadVbo);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+      gl.vertexAttribDivisor(0, 0);
+
+      // Locations 1..4: packed per-edge [p0, p1, nA, nB] (48 bytes)
+      gl.bindBuffer(gl.ARRAY_BUFFER, silVbo);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, SILHOUETTE_INSTANCE_STRIDE_BYTES, 0);
+      gl.vertexAttribDivisor(1, 1);
+
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, SILHOUETTE_INSTANCE_STRIDE_BYTES, 12);
+      gl.vertexAttribDivisor(2, 1);
+
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 3, gl.FLOAT, false, SILHOUETTE_INSTANCE_STRIDE_BYTES, 24);
+      gl.vertexAttribDivisor(3, 1);
+
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 3, gl.FLOAT, false, SILHOUETTE_INSTANCE_STRIDE_BYTES, 36);
+      gl.vertexAttribDivisor(4, 1);
+
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    } else {
+      this.silhouetteVao = null;
+      this.silhouetteVbo = null;
+    }
 
     this.upload(data, usage);
   }
@@ -193,24 +277,56 @@ export class GpuSolidMesh {
     return this.count;
   }
 
-  /** Upload or replace vertex & triangle index buffers in-place without VAO churn. */
+  get silhouetteEdgeCount(): number {
+    return this.silEdgeCount;
+  }
+
+  /** Upload or replace vertex, normal, index & silhouette-edge buffers in-place without VAO churn. */
   upload(data: SolidMeshData, usage: number = this.gl.STATIC_DRAW): void {
     const gl = this.gl;
     this.count = data.indices.length;
+
+    const normals =
+      data.normals && data.normals.length === data.positions.length
+        ? data.normals
+        : computeSolidMeshNormals(data);
+
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     gl.bufferData(gl.ARRAY_BUFFER, data.positions, usage);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.normalVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, normals, usage);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ebo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.indices, usage);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+
+    if (this.extractSilhouettes && this.silhouetteVbo) {
+      const silEdges = extractSilhouetteEdges(data);
+      this.silEdgeCount = Math.floor(silEdges.length / SILHOUETTE_INSTANCE_STRIDE_FLOATS);
+      if (this.silEdgeCount > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.silhouetteVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, silEdges, usage);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      }
+    } else {
+      this.silEdgeCount = 0;
+    }
   }
 
   dispose(): void {
     this.gl.deleteVertexArray(this.vao);
     this.gl.deleteBuffer(this.vbo);
+    this.gl.deleteBuffer(this.normalVbo);
     this.gl.deleteBuffer(this.ebo);
+    if (this.silhouetteVao) {
+      this.gl.deleteVertexArray(this.silhouetteVao);
+    }
+    if (this.silhouetteVbo) {
+      this.gl.deleteBuffer(this.silhouetteVbo);
+    }
     this.count = 0;
+    this.silEdgeCount = 0;
   }
 }
 
@@ -228,16 +344,66 @@ export interface LineDrawOptions {
   bloomOnly?: boolean;
 }
 
+/** Parameters controlling a Pass 1 lit dark technical surface / occluder draw call. */
+export interface SolidSurfaceDrawOptions {
+  mvp: Mat4;
+  modelMat: Mat4;
+  baseColor: Rgba;
+  surfaceKind: SurfaceMaterialKind;
+  rimColor: Rgb;
+  rimIntensity: number;
+  lighting: SceneLightingState;
+  graphics: Readonly<GraphicsSettings>;
+}
+
+/** Parameters controlling a Pass 3 dynamic GPU silhouette contour draw call. */
+export interface SilhouetteDrawOptions {
+  mvp: Mat4;
+  modelMat: Mat4;
+  widthPxRes: number;
+  heightPxRes: number;
+  dpr: number;
+  color: Rgba;
+  widthPx: number;
+  distanceTaper?: number;
+}
+
 /**
- * Core WebGL2 rendering pipeline for solid depth occluders, analytical SDF
- * antialiased thick wireframe lines, and inertial deep-space starfield.
+ * Core WebGL2 rendering pipeline for lit dark technical solid occluders,
+ * dynamic GPU silhouette contours, analytical SDF antialiased thick wireframe
+ * lines, and inertial deep-space starfield.
  */
 export class LinePipeline {
   private readonly gl: WebGL2RenderingContext;
 
   private readonly occluderProg: WebGLProgram;
   private readonly occMvpLoc: WebGLUniformLocation | null;
+  private readonly occModelLoc: WebGLUniformLocation | null;
   private readonly occColorLoc: WebGLUniformLocation | null;
+  private readonly occLitSurfacesLoc: WebGLUniformLocation | null;
+  private readonly occDynamicLightingLoc: WebGLUniformLocation | null;
+  private readonly occRayTracedShadowsLoc: WebGLUniformLocation | null;
+  private readonly occSurfaceKindLoc: WebGLUniformLocation | null;
+  private readonly occSunDirLoc: WebGLUniformLocation | null;
+  private readonly occSunVisLoc: WebGLUniformLocation | null;
+  private readonly occPlumePosLoc: WebGLUniformLocation | null;
+  private readonly occPlumeColorLoc: WebGLUniformLocation | null;
+  private readonly occPlumeIntensityLoc: WebGLUniformLocation | null;
+  private readonly occPlumeRadiusLoc: WebGLUniformLocation | null;
+  private readonly occAmbientColorLoc: WebGLUniformLocation | null;
+  private readonly occAmbientIntensityLoc: WebGLUniformLocation | null;
+  private readonly occRimColorLoc: WebGLUniformLocation | null;
+  private readonly occRimIntensityLoc: WebGLUniformLocation | null;
+  private readonly occReentryHeatLoc: WebGLUniformLocation | null;
+
+  private readonly silhouetteProg: WebGLProgram;
+  private readonly silMvpLoc: WebGLUniformLocation | null;
+  private readonly silModelLoc: WebGLUniformLocation | null;
+  private readonly silResLoc: WebGLUniformLocation | null;
+  private readonly silDprLoc: WebGLUniformLocation | null;
+  private readonly silColorLoc: WebGLUniformLocation | null;
+  private readonly silWidthLoc: WebGLUniformLocation | null;
+  private readonly silDistTaperLoc: WebGLUniformLocation | null;
 
   private readonly lineProg: WebGLProgram;
   private readonly lineMvpLoc: WebGLUniformLocation | null;
@@ -262,12 +428,41 @@ export class LinePipeline {
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
 
-    // 1. Solid matte-void occluder program
+    // 1. Solid lit dark technical surface / matte-void occluder program
     this.occluderProg = createShaderProgram(gl, OCCLUDER_VS, OCCLUDER_FS);
     this.occMvpLoc = gl.getUniformLocation(this.occluderProg, "uModelViewProj");
+    this.occModelLoc = gl.getUniformLocation(this.occluderProg, "uModelMat");
     this.occColorLoc = gl.getUniformLocation(this.occluderProg, "uColor");
+    this.occLitSurfacesLoc = gl.getUniformLocation(this.occluderProg, "uLitSurfaces");
+    this.occDynamicLightingLoc = gl.getUniformLocation(this.occluderProg, "uDynamicLighting");
+    this.occRayTracedShadowsLoc = gl.getUniformLocation(this.occluderProg, "uRayTracedShadows");
+    this.occSurfaceKindLoc = gl.getUniformLocation(this.occluderProg, "uSurfaceKind");
+    this.occSunDirLoc = gl.getUniformLocation(this.occluderProg, "uSunDir");
+    this.occSunVisLoc = gl.getUniformLocation(this.occluderProg, "uSunVisibility");
+    this.occPlumePosLoc = gl.getUniformLocation(this.occluderProg, "uPlumeLightPos");
+    this.occPlumeColorLoc = gl.getUniformLocation(this.occluderProg, "uPlumeLightColor");
+    this.occPlumeIntensityLoc = gl.getUniformLocation(this.occluderProg, "uPlumeLightIntensity");
+    this.occPlumeRadiusLoc = gl.getUniformLocation(this.occluderProg, "uPlumeLightRadius");
+    this.occAmbientColorLoc = gl.getUniformLocation(this.occluderProg, "uAmbientBounceColor");
+    this.occAmbientIntensityLoc = gl.getUniformLocation(
+      this.occluderProg,
+      "uAmbientBounceIntensity"
+    );
+    this.occRimColorLoc = gl.getUniformLocation(this.occluderProg, "uRimColor");
+    this.occRimIntensityLoc = gl.getUniformLocation(this.occluderProg, "uRimIntensity");
+    this.occReentryHeatLoc = gl.getUniformLocation(this.occluderProg, "uReentryHeat");
 
-    // 2. Analytical SDF thick-line program
+    // 2. Dynamic GPU view-dependent silhouette contour program
+    this.silhouetteProg = createShaderProgram(gl, SILHOUETTE_VS, SILHOUETTE_FS);
+    this.silMvpLoc = gl.getUniformLocation(this.silhouetteProg, "uModelViewProj");
+    this.silModelLoc = gl.getUniformLocation(this.silhouetteProg, "uModelMat");
+    this.silResLoc = gl.getUniformLocation(this.silhouetteProg, "uResolution");
+    this.silDprLoc = gl.getUniformLocation(this.silhouetteProg, "uDpr");
+    this.silColorLoc = gl.getUniformLocation(this.silhouetteProg, "uColor");
+    this.silWidthLoc = gl.getUniformLocation(this.silhouetteProg, "uWidthPx");
+    this.silDistTaperLoc = gl.getUniformLocation(this.silhouetteProg, "uDistanceTaper");
+
+    // 3. Analytical SDF thick-line program
     this.lineProg = createShaderProgram(gl, LINE_VS, LINE_FS);
     this.lineMvpLoc = gl.getUniformLocation(this.lineProg, "uModelViewProj");
     this.lineResLoc = gl.getUniformLocation(this.lineProg, "uResolution");
@@ -290,7 +485,7 @@ export class LinePipeline {
     gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-    // 3. Inertial celestial starfield program & VAO
+    // 4. Inertial celestial starfield program & VAO
     this.starProg = createShaderProgram(gl, STAR_VS, STAR_FS);
     this.starRotVpLoc = gl.getUniformLocation(this.starProg, "uRotViewProj");
     this.starDprLoc = gl.getUniformLocation(this.starProg, "uDpr");
@@ -328,12 +523,22 @@ export class LinePipeline {
     return new GpuLineBuffer(this.gl, this.sharedQuadVbo);
   }
 
-  /** Create a new GPU solid occluder mesh. */
-  createSolidMesh(data: SolidMeshData): GpuSolidMesh {
-    return new GpuSolidMesh(this.gl, data);
+  /**
+   * Create a new GPU solid occluder mesh with automatic smooth vertex normals
+   * and optional silhouette-edge extraction (`true` by default for spacecraft & globes;
+   * pass `false` for huge terrain patches).
+   */
+  createSolidMesh(data: SolidMeshData, extractSilhouettes = true): GpuSolidMesh {
+    return new GpuSolidMesh(
+      this.gl,
+      data,
+      this.gl.STATIC_DRAW,
+      this.sharedQuadVbo,
+      extractSilhouettes
+    );
   }
 
-  /** Render a solid matte-void occluder mesh into depth (+ optional color) buffer. */
+  /** Render a solid matte-void occluder mesh (flat depth-only or classic mode). */
   drawSolidOccluder(mesh: GpuSolidMesh, mvp: Mat4, color: Rgba): void {
     if (mesh.indexCount === 0) {
       return;
@@ -341,9 +546,90 @@ export class LinePipeline {
     const gl = this.gl;
     gl.useProgram(this.occluderProg);
     gl.uniformMatrix4fv(this.occMvpLoc, false, mvp);
+    gl.uniformMatrix4fv(this.occModelLoc, false, IDENTITY_MAT4);
     gl.uniform4f(this.occColorLoc, color[0], color[1], color[2], color[3]);
+    gl.uniform1f(this.occLitSurfacesLoc, 0.0);
+    gl.uniform1i(this.occSurfaceKindLoc, 0);
     gl.bindVertexArray(mesh.vao);
     gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null);
+  }
+
+  /** Render a Pass 1 lit dark technical surface (or bit-for-bit classic void when `litSurfaces` is false). */
+  drawSolidSurface(mesh: GpuSolidMesh, opts: SolidSurfaceDrawOptions): void {
+    if (mesh.indexCount === 0) {
+      return;
+    }
+    const gl = this.gl;
+    const lit = opts.graphics.litSurfaces && opts.surfaceKind !== 0;
+
+    gl.useProgram(this.occluderProg);
+    gl.uniformMatrix4fv(this.occMvpLoc, false, opts.mvp);
+    gl.uniformMatrix4fv(this.occModelLoc, false, opts.modelMat);
+    gl.uniform4f(
+      this.occColorLoc,
+      opts.baseColor[0],
+      opts.baseColor[1],
+      opts.baseColor[2],
+      opts.baseColor[3]
+    );
+    gl.uniform1f(this.occLitSurfacesLoc, lit ? 1.0 : 0.0);
+    gl.uniform1i(this.occSurfaceKindLoc, lit ? opts.surfaceKind : 0);
+
+    if (lit) {
+      const l = opts.lighting;
+      gl.uniform1f(this.occDynamicLightingLoc, opts.graphics.dynamicLighting ? 1.0 : 0.0);
+      gl.uniform1f(this.occRayTracedShadowsLoc, opts.graphics.rayTracedShadows ? 1.0 : 0.0);
+      gl.uniform3f(this.occSunDirLoc, l.sunDirWorld[0], l.sunDirWorld[1], l.sunDirWorld[2]);
+      gl.uniform1f(this.occSunVisLoc, l.sunVisibility);
+      gl.uniform3f(
+        this.occPlumePosLoc,
+        l.plumeLightPosCamRel[0],
+        l.plumeLightPosCamRel[1],
+        l.plumeLightPosCamRel[2]
+      );
+      gl.uniform3f(
+        this.occPlumeColorLoc,
+        l.plumeLightColor[0],
+        l.plumeLightColor[1],
+        l.plumeLightColor[2]
+      );
+      gl.uniform1f(this.occPlumeIntensityLoc, l.plumeLightIntensity);
+      gl.uniform1f(this.occPlumeRadiusLoc, l.plumeLightRadiusM);
+      gl.uniform3f(
+        this.occAmbientColorLoc,
+        l.ambientBounceColor[0],
+        l.ambientBounceColor[1],
+        l.ambientBounceColor[2]
+      );
+      gl.uniform1f(this.occAmbientIntensityLoc, l.ambientBounceIntensity);
+      gl.uniform3f(this.occRimColorLoc, opts.rimColor[0], opts.rimColor[1], opts.rimColor[2]);
+      gl.uniform1f(this.occRimIntensityLoc, opts.rimIntensity);
+      gl.uniform1f(this.occReentryHeatLoc, l.reentryHeatFactor);
+    }
+
+    gl.bindVertexArray(mesh.vao);
+    gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null);
+  }
+
+  /** Render instanced view-dependent GPU silhouette contours for a `GpuSolidMesh`. */
+  drawSilhouettes(mesh: GpuSolidMesh, opts: SilhouetteDrawOptions): void {
+    if (!mesh.silhouetteVao || mesh.silhouetteEdgeCount === 0) {
+      return;
+    }
+    const gl = this.gl;
+    gl.useProgram(this.silhouetteProg);
+    gl.uniformMatrix4fv(this.silMvpLoc, false, opts.mvp);
+    gl.uniformMatrix4fv(this.silModelLoc, false, opts.modelMat);
+    gl.uniform2f(this.silResLoc, opts.widthPxRes, opts.heightPxRes);
+    gl.uniform1f(this.silDprLoc, opts.dpr);
+    gl.uniform4f(this.silColorLoc, opts.color[0], opts.color[1], opts.color[2], opts.color[3]);
+    gl.uniform1f(this.silWidthLoc, opts.widthPx);
+    gl.uniform1f(this.silDistTaperLoc, opts.distanceTaper ?? 0.00004);
+
+    gl.bindVertexArray(mesh.silhouetteVao);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, mesh.silhouetteEdgeCount);
     gl.bindVertexArray(null);
   }
 
@@ -385,6 +671,7 @@ export class LinePipeline {
   dispose(): void {
     const gl = this.gl;
     gl.deleteProgram(this.occluderProg);
+    gl.deleteProgram(this.silhouetteProg);
     gl.deleteProgram(this.lineProg);
     gl.deleteProgram(this.starProg);
     gl.deleteBuffer(this.sharedQuadVbo);

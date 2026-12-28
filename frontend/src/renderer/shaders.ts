@@ -1,22 +1,49 @@
 /**
  * GLSL ES 3.00 (WebGL2) shaders for the Perilune "Chimera" super-HD vector
  * wireframe renderer:
- *   1. Solid matte-void depth occluder pass (Pass 1)
+ *   1. Pass 1 lit dark technical surface & matte-void depth occluder pass
+ *      (vertex normals, Fresnel silhouette rims, grazing-sun relief & CAD
+ *      blueprint cross-hatching, dynamic plume/plasma spill light, analytical
+ *      eclipse shadow attenuation, and bit-for-bit classic void fallback)
  *   2. Instanced screen-space analytical capsule-SDF antialiased thick-line shader
  *      with clip-space near-plane clipping, rounded caps, distance taper, X-ray
  *      back-edge tint mode, and emissive bloom extraction mode (Pass 2, Pass 3, Bloom)
- *   3. Celestial starfield point-SDF shader
- *   4. Half-res separable 9-tap Gaussian blur & additive HDR bloom composite shaders
+ *   3. Instanced view-dependent GPU silhouette contour shader (Pass 3)
+ *   4. Celestial starfield point-SDF shader
+ *   5. Half-res separable 9-tap Gaussian blur & additive HDR bloom composite shaders
  */
 
 export const OCCLUDER_VS = `#version 300 es
 precision highp float;
 
 layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
 
 uniform mat4 uModelViewProj;
+uniform mat4 uModelMat;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec3 vLocalPos;
 
 void main() {
+  vec4 worldPos = uModelMat * vec4(aPosition, 1.0);
+  vWorldPos = worldPos.xyz;
+
+  // Scale-safe cofactor normal matrix handles rigid, uniform-scaled & non-uniform-scaled meshes
+  mat3 m3 = mat3(uModelMat);
+  float maxCol = max(max(length(m3[0]), length(m3[1])), max(length(m3[2]), 1e-8));
+  mat3 sm3 = m3 / maxCol;
+  mat3 adj = mat3(
+    cross(sm3[1], sm3[2]),
+    cross(sm3[2], sm3[0]),
+    cross(sm3[0], sm3[1])
+  );
+  vec3 nWorld = adj * aNormal;
+  float nLen = length(nWorld);
+  vWorldNormal = nLen > 1e-6 ? (nWorld / nLen) : vec3(0.0, 0.0, 1.0);
+  vLocalPos = aPosition;
+
   gl_Position = uModelViewProj * vec4(aPosition, 1.0);
 }
 `;
@@ -24,11 +51,296 @@ void main() {
 export const OCCLUDER_FS = `#version 300 es
 precision highp float;
 
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec3 vLocalPos;
+
 uniform vec4 uColor;
+uniform float uLitSurfaces;
+uniform float uDynamicLighting;
+uniform float uRayTracedShadows;
+uniform int uSurfaceKind;
+
+uniform vec3 uSunDir;
+uniform float uSunVisibility;
+uniform vec3 uPlumeLightPos;
+uniform vec3 uPlumeLightColor;
+uniform float uPlumeLightIntensity;
+uniform float uPlumeLightRadius;
+uniform vec3 uAmbientBounceColor;
+uniform float uAmbientBounceIntensity;
+uniform vec3 uRimColor;
+uniform float uRimIntensity;
+uniform float uReentryHeat;
+
 out vec4 fragColor;
 
 void main() {
-  fragColor = uColor;
+  // Bit-for-bit classic matte-void fallback when lit surfaces are disabled
+  if (uLitSurfaces < 0.5 || uSurfaceKind == 0) {
+    fragColor = uColor;
+    return;
+  }
+
+  vec3 N = normalize(vWorldNormal);
+  if (!gl_FrontFacing) {
+    N = -N;
+  }
+  float vLen = length(vWorldPos);
+  vec3 V = vLen > 1e-5 ? (-vWorldPos / vLen) : vec3(0.0, 0.0, 1.0);
+  float sLen = length(uSunDir);
+  vec3 L = sLen > 1e-5 ? (uSunDir / sLen) : vec3(0.0, 0.0, 1.0);
+
+  float sunVis = uRayTracedShadows > 0.5 ? clamp(uSunVisibility, 0.0, 1.0) : 1.0;
+  float ndl = dot(N, L);
+  float ndv = max(dot(N, V), 0.0);
+  float fresnel = pow(1.0 - ndv, 3.2);
+
+  // Preserve deep Chimera matte-obsidian base (#05070b) so crisp wireframes dominate
+  vec3 col = uColor.rgb;
+  vec3 ambientFill = uAmbientBounceColor * (uAmbientBounceIntensity * 0.04);
+
+  if (uSurfaceKind == 1 || uSurfaceKind == 6 || uSurfaceKind == 7) {
+    // VEHICLE_HULL (1), KSC_PAD (6), HEATSHIELD (7)
+    float diff = max(ndl, 0.0) * sunVis;
+    vec3 H = normalize(L + V);
+    float specPower = uSurfaceKind == 6 ? 18.0 : 36.0;
+    float spec = pow(max(dot(N, H), 0.0), specPower) * sunVis;
+
+    vec3 sunlitTone = uSurfaceKind == 6
+      ? vec3(0.048, 0.064, 0.094)
+      : vec3(0.056, 0.090, 0.148);
+    vec3 specTone = uSurfaceKind == 6
+      ? vec3(0.075, 0.095, 0.125)
+      : vec3(0.155, 0.235, 0.355);
+
+    col += ambientFill * (0.45 + 0.55 * (1.0 - ndv));
+    col += sunlitTone * diff + specTone * spec;
+
+    // Subtle CAD micro-panel grazing sheen on spacecraft hulls
+    if (uSurfaceKind == 1 || uSurfaceKind == 7) {
+      float rimGate = 0.28 + 0.72 * (0.25 + 0.75 * diff);
+      col += uRimColor * (fresnel * uRimIntensity * rimGate * 0.58);
+    } else {
+      col += uRimColor * (fresnel * uRimIntensity * 0.36);
+    }
+
+    // Incandescent AVCOAT aft heat shield thermal glow during hypersonic reentry
+    if (uSurfaceKind == 7 && uReentryHeat > 0.01) {
+      float aftMask = smoothstep(-0.35, -1.18, vLocalPos.z);
+      float stagMask = smoothstep(-0.95, -1.45, vLocalPos.z);
+      vec3 glowCol = mix(
+        vec3(0.45, 0.11, 0.03),
+        vec3(0.95, 0.48, 0.14),
+        clamp(uReentryHeat * (0.55 + 0.45 * stagMask), 0.0, 1.0)
+      );
+      col += glowCol * (aftMask * uReentryHeat * 0.62);
+    }
+  } else if (uSurfaceKind == 2) {
+    // LUNAR_TERRAIN: Apollo 11 grazing sun (13.8 deg E) relief + subtle CAD cross-hatching
+    float relief = smoothstep(0.0, 0.58, ndl) * sunVis;
+    col += vec3(0.044, 0.072, 0.118) * relief;
+
+    // Subtle technical blueprint cross-hatch modulation strictly in sunlit midtones
+    float hA = step(0.87, fract((gl_FragCoord.x + gl_FragCoord.y) * 0.125));
+    float hB = step(0.87, fract((gl_FragCoord.x - gl_FragCoord.y) * 0.125));
+    float midMask = smoothstep(0.05, 0.24, relief) * (1.0 - smoothstep(0.52, 0.90, relief));
+    col += vec3(0.016, 0.030, 0.052) * (hA + hB * 0.45) * midMask;
+
+    // Soft grazing horizon rim
+    col += uRimColor * (pow(1.0 - ndv, 4.0) * uRimIntensity * (0.22 + 0.78 * sunVis) * 0.42);
+  } else if (uSurfaceKind == 3) {
+    // EARTH_GLOBE: deep-ocean navy day side, twilight terminator band, azure Fresnel limb
+    float dayMask = smoothstep(-0.10, 0.18, ndl);
+    float termBand = exp(-pow((ndl + 0.02) / 0.095, 2.0));
+    vec3 H = normalize(L + V);
+    float oceanSpec = pow(max(dot(N, H), 0.0), 42.0) * dayMask;
+
+    col += vec3(0.030, 0.088, 0.175) * (0.24 + 0.76 * max(ndl, 0.0)) * dayMask;
+    col += vec3(0.11, 0.22, 0.36) * oceanSpec;
+    col += vec3(0.14, 0.068, 0.038) * termBand * (0.35 + 0.65 * fresnel);
+    col += uRimColor * (pow(1.0 - ndv, 2.75) * uRimIntensity * (0.14 + 0.86 * dayMask) * 0.72);
+  } else if (uSurfaceKind == 4) {
+    // MOON_GLOBE: cool lunar regolith slate, soft Earthshine night fill, silver limb
+    float dayMask = smoothstep(-0.04, 0.09, ndl);
+    float lunarDiff = pow(max(ndl, 0.0), 0.78) * dayMask;
+    col += vec3(0.068, 0.085, 0.114) * lunarDiff;
+    // Subtle cool-blue Earthshine fill on lunar night side
+    col += vec3(0.012, 0.024, 0.046) * (1.0 - dayMask) * (0.35 + 0.65 * fresnel);
+    col += uRimColor * (pow(1.0 - ndv, 3.4) * uRimIntensity * (0.16 + 0.84 * dayMask) * 0.56);
+  } else if (uSurfaceKind == 5) {
+    // OCEAN: deep Pacific midnight blue + subtle dawn sun glint
+    float diff = max(ndl, 0.0) * sunVis;
+    vec3 H = normalize(L + V);
+    float glint = pow(max(dot(N, H), 0.0), 48.0) * sunVis;
+    col += vec3(0.020, 0.058, 0.112) * (0.32 + 0.68 * diff);
+    col += vec3(0.16, 0.26, 0.34) * glint;
+    col += uRimColor * (pow(1.0 - ndv, 3.8) * uRimIntensity * 0.45);
+  }
+
+  // Dynamic plume / reentry plasma local point-light spill on nearby hulls, pad & terrain
+  if (
+    uDynamicLighting > 0.5 &&
+    uPlumeLightIntensity > 0.001 &&
+    uSurfaceKind != 3 &&
+    uSurfaceKind != 4
+  ) {
+    vec3 toLight = uPlumeLightPos - vWorldPos;
+    float dist = length(toLight);
+    vec3 Lp = dist > 1e-4 ? (toLight / dist) : vec3(0.0, 0.0, -1.0);
+    float rNorm = dist / max(uPlumeLightRadius, 1.0);
+    float atten = 1.0 / (1.0 + 1.8 * rNorm * rNorm);
+    float fade = clamp(1.0 - rNorm * 0.22, 0.0, 1.0);
+    float wrapDiff = clamp((dot(N, Lp) + 0.35) / 1.35, 0.0, 1.0);
+    vec3 Hp = normalize(Lp + V);
+    float pSpec = pow(max(dot(N, Hp), 0.0), 18.0);
+    col += uPlumeLightColor * (uPlumeLightIntensity * atten * fade * (wrapDiff * 0.40 + pSpec * 0.22));
+  }
+
+  fragColor = vec4(clamp(col, 0.0, 1.0), uColor.a);
+}
+`;
+
+export const SILHOUETTE_VS = `#version 300 es
+precision highp float;
+
+// Per-vertex quad attributes: u in {0, 1} along edge, v in {-1, +1} across width
+layout(location = 0) in vec2 aQuadPos;
+
+// Per-instance packed silhouette-candidate edge attributes (divisor = 1, stride 48 bytes)
+layout(location = 1) in vec3 aP0;
+layout(location = 2) in vec3 aP1;
+layout(location = 3) in vec3 aNormalA;
+layout(location = 4) in vec3 aNormalB;
+
+uniform mat4 uModelViewProj;
+uniform mat4 uModelMat;
+uniform vec2 uResolution;
+uniform float uDpr;
+uniform float uWidthPx;
+uniform float uDistanceTaper;
+
+out vec2 vLocalPos;
+out float vSegLen;
+out float vSdfRadius;
+out float vCoverageScale;
+
+void main() {
+  // View-dependent silhouette test in camera-relative world space (camera eye at origin)
+  vec3 midLocal = 0.5 * (aP0 + aP1);
+  vec3 midWorld = (uModelMat * vec4(midLocal, 1.0)).xyz;
+  float vLen = length(midWorld);
+  vec3 V = vLen > 1e-5 ? (-midWorld / vLen) : vec3(0.0, 0.0, 1.0);
+
+  mat3 m3 = mat3(uModelMat);
+  float maxCol = max(max(length(m3[0]), length(m3[1])), max(length(m3[2]), 1e-8));
+  mat3 sm3 = m3 / maxCol;
+  mat3 adj = mat3(
+    cross(sm3[1], sm3[2]),
+    cross(sm3[2], sm3[0]),
+    cross(sm3[0], sm3[1])
+  );
+  vec3 nA = adj * aNormalA;
+  vec3 nB = adj * aNormalB;
+  float lenA = length(nA);
+  float lenB = length(nB);
+  if (lenA <= 1e-6 || lenB <= 1e-6) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  nA /= lenA;
+  nB /= lenB;
+
+  float dA = dot(nA, V);
+  float dB = dot(nB, V);
+  // Cull interior edges where both adjacent triangles face the same side of the camera
+  if (dA * dB > 0.0 || (abs(dA) + abs(dB)) < 1e-5) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+
+  vec4 c0 = uModelViewProj * vec4(aP0, 1.0);
+  vec4 c1 = uModelViewProj * vec4(aP1, 1.0);
+
+  // Exact clip-space near-plane clipping
+  float z0 = c0.z + c0.w;
+  float z1 = c1.z + c1.w;
+  if (z0 < 0.0 && z1 < 0.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  if (z0 < 0.0) {
+    float t = z0 / (z0 - z1);
+    c0 = mix(c0, c1, t);
+  } else if (z1 < 0.0) {
+    float t = z1 / (z1 - z0);
+    c1 = mix(c1, c0, t);
+  }
+
+  float w0 = max(c0.w, 1e-5);
+  float w1 = max(c1.w, 1e-5);
+  vec3 ndc0 = c0.xyz / w0;
+  vec3 ndc1 = c1.xyz / w1;
+
+  vec2 s0 = (ndc0.xy * 0.5 + 0.5) * uResolution;
+  vec2 s1 = (ndc1.xy * 0.5 + 0.5) * uResolution;
+
+  vec2 delta = s1 - s0;
+  float segLen = length(delta);
+  vec2 dir = segLen > 1e-4 ? (delta / segLen) : vec2(1.0, 0.0);
+  vec2 perp = vec2(-dir.y, dir.x);
+
+  float midW = 0.5 * (w0 + w1);
+  float distTaper = clamp(1.0 / (1.0 + midW * uDistanceTaper), 0.65, 1.0);
+  float halfWidth = 0.5 * uWidthPx * uDpr * distTaper;
+
+  float coverageScale = clamp(halfWidth / 0.55, 0.18, 1.0);
+  float sdfRadius = max(halfWidth, 0.55);
+  float pad = sdfRadius + 1.25;
+
+  float alongPx = mix(-pad, segLen + pad, aQuadPos.x);
+  float acrossPx = aQuadPos.y * pad;
+  vec2 screenPos = s0 + dir * alongPx + perp * acrossPx;
+
+  float tScreen = segLen > 1e-4 ? clamp(alongPx / segLen, 0.0, 1.0) : 0.5;
+  float ndcZ = mix(ndc0.z, ndc1.z, tScreen);
+  float tieBreaker = 2.0e-5 * max(1.0 - ndcZ, 1e-6);
+  ndcZ = clamp(ndcZ - tieBreaker, -1.0, 1.0);
+
+  vec2 outNdc = (screenPos / uResolution) * 2.0 - 1.0;
+  gl_Position = vec4(outNdc, ndcZ, 1.0);
+
+  vLocalPos = vec2(alongPx, acrossPx);
+  vSegLen = segLen;
+  vSdfRadius = sdfRadius;
+  vCoverageScale = coverageScale;
+}
+`;
+
+export const SILHOUETTE_FS = `#version 300 es
+precision highp float;
+
+in vec2 vLocalPos;
+in float vSegLen;
+in float vSdfRadius;
+in float vCoverageScale;
+
+uniform vec4 uColor;
+
+out vec4 fragColor;
+
+void main() {
+  float clampedX = clamp(vLocalPos.x, 0.0, vSegLen);
+  float distPx = length(vLocalPos - vec2(clampedX, 0.0));
+  float aaEdge = 0.72;
+  float sdfAlpha = 1.0 - smoothstep(vSdfRadius - aaEdge, vSdfRadius + aaEdge, distPx);
+
+  if (sdfAlpha <= 0.002) {
+    discard;
+  }
+
+  float alpha = uColor.a * sdfAlpha * vCoverageScale;
+  fragColor = vec4(uColor.rgb, alpha);
 }
 `;
 

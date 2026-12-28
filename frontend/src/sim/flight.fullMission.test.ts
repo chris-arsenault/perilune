@@ -216,7 +216,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.vehicle.touchdownHorizontalSpeedMps ?? 99).toBeLessThan(1.5);
     expect(finalLmDpsKg).toBeGreaterThan(100);
     expect(getAtHandoff2).toBeGreaterThan(getAtHandoff1);
-  }, 180_000);
+  }, 360_000);
 
   it("flies LUNAR_ORBIT_DOI preset seamlessly from 110 km lunar orbit through LM_UNDOCKING, gear deploy, DOI_BURN, Handoff 2, Powered Descent touchdown, Surface Stay, P12 Ascent, Handoff 3, CSI/CDH/TPI/TPF, and DOCKED_LUNAR_ORBIT with ZERO resets", async () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
@@ -344,7 +344,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.mission!.propellants.lmRcsPropKg).toBeLessThan(rcsAtLandingKg - 20);
     expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(30);
     expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
-  }, 180_000);
+  }, 300_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");

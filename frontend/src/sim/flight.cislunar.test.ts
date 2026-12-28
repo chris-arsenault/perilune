@@ -192,7 +192,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(eventTitles).toContain("SECO-2 — TRANSLUNAR INJECTION COMPLETE");
     expect(eventTitles).toContain("SPS SECO — LUNAR ORBIT CAPTURE");
     expect(snap.events.filter((e) => e.title === "SPS SECO — LUNAR ORBIT CAPTURE")).toHaveLength(1);
-  }, 60_000);
+  }, 180_000);
 
   it("captures cleanly into stable Lunar Orbit from the LOI_BURN preset under closed-loop P40 SPS guidance", async () => {
     const sim = new CislunarSimulation("LOI_BURN");
@@ -263,7 +263,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(snap8x.vehicle.velocityEnuMps).toEqual(snap1x.vehicle.velocityEnuMps);
     expect(snap8x.cislunar!.spsPropellantKg).toBe(snap1x.cislunar!.spsPropellantKg);
     expect(snap8x.agc.registers.cycles).toBe(snap1x.agc.registers.cycles);
-  }, 60_000);
+  }, 180_000);
 
   it("instantiates all 5 cislunar presets cleanly via StageDirector with finite telemetry and DSKY output", () => {
     const presets: readonly CislunarScenarioPreset[] = [

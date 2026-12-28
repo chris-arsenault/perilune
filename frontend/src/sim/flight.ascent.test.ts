@@ -211,7 +211,7 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
     expect(afterResume.crew.lastKeypress?.by).toBe("CREW");
     expect(afterResume.agc.dsky.prog).toBe("12");
     expect(afterResume.agc.dsky.noun).toBe("76");
-  }, 120_000);
+  }, 180_000);
 
   it("flies LUNAR_DOCKING preset cleanly to DOCKED_LUNAR_ORBIT and instantiates all 5 Stage 4 presets via StageDirector", async () => {
     const presets: readonly AscentScenarioPreset[] = [

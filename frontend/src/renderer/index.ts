@@ -18,6 +18,7 @@ export {
   DEFAULT_GRAPHICS_SETTINGS,
   createDefaultGraphicsSettings,
   type GraphicsSettings,
+  type MapFocusTarget,
 } from "../contracts";
 export {
   CAMERA_STAGE_PROFILES,
@@ -39,6 +40,7 @@ export {
   pushCgTriad,
   pushFlightVectors,
   pushKscFlameTrenchBillows,
+  pushKspMapBodyMarker,
   pushLunarSurfaceInteractionFx,
   pushPacificSplashdownRipples,
   pushPredictedTrajectory,

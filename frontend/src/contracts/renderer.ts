@@ -13,6 +13,9 @@ import type { ObservatorySnapshot } from "./telemetry";
 export type CameraMode =
   "CHASE_ORBIT" | "COCKPIT_LPD" | "SURFACE_TRACK" | "RADAR_BEAM" | "FREE_ORBIT";
 
+/** KSP-style Map / System View focus target for real-scale orbital overview. */
+export type MapFocusTarget = "SYSTEM" | "EARTH" | "SHIP" | "MOON";
+
 /** Toggleable wireframe, vector, and instrumentation visual overlays. */
 export interface RenderOverlayFlags {
   /** Topographic elevation contour lines over the Tranquility Base terrain mesh. */
@@ -125,6 +128,10 @@ export interface VectorRendererHandle {
   setTerrainMeta(meta: TerrainPatchMeta): void;
   /** Switch camera preset mode. */
   setCameraMode(mode: CameraMode): void;
+  /** Set KSP-style Map / System View focus target (`SYSTEM` | `EARTH` | `SHIP` | `MOON`). */
+  setMapFocus?(focus: MapFocusTarget): void;
+  /** Read current Map / System View focus target. */
+  getMapFocus?(): MapFocusTarget;
   /** Orbit camera interactively by azimuth/elevation deltas (rad). */
   orbitCamera(deltaAzimuthRad: number, deltaElevationRad: number): void;
   /** Zoom camera distance multiplicatively (`< 1` zooms in, `> 1` zooms out). */

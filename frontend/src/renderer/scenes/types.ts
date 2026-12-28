@@ -16,7 +16,7 @@ import {
 } from "../../contracts";
 import type { GpuLineBuffer, GpuSolidMesh, LinePipeline } from "../linePipeline";
 import { MAX_SHADER_CRATERS } from "../lightingMath";
-import type { Mat4, Vec3Mut } from "../math";
+import { mat4Identity, type Mat4, type Vec3Mut } from "../math";
 import { RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB, type Rgb, type Rgba } from "../palette";
 
 /** Semantic surface material classification driving Pass 1 lit dark technical shading. */
@@ -191,6 +191,29 @@ const ZERO_VEC3: Vec3 = [0, 0, 0];
  * allocations once warmed up.
  */
 export class SceneDrawLists {
+  // KSP Dual-Layer Scaled-Space Backdrop pass (real-scale distant celestial bodies behind local craft)
+  readonly backdropOccluders: OccluderDrawSlot[] = [];
+  backdropOccluderCount = 0;
+
+  readonly backdropAtmospheres: AtmosphereDrawSlot[] = [];
+  backdropAtmosphereCount = 0;
+
+  readonly backdropXrayLines: XrayLineDrawSlot[] = [];
+  backdropXrayLineCount = 0;
+
+  readonly backdropFrontLines: LineDrawSlot[] = [];
+  backdropFrontLineCount = 0;
+
+  readonly backdropProjMat = new Float32Array(16);
+  readonly backdropViewProjMat = new Float32Array(16);
+  backdropFarPlaneM = 800_000_000;
+  hasBackdrop = false;
+
+  /** Pre-allocated current frame camera view matrix & viewport geometry for backdrop/HUD scaling. */
+  readonly viewMat = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  viewportAspect = 16 / 9;
+  viewportHeightPx = 720;
+
   readonly occluders: OccluderDrawSlot[] = [];
   occluderCount = 0;
 
@@ -247,6 +270,16 @@ export class SceneDrawLists {
 
   /** Reset all active counts and lighting defaults while retaining pooled slot objects & matrices. */
   reset(): void {
+    this.backdropOccluderCount = 0;
+    this.backdropAtmosphereCount = 0;
+    this.backdropXrayLineCount = 0;
+    this.backdropFrontLineCount = 0;
+    this.backdropFarPlaneM = 800_000_000;
+    this.hasBackdrop = false;
+    mat4Identity(this.viewMat);
+    this.viewportAspect = 16 / 9;
+    this.viewportHeightPx = 720;
+
     this.occluderCount = 0;
     this.atmosphereCount = 0;
     this.volumetricCount = 0;
@@ -285,6 +318,16 @@ export class SceneDrawLists {
     l.splashdownCenter[0] = 0;
     l.splashdownCenter[1] = 0;
     l.splashdownCenter[2] = 0;
+  }
+
+  /** Zero-allocation helper to copy the active frame's camera view matrix & viewport geometry. */
+  setCameraFrame(viewMat: Mat4, aspect: number, viewportHeightPx: number): void {
+    for (let i = 0; i < 16; i++) {
+      this.viewMat[i] = viewMat[i];
+    }
+    this.viewportAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+    this.viewportHeightPx =
+      Number.isFinite(viewportHeightPx) && viewportHeightPx > 1 ? viewportHeightPx : 720;
   }
 
   /** Zero-allocation helper to configure Sun direction & analytical eclipse visibility. */
@@ -352,6 +395,24 @@ export class SceneDrawLists {
    */
   clearRefs(): void {
     this.reset();
+    for (let i = 0; i < this.backdropOccluders.length; i++) {
+      this.backdropOccluders[i].mesh = null;
+      this.backdropOccluders[i].mvp = IDENTITY_MAT4;
+      this.backdropOccluders[i].modelMat = IDENTITY_MAT4;
+      this.backdropOccluders[i].surfaceKind = SURFACE_MATERIAL_KIND.VOID_FLAT;
+      this.backdropOccluders[i].drawSilhouette = false;
+      this.backdropOccluders[i].terrainOriginEnu[0] = 0;
+      this.backdropOccluders[i].terrainOriginEnu[1] = 0;
+      this.backdropOccluders[i].terrainOriginEnu[2] = 0;
+    }
+    for (let i = 0; i < this.backdropXrayLines.length; i++) {
+      this.backdropXrayLines[i].buffer = null;
+      this.backdropXrayLines[i].mvp = IDENTITY_MAT4;
+    }
+    for (let i = 0; i < this.backdropFrontLines.length; i++) {
+      this.backdropFrontLines[i].buffer = null;
+      this.backdropFrontLines[i].mvp = IDENTITY_MAT4;
+    }
     for (let i = 0; i < this.occluders.length; i++) {
       this.occluders[i].mesh = null;
       this.occluders[i].mvp = IDENTITY_MAT4;
@@ -380,6 +441,132 @@ export class SceneDrawLists {
     }
     for (let i = 0; i < this.companions.length; i++) {
       this.companions[i].gpu = null;
+    }
+  }
+
+  pushBackdropOccluder(
+    mesh: GpuSolidMesh,
+    mvp: Mat4,
+    modelMat: Mat4 = IDENTITY_MAT4,
+    surfaceKind: SurfaceMaterialKind = SURFACE_MATERIAL_KIND.VOID_FLAT,
+    rimColor: Rgb = RIM_RGB.earth,
+    rimIntensity = 0,
+    drawSilhouette = false,
+    silhouetteColor: Rgba = SILHOUETTE_RGBA.earth,
+    silhouetteWidthPx = 1.25,
+    terrainOriginEnu: Vec3 = ZERO_VEC3
+  ): void {
+    const idx = this.backdropOccluderCount++;
+    if (idx < this.backdropOccluders.length) {
+      const slot = this.backdropOccluders[idx];
+      slot.mesh = mesh;
+      slot.mvp = mvp;
+      slot.modelMat = modelMat;
+      slot.surfaceKind = surfaceKind;
+      slot.rimColor = rimColor;
+      slot.rimIntensity = rimIntensity;
+      slot.drawSilhouette = drawSilhouette;
+      slot.silhouetteColor = silhouetteColor;
+      slot.silhouetteWidthPx = silhouetteWidthPx;
+      slot.terrainOriginEnu[0] = terrainOriginEnu[0];
+      slot.terrainOriginEnu[1] = terrainOriginEnu[1];
+      slot.terrainOriginEnu[2] = terrainOriginEnu[2];
+    } else {
+      this.backdropOccluders.push({
+        mesh,
+        mvp,
+        modelMat,
+        surfaceKind,
+        rimColor,
+        rimIntensity,
+        drawSilhouette,
+        silhouetteColor,
+        silhouetteWidthPx,
+        terrainOriginEnu: [terrainOriginEnu[0], terrainOriginEnu[1], terrainOriginEnu[2]],
+      });
+    }
+  }
+
+  /** Push a zero-allocation Scaled-Space Backdrop ray-marched atmosphere slot. */
+  pushBackdropAtmosphere(
+    centerCamRel: Vec3,
+    innerRadiusM: number,
+    outerRadiusM: number,
+    sunDirWorld: Vec3,
+    kind: AtmosphereKind,
+    intensity = 1.0,
+    depthBiasM = 0
+  ): void {
+    const idx = this.backdropAtmosphereCount++;
+    if (idx < this.backdropAtmospheres.length) {
+      const slot = this.backdropAtmospheres[idx];
+      slot.centerCamRel[0] = centerCamRel[0];
+      slot.centerCamRel[1] = centerCamRel[1];
+      slot.centerCamRel[2] = centerCamRel[2];
+      slot.innerRadiusM = innerRadiusM;
+      slot.outerRadiusM = outerRadiusM;
+      slot.sunDirWorld[0] = sunDirWorld[0];
+      slot.sunDirWorld[1] = sunDirWorld[1];
+      slot.sunDirWorld[2] = sunDirWorld[2];
+      slot.kind = kind;
+      slot.intensity = intensity;
+      slot.depthBiasM = depthBiasM;
+    } else {
+      this.backdropAtmospheres.push({
+        centerCamRel: [centerCamRel[0], centerCamRel[1], centerCamRel[2]],
+        innerRadiusM,
+        outerRadiusM,
+        sunDirWorld: [sunDirWorld[0], sunDirWorld[1], sunDirWorld[2]],
+        kind,
+        intensity,
+        depthBiasM,
+      });
+    }
+  }
+
+  /** Push a zero-allocation Scaled-Space Backdrop X-Ray back-edge line slot. */
+  pushBackdropXrayLine(
+    buffer: GpuLineBuffer,
+    mvp: Mat4,
+    widthScale: number,
+    distanceTaper: number,
+    alphaScale: number,
+    colorOverride: Rgb,
+    colorOverrideMix: number
+  ): void {
+    const idx = this.backdropXrayLineCount++;
+    if (idx < this.backdropXrayLines.length) {
+      const slot = this.backdropXrayLines[idx];
+      slot.buffer = buffer;
+      slot.mvp = mvp;
+      slot.widthScale = widthScale;
+      slot.distanceTaper = distanceTaper;
+      slot.alphaScale = alphaScale;
+      slot.colorOverride = colorOverride;
+      slot.colorOverrideMix = colorOverrideMix;
+    } else {
+      this.backdropXrayLines.push({
+        buffer,
+        mvp,
+        widthScale,
+        distanceTaper,
+        alphaScale,
+        colorOverride,
+        colorOverrideMix,
+      });
+    }
+  }
+
+  /** Push a zero-allocation Scaled-Space Backdrop front crisp line slot. */
+  pushBackdropFrontLine(buffer: GpuLineBuffer, mvp: Mat4, distanceTaper: number): void {
+    const idx = this.backdropFrontLineCount++;
+    if (idx < this.backdropFrontLines.length) {
+      const slot = this.backdropFrontLines[idx];
+      slot.buffer = buffer;
+      slot.mvp = mvp;
+      slot.distanceTaper = distanceTaper;
+    } else {
+      this.backdropFrontLines.push({ buffer, mvp, distanceTaper });
     }
   }
 
@@ -597,6 +784,50 @@ export class SceneDrawLists {
     const addN = capacities?.additiveLines ?? 4;
     const bloomN = capacities?.bloomLines ?? 12;
     const compN = capacities?.companions ?? 6;
+    const bOccN = 4;
+    const bAtmoN = 4;
+    const bXrayN = 4;
+    const bFrontN = 6;
+
+    while (this.backdropOccluders.length < bOccN) {
+      this.backdropOccluders.push({
+        mesh: null,
+        mvp: IDENTITY_MAT4,
+        modelMat: IDENTITY_MAT4,
+        surfaceKind: SURFACE_MATERIAL_KIND.VOID_FLAT,
+        rimColor: RIM_RGB.earth,
+        rimIntensity: 0,
+        drawSilhouette: false,
+        silhouetteColor: SILHOUETTE_RGBA.earth,
+        silhouetteWidthPx: 1.25,
+        terrainOriginEnu: [0, 0, 0],
+      });
+    }
+    while (this.backdropAtmospheres.length < bAtmoN) {
+      this.backdropAtmospheres.push({
+        centerCamRel: [0, 0, 0],
+        innerRadiusM: 1,
+        outerRadiusM: 1.08,
+        sunDirWorld: [0.6, 0.3, 0.74],
+        kind: ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+        intensity: 0,
+        depthBiasM: 0,
+      });
+    }
+    while (this.backdropXrayLines.length < bXrayN) {
+      this.backdropXrayLines.push({
+        buffer: null,
+        mvp: IDENTITY_MAT4,
+        widthScale: 1,
+        distanceTaper: 0,
+        alphaScale: 1,
+        colorOverride: XRAY_RGB.earth,
+        colorOverrideMix: 0,
+      });
+    }
+    while (this.backdropFrontLines.length < bFrontN) {
+      this.backdropFrontLines.push({ buffer: null, mvp: IDENTITY_MAT4, distanceTaper: 0 });
+    }
 
     while (this.occluders.length < occN) {
       this.occluders.push({

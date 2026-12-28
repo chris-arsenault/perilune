@@ -1,6 +1,8 @@
 import { useId } from "react";
 import {
   RAD_TO_DEG,
+  type AscentManeuverId,
+  type AscentRendezvousTelemetry,
   type CislunarTelemetry,
   type DapAxisPhasePlane,
   type DapPhasePlaneState,
@@ -9,6 +11,7 @@ import {
   type LvdcSnapshot,
   type MissionContinuityTelemetry,
   type MissionStageId,
+  type ReferenceFrameDescriptor,
   type VehicleState6Dof,
 } from "../contracts";
 import {
@@ -22,6 +25,7 @@ import {
 import { useExplain } from "./observatoryPopupContext";
 import { formatHudDistance } from "./orbitalStats";
 import {
+  buildAscentRadarTrackPopup,
   buildDapFlagPopup,
   buildKlumppPopup,
   buildLvdcPopup,
@@ -38,8 +42,10 @@ export interface GuidanceInspectorProps {
   klumpp: KlumppState | null;
   vehicle: VehicleState6Dof | null;
   stageId?: MissionStageId;
+  frame?: ReferenceFrameDescriptor;
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
+  ascent?: AscentRendezvousTelemetry | null;
   lvdc?: LvdcSnapshot | null;
   mission?: MissionContinuityTelemetry | null;
 }
@@ -278,27 +284,58 @@ function formatPeriluneEta(seconds: number | null): string {
   return `${s.toFixed(0)}s`;
 }
 
+function formatAscentProgramTitle(program: number, activeManeuver?: AscentManeuverId): string {
+  switch (program) {
+    case 12:
+      return "P12 POWERED ASCENT";
+    case 32:
+      return "P32 CSI";
+    case 33:
+      return "P33 CDH";
+    case 34:
+      return "P34 TPI";
+    case 35:
+      return "P35 TPF / DOCKING";
+    case 20:
+      return "P20 RENDEZVOUS TRACK";
+    default:
+      if (activeManeuver === "P12_ASCENT") return "P12 POWERED ASCENT";
+      if (activeManeuver === "CSI") return "P32 CSI";
+      if (activeManeuver === "CDH") return "P33 CDH";
+      if (activeManeuver === "TPI") return "P34 TPI";
+      if (activeManeuver === "TPF" || activeManeuver === "DOCKING") return "P35 TPF / DOCKING";
+      return `P${program} ASCENT / RNDZ`;
+  }
+}
+
 export function GuidanceInspector({
   dap,
   klumpp,
   vehicle,
   stageId = "POWERED_DESCENT",
+  frame,
   launch = null,
   cislunar = null,
+  ascent = null,
   lvdc = null,
   mission = null,
 }: GuidanceInspectorProps) {
   const explain = useExplain();
-  const { capabilities } = getStageUiMeta(stageId);
+  const stageMeta = getStageUiMeta(stageId);
+  const { capabilities } = stageMeta;
+  const effectiveFrame = frame ?? stageMeta.descriptor.frame;
+  const isBodyInertial = capabilities.hasCislunar || effectiveFrame.kind === "BODY_INERTIAL";
   if (!dap || !klumpp || !vehicle) {
     return (
       <div className="obs-empty-state">
         <span>
           {capabilities.hasLpd
             ? "AWAITING DAP & KLUMPP GUIDANCE TELEMETRY..."
-            : capabilities.hasCislunar
-              ? "AWAITING P15 / P40 CISLUNAR GUIDANCE TELEMETRY..."
-              : "AWAITING P11 / IGM ASCENT GUIDANCE TELEMETRY..."}
+            : capabilities.hasAscent
+              ? "AWAITING P12 / P32–P35 ASCENT & RENDEZVOUS TELEMETRY..."
+              : capabilities.hasCislunar
+                ? "AWAITING P15 / P40 CISLUNAR GUIDANCE TELEMETRY..."
+                : "AWAITING P11 / IGM ASCENT GUIDANCE TELEMETRY..."}
         </span>
       </div>
     );
@@ -321,13 +358,15 @@ export function GuidanceInspector({
 
   const agcSectionHeading = capabilities.hasLpd
     ? "KLUMPP GUIDANCE"
-    : capabilities.hasCislunar
-      ? showLvdcPanel
-        ? "CMC P15 TLI MONITOR (BACKUP)"
-        : lvdcDetached
-          ? "CMC P20 / P40 PRIMARY GUIDANCE"
-          : "P15 / P40 CISLUNAR GUIDANCE"
-      : "CMC P11 ASCENT MONITOR (BACKUP)";
+    : capabilities.hasAscent
+      ? "LGC P12 / P32–P35 GUIDANCE"
+      : capabilities.hasCislunar
+        ? showLvdcPanel
+          ? "CMC P15 TLI MONITOR (BACKUP)"
+          : lvdcDetached
+            ? "CMC P20 / P40 PRIMARY GUIDANCE"
+            : "P15 / P40 CISLUNAR GUIDANCE"
+        : "CMC P11 ASCENT MONITOR (BACKUP)";
 
   return (
     <div className="obs-inspector-stack" data-testid="guidance-inspector">
@@ -339,7 +378,9 @@ export function GuidanceInspector({
               ? "TVC / ATTITUDE PHASE PLANES"
               : capabilities.hasCislunar
                 ? "CMC / SM RCS PHASE PLANES"
-                : "DAP PHASE-PLANE PORTRAITS"}
+                : capabilities.hasAscent
+                  ? "LM ASCENT DAP PHASE PLANES"
+                  : "DAP PHASE-PLANE PORTRAITS"}
           </span>
           <div className="obs-flag-strip">
             <span
@@ -472,22 +513,26 @@ export function GuidanceInspector({
         </section>
       )}
 
-      {/* Guidance Section: Klumpp Powered Descent, CMC P15/P20/P40 Cislunar, or CMC P11 Ascent Monitor */}
+      {/* Guidance Section: Klumpp Powered Descent, LGC Ascent/Rendezvous, CMC Cislunar, or CMC P11 Ascent Monitor */}
       <section
         className="obs-subpanel"
         aria-label={
           capabilities.hasLpd
             ? "Klumpp Powered Descent Guidance"
-            : capabilities.hasCislunar
-              ? "CMC Cislunar Guidance"
-              : "CMC P11 Ascent Monitor"
+            : capabilities.hasAscent
+              ? "LGC Lunar Ascent and Rendezvous Guidance"
+              : capabilities.hasCislunar
+                ? "CMC Cislunar Guidance"
+                : "CMC P11 Ascent Monitor"
         }
         data-testid={
           capabilities.hasLpd
             ? "klumpp-guidance-panel"
-            : capabilities.hasCislunar
-              ? "cislunar-guidance-panel"
-              : "launch-igm-guidance"
+            : capabilities.hasAscent
+              ? "ascent-guidance-panel"
+              : capabilities.hasCislunar
+                ? "cislunar-guidance-panel"
+                : "launch-igm-guidance"
         }
       >
         <header
@@ -607,6 +652,55 @@ export function GuidanceInspector({
           </div>
         )}
 
+        {/* Stage 4: LGC P12 Powered Ascent & P32-P35 Coelliptic Rendezvous Summary */}
+        {capabilities.hasAscent && (
+          <div className="obs-kv-group" data-testid="ascent-guidance-summary">
+            <div className="obs-kv">
+              <span>ACTIVE PROGRAM</span>
+              <span className="obs-val obs-txt-emerald" data-testid="ascent-program-title">
+                {formatAscentProgramTitle(klumpp.program, ascent?.activeManeuver)}
+              </span>
+            </div>
+            {ascent && (
+              <>
+                <div className="obs-kv">
+                  <span>ACTIVE MANEUVER</span>
+                  <span className="obs-val obs-txt-cyan" data-testid="ascent-active-maneuver">
+                    {ascent.activeManeuver}
+                    {ascent.apsIgnited ? " · RS-18 APS" : ascent.docked ? " · HARD DOCK" : ""}
+                  </span>
+                </div>
+                <div className="obs-kv">
+                  <span>VGO / BURN TGO</span>
+                  <span className="obs-val obs-txt-amber">
+                    {safeFinite(ascent.velocityToGoMps, 0).toFixed(1)} m/s ·{" "}
+                    {safeFinite(ascent.timeToCutoffSec, 0).toFixed(1)} s
+                  </span>
+                </div>
+                <div className="obs-kv" data-testid="ascent-guidance-next-maneuver">
+                  <span>NEXT MANEUVER</span>
+                  <span className="obs-val obs-txt-emerald">
+                    {ascent.nextManeuverEtaSec !== null || ascent.nextManeuverDvMps !== null
+                      ? `ETA ${formatPeriluneEta(ascent.nextManeuverEtaSec)}${
+                          ascent.nextManeuverDvMps !== null
+                            ? ` · ΔV ${safeFinite(ascent.nextManeuverDvMps, 0).toFixed(1)} m/s`
+                            : ""
+                        }`
+                      : "—"}
+                  </span>
+                </div>
+              </>
+            )}
+            <div className="obs-kv">
+              <span>ATT ERR (R/P/Y)</span>
+              <span className="obs-val obs-txt-violet">
+                {formatSigned(attErr[0], 2)}° / {formatSigned(attErr[1], 2)}° /{" "}
+                {formatSigned(attErr[2], 2)}°
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Saturn V P11 / IGM Ascent Guidance Summary */}
         {capabilities.hasLaunchStaging && (
           <div className="obs-kv-group" data-testid="launch-igm-summary">
@@ -646,6 +740,7 @@ export function GuidanceInspector({
           (mission.tliWindowSec !== null ||
             mission.mcc2DeltaVMps !== null ||
             mission.doiWindowSec !== null ||
+            (mission.ascentWindowSec !== null && mission.ascentWindowSec !== undefined) ||
             mission.handoffCount > 0) && (
             <div className="obs-kv-group" data-testid="guidance-mission-windows">
               {mission.tliWindowSec !== null && (
@@ -693,6 +788,22 @@ export function GuidanceInspector({
                   </span>
                 </div>
               )}
+              {mission.ascentWindowSec !== null && mission.ascentWindowSec !== undefined && (
+                <div
+                  className="obs-kv"
+                  data-testid="guidance-ascent-window"
+                  {...explain(
+                    "guidance-mission-ascent",
+                    () => buildMissionManeuverWindowsPopup(mission),
+                    "left"
+                  )}
+                >
+                  <span>ASCENT WINDOW</span>
+                  <span className="obs-val obs-txt-emerald">
+                    GET {formatGet(mission.ascentWindowSec)}
+                  </span>
+                </div>
+              )}
               <div
                 className="obs-kv"
                 {...explain(
@@ -716,7 +827,7 @@ export function GuidanceInspector({
           data-testid="guidance-state-table"
           {...explain(
             "klumpp-state",
-            () => buildKlumppPopup("STATE", klumpp, vehicle, stageId),
+            () => buildKlumppPopup("STATE", klumpp, vehicle, stageId, lvdc, effectiveFrame),
             "left"
           )}
         >
@@ -735,27 +846,26 @@ export function GuidanceInspector({
             </tr>
           </thead>
           <tbody>
-            {(capabilities.hasCislunar
-              ? (["X", "Y", "Z"] as const)
-              : (["E", "N", "U"] as const)
-            ).map((axis, i) => (
-              <tr key={axis}>
-                <td className="obs-txt-cyan">{axis} POS</td>
-                <td>
-                  {capabilities.hasCislunar
-                    ? formatHudDistance(vehicle.positionEnuM[i])
-                    : formatDistance(vehicle.positionEnuM[i])}
-                </td>
-                <td className="obs-txt-dim">
-                  {capabilities.hasCislunar
-                    ? formatHudDistance(klumpp.targetPosEnuM[i])
-                    : formatDistance(klumpp.targetPosEnuM[i])}
-                </td>
-                <td className="obs-txt-violet">
-                  {formatSigned(klumpp.commandedAccelEnuMps2[i], 2)} m/s²
-                </td>
-              </tr>
-            ))}
+            {(isBodyInertial ? (["X", "Y", "Z"] as const) : (["E", "N", "U"] as const)).map(
+              (axis, i) => (
+                <tr key={axis}>
+                  <td className="obs-txt-cyan">{axis} POS</td>
+                  <td>
+                    {isBodyInertial
+                      ? formatHudDistance(vehicle.positionEnuM[i])
+                      : formatDistance(vehicle.positionEnuM[i])}
+                  </td>
+                  <td className="obs-txt-dim">
+                    {isBodyInertial
+                      ? formatHudDistance(klumpp.targetPosEnuM[i])
+                      : formatDistance(klumpp.targetPosEnuM[i])}
+                  </td>
+                  <td className="obs-txt-violet">
+                    {formatSigned(klumpp.commandedAccelEnuMps2[i], 2)} m/s²
+                  </td>
+                </tr>
+              )
+            )}
             {(["Vx", "Vy", "Vz"] as const).map((axis, i) => (
               <tr key={axis}>
                 <td className="obs-txt-amber">{axis}</td>
@@ -796,18 +906,24 @@ export function GuidanceInspector({
         )}
       </section>
 
-      {/* Sensor Signal Monitor: IMU (+ 4-Beam Landing Radar when stage supports it) */}
+      {/* Sensor Signal Monitor: IMU (+ 4-Beam Landing Radar or Rendezvous Radar when stage supports it) */}
       <section
         className="obs-subpanel"
         aria-label={
           capabilities.hasLandingRadar
             ? "IMU and Landing Radar Sensors"
-            : "CMC Inertial Platform Sensors"
+            : capabilities.hasAscent
+              ? "LGC IMU and Rendezvous Radar Sensors"
+              : "CMC Inertial Platform Sensors"
         }
       >
         <header className="obs-subpanel-header">
           <span className="obs-subhead">
-            {capabilities.hasLandingRadar ? "IMU & LANDING RADAR" : "CMC INERTIAL PLATFORM (IMU)"}
+            {capabilities.hasLandingRadar
+              ? "IMU & LANDING RADAR"
+              : capabilities.hasAscent
+                ? "LGC IMU & RENDEZVOUS RADAR"
+                : "CMC INERTIAL PLATFORM (IMU)"}
           </span>
           <div className="obs-flag-strip">
             <span className={`obs-flag ${imu.gimbalLockWarning ? "is-on obs-flag--crimson" : ""}`}>
@@ -816,6 +932,14 @@ export function GuidanceInspector({
             {capabilities.hasLandingRadar && (
               <span className={`obs-flag ${radar.dataGood ? "is-on obs-flag--emerald" : ""}`}>
                 LR DATA GOOD
+              </span>
+            )}
+            {capabilities.hasAscent && ascent && (
+              <span
+                className={`obs-flag ${ascent.radarLocked ? "is-on obs-flag--emerald" : ""}`}
+                data-testid="guidance-rr-lock-flag"
+              >
+                {ascent.radarLocked ? "RR LOCK" : "RR SEARCH"}
               </span>
             )}
           </div>
@@ -868,6 +992,37 @@ export function GuidanceInspector({
             </div>
           </div>
         </div>
+
+        {/* Rendezvous Radar Telemetry Strip (LM Lunar Ascent & Rendezvous only) */}
+        {capabilities.hasAscent && ascent && (
+          <div
+            className="obs-radar-block"
+            data-testid="rendezvous-radar-block"
+            {...explain(
+              "guidance-rr-track",
+              () => buildAscentRadarTrackPopup("RADAR_TRACK", ascent),
+              "left"
+            )}
+          >
+            <div className="obs-radar-metrics">
+              <div className="obs-kv">
+                <span>CSM RANGE</span>
+                <span className="obs-val obs-txt-cyan">{formatDistance(ascent.csmRangeM)}</span>
+              </div>
+              <div className="obs-kv">
+                <span>RANGE RATE</span>
+                <span className="obs-val">{formatSpeed(ascent.csmRangeRateMps, true)}</span>
+              </div>
+              <div className="obs-kv">
+                <span>ELEV / Δh</span>
+                <span className="obs-val obs-txt-emerald">
+                  {safeFinite(ascent.csmElevationDeg, 0).toFixed(1)}° ·{" "}
+                  {formatDistance(ascent.deltaAltitudeM)}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Landing Radar Telemetry & 4 Beams (LM Powered Descent only) */}
         {capabilities.hasLandingRadar && (

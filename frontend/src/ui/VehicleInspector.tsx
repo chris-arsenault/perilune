@@ -1,13 +1,16 @@
 import type {
+  AscentRendezvousTelemetry,
   CislunarTelemetry,
   LaunchVehicleTelemetry,
   LvdcSnapshot,
   MissionContinuityTelemetry,
   MissionEvent,
+  MissionStageId,
   VehicleModelId,
   VehicleState6Dof,
 } from "../contracts";
 import { CsmVehicleSection } from "./inspectors/CsmVehicleSection";
+import { LmAscentVehicleSection } from "./inspectors/LmAscentVehicleSection";
 import { LmVehicleSection } from "./inspectors/LmVehicleSection";
 import { SaturnVVehicleSection } from "./inspectors/SaturnVVehicleSection";
 
@@ -15,8 +18,10 @@ export interface VehicleInspectorProps {
   vehicle: VehicleState6Dof | null;
   events: readonly MissionEvent[];
   activeVehicle?: VehicleModelId;
+  stageId?: MissionStageId;
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
+  ascent?: AscentRendezvousTelemetry | null;
   lvdc?: LvdcSnapshot | null;
   mission?: MissionContinuityTelemetry | null;
 }
@@ -25,8 +30,10 @@ export function VehicleInspector({
   vehicle,
   events,
   activeVehicle,
+  stageId,
   launch = null,
   cislunar = null,
+  ascent = null,
   lvdc = null,
   mission = null,
 }: VehicleInspectorProps) {
@@ -39,7 +46,14 @@ export function VehicleInspector({
   }
 
   const resolvedVehicle: VehicleModelId =
-    activeVehicle ?? (cislunar ? "CSM_COLUMBIA" : launch ? "SATURN_V" : "LM_EAGLE_DESCENT");
+    activeVehicle ??
+    (stageId === "LUNAR_ASCENT_RENDEZVOUS" || ascent
+      ? "LM_EAGLE_ASCENT"
+      : cislunar
+        ? "CSM_COLUMBIA"
+        : launch
+          ? "SATURN_V"
+          : "LM_EAGLE_DESCENT");
 
   if (resolvedVehicle === "SATURN_V") {
     if (!launch) {
@@ -76,6 +90,19 @@ export function VehicleInspector({
         mission={mission}
         events={events}
       />
+    );
+  }
+
+  if (resolvedVehicle === "LM_EAGLE_ASCENT") {
+    if (!ascent) {
+      return (
+        <div className="obs-empty-state">
+          <span>AWAITING LM-5 ASCENT &amp; RENDEZVOUS TELEMETRY...</span>
+        </div>
+      );
+    }
+    return (
+      <LmAscentVehicleSection vehicle={vehicle} ascent={ascent} mission={mission} events={events} />
     );
   }
 

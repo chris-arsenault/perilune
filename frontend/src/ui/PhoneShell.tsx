@@ -30,6 +30,7 @@ import {
 } from "./missionControls";
 import { useExplain } from "./observatoryPopupContext";
 import {
+  buildAscentStatusBadgePopup,
   buildCislunarSoiBadgePopup,
   buildClockPopup,
   buildContinuousMissionBadgePopup,
@@ -156,9 +157,33 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
   const stageMeta = getStageUiMeta(activeStage);
   const launch = stageMeta.capabilities.hasAero ? (snapshot?.launch ?? null) : null;
   const cislunar = stageMeta.capabilities.hasCislunar ? (snapshot?.cislunar ?? null) : null;
+  const ascent = stageMeta.capabilities.hasAscent ? (snapshot?.ascent ?? null) : null;
   const phase = snapshot?.phase ?? stageMeta.defaultPhase;
   const touchdownStatus = snapshot?.vehicle.touchdownStatus ?? "IN_FLIGHT";
   const alarmCode = snapshot?.agc.dsky.alarmCode ?? null;
+  const ascentBadgeLabel =
+    ascent?.docked || phase === "DOCKED_LUNAR_ORBIT"
+      ? "HARD DOCK"
+      : ascent?.apsIgnited || phase === "ASCENT_BURN"
+        ? "APS BURN"
+        : phase === "LUNAR_DOCKING" || phase === "TPF_BRAKING"
+          ? "DOCKING"
+          : phase === "TPI_BURN"
+            ? "TPI 26.6°"
+            : ascent?.radarLocked
+              ? "RR LOCK"
+              : "RR SRCH";
+  const ascentBadgeTone =
+    ascent?.docked || phase === "DOCKED_LUNAR_ORBIT" || ascent?.radarLocked
+      ? "emerald"
+      : ascent?.apsIgnited ||
+          phase === "ASCENT_BURN" ||
+          phase === "LUNAR_DOCKING" ||
+          phase === "TPF_BRAKING"
+        ? "amber"
+        : phase === "TPI_BURN"
+          ? "cyan"
+          : "muted";
 
   return (
     <header className="obs-phone-header">
@@ -205,6 +230,14 @@ function PhoneHeader({ snapshot, activeStage, openPanel, onOpenPanel }: PhoneShe
             : cislunar?.dominantBody === "MOON"
               ? "LUNAR SOI"
               : "EARTH SOI"}
+        </span>
+      ) : stageMeta.capabilities.hasAscent ? (
+        <span
+          className={`obs-pill obs-pill--${ascentBadgeTone}`}
+          data-testid="ascent-status-badge"
+          {...explain("ascent-status", () => buildAscentStatusBadgePopup(phase, ascent), "bottom")}
+        >
+          {ascentBadgeLabel}
         </span>
       ) : (
         touchdownStatus !== "IN_FLIGHT" && (

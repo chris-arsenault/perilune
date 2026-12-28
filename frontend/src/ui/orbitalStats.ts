@@ -16,6 +16,7 @@
 import {
   CSM_SPEC,
   EARTH_BODY,
+  LM_ASCENT_SPEC,
   MOON_BODY,
   MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   RAD_TO_DEG,
@@ -24,6 +25,7 @@ import {
   STANDARD_G0,
   ZERO_VEC3,
   localEnuToBodyInertial,
+  type AscentRendezvousTelemetry,
   type CislunarTelemetry,
   type GuidancePhase,
   type LaunchVehicleTelemetry,
@@ -138,17 +140,116 @@ export function bearingToCardinal(bearingDeg: number): string {
 
 /**
  * Resolve unified propulsion, local TWR, and Tsiolkovsky ΔV telemetry for Saturn V launch,
- * Cislunar (S-IVB J-2 TLI / CSM AJ10-137 SPS), or LM-5 Eagle's Descent Propulsion System.
+ * Cislunar (S-IVB J-2 TLI / CSM AJ10-137 SPS), Lunar Ascent & Rendezvous (RS-18 APS / 16-jet LM RCS),
+ * or LM-5 Eagle's Descent Propulsion System.
  */
 export function resolveActivePropulsion(
   vehicle: VehicleState6Dof,
   launch: LaunchVehicleTelemetry | null | undefined,
   localGravityMps2: number,
   cislunar?: CislunarTelemetry | null,
-  phase?: GuidancePhase
+  phase?: GuidancePhase,
+  ascent?: AscentRendezvousTelemetry | null
 ): ActivePropulsionSummary {
   const totalMassKg = Math.max(0, finiteOr(vehicle.mass.totalMassKg, 0));
   const safeG = Math.max(0, finiteOr(localGravityMps2, 0));
+
+  if (ascent) {
+    const isOrbitalRendezvousPhase =
+      phase === "ASCENT_ORBIT" ||
+      phase === "CSI_BURN" ||
+      phase === "CDH_BURN" ||
+      phase === "TPI_BURN" ||
+      phase === "TPF_BRAKING" ||
+      phase === "LUNAR_DOCKING" ||
+      phase === "DOCKED_LUNAR_ORBIT";
+    const useAps =
+      ascent.apsIgnited ||
+      ascent.activeManeuver === "P12_ASCENT" ||
+      phase === "SURFACE_STAY" ||
+      phase === "ASCENT_BURN" ||
+      (!ascent.staged && !isOrbitalRendezvousPhase);
+
+    const dryMassKg = Math.max(0, finiteOr(vehicle.mass.dryMassKg, LM_ASCENT_SPEC.dryMassKg));
+
+    if (useAps) {
+      const ignited = Boolean(ascent.apsIgnited);
+      const rawApsThrust = finiteOr(ascent.apsThrustN, LM_ASCENT_SPEC.apsThrustVacN);
+      const thrustN = ignited ? Math.max(0, rawApsThrust) : 0;
+      const rawIsp = finiteOr(ascent.apsIspSec, LM_ASCENT_SPEC.apsIspVacSec);
+      const ispSec = rawIsp > 0 ? rawIsp : LM_ASCENT_SPEC.apsIspVacSec;
+      const propellantKg = Math.max(0, finiteOr(ascent.apsPropellantKg, 0));
+      const propellantInitialKg = Math.max(
+        0,
+        finiteOr(ascent.apsPropellantInitialKg, LM_ASCENT_SPEC.apsPropellantLoadedKg)
+      );
+      const propellantPct =
+        propellantInitialKg > 0
+          ? clamp((propellantKg / propellantInitialKg) * 100, 0, 100)
+          : clamp(finiteOr(ascent.apsPropellantPct, 0), 0, 100);
+      const localTwr =
+        ignited && totalMassKg > 0 && safeG > 0 ? thrustN / (totalMassKg * safeG) : 0;
+      const rcsKg = Math.max(0, finiteOr(vehicle.propellant.rcsPropellantKg, 0));
+      const postStagingBurnoutKg = Math.max(LM_ASCENT_SPEC.dryMassKg + rcsKg, 1);
+      const effectiveWetMassKg = !ascent.staged ? postStagingBurnoutKg + propellantKg : totalMassKg;
+      const burnoutMassKg = !ascent.staged
+        ? postStagingBurnoutKg
+        : Math.max(dryMassKg, totalMassKg - propellantKg, 1);
+      const remainingDeltaVMps =
+        propellantKg > 0 && ispSec > 0 && effectiveWetMassKg > burnoutMassKg
+          ? ispSec * STANDARD_G0 * Math.log(effectiveWetMassKg / burnoutMassKg)
+          : 0;
+      const statusTag = ignited ? "APS BURN" : !ascent.staged ? "PAD STAY" : "APS CUTOFF";
+
+      return {
+        thrustN,
+        ispSec,
+        propellantKg,
+        propellantInitialKg,
+        propellantPct,
+        remainingDeltaVMps,
+        localTwr,
+        statusTag,
+        engineLabel: "RS-18 APS",
+      };
+    }
+
+    // Orbital rendezvous phases: LM 16-jet Marquardt R-4D RCS drives CSI/CDH/TPI/TPF/Docking
+    let rcsThrustN = 0;
+    for (const jet of vehicle.rcsJets) {
+      if (jet.firing) {
+        rcsThrustN += Math.max(0, finiteOr(jet.thrustN, LM_ASCENT_SPEC.rcsJetThrustN));
+      }
+    }
+    const ispSec = LM_ASCENT_SPEC.rcsIspVacSec;
+    const propellantKg = Math.max(0, finiteOr(vehicle.propellant.rcsPropellantKg, 0));
+    const propellantInitialKg = Math.max(
+      0,
+      finiteOr(vehicle.propellant.rcsPropellantInitialKg, 287)
+    );
+    const propellantPct =
+      propellantInitialKg > 0 ? clamp((propellantKg / propellantInitialKg) * 100, 0, 100) : 0;
+    const localTwr =
+      rcsThrustN > 0 && totalMassKg > 0 && safeG > 0 ? rcsThrustN / (totalMassKg * safeG) : 0;
+    const burnoutMassKg = Math.max(dryMassKg, totalMassKg - propellantKg, 1);
+    const remainingDeltaVMps =
+      propellantKg > 0 && ispSec > 0 && totalMassKg > burnoutMassKg
+        ? ispSec * STANDARD_G0 * Math.log(totalMassKg / burnoutMassKg)
+        : 0;
+    const statusTag = ascent.docked ? "HARD DOCK" : rcsThrustN > 50 ? "RCS BURN" : "COAST";
+
+    return {
+      thrustN: rcsThrustN,
+      ispSec,
+      propellantKg,
+      propellantInitialKg,
+      propellantPct,
+      remainingDeltaVMps,
+      localTwr,
+      statusTag,
+      engineLabel: "LM RCS",
+    };
+  }
 
   const doiDpsOverride =
     phase === "DOI_BURN" && Boolean(cislunar) && !cislunar?.engineIgnited && vehicle.dps.ignited;
@@ -289,7 +390,8 @@ export function computeOrbitalFlightStats(
   frame: ReferenceFrameDescriptor = MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   launch: LaunchVehicleTelemetry | null = null,
   cislunar: CislunarTelemetry | null = null,
-  phase?: GuidancePhase
+  phase?: GuidancePhase,
+  ascent: AscentRendezvousTelemetry | null = null
 ): OrbitalFlightStats {
   const px = finiteOr(vehicle.positionEnuM[0], 0);
   const py = finiteOr(vehicle.positionEnuM[1], 0);
@@ -306,9 +408,11 @@ export function computeOrbitalFlightStats(
   const toTargetNorth = siteY - py;
   const targetDistanceM = cislunar
     ? Math.max(0, finiteOr(cislunar.moonDistanceM, 0))
-    : Math.hypot(toTargetEast, toTargetNorth);
+    : ascent
+      ? Math.max(0, finiteOr(ascent.csmRangeM, 0))
+      : Math.hypot(toTargetEast, toTargetNorth);
   const targetBearingDeg =
-    !cislunar && targetDistanceM > 1e-3
+    !cislunar && !ascent && targetDistanceM > 1e-3
       ? (((Math.atan2(toTargetEast, toTargetNorth) * RAD_TO_DEG) % 360) + 360) % 360
       : 0;
   const targetCardinal = bearingToCardinal(targetBearingDeg);
@@ -353,20 +457,27 @@ export function computeOrbitalFlightStats(
   const radialSpeedMps = r > 1 ? (rx * vix + ry * viy + rz * viz) / r : 0;
   const tangentialSpeedMps = Math.sqrt(Math.max(0, vInertialSq - radialSpeedMps * radialSpeedMps));
 
+  const isBodyInertial = !cislunar && frame.kind === "BODY_INERTIAL";
   const surfaceSpeedMps = cislunar
     ? cislunar.dominantBody === "MOON"
       ? finiteOr(cislunar.moonRelativeSpeedMps, inertialSpeedMps)
       : finiteOr(cislunar.earthSpeedMps, inertialSpeedMps)
-    : Math.hypot(vx, vy, vz);
-  const verticalSpeedMps = cislunar ? radialSpeedMps : finiteOr(vehicle.verticalSpeedMps, vz);
-  const horizontalSpeedMps = cislunar
-    ? tangentialSpeedMps
-    : Math.max(0, finiteOr(vehicle.horizontalSpeedMps, Math.hypot(vx, vy)));
+    : isBodyInertial
+      ? inertialSpeedMps
+      : Math.hypot(vx, vy, vz);
+  const verticalSpeedMps =
+    cislunar || isBodyInertial ? radialSpeedMps : finiteOr(vehicle.verticalSpeedMps, vz);
+  const horizontalSpeedMps =
+    cislunar || isBodyInertial
+      ? tangentialSpeedMps
+      : Math.max(0, finiteOr(vehicle.horizontalSpeedMps, Math.hypot(vx, vy)));
   const altitudeM = cislunar
     ? cislunar.dominantBody === "MOON"
       ? finiteOr(cislunar.moonAltitudeM, r - bodyRadius)
       : finiteOr(cislunar.earthAltitudeM, r - bodyRadius)
-    : finiteOr(vehicle.altitudeM, 0);
+    : isBodyInertial
+      ? finiteOr(vehicle.altitudeM, r - bodyRadius)
+      : finiteOr(vehicle.altitudeM, 0);
 
   // Local gravitational acceleration g_local = mu / r^2 (m / s^2)
   const localGravityMps2 = rSq > 1 ? bodyMu / rSq : inertialFrame.body.surfaceGravityMps2;
@@ -374,10 +485,11 @@ export function computeOrbitalFlightStats(
   // Unified active-stage propulsion, TWR, and Tsiolkovsky delta-V summary
   const propulsion = resolveActivePropulsion(
     vehicle,
-    cislunar ? null : launch,
+    cislunar || ascent ? null : launch,
     localGravityMps2,
     cislunar,
-    phase
+    phase,
+    ascent
   );
   const thrustN = propulsion.thrustN;
   const thrustKn = thrustN / 1000;
@@ -390,10 +502,13 @@ export function computeOrbitalFlightStats(
 
   const isSurface = cislunar
     ? false
-    : vehicle.touchdownStatus === "LANDED_NOMINAL" ||
-      vehicle.touchdownStatus === "LANDED_HARD" ||
-      vehicle.touchdownStatus === "CRASHED" ||
-      (altitudeM <= 0.5 && surfaceSpeedMps < 0.25);
+    : ascent
+      ? (!ascent.staged && !ascent.apsIgnited && phase === "SURFACE_STAY") ||
+        (!ascent.staged && !ascent.apsIgnited && altitudeM <= 0.5 && surfaceSpeedMps < 0.25)
+      : vehicle.touchdownStatus === "LANDED_NOMINAL" ||
+        vehicle.touchdownStatus === "LANDED_HARD" ||
+        vehicle.touchdownStatus === "CRASHED" ||
+        (altitudeM <= 0.5 && surfaceSpeedMps < 0.25);
 
   if (isSurface || r <= 1) {
     return {

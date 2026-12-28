@@ -14,7 +14,10 @@ import {
   IDENTITY_QUAT,
   KSC_LC39A_FRAME,
   LAUNCH_TLI_STAGE,
+  LM_ASCENT_SPEC,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
   MOON_BODY,
+  MOON_INERTIAL_FRAME_DESCRIPTOR,
   MOON_MU,
   MOON_OMEGA,
   MOON_RADIUS,
@@ -23,6 +26,7 @@ import {
   STANDARD_G0,
   TRANQUILITY_LAT_DEG,
   type AgcSnapshot,
+  type AscentRendezvousTelemetry,
   type CameraMode,
   type CameraState,
   type CislunarTelemetry,
@@ -64,12 +68,15 @@ import {
 import { hideIntroPermanently } from "./introPreference";
 import {
   HIGH_WARP_TIME_SCALES,
+  MEDIUM_WARP_TIME_SCALES,
   MISSION_STAGES,
   camerasForStage,
   overlaysForStage,
   presetsForStage,
   timeScalesForStage,
 } from "./missionControls";
+import { buildKlumppPopup } from "./popupContentInspectors";
+import { buildOperationModePopup, buildPhasePopup } from "./popupContentTopBar";
 import {
   computeOrbitalFlightStats,
   formatApsisLabel,
@@ -2443,11 +2450,16 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
       "LAUNCH_TLI",
       "CISLUNAR_LOI",
       "POWERED_DESCENT",
+      "LUNAR_ASCENT_RENDEZVOUS",
     ]);
     expect(presetsForStage("LAUNCH_TLI")).toEqual(LAUNCH_TLI_STAGE.presets);
     expect(presetsForStage("CISLUNAR_LOI")).toEqual(CISLUNAR_LOI_STAGE.presets);
     expect(presetsForStage("POWERED_DESCENT")).toEqual(POWERED_DESCENT_STAGE.presets);
+    expect(presetsForStage("LUNAR_ASCENT_RENDEZVOUS")).toEqual(
+      LUNAR_ASCENT_RENDEZVOUS_STAGE.presets
+    );
     expect(timeScalesForStage("CISLUNAR_LOI")).toEqual(HIGH_WARP_TIME_SCALES);
+    expect(timeScalesForStage("LUNAR_ASCENT_RENDEZVOUS")).toEqual(MEDIUM_WARP_TIME_SCALES);
 
     // Launch overlays exclude LM-only crater/radar/LPD/probe overlays and label plumes for F-1 / J-2
     const launchOverlayLabels = overlaysForStage("LAUNCH_TLI").map((o) => o.label);
@@ -4145,5 +4157,573 @@ describe("Continuous Full-Mission Leg Tracking, Propellant Tree & LM-5 Hardware 
       stageId: "CISLUNAR_LOI",
       preset: "LUNAR_ORBIT_DOI",
     });
+  });
+});
+
+describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propulsion & Continuity", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  function makeMockAscent(
+    overrides: Partial<AscentRendezvousTelemetry> = {}
+  ): AscentRendezvousTelemetry {
+    return {
+      staged: true,
+      apsIgnited: true,
+      apsThrustN: LM_ASCENT_SPEC.apsThrustVacN,
+      apsIspSec: LM_ASCENT_SPEC.apsIspVacSec,
+      apsPropellantKg: 1_850,
+      apsPropellantInitialKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+      apsPropellantPct: (1_850 / LM_ASCENT_SPEC.apsPropellantLoadedKg) * 100,
+      burnElapsedSec: 92,
+      targetInsertionAltM: LM_ASCENT_SPEC.targetInsertionAltM,
+      targetHorizVelMps: LM_ASCENT_SPEC.targetInsertionHorizVelMps,
+      velocityToGoMps: 1_120,
+      timeToCutoffSec: 268,
+      csmRangeM: 145_200,
+      csmRangeRateMps: -84.5,
+      csmElevationDeg: 26.6,
+      csmPhaseAngleDeg: 11.4,
+      csmAltitudeM: 110_000,
+      deltaAltitudeM: 27_800,
+      radarLocked: true,
+      activeManeuver: "P12_ASCENT",
+      nextManeuverEtaSec: 1_920,
+      nextManeuverDvMps: 15.4,
+      docked: false,
+      descentStagePosEnuM: [0, 0, 0],
+      lunarOrbitPeriluneAltM: 16_700,
+      lunarOrbitApoluneAltM: 87_000,
+      lunarOrbitEccentricity: 0.0196,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    hideIntroPermanently();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("renders ASCENT stage tab, switches cleanly, exposes 256× warp, auto-syncs DESCENT -> ASCENT without LOAD_STAGE, and supports cross-leg RESET", () => {
+    const mock = createMockSimClient();
+    const mockRenderer = createMockRenderer();
+
+    act(() => {
+      root.render(<App simClient={mock.client} rendererFactory={() => mockRenderer} />);
+    });
+
+    const ascentBtn = container.querySelector(
+      '[data-testid="stage-toggle-LUNAR_ASCENT_RENDEZVOUS"]'
+    ) as HTMLButtonElement;
+    expect(ascentBtn).not.toBeNull();
+    expect(ascentBtn.textContent).toBe("ASCENT");
+
+    // Click ASCENT stage tab -> dispatches LOAD_STAGE with ASCENT_FULL and exposes 256× warp
+    act(() => {
+      ascentBtn.click();
+    });
+    expect(mock.sent.at(-1)).toEqual({
+      type: "LOAD_STAGE",
+      stageId: "LUNAR_ASCENT_RENDEZVOUS",
+      preset: "ASCENT_FULL",
+    });
+    expect(container.querySelector('[data-testid="btn-time-scale-256"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="btn-time-scale-4096"]')).toBeNull();
+
+    // Emit matching ASCENT READY & SNAPSHOT
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "LUMINARY-099-PERILUNE",
+        romVersion: "0.99",
+        terrainMeta: null,
+        stage: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+      });
+    });
+
+    const ascentSnap = makeMockSnapshot({
+      stage: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+      phase: "ASCENT_BURN",
+      ascent: makeMockAscent({ apsIgnited: true, radarLocked: true }),
+    });
+    act(() => {
+      mock.emit({ type: "SNAPSHOT", snapshot: ascentSnap });
+    });
+    expect(container.querySelector('[data-testid="brand-mark"]')?.textContent).toBe(
+      "PERILUNE // LM-5 ASCENT"
+    );
+    expect(container.querySelector('[data-testid="ascent-status-badge"]')?.textContent).toBe(
+      "APS BURN"
+    );
+    expect(container.querySelector('[data-testid="ascent-radar-badge"]')?.textContent).toBe(
+      "RR LOCK"
+    );
+
+    // TPI_BURN & DOCKED_LUNAR_ORBIT status badges
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+          phase: "TPI_BURN",
+          ascent: makeMockAscent({
+            apsIgnited: false,
+            activeManeuver: "TPI",
+            csmElevationDeg: 26.6,
+          }),
+        }),
+      });
+    });
+    expect(container.querySelector('[data-testid="ascent-status-badge"]')?.textContent).toBe(
+      "TPI 26.6°"
+    );
+
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+          phase: "DOCKED_LUNAR_ORBIT",
+          ascent: makeMockAscent({ apsIgnited: false, docked: true, csmRangeM: 0 }),
+        }),
+      });
+    });
+    expect(container.querySelector('[data-testid="ascent-status-badge"]')?.textContent).toBe(
+      "HARD DOCK"
+    );
+
+    // Select LUNAR_DOCKING preset, then test continuous DESCENT -> ASCENT auto-sync without LOAD_STAGE
+    act(() => {
+      (
+        container.querySelector('[data-testid="preset-LUNAR_DOCKING"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(mock.sent.at(-1)).toEqual({ type: "LOAD_PRESET", preset: "LUNAR_DOCKING" });
+
+    // Simulate continuous mission starting in POWERED_DESCENT and crossing into LUNAR_ASCENT_RENDEZVOUS
+    const loadStageCountBefore = mock.sent.filter((c) => c.type === "LOAD_STAGE").length;
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: POWERED_DESCENT_STAGE,
+          phase: "P68_LANDED",
+          mission: {
+            continuousMission: true,
+            activeLeg: "DESCENT",
+            missionElapsedSec: 370_000,
+            propellants: {
+              s1cPropKg: 0,
+              s2PropKg: 0,
+              s4bPropKg: 0,
+              spsPropKg: 7_500,
+              smRcsPropKg: 540,
+              lmDpsFuelKg: 120,
+              lmDpsOxKg: 192,
+              lmApsPropKg: 2_319,
+              lmRcsPropKg: 260,
+              lmGearDeployFrac: 1,
+              lmUndocked: true,
+              lmStaged: false,
+            },
+            handoffCount: 2,
+            tliWindowSec: null,
+            mcc2DeltaVMps: null,
+            doiWindowSec: null,
+            ascentWindowSec: 447_720,
+          },
+        }),
+      });
+    });
+    expect(
+      container
+        .querySelector('[data-testid="stage-toggle-POWERED_DESCENT"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("true");
+    // Cross-leg RESET from LUNAR_DOCKING while activeStage is POWERED_DESCENT dispatches LOAD_STAGE
+    act(() => {
+      (container.querySelector('[data-testid="btn-reset"]') as HTMLButtonElement).click();
+    });
+    expect(mock.sent.at(-1)).toEqual({
+      type: "LOAD_STAGE",
+      stageId: "LUNAR_ASCENT_RENDEZVOUS",
+      preset: "LUNAR_DOCKING",
+    });
+
+    // Clear pending switch with matching READY, then verify continuous auto-sync DESCENT -> ASCENT sends no LOAD_STAGE
+    act(() => {
+      mock.emit({
+        type: "READY",
+        romName: "LUMINARY-099-PERILUNE",
+        romVersion: "0.99",
+        terrainMeta: null,
+        stage: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+      });
+    });
+    const countAfterReset = mock.sent.filter((c) => c.type === "LOAD_STAGE").length;
+    expect(countAfterReset).toBe(loadStageCountBefore + 1);
+
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: POWERED_DESCENT_STAGE,
+          phase: "P68_LANDED",
+        }),
+      });
+    });
+    act(() => {
+      mock.emit({
+        type: "SNAPSHOT",
+        snapshot: makeMockSnapshot({
+          stage: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+          phase: "SURFACE_STAY",
+          ascent: makeMockAscent({ staged: false, apsIgnited: false }),
+        }),
+      });
+    });
+    expect(mock.sent.filter((c) => c.type === "LOAD_STAGE").length).toBe(countAfterReset);
+    expect(ascentBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // buildPhasePopup uses dedicated Ascent & Rendezvous copy (not Powered Descent copy)
+    const tpiPopup = buildPhasePopup("TPI_BURN");
+    expect(tpiPopup.what).toContain("Lunar Ascent & Rendezvous");
+    expect(tpiPopup.what).not.toContain("Powered Descent");
+  });
+
+  it("LmAscentVehicleSection displays pyrotechnic staging, RS-18 APS propellant, Rendezvous Radar range/elevation/Δh, and MissionContinuitySection", () => {
+    const vehicle = makeMockVehicle();
+    vehicle.mass = { ...vehicle.mass, totalMassKg: 4_210, dryMassKg: LM_ASCENT_SPEC.dryMassKg };
+    const ascent = makeMockAscent({
+      staged: true,
+      apsIgnited: true,
+      apsPropellantKg: 1_850,
+      csmRangeM: 48_250,
+      csmRangeRateMps: -31.2,
+      csmElevationDeg: 26.6,
+      deltaAltitudeM: 27_800,
+      radarLocked: true,
+    });
+    const mission: MissionContinuityTelemetry = {
+      continuousMission: true,
+      activeLeg: "ASCENT",
+      missionElapsedSec: 447_812,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: 7_500,
+        smRcsPropKg: 540,
+        lmDpsFuelKg: 0,
+        lmDpsOxKg: 0,
+        lmApsPropKg: 1_850,
+        lmRcsPropKg: 255,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+        lmStaged: true,
+      },
+      handoffCount: 3,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+      ascentWindowSec: 447_720,
+    };
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <VehicleInspector
+            vehicle={vehicle}
+            events={[]}
+            activeVehicle="LM_EAGLE_ASCENT"
+            stageId="LUNAR_ASCENT_RENDEZVOUS"
+            ascent={ascent}
+            mission={mission}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    expect(container.querySelector('[data-testid="ascent-staged-badge"]')?.textContent).toContain(
+      "STAGED · DESCENT LEFT BEHIND"
+    );
+    // Fixed 82px right column shows mass only (avoiding overflow); paired % · mass appears in KV row
+    expect(
+      container.querySelector('[data-testid="ascent-aps-prop"] .obs-mono-val')?.textContent
+    ).toBe("1850 kg");
+    expect(container.querySelector('[data-testid="ascent-aps-metrics"]')?.textContent).toContain(
+      "79.8% · 1850 kg"
+    );
+    expect(container.querySelector('[data-testid="ascent-rr-badge"]')?.textContent).toBe("RR LOCK");
+    expect(container.querySelector('[data-testid="ascent-csm-range"]')?.textContent).toContain(
+      "48.25 km"
+    );
+    expect(container.querySelector('[data-testid="ascent-csm-elev"]')?.textContent).toContain(
+      "26.6°"
+    );
+    expect(container.querySelector('[data-testid="ascent-delta-alt"]')?.textContent).toContain(
+      "27.80 km"
+    );
+    expect(
+      container.querySelector('[data-testid="mission-lm-staged-status"]')?.textContent
+    ).toContain("LM STAGED");
+    expect(container.querySelector('[data-testid="mission-ascent-window"]')?.textContent).toContain(
+      "124:22:00"
+    );
+  });
+
+  it("FlightStatsBar and orbitalStats compute RS-18 APS thrust/ΔV during ASCENT_BURN and LM RCS + CSM range during rendezvous", () => {
+    const vehicle = makeMockVehicle();
+    vehicle.mass = { ...vehicle.mass, totalMassKg: 4_210, dryMassKg: LM_ASCENT_SPEC.dryMassKg };
+    vehicle.dps = { ...vehicle.dps, ignited: false, thrustN: 0, throttleActual: 0 };
+    vehicle.altitudeM = 12_400;
+    vehicle.positionEnuM = [-45_000, 0, 12_400];
+    vehicle.velocityEnuMps = [-980, 0, 125];
+
+    const ascentBurn = makeMockAscent({
+      staged: true,
+      apsIgnited: true,
+      apsThrustN: LM_ASCENT_SPEC.apsThrustVacN,
+      apsIspSec: LM_ASCENT_SPEC.apsIspVacSec,
+      apsPropellantKg: 1_850,
+      velocityToGoMps: 720,
+      csmRangeM: 96_400,
+      csmRangeRateMps: -115.2,
+    });
+
+    const burnProp = resolveActivePropulsion(
+      vehicle,
+      null,
+      MOON_BODY.surfaceGravityMps2,
+      null,
+      "ASCENT_BURN",
+      ascentBurn
+    );
+    expect(burnProp.engineLabel).toBe("RS-18 APS");
+    expect(burnProp.thrustN).toBeCloseTo(15_570, 0);
+    expect(burnProp.ispSec).toBe(311);
+    const expectedBurnDv = 311 * STANDARD_G0 * Math.log(4_210 / LM_ASCENT_SPEC.dryMassKg);
+    expect(burnProp.remainingDeltaVMps).toBeCloseTo(expectedBurnDv, 1);
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <FlightStatsBar
+            vehicle={vehicle}
+            ascent={ascentBurn}
+            stageId="LUNAR_ASCENT_RENDEZVOUS"
+            phase="ASCENT_BURN"
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+    expect(container.querySelector('[data-testid="fs-thrust"]')?.textContent).toContain("15.6");
+    expect(container.querySelector('[data-testid="fs-vgo"]')?.textContent).toContain("720");
+    expect(container.querySelector('[data-testid="fs-csm-range"]')?.textContent).toContain(
+      "96.40 km"
+    );
+    expect(container.querySelector('[data-testid="fs-csm-cls"]')?.textContent).toContain("-115.2");
+
+    // Orbital rendezvous (TPI_BURN in MCI): switches propulsion readout to LM RCS
+    const mciVehicle = makeMockVehicle();
+    mciVehicle.mass = {
+      ...mciVehicle.mass,
+      totalMassKg: 2_615,
+      dryMassKg: LM_ASCENT_SPEC.dryMassKg,
+    };
+    mciVehicle.positionEnuM = [MOON_RADIUS + 82_200, 0, 0];
+    mciVehicle.velocityEnuMps = [0, -1_645, 0];
+    mciVehicle.altitudeM = 82_200;
+    mciVehicle.rcsJets = mciVehicle.rcsJets.map((jet, i) =>
+      i < 2 ? { ...jet, firing: true, thrustN: 445 } : { ...jet, firing: false }
+    );
+    const tpiAscent = makeMockAscent({
+      staged: true,
+      apsIgnited: false,
+      apsThrustN: 0,
+      activeManeuver: "TPI",
+      csmRangeM: 61_500,
+      csmRangeRateMps: -24.8,
+      csmElevationDeg: 26.6,
+    });
+    const mciStats = computeOrbitalFlightStats(
+      mciVehicle,
+      [0, 0, 0],
+      MOON_INERTIAL_FRAME_DESCRIPTOR,
+      null,
+      null,
+      "TPI_BURN",
+      tpiAscent
+    );
+    expect(mciStats.propulsion.engineLabel).toBe("LM RCS");
+    expect(mciStats.propulsion.thrustN).toBeCloseTo(890, 0);
+    expect(mciStats.isSurface).toBe(false);
+    expect(mciStats.altitudeM).toBeCloseTo(82_200, 0);
+
+    // Pre-staging SURFACE_STAY computes true post-staging APS ΔV (~1,930 m/s), excluding Descent Stage mass
+    const padVehicle = makeMockVehicle();
+    padVehicle.mass = {
+      ...padVehicle.mass,
+      totalMassKg: 7_300,
+      dryMassKg: 4_394,
+    };
+    padVehicle.propellant = {
+      ...padVehicle.propellant,
+      rcsPropellantKg: 260,
+      rcsPropellantInitialKg: 287,
+    };
+    const padAscent = makeMockAscent({
+      staged: false,
+      apsIgnited: false,
+      apsThrustN: 0,
+      apsPropellantKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+      apsPropellantInitialKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
+      apsPropellantPct: 100,
+    });
+    const padProp = resolveActivePropulsion(
+      padVehicle,
+      null,
+      MOON_BODY.surfaceGravityMps2,
+      null,
+      "SURFACE_STAY",
+      padAscent
+    );
+    const postStagingBurnout = LM_ASCENT_SPEC.dryMassKg + 260;
+    const expectedPadDv =
+      LM_ASCENT_SPEC.apsIspVacSec *
+      STANDARD_G0 *
+      Math.log((postStagingBurnout + LM_ASCENT_SPEC.apsPropellantLoadedKg) / postStagingBurnout);
+    expect(padProp.remainingDeltaVMps).toBeCloseTo(expectedPadDv, 1);
+    expect(padProp.remainingDeltaVMps).toBeGreaterThan(1_850);
+  });
+
+  it("GuidanceInspector, ScaleBar, and DskyPanel render Stage 4 MCI X/Y/Z axes, suppress ScaleBar SURF in MCI, and show Stage 4 LGC copy & macros", () => {
+    const vehicle = makeMockVehicle();
+    const klumpp = { ...makeMockKlumpp(), program: 34, tgoSec: 18.5 };
+    const ascent = makeMockAscent({
+      apsIgnited: false,
+      activeManeuver: "TPI",
+      nextManeuverEtaSec: 420,
+      nextManeuverDvMps: 7.4,
+      csmRangeM: 61_500,
+      csmElevationDeg: 26.6,
+      radarLocked: true,
+    });
+    const mission: MissionContinuityTelemetry = {
+      continuousMission: true,
+      activeLeg: "ASCENT",
+      missionElapsedSec: 457_400,
+      propellants: {
+        s1cPropKg: 0,
+        s2PropKg: 0,
+        s4bPropKg: 0,
+        spsPropKg: 7_500,
+        smRcsPropKg: 540,
+        lmDpsFuelKg: 0,
+        lmDpsOxKg: 0,
+        lmApsPropKg: 165,
+        lmRcsPropKg: 210,
+        lmGearDeployFrac: 1,
+        lmUndocked: true,
+        lmStaged: true,
+      },
+      handoffCount: 3,
+      tliWindowSec: null,
+      mcc2DeltaVMps: null,
+      doiWindowSec: null,
+      ascentWindowSec: 447_720,
+    };
+
+    const mciCamera: CameraState = {
+      mode: "CHASE_ORBIT",
+      azimuthRad: 0.4,
+      elevationRad: 0.3,
+      distanceM: 45,
+      fovDeg: 46,
+      targetEnuM: [MOON_RADIUS + 82_200, 0, 0],
+      positionEnuM: [MOON_RADIUS + 82_245, 0, 15],
+    };
+
+    act(() => {
+      root.render(
+        <ObservatoryPopupProvider>
+          <GuidanceInspector
+            dap={makeMockDap()}
+            klumpp={klumpp}
+            vehicle={vehicle}
+            stageId="LUNAR_ASCENT_RENDEZVOUS"
+            frame={MOON_INERTIAL_FRAME_DESCRIPTOR}
+            ascent={ascent}
+            mission={mission}
+          />
+          <ScaleBar
+            cameraState={mciCamera}
+            viewportHeightPx={900}
+            altitudeM={82_200}
+            stageId="LUNAR_ASCENT_RENDEZVOUS"
+            frame={MOON_INERTIAL_FRAME_DESCRIPTOR}
+          />
+          <DskyPanel
+            dsky={makeMockDsky({ prog: "12", verb: "16", noun: "76" })}
+            operationMode="MANUAL"
+            stageId="LUNAR_ASCENT_RENDEZVOUS"
+            onCommand={vi.fn()}
+          />
+        </ObservatoryPopupProvider>
+      );
+    });
+
+    expect(container.querySelector('[data-testid="ascent-program-title"]')?.textContent).toBe(
+      "P34 TPI"
+    );
+    expect(
+      container.querySelector('[data-testid="guidance-ascent-window"]')?.textContent
+    ).toContain("124:22:00");
+    expect(container.querySelector('[data-testid="guidance-rr-lock-flag"]')?.textContent).toBe(
+      "RR LOCK"
+    );
+    // MCI frame renders X/Y/Z POS axes instead of E/N/U POS
+    const stateTableText =
+      container.querySelector('[data-testid="guidance-state-table"]')?.textContent ?? "";
+    expect(stateTableText).toContain("X POS");
+    expect(stateTableText).toContain("Y POS");
+    expect(stateTableText).toContain("Z POS");
+    expect(stateTableText).not.toContain("E POS");
+
+    // MCI state popup reports MCI 3D position/velocity delta
+    const mciStatePopup = buildKlumppPopup(
+      "STATE",
+      klumpp,
+      vehicle,
+      "LUNAR_ASCENT_RENDEZVOUS",
+      null,
+      MOON_INERTIAL_FRAME_DESCRIPTOR
+    );
+    expect(mciStatePopup.title).toContain("MCI");
+    expect(mciStatePopup.now).toContain("Δr");
+    expect(mciStatePopup.now).toContain("Δv");
+
+    // ScaleBar suppresses flat-Z SURF projection in MOON_INERTIAL frame
+    expect(container.querySelector('[data-testid="scale-bar-surf"]')).toBeNull();
+
+    // Operation mode popup references Block II LGC Luminary & 16-jet LM RCS (not CMC)
+    const opPopup = buildOperationModePopup("MANUAL", "MANUAL", "LUNAR_ASCENT_RENDEZVOUS");
+    expect(opPopup.howToRead).toContain("Block II LGC Luminary");
+    expect(opPopup.howToRead).toContain("16-jet LM RCS");
+    expect(opPopup.howToRead).not.toContain("Block II CMC");
+
+    expect(container.querySelector('[data-testid="dsky-macro-v16n76"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="dsky-macro-v16n81"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="dsky-macro-v37e12e"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="dsky-macro-key-rel"]')).not.toBeNull();
   });
 });

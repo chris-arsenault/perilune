@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SoundEngineState } from "../audio";
 import type {
+  AscentRendezvousTelemetry,
   CameraMode,
   CislunarTelemetry,
   GuidancePhase,
@@ -32,6 +33,8 @@ import {
 } from "./missionControls";
 import { useExplain } from "./observatoryPopupContext";
 import {
+  buildAscentRadarBadgePopup,
+  buildAscentStatusBadgePopup,
   buildAudioPopup,
   buildCameraPopup,
   buildCislunarSoiBadgePopup,
@@ -98,6 +101,34 @@ function formatLaunchStageBadge(launch: LaunchVehicleTelemetry | null, altitudeM
     return `S-IVB · ${launch.enginesActive}×J-2`;
   }
   return `ORBIT ${(altitudeM / 1000).toFixed(0)} km`;
+}
+
+function formatAscentStatusBadge(
+  phase: GuidancePhase,
+  ascent: AscentRendezvousTelemetry | null
+): string {
+  if (ascent?.docked || phase === "DOCKED_LUNAR_ORBIT") {
+    return "HARD DOCK";
+  }
+  if (ascent?.apsIgnited || phase === "ASCENT_BURN") {
+    return "APS BURN";
+  }
+  if (phase === "LUNAR_DOCKING" || phase === "TPF_BRAKING") {
+    return "DOCKING";
+  }
+  if (phase === "TPI_BURN") {
+    return "TPI 26.6°";
+  }
+  if (phase === "CSI_BURN") {
+    return "CSI BURN";
+  }
+  if (phase === "CDH_BURN") {
+    return "CDH BURN";
+  }
+  if (phase === "SURFACE_STAY") {
+    return "PAD STAY";
+  }
+  return "COELLIPTIC";
 }
 
 function formatCislunarStatusBadge(
@@ -186,8 +217,10 @@ export function TopBar({
   const stageMeta = getStageUiMeta(activeStage);
   const showLaunchTelemetry = stageMeta.capabilities.hasAero;
   const showCislunarTelemetry = stageMeta.capabilities.hasCislunar;
+  const showAscentTelemetry = stageMeta.capabilities.hasAscent;
   const launch = showLaunchTelemetry ? (snapshot?.launch ?? null) : null;
   const cislunar = showCislunarTelemetry ? (snapshot?.cislunar ?? null) : null;
+  const ascent = showAscentTelemetry ? (snapshot?.ascent ?? null) : null;
   const lvdc =
     (showLaunchTelemetry || showCislunarTelemetry) && snapshot?.stage.id === activeStage
       ? (snapshot.lvdc ?? null)
@@ -223,6 +256,18 @@ export function TopBar({
     : cislunar?.dominantBody === "MOON"
       ? "emerald"
       : "cyan";
+  const ascentStatusTone =
+    ascent?.docked || phase === "DOCKED_LUNAR_ORBIT"
+      ? "emerald"
+      : ascent?.apsIgnited ||
+          phase === "ASCENT_BURN" ||
+          phase === "LUNAR_DOCKING" ||
+          phase === "TPF_BRAKING"
+        ? "amber"
+        : phase === "SURFACE_STAY"
+          ? "emerald"
+          : "cyan";
+  const ascentRadarTone = ascent?.docked || ascent?.radarLocked ? "emerald" : "muted";
   const launchQKpa = launch ? launch.aero.dynamicPressurePa / 1000 : 0;
   const launchHighQ = launch !== null && launchQKpa >= 25;
   const launchStageTone = !launch ? "muted" : launch.activeStage === 4 ? "emerald" : "amber";
@@ -429,6 +474,33 @@ export function TopBar({
                   : cislunar?.dominantBody === "MOON"
                     ? "LUNAR SOI"
                     : "EARTH SOI"}
+              </span>
+            </>
+          ) : showAscentTelemetry ? (
+            <>
+              <span
+                className={`obs-pill obs-pill--${ascentStatusTone}`}
+                data-testid="ascent-status-badge"
+                aria-live="polite"
+                {...explain(
+                  "ascent-status-badge",
+                  () => buildAscentStatusBadgePopup(phase, ascent),
+                  "bottom"
+                )}
+              >
+                {formatAscentStatusBadge(phase, ascent)}
+              </span>
+
+              <span
+                className={`obs-pill obs-pill--${ascentRadarTone}`}
+                data-testid="ascent-radar-badge"
+                {...explain(
+                  "ascent-radar-badge",
+                  () => buildAscentRadarBadgePopup(ascent),
+                  "bottom"
+                )}
+              >
+                {ascent?.docked ? "CSM MATED" : ascent?.radarLocked ? "RR LOCK" : "RR SEARCH"}
               </span>
             </>
           ) : (

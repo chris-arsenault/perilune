@@ -27,7 +27,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           "Perilune is a simulator of Apollo 11 with the lid off. You see the spacecraft fly, and next to it you see the computer that is flying it.",
           "Two simulations run side by side. One is the physical world: gravity, engines, fuel, and the way the vehicle turns and moves. The other is the Apollo Guidance Computer, or AGC, emulated one instruction at a time.",
           "The two are connected only the way the real hardware was. The computer reads sensors and switches, and sends signals to engines and thrusters. It is never told where the spacecraft really is, so it can be wrong, and it can run out of time.",
-          "Perilune flies the entire Apollo 11 mission continuously from Pad 39A to Tranquility Base with zero resets. Eagle rides folded inside the Saturn V from liftoff, fuel is carried across every stage, and each transition between Earth launch, Earth–Moon space, and the Moon's surface is an exact mathematical coordinate handoff.",
+          "Perilune flies the entire Apollo 11 mission continuously from Pad 39A to Tranquility Base and back up to lunar orbit hard dock with CSM-107 Columbia with zero resets. Eagle rides folded inside the Saturn V from liftoff, fuel is carried across every stage, and each transition between Earth launch, Earth–Moon space, the lunar surface, and lunar orbit rendezvous is an exact mathematical coordinate handoff.",
           "The name comes from perilune, the lowest point of an orbit around the Moon. That is where Eagle began its landing.",
         ],
       },
@@ -35,7 +35,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "How real is it?",
         paragraphs: [
           "The computer's instructions, memory layout and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modelled on the originals, but they are not the 1969 code.",
-          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15 and takes over as CMC BACKUP if you switch to MANUAL. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, and the lunar landing.",
+          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15 and takes over as CMC BACKUP if you switch to MANUAL. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, the lunar landing, and lunar ascent & rendezvous.",
         ],
       },
     ],
@@ -62,8 +62,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "A good first ten minutes",
         paragraphs: [
-          "By default, FULL MISSION starts on Pad 39A and flies straight through to Tranquility Base — let AUTO speed carry you from launch through Earth orbit, TLI, cislunar coast (up to 4,096×), lunar orbit, undocking, and touchdown. The LAUNCH, CISLUNAR, and DESCENT buttons track your live leg automatically and double as jump-in checkpoints whenever you want to skip ahead.",
-          "Next, jump straight to LUNAR DOI to watch Eagle undock and deploy its landing legs, pick 1202 ALARM to see the computer overload and recover, or start from HOVER, switch to MANUAL, and try to land it yourself.",
+          "By default, FULL MISSION starts on Pad 39A and flies straight through to Tranquility Base and lunar orbit hard dock with Columbia — let AUTO speed carry you from launch through Earth orbit, TLI, cislunar coast (up to 4,096×), lunar orbit, undocking, touchdown, lunar liftoff, and rendezvous. The LAUNCH, CISLUNAR, DESCENT, and ASCENT buttons track your live leg automatically and double as jump-in checkpoints whenever you want to skip ahead.",
+          "Next, jump straight to LUNAR DOI to watch Eagle undock and deploy its landing legs, pick 1202 ALARM to see the computer overload and recover, launch off the Moon from LIFTOFF or TPI RNDZ to dock with Columbia, or start from HOVER, switch to MANUAL, and try to land it yourself.",
         ],
       },
     ],
@@ -75,7 +75,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "FULL MISSION & CHECKPOINTS",
         paragraphs: [
-          "Apollo 11 runs as one continuous flight from Pad 39A to the Sea of Tranquility. Every stage tab (LAUNCH, CISLUNAR, DESCENT) and preset button lets you jump directly into a key moment for exploration or debugging, and the mission continues seamlessly forward from there.",
+          "Apollo 11 runs as one continuous flight from Pad 39A to the Sea of Tranquility and back to lunar orbit docking with CSM-107 Columbia. Every stage tab (LAUNCH, CISLUNAR, DESCENT, ASCENT) and preset button lets you jump directly into a key moment for exploration or debugging, and the mission continues seamlessly forward from there.",
         ],
       },
       {
@@ -150,6 +150,34 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "HOVER", text: "The last half minute or so before touchdown." },
         ],
       },
+      {
+        heading: "ASCENT",
+        paragraphs: [
+          "21 July 1969. Pyrotechnic bolts separate Eagle's Ascent Stage from the left-behind Descent Stage on Tranquility Base, and the fixed-thrust RS-18 Ascent Engine climbs into lunar orbit under Block II LGC Program 12. Eagle then tracks CSM-107 Columbia with its Rendezvous Radar and flies Coelliptic Rendezvous (P32 CSI → P33 CDH → P34 26.6° TPI → P35 TPF braking) to hard-dock in lunar orbit.",
+        ],
+        terms: [
+          {
+            term: "ASCENT FULL",
+            text: "Starts on Tranquility Base awaiting Columbia's overflight window, then executes staging, P12 ascent, coelliptic rendezvous, and docking.",
+          },
+          {
+            term: "LIFTOFF",
+            text: "Pyrotechnic separation and fixed 15.57 kN RS-18 APS ignition off the Descent Stage into lunar orbit.",
+          },
+          {
+            term: "CSI BURN",
+            text: "Concentric Sequence Initiation at first apolune to establish the lower coelliptic catch-up corridor below Columbia.",
+          },
+          {
+            term: "TPI RNDZ",
+            text: "Terminal Phase Initiation when Columbia rises to 26.6° above Eagle's local horizon, firing the Lambert intercept arc.",
+          },
+          {
+            term: "DOCKING",
+            text: "Final braking gates and nose-to-nose RCS closure to hard-dock with CSM-107 Columbia in 110 km lunar orbit.",
+          },
+        ],
+      },
     ],
   },
   {
@@ -195,6 +223,10 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
             text: "Trip to the Moon only: the distance to the Moon, the gap left while docking, or how close to the Moon the present path will pass.",
           },
           { term: "TGT", text: "Landing only: how far away the landing site is, and which way." },
+          {
+            term: "RNG / CLS",
+            text: "Lunar Ascent & Rendezvous only: slant range and closing rate to CSM-107 Columbia tracked by the Rendezvous Radar.",
+          },
           {
             term: "THR",
             text: "Engine thrust. TWR compares it with the vehicle's weight: above 1, a vehicle pointing straight up can climb. VGO, on the way to the Moon, is the change of speed the burn still has to make.",
@@ -303,7 +335,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "AUTO and MANUAL",
         paragraphs: [
-          "In AUTO, the flight computer flies while a scripted AutomatedCrew presses real DSKY keys across all three flights (V16/V06 N62 during launch, V16 N40/N62 during cislunar flight, and V16 N68 plus KEY REL alarm recovery during landing). The stick on screen moves to show what the active autopilot is doing.",
+          "In AUTO, the flight computer flies while a scripted AutomatedCrew presses real DSKY keys across all four legs (V16/V06 N62 during launch, V16 N40/N62 during cislunar flight, V16 N68 plus KEY REL alarm recovery during landing, and V16 N76 / V16 N81 during lunar ascent & rendezvous). The stick on screen moves to show what the active autopilot is doing.",
           "In MANUAL, the stick is yours. Drag it, or use the keyboard. In the landing you also control how fast you come down. The computer still helps, as it did for Neil Armstrong: you ask for a turn, and it works out which thrusters to fire.",
         ],
       },

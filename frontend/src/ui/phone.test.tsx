@@ -7,6 +7,7 @@ import {
   CISLUNAR_LOI_STAGE,
   DEFAULT_PERTURBATIONS,
   LAUNCH_TLI_STAGE,
+  LUNAR_ASCENT_RENDEZVOUS_STAGE,
   POWERED_DESCENT_STAGE,
   type LvdcSnapshot,
   type SimCommand,
@@ -357,6 +358,55 @@ describe("Phone layout", () => {
     // Continuous badge lives inside Menu drawer
     act(() => get("phone-menu").click());
     expect(get("continuous-mission-badge").textContent).toBe("FULL MISSION · DESCENT");
+
+    // Seamless transition POWERED_DESCENT -> LUNAR_ASCENT_RENDEZVOUS exposes 256× warp without LOAD_STAGE
+    // and preserves unmatched manual scale (e.g. 8×) via PhoneShell's guard option
+    act(() =>
+      emit({
+        type: "SNAPSHOT",
+        snapshot: {
+          ...baseLaunch,
+          stage: LUNAR_ASCENT_RENDEZVOUS_STAGE,
+          phase: "TPI_BURN",
+          autoTimeScale: false,
+          timeScale: 8,
+          mission: { ...baseMission, activeLeg: "ASCENT", handoffCount: 3 },
+        },
+      })
+    );
+    expect(sent.filter((c) => c.type === "LOAD_STAGE")).toHaveLength(0);
+    expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
+    expect(get("ascent-status-badge").textContent).toBe("TPI 26.6°");
+
+    const ascentSelect = get("phone-time-scale") as HTMLSelectElement;
+    const ascentOptions = Array.from(ascentSelect.options).map((o) => o.value);
+    expect(ascentOptions).toContain("256");
+    expect(ascentOptions).not.toContain("4096");
+    expect(ascentOptions).toContain("8");
+    expect(ascentSelect.value).toBe("8");
+  });
+
+  it("renders all 4 stage tabs in the phone menu and switches cleanly to LUNAR_ASCENT_RENDEZVOUS with 256× warp", () => {
+    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+    act(() => get("phone-menu").click());
+
+    expect(find("stage-toggle-LAUNCH_TLI")).not.toBeNull();
+    expect(find("stage-toggle-CISLUNAR_LOI")).not.toBeNull();
+    expect(find("stage-toggle-POWERED_DESCENT")).not.toBeNull();
+    expect(find("stage-toggle-LUNAR_ASCENT_RENDEZVOUS")).not.toBeNull();
+
+    act(() => get("stage-toggle-LUNAR_ASCENT_RENDEZVOUS").click());
+    expect(sent).toContainEqual({
+      type: "LOAD_STAGE",
+      stageId: "LUNAR_ASCENT_RENDEZVOUS",
+      preset: "ASCENT_FULL",
+    });
+    expect(find("phone-sheet")).toBeNull();
+    expect(document.querySelector(".obs-phone-header")?.children.length).toBeLessThanOrEqual(4);
+
+    const select = get("phone-time-scale") as HTMLSelectElement;
+    const values = Array.from(select.options).map((o) => o.value);
+    expect(values).toEqual(["AUTO", "1", "4", "16", "64", "256"]);
   });
 });
 

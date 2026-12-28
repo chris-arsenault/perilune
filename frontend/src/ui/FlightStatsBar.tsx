@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import {
   ZERO_VEC3,
+  type AscentRendezvousTelemetry,
   type CislunarTelemetry,
   type GuidancePhase,
   type LaunchVehicleTelemetry,
@@ -26,6 +27,7 @@ export interface FlightStatsBarProps {
   frame?: ReferenceFrameDescriptor;
   launch?: LaunchVehicleTelemetry | null;
   cislunar?: CislunarTelemetry | null;
+  ascent?: AscentRendezvousTelemetry | null;
   stageId?: MissionStageId;
   phase?: GuidancePhase;
 }
@@ -36,12 +38,20 @@ export function FlightStatsBar({
   frame,
   launch = null,
   cislunar = null,
+  ascent = null,
   stageId,
   phase,
 }: FlightStatsBarProps) {
   const explain = useExplain();
   const resolvedStageId: MissionStageId =
-    stageId ?? (cislunar ? "CISLUNAR_LOI" : launch ? "LAUNCH_TLI" : "POWERED_DESCENT");
+    stageId ??
+    (ascent
+      ? "LUNAR_ASCENT_RENDEZVOUS"
+      : cislunar
+        ? "CISLUNAR_LOI"
+        : launch
+          ? "LAUNCH_TLI"
+          : "POWERED_DESCENT");
   const stageMeta = getStageUiMeta(resolvedStageId);
   const effectiveFrame = frame ?? stageMeta.descriptor.frame;
   const stats = useMemo(
@@ -53,10 +63,11 @@ export function FlightStatsBar({
             effectiveFrame,
             launch,
             cislunar,
-            phase
+            phase,
+            ascent
           )
         : null,
-    [vehicle, targetSiteEnuM, effectiveFrame, launch, cislunar, phase]
+    [vehicle, targetSiteEnuM, effectiveFrame, launch, cislunar, phase, ascent]
   );
 
   if (!stats) {
@@ -90,9 +101,11 @@ export function FlightStatsBar({
             <span className="obs-fs-label">
               {stageMeta.capabilities.hasCislunar
                 ? "MOON"
-                : stageMeta.capabilities.hasAero
-                  ? "DNR"
-                  : "TGT"}
+                : stageMeta.capabilities.hasAscent
+                  ? "RNG"
+                  : stageMeta.capabilities.hasAero
+                    ? "DNR"
+                    : "TGT"}
             </span>
             <span className="obs-fs-val obs-fs-val--cyan">--- m</span>
           </div>
@@ -110,14 +123,18 @@ export function FlightStatsBar({
   const propPct = propulsion.propellantPct;
   const lowFuel = cislunar
     ? propPct < 15
-    : launch
-      ? launch.activeStage < 4 && propPct < 15
-      : Boolean(vehicle?.propellant.lowLevelLight) || propPct < 10;
+    : ascent
+      ? propPct < 15
+      : launch
+        ? launch.activeStage < 4 && propPct < 15
+        : Boolean(vehicle?.propellant.lowLevelLight) || propPct < 10;
   const criticalFuel = cislunar
     ? propPct < 5
-    : launch
-      ? launch.activeStage < 4 && propPct < 5
-      : propPct < 3;
+    : ascent
+      ? propPct < 5
+      : launch
+        ? launch.activeStage < 4 && propPct < 5
+        : propPct < 3;
   const fuelColorClass = criticalFuel
     ? "obs-fs-val--crimson"
     : lowFuel
@@ -162,7 +179,7 @@ export function FlightStatsBar({
         data-testid="fs-velocity"
         {...explain(
           "fs-vel",
-          () => buildFlightStatPopup("VEL", stats, vehicle, launch, cislunar),
+          () => buildFlightStatPopup("VEL", stats, vehicle, launch, cislunar, ascent),
           "bottom"
         )}
       >
@@ -189,7 +206,7 @@ export function FlightStatsBar({
         data-testid="fs-altitude"
         {...explain(
           "fs-alt",
-          () => buildFlightStatPopup("ALT", stats, vehicle, launch, cislunar),
+          () => buildFlightStatPopup("ALT", stats, vehicle, launch, cislunar, ascent),
           "bottom"
         )}
       >
@@ -198,7 +215,14 @@ export function FlightStatsBar({
           <span className="obs-fs-val">{formatHudDistance(stats.altitudeM)}</span>
         </div>
         <div className="obs-fs-sub">
-          {cislunar ? (
+          {ascent ? (
+            <span
+              className={`obs-fs-sub-item ${ascent.radarLocked || ascent.docked ? "obs-fs-val--emerald" : "obs-fs-val--cyan"}`}
+              data-testid="fs-ascent-alt-sub"
+            >
+              {stats.isSurface ? "PAD STAY" : ascent.radarLocked ? "MOON · RR" : "MOON ALT"}
+            </span>
+          ) : cislunar ? (
             <>
               <span
                 className={`obs-fs-sub-item ${cislunarInMoonSoi ? "obs-fs-val--emerald" : "obs-fs-val--cyan"}`}
@@ -241,11 +265,29 @@ export function FlightStatsBar({
         data-testid="fs-target"
         {...explain(
           "fs-tgt",
-          () => buildFlightStatPopup("TGT", stats, vehicle, launch, cislunar),
+          () => buildFlightStatPopup("TGT", stats, vehicle, launch, cislunar, ascent),
           "bottom"
         )}
       >
-        {cislunar ? (
+        {ascent ? (
+          <>
+            <div className="obs-fs-row">
+              <span className="obs-fs-label">RNG</span>
+              <span
+                className={`obs-fs-val ${ascent.docked ? "obs-fs-val--emerald" : ascent.csmRangeM < 250 ? "obs-fs-val--amber" : "obs-fs-val--cyan"}`}
+                data-testid="fs-csm-range"
+              >
+                {ascent.docked ? "DOCKED" : formatHudDistance(ascent.csmRangeM)}
+              </span>
+            </div>
+            <div className="obs-fs-sub">
+              <span className="obs-fs-sub-item" data-testid="fs-csm-cls">
+                <span className="obs-fs-sub-key">CLS</span>{" "}
+                {formatHudSpeed(ascent.csmRangeRateMps, true)} m/s
+              </span>
+            </div>
+          </>
+        ) : cislunar ? (
           cislunarInTde ? (
             <>
               <div className="obs-fs-row">
@@ -334,7 +376,7 @@ export function FlightStatsBar({
         data-testid="fs-thrust"
         {...explain(
           "fs-thr",
-          () => buildFlightStatPopup("THR", stats, vehicle, launch, cislunar),
+          () => buildFlightStatPopup("THR", stats, vehicle, launch, cislunar, ascent),
           "bottom"
         )}
       >
@@ -347,7 +389,14 @@ export function FlightStatsBar({
           </span>
         </div>
         <div className="obs-fs-sub">
-          {cislunar && cislunar.vgoMps > 0.5 ? (
+          {ascent && Number.isFinite(ascent.velocityToGoMps) && ascent.velocityToGoMps > 0.5 ? (
+            <span className="obs-fs-sub-item" data-testid="fs-vgo">
+              <span className="obs-fs-sub-key">VGO</span>{" "}
+              <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
+                {Math.round(ascent.velocityToGoMps)} m/s
+              </span>
+            </span>
+          ) : cislunar && cislunar.vgoMps > 0.5 ? (
             <span className="obs-fs-sub-item" data-testid="fs-vgo">
               <span className="obs-fs-sub-key">VGO</span>{" "}
               <span className={thrustActive ? "obs-fs-accent--amber" : ""}>
@@ -371,7 +420,7 @@ export function FlightStatsBar({
         data-testid="fs-fuel"
         {...explain(
           "fs-fuel",
-          () => buildFlightStatPopup("FUEL", stats, vehicle, launch, cislunar),
+          () => buildFlightStatPopup("FUEL", stats, vehicle, launch, cislunar, ascent),
           "bottom"
         )}
       >
@@ -396,7 +445,7 @@ export function FlightStatsBar({
         data-testid="fs-orbit"
         {...explain(
           "fs-orb",
-          () => buildFlightStatPopup("ORB", stats, vehicle, launch, cislunar),
+          () => buildFlightStatPopup("ORB", stats, vehicle, launch, cislunar, ascent),
           "bottom"
         )}
       >

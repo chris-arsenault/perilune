@@ -735,7 +735,12 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     lvdc.resetForTli("TLI_FULL", [r0, 0, 0], [0, v0, 0], 3_120, {
       burnStartTimeSec: burnStartSec,
       orbitalNormalEci: [0, -0.55, 0.835],
+      currentMissionTimeSec: 1_200,
     });
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").timeToCutoffSec).toBeCloseTo(
+      burnStartSec - 1_200 + 3_120 / 11.25,
+      1
+    );
 
     // Holds ORBIT_HOLD smoothly across multi-second EPO coast steps prior to burnStartSec
     const coastCmd = lvdc.stepTli(

@@ -59,6 +59,20 @@ export class AutomatedCrew {
   }
 
   /**
+   * Resume dynamically scheduled procedures when returning from `MANUAL` to `AUTO`,
+   * preserving upcoming procedures (`missionTimeSec >= now`) while discarding past ones.
+   */
+  public resumeDynamic(missionTimeSec: number): void {
+    this.pendingProcedures = this.pendingProcedures.filter(
+      (p) => p.missionTimeSec >= missionTimeSec
+    );
+    this.keyQueue = [];
+    this.nextKeySec = missionTimeSec;
+    this.lampSeenSec = null;
+    this.alarmAnswered = false;
+  }
+
+  /**
    * Dynamically enqueue an upcoming DSKY procedure at a flight-solved mission timestamp
    * (e.g., dynamically computed TLI countdown, MCC-2, LOI-2, LM Undocking, or DOI burn).
    * Duplicate procedure IDs are ignored so transitions never double-type.

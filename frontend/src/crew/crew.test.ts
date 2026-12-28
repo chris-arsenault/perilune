@@ -154,6 +154,27 @@ describe("AutomatedCrew", () => {
     const doiCall = buildContinuousCrewCallout("DOI_IGNITION", 363_035, 363_035);
     expect(doiCall.text).toContain("DOI ignition");
   });
+
+  it("preserves upcoming dynamically scheduled procedures across AUTO -> MANUAL -> AUTO via resumeDynamic", () => {
+    const crew = new AutomatedCrew([]);
+    crew.resetDynamic(1_000);
+    crew.scheduleProcedure({
+      id: "past-proc",
+      missionTimeSec: 1_010,
+      keys: MONITOR_N62_KEYS,
+    });
+    crew.scheduleProcedure({
+      id: "future-proc",
+      missionTimeSec: 1_050,
+      keys: MONITOR_N40_KEYS,
+    });
+
+    // Returning to AUTO at t = 1,025 s drops past-proc but retains future-proc
+    crew.resumeDynamic(1_025);
+    const keys = run(crew, 1_025, 1_060);
+    expect(keys.map((k) => k.key)).toEqual(MONITOR_N40_KEYS);
+    expect(keys[0].t).toBeCloseTo(1_050, 6);
+  });
 });
 
 describe("gimbalEquivalentStick", () => {

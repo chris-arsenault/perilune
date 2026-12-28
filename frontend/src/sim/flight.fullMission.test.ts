@@ -224,6 +224,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
 
     expect(snap.stage.id).toBe("CISLUNAR_LOI");
     expect(snap.phase).toBe("LM_UNDOCKING");
+    expect(snap.mission!.continuousMission).toBe(false);
     expect(snap.mission!.activeLeg).toBe("CISLUNAR");
     expect(snap.mission!.propellants.lmUndocked).toBe(true);
     expect(snap.mission!.propellants.lmGearDeployFrac).toBe(0);
@@ -233,6 +234,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
       snap.mission!.propellants.lmDpsFuelKg + snap.mission!.propellants.lmDpsOxKg;
     let sawGearFull = false;
     let sawDoiBurn = false;
+    let sawDoiPropulsionContract = false;
     let sawHandoff = false;
 
     for (let iter = 0; iter < 10_000; iter++) {
@@ -243,7 +245,18 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
       snap = sim.step(dt);
 
       if (snap.mission!.propellants.lmGearDeployFrac >= 1) sawGearFull = true;
-      if (snap.phase === "DOI_BURN" && snap.vehicle.dps.ignited) sawDoiBurn = true;
+      if (snap.phase === "DOI_BURN" && snap.vehicle.dps.ignited) {
+        sawDoiBurn = true;
+        // Cross-phase contract: CSM propulsion reports idle while LM DPS carries live thrust
+        expect(snap.cislunar!.engineIgnited).toBe(false);
+        expect(snap.cislunar!.activeEngine).toBe("NONE");
+        expect(snap.cislunar!.engineThrustN).toBe(0);
+        expect(snap.cislunar!.engineIspSec).toBe(0);
+        expect(snap.vehicle.dps.thrustN).toBeGreaterThan(0);
+        expect(snap.cislunar!.dockingRangeM).toBeGreaterThan(0);
+        expect(snap.vehicle.rcsJets.every((j) => !j.firing)).toBe(true);
+        sawDoiPropulsionContract = true;
+      }
       if (snap.mission!.handoffCount === 1) sawHandoff = true;
 
       if (snap.phase === "P68_LANDED" && snap.vehicle.touchdownStatus !== "IN_FLIGHT") {
@@ -258,6 +271,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     const dpsFinalKg = snap.mission!.propellants.lmDpsFuelKg + snap.mission!.propellants.lmDpsOxKg;
     expect(sawGearFull).toBe(true);
     expect(sawDoiBurn).toBe(true);
+    expect(sawDoiPropulsionContract).toBe(true);
     expect(sawHandoff).toBe(true);
     expect(snap.stage.id).toBe("POWERED_DESCENT");
     expect(snap.phase).toBe("P68_LANDED");
@@ -266,4 +280,46 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(dpsFinalKg).toBeGreaterThan(100);
     expect(dpsFinalKg).toBeLessThan(dpsInitialKg - 5_000);
   }, 90_000);
+
+  it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
+    const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+    let snap = sim.getSnapshot();
+    expect(snap.mission!.continuousMission).toBe(false);
+
+    // Non-finite dt guard
+    const afterNan = sim.step(Number.NaN);
+    expect(Number.isFinite(afterNan.simTimeSec)).toBe(true);
+
+    // Step through LM_UNDOCKING (~35 s) until active DOI_BURN ignites LM DPS
+    for (let s = 0; s < 50; s++) {
+      snap = sim.step(1.0);
+      if (snap.phase === "DOI_BURN" && snap.vehicle.dps.ignited) {
+        break;
+      }
+    }
+    expect(snap.phase).toBe("DOI_BURN");
+    expect(snap.vehicle.dps.ignited).toBe(true);
+    expect(snap.cislunar!.engineIgnited).toBe(false);
+    expect(snap.cislunar!.activeEngine).toBe("NONE");
+
+    // Crew ENGINE_STOP immediately terminates DOI DPS burn cleanly
+    sim.handleCommand({ type: "ENGINE_STOP" });
+    const afterStop = sim.step(0.1);
+    expect(afterStop.vehicle.dps.ignited).toBe(false);
+    expect(afterStop.vehicle.dps.thrustN).toBe(0);
+    expect(afterStop.cislunar!.vgoMps).toBe(0);
+    expect(afterStop.events.some((e) => e.title.includes("DOI ABORTED"))).toBe(true);
+
+    // Manual 4096x time warp in CISLUNAR clamps to 16x upon loading a DESCENT preset
+    sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4096 });
+    expect(sim.getSnapshot().timeScale).toBe(4096);
+    const descentSnap = sim.loadPreset("PDI_FULL");
+    expect(descentSnap.stage.id).toBe("POWERED_DESCENT");
+    expect(descentSnap.timeScale).toBeLessThanOrEqual(16);
+    expect(descentSnap.mission!.continuousMission).toBe(false);
+
+    // LC-39A full-mission presets report continuousMission === true
+    expect(sim.loadPreset("FULL_MISSION").mission!.continuousMission).toBe(true);
+    expect(sim.loadPreset("LAUNCH_FULL").mission!.continuousMission).toBe(true);
+  });
 });

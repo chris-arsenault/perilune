@@ -1015,7 +1015,9 @@ export class SaturnVLvdc {
     initPosEciM: Vec3,
     initVelEciMps: Vec3,
     targetVgoMps: number = LVDC_DEFAULT_TLI_VGO_MPS,
-    options?: Omit<LvdcTliTargetOptions, "targetVgoMps">
+    options?: Omit<LvdcTliTargetOptions, "targetVgoMps"> & {
+      readonly currentMissionTimeSec?: number;
+    }
   ): void {
     this.tliPreset = preset;
     this.activeStage = 3;
@@ -1041,6 +1043,10 @@ export class SaturnVLvdc {
     this.igmRollCmdDeg = 0;
 
     const safeVgo = Math.max(0, finiteOrZero(targetVgoMps));
+    const currentMissionTimeSec =
+      options?.currentMissionTimeSec !== undefined
+        ? finiteOrZero(options.currentMissionTimeSec)
+        : 0;
 
     if (preset === "TLI_FULL") {
       this.mode = "ORBIT_HOLD";
@@ -1051,7 +1057,8 @@ export class SaturnVLvdc {
           ? finiteOrZero(options.burnStartTimeSec)
           : TLI_PRE_IGNITION_COUNTDOWN_SEC;
       this.velocityToGoMps = safeVgo;
-      this.timeToCutoffSec = Math.max(0, this.tliBurnStartTimeSec) + safeVgo / 11.25;
+      this.timeToCutoffSec =
+        Math.max(0, this.tliBurnStartTimeSec - currentMissionTimeSec) + safeVgo / 11.25;
       this.discreteFlags = {
         holdDownRelease: true,
         centerEngineCutoff: false,

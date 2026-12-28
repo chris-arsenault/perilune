@@ -49,6 +49,7 @@ import {
   getEarthAltitudeM,
   getMoonStateInPlaneEci,
   getTerrainMeta,
+  isOccultedByMoon,
   LM5_APS_PROP_INITIAL_KG,
   LM5_DPS_FUEL_INITIAL_KG,
   LM5_DPS_OF_RATIO,
@@ -715,6 +716,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     this.refreshAutoTimeScale();
+    this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
     return this.getSnapshot();
   }
 
@@ -726,7 +728,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
    */
   public override step(dtSec: number): ObservatorySnapshot {
     const t0 = performance.now();
-    if (dtSec > 0) {
+    if (Number.isFinite(dtSec) && dtSec > 0) {
       let remaining = dtSec;
       let totalMcts = 0;
 
@@ -735,10 +737,18 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           const coastCap = this.computeHighWarpCoastBudget(remaining);
           if (coastCap !== null) {
             const { budgetSec, maxSubstepSec, onBoundary } = coastCap;
+            const legBefore = this.activeLeg;
+            const modeBefore = this.cislunarMode;
             if (budgetSec >= maxSubstepSec - 1e-9) {
               totalMcts += this.stepCislunarHighWarpSubstep(maxSubstepSec);
               remaining -= maxSubstepSec;
               this.refreshAutoTimeScale();
+              if (
+                this.activeLeg !== legBefore ||
+                (this.cislunarMode !== modeBefore && this.autoTimeScale && this.timeScale <= 16)
+              ) {
+                break;
+              }
               continue;
             }
             if (budgetSec > 1e-6) {
@@ -746,7 +756,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
               remaining -= budgetSec;
               onBoundary?.();
               this.refreshAutoTimeScale();
-              if (this.autoTimeScale && this.timeScale <= 16) {
+              if (this.activeLeg !== legBefore || (this.autoTimeScale && this.timeScale <= 16)) {
                 break;
               }
               continue;
@@ -887,7 +897,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.activeLeg === "CISLUNAR") {
       if (mode === "AUTO") {
         if (this.isDynamicContinuousCislunar) {
-          this.cislunarCrew.resetDynamic(t);
+          this.cislunarCrew.resumeDynamic(t);
         } else {
           this.cislunarCrew.takeOver(t);
         }
@@ -1376,6 +1386,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       {
         burnStartTimeSec: tliPlan.tTliIgnSec,
         orbitalNormalEci: this.moonPlane.basisZ,
+        currentMissionTimeSec: this.cislunarStep.state.missionTimeSec,
       }
     );
     this.lvdcSeco2HandedOff = false;
@@ -2059,6 +2070,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     const state = this.cislunarStep.state;
     const cis = this.cislunarStep.cislunar;
+    const engineStop = this.cislunarComputer.switches.input.engineStop;
     const qDesired = buildCislunarAttitude(man.targetDirEci, this.moonPlane.basisZ);
     const err = computeBodyAttitudeErrorRad(state.attitude, qDesired);
     const omega = state.angularVelocityBodyRadPerSec;
@@ -2069,7 +2081,20 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     let actuatorCmd: CislunarActuatorCommand;
 
-    if (!man.aligned) {
+    if (engineStop) {
+      actuatorCmd = {
+        engineId: "NONE",
+        ignited: false,
+        gimbalPitchRad: 0,
+        gimbalYawRad: 0,
+        rcsTorqueCmdBodyNm: ZERO_VEC3,
+        rcsTranslationCmdBodyN: ZERO_VEC3,
+        vgoMps: 0,
+        ptcRollActive: false,
+      };
+    } else if (this.operationMode === "MANUAL") {
+      actuatorCmd = this.cislunarComputer.readActuators();
+    } else if (!man.aligned) {
       man.slewElapsedSec += dtSec;
       if ((alignErrRad < 1.8 * DEG_TO_RAD && rateNorm < 0.015) || man.slewElapsedSec >= 85.0) {
         man.aligned = true;
@@ -2139,7 +2164,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarStep = result;
     this.syncPropTreeFromCislunar();
 
-    if (man.aligned && result.cislunar.engineIgnited && result.state.mass.totalMassKg < mBefore) {
+    if (!engineStop && result.cislunar.engineIgnited && result.state.mass.totalMassKg < mBefore) {
       man.dvDoneMps +=
         CSM_SPEC.spsIspVacSec * STANDARD_G0 * Math.log(mBefore / result.state.mass.totalMassKg);
     }
@@ -2157,10 +2182,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarComputer.recordTelemetry(mctsAdvanced);
     this.eventRecorder.recordPosition(result.state.positionEnuM);
 
-    // Check burn completion or propellant floor
+    // Check crew ENGINE_STOP, burn completion, or propellant floor
     if (
-      man.aligned &&
-      (man.dvDoneMps >= man.targetDvMps - 0.02 || result.cislunar.spsPropellantKg <= 100)
+      engineStop ||
+      (man.aligned &&
+        (man.dvDoneMps >= man.targetDvMps - 0.02 || result.cislunar.spsPropellantKg <= 100))
     ) {
       this.finishManagedSpsManeuver(man, cis.spsPropellantKg);
     }
@@ -2350,8 +2376,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.moonPlane.basisZ
       );
 
-      // Trigger DOI burn once landing gear is fully deployed & we cross DOI longitude (or >= 32 s)
-      if (this.propTree.lmGearDeployFrac >= 1.0) {
+      // Trigger DOI burn automatically in AUTO once landing gear is deployed & we cross DOI longitude
+      if (
+        this.propTree.lmGearDeployFrac >= 1.0 &&
+        this.operationMode === "AUTO" &&
+        !this.cislunarComputer.switches.input.engineStop
+      ) {
         let readyForDoi = this.undockElapsedSec >= 35.0;
         if (this.doiTriggerLonRad !== null) {
           const lonNow = Math.atan2(
@@ -2391,22 +2421,37 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       }
     } else if (this.cislunarMode === "DOI_BURN") {
       // Real finite LM-5 Eagle DPS retrograde burn consuming carried lmDpsFuelKg / lmDpsOxKg
-      const lmMassBefore =
-        LM5_DRY_PLUS_ASCENT_KG +
-        this.propTree.lmDpsFuelKg +
-        this.propTree.lmDpsOxKg +
-        this.propTree.lmRcsPropKg;
+      const dpsPropAvailKg = this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg;
+      const engineStop = this.cislunarComputer.switches.input.engineStop;
+      const manualThrottleOverride = this.cislunarComputer.switches.input.throttleOverride;
+      const lmMassBefore = LM5_DRY_PLUS_ASCENT_KG + dpsPropAvailKg + this.propTree.lmRcsPropKg;
       const dvRem = Math.max(0, this.doiTargetDvMps - this.doiDvDoneMps);
       const aMax = DPS_MAX_THRUST_N / Math.max(lmMassBefore, 2_000);
-      const throttle = clamp(Math.min(DOI_DPS_THROTTLE, dvRem / (aMax * dtSec)), 0.05, 1.0);
-      const thrustN = DPS_MAX_THRUST_N * throttle;
-      const mdot = thrustN / (DPS_ISP_MAX_SEC * STANDARD_G0);
-      const thrustAccel = vecScale(this.doiBurnDirMci, thrustN / Math.max(lmMassBefore, 2_000));
 
-      this.doiDpsIgnited = true;
-      this.doiDpsThrottle = throttle;
+      let throttle = 0;
+      let ignited = false;
+      if (!engineStop && dpsPropAvailKg > 1e-6) {
+        if (this.operationMode === "MANUAL") {
+          throttle = manualThrottleOverride !== null ? clamp(manualThrottleOverride, 0, 1) : 0;
+          ignited = throttle > 0.01;
+        } else {
+          throttle = clamp(Math.min(DOI_DPS_THROTTLE, dvRem / (aMax * dtSec)), 0.05, 1.0);
+          ignited = true;
+        }
+      }
+
+      const thrustN = ignited ? DPS_MAX_THRUST_N * throttle : 0;
+      const mdot = ignited ? thrustN / (DPS_ISP_MAX_SEC * STANDARD_G0) : 0;
+      const thrustAccel = ignited
+        ? vecScale(this.doiBurnDirMci, thrustN / Math.max(lmMassBefore, 2_000))
+        : ZERO_VEC3;
+
+      this.doiDpsIgnited = ignited;
+      this.doiDpsThrottle = ignited ? throttle : 0;
       this.doiDpsThrustN = thrustN;
-      this.doiBurnDurationSec += dtSec;
+      if (ignited) {
+        this.doiBurnDurationSec += dtSec;
+      }
 
       const nextLm = rk4Step3BodyPointMass(
         lm.posEci,
@@ -2433,19 +2478,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.velEci = nextCsm.vel;
 
       // Consume exact Aerozine-50 fuel and N2O4 oxidizer at O/F = 1.60
-      const dm = Math.min(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg, mdot * dtSec);
-      const dFuel = dm / (1 + LM5_DPS_OF_RATIO);
-      const dOx = dm - dFuel;
-      this.propTree.lmDpsFuelKg = Math.max(0, this.propTree.lmDpsFuelKg - dFuel);
-      this.propTree.lmDpsOxKg = Math.max(0, this.propTree.lmDpsOxKg - dOx);
+      if (ignited && mdot > 0) {
+        const dm = Math.min(dpsPropAvailKg, mdot * dtSec);
+        const dFuel = dm / (1 + LM5_DPS_OF_RATIO);
+        const dOx = dm - dFuel;
+        this.propTree.lmDpsFuelKg = Math.max(0, this.propTree.lmDpsFuelKg - dFuel);
+        this.propTree.lmDpsOxKg = Math.max(0, this.propTree.lmDpsOxKg - dOx);
 
-      const lmMassAfter =
-        LM5_DRY_PLUS_ASCENT_KG +
-        this.propTree.lmDpsFuelKg +
-        this.propTree.lmDpsOxKg +
-        this.propTree.lmRcsPropKg;
-      if (lmMassAfter < lmMassBefore) {
-        this.doiDvDoneMps += DPS_ISP_MAX_SEC * STANDARD_G0 * Math.log(lmMassBefore / lmMassAfter);
+        const lmMassAfter =
+          LM5_DRY_PLUS_ASCENT_KG +
+          this.propTree.lmDpsFuelKg +
+          this.propTree.lmDpsOxKg +
+          this.propTree.lmRcsPropKg;
+        if (lmMassAfter < lmMassBefore) {
+          this.doiDvDoneMps += DPS_ISP_MAX_SEC * STANDARD_G0 * Math.log(lmMassBefore / lmMassAfter);
+        }
       }
 
       const moon = getMoonStateInPlaneEci(this.lmOrbitalTimeSec, this.moonPlane);
@@ -2455,7 +2502,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.moonPlane.basisZ
       );
 
-      if (this.doiDvDoneMps >= this.doiTargetDvMps - 0.01) {
+      const dpsRemainingKg = this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg;
+      if (engineStop || dpsRemainingKg <= 1e-6 || this.doiDvDoneMps >= this.doiTargetDvMps - 0.01) {
         this.doiDpsIgnited = false;
         this.doiDpsThrottle = 0;
         this.doiDpsThrustN = 0;
@@ -2481,9 +2529,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.triggerContinuousCallout("DOI_COAST");
         this.recordEvent(
           "PROP",
-          "success",
-          "DOI CUTOFF — DESCENT TRANSFER ORBIT",
-          `DPS burned ${this.doiDvDoneMps.toFixed(2)} m/s -> perilune ${(postElems.periluneAltM / 1000).toFixed(2)} km (${Math.round(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg)} kg DPS prop remaining).`
+          engineStop || dpsRemainingKg <= 1e-6 ? "warn" : "success",
+          engineStop ? "DOI ABORTED — ENGINE STOP" : "DOI CUTOFF — DESCENT TRANSFER ORBIT",
+          `DPS burned ${this.doiDvDoneMps.toFixed(2)} m/s -> perilune ${(postElems.periluneAltM / 1000).toFixed(2)} km (${Math.round(dpsRemainingKg)} kg DPS prop remaining).`
         );
       }
     } else if (this.cislunarMode === "DOI_COAST_TO_PDI") {
@@ -2641,6 +2689,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     this.handoffCount += 1;
     this.activeLeg = "DESCENT";
+    this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
     this.activeContinuousCallout = null;
     this.eventRecorder.resetHistoryOnly(this.lmVehicle.positionEnuM);
 
@@ -3013,7 +3062,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private buildMissionContinuity(vehicle: VehicleState6Dof): MissionContinuityTelemetry {
     return {
-      continuousMission: true,
+      continuousMission:
+        this.currentPreset === "FULL_MISSION" || this.currentPreset === "LAUNCH_FULL",
       activeLeg: this.activeLeg,
       missionElapsedSec: vehicle.getSec,
       propellants: { ...this.propTree },
@@ -3138,6 +3188,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         chamberTempK: this.doiDpsIgnited ? 3_050 : 280,
         exhaustPlumeFactor: this.doiDpsIgnited ? this.doiDpsThrottle : 0,
       },
+      rcsJets: this.cislunarStep.state.rcsJets.map((jet) =>
+        jet.firing || jet.dutyCycle > 0 || jet.thrustN > 0
+          ? { ...jet, firing: false, dutyCycle: 0, thrustN: 0 }
+          : jet
+      ),
     };
   }
 
@@ -3154,13 +3209,24 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.moonPlane
     );
     const earthDist = vecNorm(lm.posEci);
+    let dockingRangeM = 0;
+    let dockingClosureMps = 0;
+    if (this.csmOrbital) {
+      const relToCsm = vecSub(this.csmOrbital.posEci, lm.posEci);
+      dockingRangeM = vecNorm(relToCsm);
+      if (dockingRangeM > 1e-6) {
+        const losDir = vecScale(relToCsm, 1 / dockingRangeM);
+        dockingClosureMps = vecDot(vecSub(lm.velEci, this.csmOrbital.velEci), losDir);
+      }
+    }
     return {
       ...this.cislunarStep.cislunar,
       stackConfig: "CSM_FREE_TDE",
-      activeEngine: this.doiDpsIgnited ? "SPS" : "NONE",
-      engineIgnited: this.doiDpsIgnited,
-      engineThrustN: this.doiDpsThrustN,
-      engineIspSec: this.doiDpsIgnited ? DPS_ISP_MAX_SEC : 0,
+      // CSM main propulsion is idle during free-flying LM phases; live LM DPS thrust lives on `vehicle.dps`
+      activeEngine: "NONE",
+      engineIgnited: false,
+      engineThrustN: 0,
+      engineIspSec: 0,
       s4bPropellantKg: this.propTree.s4bPropKg,
       spsPropellantKg: this.propTree.spsPropKg,
       smRcsPropellantKg: this.propTree.smRcsPropKg,
@@ -3178,7 +3244,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.pdiEstimatedTimeSec !== null
           ? Math.max(0, this.pdiEstimatedTimeSec - this.lmOrbitalTimeSec)
           : null,
+      losBehindMoon: isOccultedByMoon(lm.posEci, moon.positionEciM),
       lmDocked: false,
+      dockingRangeM,
+      dockingClosureMps,
       vgoMps:
         this.cislunarMode === "DOI_BURN" ? Math.max(0, this.doiTargetDvMps - this.doiDvDoneMps) : 0,
       burnDurationSec: this.doiBurnDurationSec,
@@ -3230,12 +3299,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           )
         : dapEquivalentStick(dap);
 
-    const activeCallout = this.isDynamicContinuousCislunar
-      ? this.activeContinuousCallout &&
-        vehicle.missionTimeSec - this.activeContinuousCallout.missionTimeSec <= 30
+    const recentContinuous =
+      this.activeContinuousCallout &&
+      vehicle.missionTimeSec - this.activeContinuousCallout.missionTimeSec <= 30
         ? this.activeContinuousCallout
-        : null
-      : getActiveCislunarCrewCallout(vehicle.missionTimeSec);
+        : null;
+    const activeCallout =
+      recentContinuous ??
+      (this.isDynamicContinuousCislunar
+        ? null
+        : getActiveCislunarCrewCallout(vehicle.missionTimeSec));
 
     return {
       stage: CISLUNAR_LOI_STAGE,

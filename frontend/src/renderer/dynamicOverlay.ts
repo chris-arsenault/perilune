@@ -1068,12 +1068,88 @@ function buildLunarDescentDynamicOverlays(
   }
 }
 
+/** Apollo 11 lunar Laplace sphere-of-influence radius (m). */
+const LUNAR_SOI_RING_RADIUS_M = 66_183_000;
+
+/**
+ * Push a crisp glowing tactical spacecraft beacon (3D wireframe octahedron diamond
+ * + 3-axis crosshair) at `cgRel` so Apollo 11 remains unmistakably legible across
+ * wide orbital and 2-body Earth–Moon zoom-out views (`camDistM > 50 km`).
+ */
+function pushSpacecraftTacticalBeacon(
+  batch: LineSegmentBatch,
+  cgRel: Vec3,
+  camDistM: number,
+  nowMs: number
+): void {
+  const pulse = 1 + 0.1 * Math.sin(nowMs * 0.001 * 3.8);
+  const dSize = clamp(camDistM * 0.016, 40, 6_000_000) * pulse;
+  // Bias beacon slightly toward camera along the exact camera-to-vehicle ray (zero screen shift!)
+  // so its 3D diamond back vertices stay cleanly in front of planetary limb surfaces in orbital views.
+  const biasFrac = camDistM > 1 ? Math.min(0.02, (dSize * 1.15) / camDistM) : 0;
+  const scale = 1 - biasFrac;
+  const cx = cgRel[0] * scale;
+  const cy = cgRel[1] * scale;
+  const cz = cgRel[2] * scale;
+  const r = dSize * scale;
+
+  const top: Vec3 = [cx, cy, cz + r];
+  const bot: Vec3 = [cx, cy, cz - r];
+  const ring: Vec3[] = [
+    [cx + r, cy, cz],
+    [cx, cy + r, cz],
+    [cx - r, cy, cz],
+    [cx, cy - r, cz],
+  ];
+  batch.pushPolyline(ring, PALETTE.csmDockingCyan, 1.85, 0.92, true);
+  for (let k = 0; k < 4; k++) {
+    batch.pushSegment(top, ring[k], PALETTE.csmDockingCyan, 1.7, 0.88);
+    batch.pushSegment(bot, ring[k], PALETTE.csmDockingCyan, 1.7, 0.88);
+  }
+
+  // Crisp glowing crosshair arms extending outward from the beacon diamond
+  const inner = r * 1.18;
+  const outer = r * 1.85;
+  batch.pushSegment([cx + inner, cy, cz], [cx + outer, cy, cz], PALETTE.lpdActiveMark, 1.5, 0.78);
+  batch.pushSegment([cx - inner, cy, cz], [cx - outer, cy, cz], PALETTE.lpdActiveMark, 1.5, 0.78);
+  batch.pushSegment([cx, cy + inner, cz], [cx, cy + outer, cz], PALETTE.lpdActiveMark, 1.5, 0.78);
+  batch.pushSegment([cx, cy - inner, cz], [cx, cy - outer, cz], PALETTE.lpdActiveMark, 1.5, 0.78);
+  batch.pushSegment([cx, cy, cz + inner], [cx, cy, cz + outer], PALETTE.lpdActiveMark, 1.4, 0.72);
+  batch.pushSegment([cx, cy, cz - inner], [cx, cy, cz - outer], PALETTE.lpdActiveMark, 1.4, 0.72);
+}
+
+/**
+ * Push a subtle dashed Lunar Sphere-of-Influence (66,183 km) ring around `moonRel`
+ * in the orbital plane for wide 2-body Earth–Moon overview clarity.
+ */
+function pushLunarSoiRing(batch: LineSegmentBatch, moonRel: Vec3): void {
+  const segs = 64;
+  const pts: Vec3[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const theta = (i / segs) * Math.PI * 2;
+    pts.push([
+      moonRel[0] + Math.cos(theta) * LUNAR_SOI_RING_RADIUS_M,
+      moonRel[1] + Math.sin(theta) * LUNAR_SOI_RING_RADIUS_M,
+      moonRel[2],
+    ]);
+  }
+  batch.pushDashedPolyline(
+    pts,
+    withAlpha(PALETTE.moonGlobeLimb, 0.44),
+    1.15,
+    0.32,
+    8_500_000,
+    6_500_000
+  );
+}
+
 /**
  * Cislunar (`CISLUNAR_LOI`) dynamic overlays in **Float64 vehicle-relative
  * coordinates** (`ptEci - vehicle.positionEnuM - cameraPosVehRelM`) for zero
  * float32 jitter across the 384,400 km Earth–Moon corridor:
  * - J-2 TLI cryogenic, AJ10-137 SPS gold-amber/rose, and 16-jet SM RCS plumes
- * - Vehicle CG triad, dominant-body velocity, thrust, and gravity vectors
+ * - Vehicle CG triad, dominant-body velocity, thrust, and gravity vectors (close-up views)
+ * - Tactical glowing spacecraft beacon diamond + Lunar SOI ring in wide 2-body overview
  * - Float64-shifted cislunar history ribbon & 64–96 pt dashed 3-body predicted arc
  * - Glowing emerald Perilune diamond marker when `lunarPeriluneAltM !== null`
  * - Docking alignment sightline + corridor range rings during `TDE_DOCKING`
@@ -1096,6 +1172,7 @@ function buildCislunarDynamicOverlays(
 
   // Vehicle CG is at [0, 0, 0] in vehicle-relative coordinates -> camera-relative CG is -cameraPosRelM
   const cgRel: Vec3 = [-cameraPosRelM[0], -cameraPosRelM[1], -cameraPosRelM[2]];
+  const camDistFromVehM = vec3Length(cameraPosRelM);
   const cgRotated = quatRotateVec3(att, vehicle.mass.cgBodyM);
   const structOriginVehRel: Vec3 = [-cgRotated[0], -cgRotated[1], -cgRotated[2]];
 
@@ -1111,8 +1188,21 @@ function buildCislunarDynamicOverlays(
     pushCislunarPlumes(plumeBatch, snapshot, cameraPosRelM, nowMs);
   }
 
-  // 2. CG triad & dominant-body flight vectors (velocity, thrust, dominant-body gravity)
-  if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
+  // 1b. Wide orbital / 2-body overview tactical spacecraft beacon & Lunar SOI ring
+  if (cameraMode !== "COCKPIT_LPD" && camDistFromVehM > 50_000) {
+    pushSpacecraftTacticalBeacon(batch, cgRel, camDistFromVehM, nowMs);
+    if (overlays.terrainContours && cislunar && camDistFromVehM > 10_000_000) {
+      const m = cislunar.moonPositionEciM;
+      pushLunarSoiRing(batch, [
+        m[0] - combinedOriginEci[0],
+        m[1] - combinedOriginEci[1],
+        m[2] - combinedOriginEci[2],
+      ]);
+    }
+  }
+
+  // 2. CG triad & dominant-body flight vectors (suppressed > 100 km so they never clutter 2-body overview)
+  if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD" && camDistFromVehM <= 100_000) {
     const isMoonDom = cislunar?.dominantBody === "MOON";
     const relVel: Vec3 =
       isMoonDom && cislunar
@@ -1843,6 +1933,7 @@ function buildReentryDynamicOverlays(
   // =========================================================================
   if (!isRecoveryEnu) {
     const cgRel: Vec3 = [-cameraPosM[0], -cameraPosM[1], -cameraPosM[2]];
+    const camDistFromVehM = vec3Length(cameraPosM);
     const cgRot = quatRotateVec3(att, safeCg);
     const structOriginVehRel: Vec3 = [-cgRot[0], -cgRot[1], -cgRot[2]];
     const combinedOriginEci: Vec3 = [
@@ -1868,8 +1959,21 @@ function buildReentryDynamicOverlays(
       );
     }
 
-    // 2. CG triad, velocity, commanded acceleration, dominant-body gravity & SPS axis
-    if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD") {
+    // 1b. Wide orbital / 2-body overview tactical spacecraft beacon & Lunar SOI ring
+    if (cameraMode !== "COCKPIT_LPD" && camDistFromVehM > 50_000) {
+      pushSpacecraftTacticalBeacon(batch, cgRel, camDistFromVehM, nowMs);
+      if (overlays.terrainContours && cislunar && camDistFromVehM > 10_000_000) {
+        const m = cislunar.moonPositionEciM;
+        pushLunarSoiRing(batch, [
+          m[0] - combinedOriginEci[0],
+          m[1] - combinedOriginEci[1],
+          m[2] - combinedOriginEci[2],
+        ]);
+      }
+    }
+
+    // 2. CG triad, velocity, commanded acceleration, dominant-body gravity & SPS axis (close-up only)
+    if (overlays.velocityVectors && cameraMode !== "COCKPIT_LPD" && camDistFromVehM <= 100_000) {
       const isMoonNear =
         cislunar !== undefined && vec3Length(vec3Sub(vPos, cislunar.moonPositionEciM)) < 66_000_000;
       const relVel: Vec3 =

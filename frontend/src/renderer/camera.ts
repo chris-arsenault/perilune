@@ -71,14 +71,29 @@ export interface ModeOrbitParams {
   azimuthRad: number;
   elevationRad: number;
   distanceM: number;
-  /** Multiplicative user zoom factor applied to bounding-sphere auto-framing in `CHASE_ORBIT` (default 1.0). */
+  /** Multiplicative user zoom factor applied to bounding-sphere auto-framing in `CHASE_ORBIT` / `FREE_ORBIT` (default 1.0). */
   zoomFactor?: number;
+  /** Independent multiplicative user zoom factor for high-warp ECI orbital/2-body chase framing (default 1.0). */
+  highWarpZoomFactor?: number;
   fovDeg: number;
   minDistM: number;
   maxDistM: number;
   minElRad: number;
   maxElRad: number;
 }
+
+/** Viewport aspect and HUD safe-area ratios used for automatic bounding-sphere camera framing. */
+export interface CameraViewportMetrics {
+  readonly aspect: number;
+  readonly clearWidthRatio: number;
+  readonly clearHeightRatio: number;
+}
+
+const DEFAULT_CAMERA_VIEWPORT: CameraViewportMetrics = {
+  aspect: 16 / 9,
+  clearWidthRatio: 0.56,
+  clearHeightRatio: 0.84,
+};
 
 /** Un-smoothed target camera pose returned by a `CameraStageProfile`. */
 export interface CameraDesiredPose {
@@ -87,6 +102,8 @@ export interface CameraDesiredPose {
   readonly up: Vec3Mut;
   readonly fovDeg: number;
   readonly floorClearanceM: number;
+  /** Smoothly damp look-at target (used in vehicle-relative inertial stages for high-warp <-> close-up transitions). */
+  readonly smoothTarget?: boolean;
 }
 
 /**
@@ -135,14 +152,20 @@ export interface CameraStageProfile {
   /** Compute local radial "up" unit vector in this stage's ENU frame. */
   evaluateLocalUp(posEnuM: Vec3): Vec3Mut;
   /** Clamp a world-space eye position strictly above the planetary surface. */
-  clampAboveSurface(posEnuM: Vec3Mut, clearanceM: number, terrainMeta: TerrainPatchMeta): Vec3Mut;
+  clampAboveSurface(
+    posEnuM: Vec3Mut,
+    clearanceM: number,
+    terrainMeta: TerrainPatchMeta,
+    snapshot?: ObservatorySnapshot | null
+  ): Vec3Mut;
   /** Compute desired un-smoothed camera pose for the active mode and telemetry snapshot. */
   computeDesiredPose(
     mode: CameraMode,
     params: ModeOrbitParams,
     snapshot: ObservatorySnapshot | null,
     terrainMeta: TerrainPatchMeta,
-    framedChaseDistanceM?: number
+    framedChaseDistanceM?: number,
+    viewport?: CameraViewportMetrics
   ): CameraDesiredPose;
   /** Compute optimal perspective `[near, far]` clip planes (meters) for depth precision. */
   computeNearFar(mode: CameraMode, activeDistanceM: number): [number, number];
@@ -207,6 +230,272 @@ function clampAboveLunarSurface(
     return [posEnuM[0], posEnuM[1], floorZ];
   }
   return posEnuM;
+}
+
+/**
+ * Clamp a **vehicle-relative** ECI camera eye position strictly outside both Earth (`[0,0,0]`)
+ * and Moon (`moonPosEci`) spheres so no camera orbit or zoom can ever penetrate either planet.
+ *
+ * - For wide/orbital camera offsets (`> 50 km` from vehicle) or high-altitude flight, enforces a
+ *   full `1.06 * R` planetary safe floor around both Earth and Moon.
+ * - For close-up spacecraft cameras in 185 km LEO (`1.029 * R_E`) or 15 km lunar perilune,
+ *   keeps the floor strictly outside the planetary surface (`>= 1.004 * R`) without pushing
+ *   the close-up spacecraft camera away from the vehicle!
+ */
+function clampOutsideEarthAndMoonEci(
+  posRel: Vec3Mut,
+  extraClearanceM: number,
+  snapshot?: ObservatorySnapshot | null
+): Vec3Mut {
+  const originEci: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [EARTH_RADIUS + 185_200, 0, 0];
+  const moonPosEci: Vec3 = snapshot?.cislunar
+    ? snapshot.cislunar.moonPositionEciM
+    : [EARTH_MOON_DISTANCE_M, 0, 0];
+
+  let cx = originEci[0] + posRel[0];
+  let cy = originEci[1] + posRel[1];
+  let cz = originEci[2] + posRel[2];
+
+  const relDist = Math.hypot(posRel[0], posRel[1], posRel[2]);
+  const extra = Math.max(0, extraClearanceM);
+  const vehEarthDist = Math.hypot(originEci[0], originEci[1], originEci[2]);
+  const vehMoonDist = Math.hypot(
+    originEci[0] - moonPosEci[0],
+    originEci[1] - moonPosEci[1],
+    originEci[2] - moonPosEci[2]
+  );
+
+  // Smooth continuous ramp from close-up safe floor to full 1.06*R across 50 km -> 500 km
+  // so 1x <-> 64x and manual zooms never suffer a step pop at 50 km!
+  const wideBlend = clamp((relDist - 50_000) / 450_000, 0, 1);
+  const closeEarthSafeR = Math.min(
+    EARTH_RADIUS * 1.06,
+    Math.max(EARTH_RADIUS * 1.005, vehEarthDist - 5_000)
+  );
+  const earthSafeR = closeEarthSafeR + (EARTH_RADIUS * 1.06 - closeEarthSafeR) * wideBlend + extra;
+  const earthDist = Math.hypot(cx, cy, cz);
+  if (earthDist < earthSafeR) {
+    if (earthDist > 1e-3) {
+      const scale = earthSafeR / earthDist;
+      cx *= scale;
+      cy *= scale;
+      cz *= scale;
+    } else {
+      const inv = vehEarthDist > 1 ? 1 / vehEarthDist : 0;
+      const ux = inv > 0 ? originEci[0] * inv : 1;
+      const uy = inv > 0 ? originEci[1] * inv : 0;
+      const uz = inv > 0 ? originEci[2] * inv : 0;
+      cx = ux * earthSafeR;
+      cy = uy * earthSafeR;
+      cz = uz * earthSafeR;
+    }
+  }
+
+  const mx = cx - moonPosEci[0];
+  const my = cy - moonPosEci[1];
+  const mz = cz - moonPosEci[2];
+  const closeMoonSafeR = Math.min(
+    MOON_RADIUS * 1.06,
+    Math.max(MOON_RADIUS * 1.004, vehMoonDist - 2_000)
+  );
+  const moonSafeR = closeMoonSafeR + (MOON_RADIUS * 1.06 - closeMoonSafeR) * wideBlend + extra;
+  const moonDist = Math.hypot(mx, my, mz);
+  if (moonDist < moonSafeR) {
+    if (moonDist > 1e-3) {
+      const scale = moonSafeR / moonDist;
+      cx = moonPosEci[0] + mx * scale;
+      cy = moonPosEci[1] + my * scale;
+      cz = moonPosEci[2] + mz * scale;
+    } else {
+      const dx = originEci[0] - moonPosEci[0];
+      const dy = originEci[1] - moonPosEci[1];
+      const dz = originEci[2] - moonPosEci[2];
+      const inv = vehMoonDist > 1 ? 1 / vehMoonDist : 0;
+      const ux = inv > 0 ? dx * inv : -1;
+      const uy = inv > 0 ? dy * inv : 0;
+      const uz = inv > 0 ? dz * inv : 0;
+      cx = moonPosEci[0] + ux * moonSafeR;
+      cy = moonPosEci[1] + uy * moonSafeR;
+      cz = moonPosEci[2] + uz * moonSafeR;
+    }
+  }
+
+  return [cx - originEci[0], cy - originEci[1], cz - originEci[2]];
+}
+
+/**
+ * Compute a genuine **2-Body Earth–Moon Tactical Overview** pose in vehicle-relative ECI:
+ * - Targets the exact Earth–Moon midpoint so Earth sits cleanly on one side and Moon + Lunar SOI
+ *   ring on the other.
+ * - Uses `computeFramedDistanceM(0.56 * EARTH_MOON_DISTANCE_M, ..., 0.44)` with `ViewportSafeArea`
+ *   so the full 384,400 km corridor fits cleanly between desktop HUD docks.
+ * - Aligns perpendicular to the Earth–Moon baseline at an elevated inclination (`~0.62 rad`).
+ */
+function computeEciTwoBodyOverviewPose(
+  p: ModeOrbitParams,
+  originEci: Vec3,
+  moonPosEci: Vec3,
+  snapshot: ObservatorySnapshot | null,
+  vp: CameraViewportMetrics,
+  azOffsetRad: number,
+  elOffsetRad: number,
+  zoomOverride?: number
+): CameraDesiredPose {
+  const earthRelX = -originEci[0];
+  const earthRelY = -originEci[1];
+  const earthRelZ = -originEci[2];
+  const moonRelX = moonPosEci[0] - originEci[0];
+  const moonRelY = moonPosEci[1] - originEci[1];
+  const moonRelZ = moonPosEci[2] - originEci[2];
+
+  const target: Vec3Mut = [
+    0.5 * (earthRelX + moonRelX),
+    0.5 * (earthRelY + moonRelY),
+    0.5 * (earthRelZ + moonRelZ),
+  ];
+  const baselineAz = Math.atan2(moonPosEci[1], moonPosEci[0]);
+  const overviewDist = computeFramedDistanceM(
+    0.56 * EARTH_MOON_DISTANCE_M,
+    p.fovDeg,
+    vp.aspect,
+    0.44,
+    vp.clearWidthRatio,
+    vp.clearHeightRatio
+  );
+  const effDist = clamp(overviewDist * (zoomOverride ?? p.zoomFactor ?? 1), p.minDistM, p.maxDistM);
+  const az = baselineAz - Math.PI * 0.5 + (p.azimuthRad + azOffsetRad);
+  const el = clamp(p.elevationRad + elOffsetRad, p.minElRad, p.maxElRad);
+  const offset = computeEnuOrbitOffset(az, el, effDist);
+  const pos = clampOutsideEarthAndMoonEci(vec3Add(target, offset), 0, snapshot);
+  return {
+    pos,
+    target,
+    up: [0, 0, 1],
+    fovDeg: p.fovDeg,
+    floorClearanceM: 0,
+    smoothTarget: true,
+  };
+}
+
+/**
+ * Compute automatic orbital / 2-body framing for `CHASE_ORBIT` during high-warp ECI coasts
+ * (`snapshot.timeScale >= 32`):
+ * - Near Earth (`earthDistanceM < 25,000 km`): frames Earth & full Earth Parking Orbit (`1.45 * R_E`)
+ * - Near Moon (`moonDistanceM < 25,000 km`): frames Moon & full Lunar Orbit (`1.6 * R_M`)
+ * - Deep Translunar / Transearth Coast: frames the complete 2-Body Earth–Moon corridor!
+ */
+function computeEciHighWarpChasePose(
+  p: ModeOrbitParams,
+  originEci: Vec3,
+  moonPosEci: Vec3,
+  earthDistanceM: number,
+  moonDistanceM: number,
+  snapshot: ObservatorySnapshot,
+  vp: CameraViewportMetrics,
+  defaultChaseAzRad: number
+): CameraDesiredPose {
+  const baselineAz = Math.atan2(moonPosEci[1], moonPosEci[0]);
+  const userAzDelta = p.azimuthRad - defaultChaseAzRad;
+  const highWarpZoom = clamp(p.highWarpZoomFactor ?? 1, 0.05, 4.0);
+
+  if (earthDistanceM < 25_000_000) {
+    // Case A: Earth Parking Orbit / near-Earth high-warp coast
+    const target: Vec3Mut = [-originEci[0], -originEci[1], -originEci[2]];
+    const baseDist = computeFramedDistanceM(
+      EARTH_RADIUS * 1.45,
+      p.fovDeg,
+      vp.aspect,
+      0.36,
+      vp.clearWidthRatio,
+      vp.clearHeightRatio
+    );
+    const effDist = clamp(baseDist * highWarpZoom, p.minDistM, p.maxDistM);
+    const az = baselineAz - Math.PI * 0.5 + userAzDelta;
+    const el = clamp(p.elevationRad + 0.24, p.minElRad, p.maxElRad);
+    const pos = clampOutsideEarthAndMoonEci(
+      vec3Add(target, computeEnuOrbitOffset(az, el, effDist)),
+      0,
+      snapshot
+    );
+    return {
+      pos,
+      target,
+      up: [0, 0, 1],
+      fovDeg: p.fovDeg,
+      floorClearanceM: 0,
+      smoothTarget: true,
+    };
+  }
+
+  if (moonDistanceM < 25_000_000) {
+    // Case C: Lunar Orbit high-warp coast
+    const target: Vec3Mut = [
+      moonPosEci[0] - originEci[0],
+      moonPosEci[1] - originEci[1],
+      moonPosEci[2] - originEci[2],
+    ];
+    const baseDist = computeFramedDistanceM(
+      MOON_RADIUS * 1.6,
+      p.fovDeg,
+      vp.aspect,
+      0.36,
+      vp.clearWidthRatio,
+      vp.clearHeightRatio
+    );
+    const effDist = clamp(baseDist * highWarpZoom, p.minDistM, p.maxDistM);
+    const az = baselineAz - Math.PI * 0.5 + userAzDelta;
+    const el = clamp(p.elevationRad + 0.24, p.minElRad, p.maxElRad);
+    const pos = clampOutsideEarthAndMoonEci(
+      vec3Add(target, computeEnuOrbitOffset(az, el, effDist)),
+      0,
+      snapshot
+    );
+    return {
+      pos,
+      target,
+      up: [0, 0, 1],
+      fovDeg: p.fovDeg,
+      floorClearanceM: 0,
+      smoothTarget: true,
+    };
+  }
+
+  // Case B: Deep Translunar / Transearth Coast -> full 2-Body Earth-Moon Overview
+  return computeEciTwoBodyOverviewPose(
+    p,
+    originEci,
+    moonPosEci,
+    snapshot,
+    vp,
+    -defaultChaseAzRad,
+    0.34,
+    highWarpZoom
+  );
+}
+
+/**
+ * Compute optimal `[near, far]` clip planes for deep-space ECI stages (`CISLUNAR_LOI` and
+ * `TEI_REENTRY_SPLASHDOWN`):
+ * - Below `350,000 km`, keeps `near <= 50 km` so nearby spacecraft, Earth, and Moon never clip.
+ * - Above `350,000 km` (2-body Earth-Moon overview), smoothly scales `near` up to
+ *   `min(activeDistanceM * 0.012, 20,000 km)` so `far / near` stays ~`3,300–5,000:1` with crisp
+ *   24-bit depth buffer separation (zero occluder z-fighting or back-hemisphere limb bleed!).
+ */
+function computeCislunarNearFar(mode: CameraMode, activeDistanceM: number): [number, number] {
+  const far = Math.max(120_000_000, activeDistanceM * 40);
+  if (mode === "COCKPIT_LPD") {
+    return [0.2, far];
+  }
+  if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
+    return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
+  }
+  let near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
+  if (activeDistanceM > 350_000_000) {
+    const t = clamp((activeDistanceM - 350_000_000) / 350_000_000, 0, 1);
+    const wideNear = clamp(activeDistanceM * 0.012, 50_000, 20_000_000);
+    near = 50_000 + (wideNear - 50_000) * t;
+  }
+  return [near, far];
 }
 
 /** Compute far clip plane scaled dynamically from `activeDistanceM` and body radius. */
@@ -638,13 +927,13 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
     return {
       CHASE_ORBIT: {
         // Smooth 3/4 view (~38 m during S-IVB TLI stack, ~24 m during CSM/LM coast & LOI),
-        // zoomable all the way from 6 m inspection to 600,000 km Earth-Moon overview
+        // zoomable all the way from 6 m inspection to full 2-body Earth-Moon overview
         azimuthRad: -0.78,
         elevationRad: 0.28,
         distanceM: 32,
         fovDeg: 46,
         minDistM: 6,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.48,
         maxElRad: 1.48,
       },
@@ -666,7 +955,7 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
         distanceM: 42,
         fovDeg: 44,
         minDistM: 6,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.35,
         maxElRad: 1.35,
       },
@@ -677,18 +966,19 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
         distanceM: 46,
         fovDeg: 48,
         minDistM: 6,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.35,
         maxElRad: 1.35,
       },
       FREE_ORBIT: {
-        // Wide cislunar orbital overview starting at 2,500 km, zoomable up to 600,000 km
-        azimuthRad: -0.85,
-        elevationRad: 0.52,
-        distanceM: 2_500_000,
+        // True 2-Body Earth-Moon Tactical Overview framing Earth, Moon & full 384,400 km corridor
+        azimuthRad: 0,
+        elevationRad: 0.62,
+        distanceM: 1_200_000_000,
+        zoomFactor: 1.0,
         fovDeg: 50,
         minDistM: 12,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.48,
         maxElRad: 1.48,
       },
@@ -699,11 +989,19 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
     return [0, 0, 1];
   },
 
-  clampAboveSurface(posEnuM): Vec3Mut {
-    return posEnuM;
+  clampAboveSurface(posEnuM, clearanceM, _terrainMeta, snapshot): Vec3Mut {
+    return clampOutsideEarthAndMoonEci(posEnuM, clearanceM, snapshot);
   },
 
-  computeDesiredPose(mode, p, snapshot, _terrainMeta, framedChaseDistanceM): CameraDesiredPose {
+  computeDesiredPose(
+    mode,
+    p,
+    snapshot,
+    _terrainMeta,
+    framedChaseDistanceM,
+    viewport
+  ): CameraDesiredPose {
+    const vp = viewport ?? DEFAULT_CAMERA_VIEWPORT;
     const att: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
     const cislunar = snapshot?.cislunar;
     const originEci: Vec3 = snapshot
@@ -711,6 +1009,8 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
       : [EARTH_RADIUS + 185_200, 0, 0];
     const moonPosEci: Vec3 = cislunar ? cislunar.moonPositionEciM : [EARTH_MOON_DISTANCE_M, 0, 0];
     const isMoonDom = cislunar?.dominantBody === "MOON";
+    const earthDistanceM = cislunar?.earthDistanceM ?? vec3Length(originEci);
+    const moonDistanceM = cislunar?.moonDistanceM ?? vec3Length(vec3Sub(originEci, moonPosEci));
 
     // Unit vector pointing from spacecraft toward the dominant celestial body (Earth or Moon)
     const toDominantBody = vec3Normalize(
@@ -755,17 +1055,31 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
 
     switch (mode) {
       case "CHASE_ORBIT": {
+        if (snapshot !== null && snapshot.timeScale >= 32) {
+          return computeEciHighWarpChasePose(
+            p,
+            originEci,
+            moonPosEci,
+            earthDistanceM,
+            moonDistanceM,
+            snapshot,
+            vp,
+            -0.78
+          );
+        }
         const target: Vec3Mut = [focusTarget[0], focusTarget[1], focusTarget[2]];
         const effDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
         // Reference azimuth against away-from-body direction so Earth/Moon sits cleanly in backdrop
         const bodyAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
         const offset = computeEnuOrbitOffset(bodyAz + p.azimuthRad, p.elevationRad, effDist);
+        const pos = clampOutsideEarthAndMoonEci(vec3Add(target, offset), 0, snapshot);
         return {
-          pos: vec3Add(target, offset),
+          pos,
           target,
           up: orbitalUp,
           fovDeg: p.fovDeg,
           floorClearanceM: 0,
+          smoothTarget: true,
         };
       }
 
@@ -815,12 +1129,14 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
         const target: Vec3Mut = [focusTarget[0], focusTarget[1], focusTarget[2]];
         const backAz = Math.atan2(-toDominantBody[1], -toDominantBody[0]);
         const offset = computeEnuOrbitOffset(backAz + p.azimuthRad, p.elevationRad, p.distanceM);
+        const pos = clampOutsideEarthAndMoonEci(vec3Add(target, offset), 0, snapshot);
         return {
-          pos: vec3Add(target, offset),
+          pos,
           target,
           up: orbitalUp,
           fovDeg: p.fovDeg,
           floorClearanceM: 0,
+          smoothTarget: true,
         };
       }
 
@@ -864,40 +1180,26 @@ const CISLUNAR_LOI_CAMERA_PROFILE: CameraStageProfile = {
 
         const baseAz = Math.atan2(-axisDir[1], -axisDir[0]);
         const offset = computeEnuOrbitOffset(baseAz + p.azimuthRad, p.elevationRad, p.distanceM);
+        const pos = clampOutsideEarthAndMoonEci(vec3Add(target, offset), 0, snapshot);
         return {
-          pos: vec3Add(target, offset),
+          pos,
           target,
           up: orbitalUp,
           fovDeg: p.fovDeg,
           floorClearanceM: 0,
+          smoothTarget: true,
         };
       }
 
       case "FREE_ORBIT": {
-        // Wide cislunar orbital overview centered cleanly near spacecraft (zoomable to 600,000 km)
-        const target: Vec3Mut = [focusTarget[0], focusTarget[1], focusTarget[2]];
-        const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, p.distanceM);
-        return {
-          pos: vec3Add(target, offset),
-          target,
-          up: orbitalUp,
-          fovDeg: p.fovDeg,
-          floorClearanceM: 0,
-        };
+        // True 2-Body Earth-Moon Tactical Overview framing Earth, Moon & full 384,400 km corridor
+        return computeEciTwoBodyOverviewPose(p, originEci, moonPosEci, snapshot, vp, 0, 0);
       }
     }
   },
 
   computeNearFar(mode, activeDistanceM): [number, number] {
-    const far = Math.max(120_000_000, activeDistanceM * 40);
-    if (mode === "COCKPIT_LPD") {
-      return [0.2, far];
-    }
-    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
-      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
-    }
-    const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
-    return [near, far];
+    return computeCislunarNearFar(mode, activeDistanceM);
   },
 };
 
@@ -1365,7 +1667,7 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
         distanceM: 32,
         fovDeg: 46,
         minDistM: 5.5,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.46,
         maxElRad: 1.48,
       },
@@ -1387,7 +1689,7 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
         distanceM: 42,
         fovDeg: 42,
         minDistM: 8,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.35,
         maxElRad: 1.35,
       },
@@ -1398,18 +1700,19 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
         distanceM: 36,
         fovDeg: 48,
         minDistM: 8,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.35,
         maxElRad: 1.35,
       },
       FREE_ORBIT: {
-        // Wide transearth return or Pacific splashdown & USS Hornet overview
+        // Wide transearth 2-body Earth-Moon overview in ECI, or Pacific splashdown & USS Hornet in ENU
         azimuthRad: -0.92,
         elevationRad: 0.42,
         distanceM: 480,
+        zoomFactor: 1.0,
         fovDeg: 50,
         minDistM: 12,
-        maxDistM: 600_000_000,
+        maxDistM: 2_500_000_000,
         minElRad: -1.48,
         maxElRad: 1.48,
       },
@@ -1420,11 +1723,31 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
     return evaluateEarthLocalUpEnu(posEnuM);
   },
 
-  clampAboveSurface(posEnuM, clearanceM): Vec3Mut {
-    return clampAboveOceanSurface(posEnuM, clearanceM);
+  clampAboveSurface(posEnuM, clearanceM, _terrainMeta, snapshot): Vec3Mut {
+    const phase = snapshot?.phase;
+    const isRecoveryEnu =
+      snapshot?.stage?.frame?.id === "EARTH_RECOVERY_ENU" ||
+      (snapshot?.stage?.frame?.id !== "EARTH_INERTIAL" &&
+        (phase === "ENTRY_INTERFACE" ||
+          phase === "ENTRY_PLASMA" ||
+          phase === "DROGUE_DEPLOY" ||
+          phase === "MAIN_CHUTES" ||
+          phase === "SPLASHDOWN"));
+    if (isRecoveryEnu || (!snapshot && clearanceM > 0)) {
+      return clampAboveOceanSurface(posEnuM, clearanceM);
+    }
+    return clampOutsideEarthAndMoonEci(posEnuM, clearanceM, snapshot);
   },
 
-  computeDesiredPose(mode, p, snapshot, _terrainMeta, framedChaseDistanceM): CameraDesiredPose {
+  computeDesiredPose(
+    mode,
+    p,
+    snapshot,
+    _terrainMeta,
+    framedChaseDistanceM,
+    viewport
+  ): CameraDesiredPose {
+    const vp = viewport ?? DEFAULT_CAMERA_VIEWPORT;
     const vehiclePos: Vec3 = snapshot ? snapshot.vehicle.positionEnuM : [0, 0, 120_000];
     const attitude: Quat = snapshot ? snapshot.vehicle.attitude : IDENTITY_QUAT;
     const reentry = snapshot?.reentry;
@@ -1464,15 +1787,29 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
 
       switch (mode) {
         case "CHASE_ORBIT": {
+          if (snapshot !== null && snapshot.timeScale >= 32) {
+            return computeEciHighWarpChasePose(
+              p,
+              originEci,
+              moonPosEci,
+              distToEarth,
+              distToMoon,
+              snapshot,
+              vp,
+              -0.76
+            );
+          }
           const target: Vec3Mut = [0, 0, 0];
           const effDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
           const offset = computeEnuOrbitOffset(awayBodyAz + p.azimuthRad, p.elevationRad, effDist);
+          const pos = clampOutsideEarthAndMoonEci(vec3Add(target, offset), 0, snapshot);
           return {
-            pos: vec3Add(target, offset),
+            pos,
             target,
             up: orbitalUp,
             fovDeg: p.fovDeg,
             floorClearanceM: 0,
+            smoothTarget: true,
           };
         }
 
@@ -1500,12 +1837,14 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
             p.maxDistM
           );
           const offset = computeEnuOrbitOffset(awayBodyAz + p.azimuthRad, p.elevationRad, dist);
+          const pos = clampOutsideEarthAndMoonEci(vec3Add(target, offset), 0, snapshot);
           return {
-            pos: vec3Add(target, offset),
+            pos,
             target,
             up: orbitalUp,
             fovDeg: p.fovDeg,
             floorClearanceM: 0,
+            smoothTarget: true,
           };
         }
 
@@ -1543,30 +1882,20 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
             p.maxDistM
           );
           const offset = computeEnuOrbitOffset(baseAz + p.azimuthRad, p.elevationRad, dist);
+          const pos = clampOutsideEarthAndMoonEci(vec3Add(target, offset), 0, snapshot);
           return {
-            pos: vec3Add(target, offset),
+            pos,
             target,
             up: orbitalUp,
             fovDeg: p.fovDeg,
             floorClearanceM: 0,
+            smoothTarget: true,
           };
         }
 
         case "FREE_ORBIT": {
-          const target: Vec3Mut = [0, 0, 0];
-          const dist = clamp(
-            Math.max(p.distanceM, framedChaseDistanceM ?? 45),
-            p.minDistM,
-            p.maxDistM
-          );
-          const offset = computeEnuOrbitOffset(p.azimuthRad, p.elevationRad, dist);
-          return {
-            pos: vec3Add(target, offset),
-            target,
-            up: orbitalUp,
-            fovDeg: p.fovDeg,
-            floorClearanceM: 0,
-          };
+          // True 2-Body Earth-Moon Tactical Overview during transearth ECI return
+          return computeEciTwoBodyOverviewPose(p, originEci, moonPosEci, snapshot, vp, 0.92, 0.2);
         }
       }
     }
@@ -1706,15 +2035,7 @@ const TEI_REENTRY_CAMERA_PROFILE: CameraStageProfile = {
   },
 
   computeNearFar(mode, activeDistanceM): [number, number] {
-    const far = Math.max(120_000_000, activeDistanceM * 40);
-    if (mode === "COCKPIT_LPD") {
-      return [0.2, far];
-    }
-    if (mode === "SURFACE_TRACK" && activeDistanceM <= 250_000) {
-      return [clamp(activeDistanceM * 0.015, 0.25, 2.0), far];
-    }
-    const near = clamp(activeDistanceM * 0.015, 0.25, 50_000);
-    return [near, far];
+    return computeCislunarNearFar(mode, activeDistanceM);
   },
 };
 
@@ -1782,8 +2103,20 @@ export class CameraController {
   /** Unobstructed clear horizontal/vertical viewport fractions between HUD docks. */
   private clearWidthRatio = 0.56;
   private clearHeightRatio = 0.84;
+  /** Reusable viewport metrics object passed to `computeDesiredPose` (zero per-frame allocations). */
+  private readonly viewportMetrics: {
+    aspect: number;
+    clearWidthRatio: number;
+    clearHeightRatio: number;
+  } = {
+    aspect: 16 / 9,
+    clearWidthRatio: 0.56,
+    clearHeightRatio: 0.84,
+  };
   /** Most recent active vehicle bounding radius (m), used to bound zoomFactor accurately. */
   private lastBoundingRadiusM: number | null = null;
+  /** True when `CHASE_ORBIT` is currently in ECI high-warp orbital/2-body auto-framing (`timeScale >= 32`). */
+  private isHighWarpChaseActive = false;
 
   private get activeProfile(): CameraStageProfile {
     return getCameraStageProfile(this.stageId);
@@ -1802,12 +2135,15 @@ export class CameraController {
   setViewportGeometry(aspect: number, clearWidthRatio?: number, clearHeightRatio?: number): void {
     if (Number.isFinite(aspect) && aspect > 0) {
       this.viewportAspect = clamp(aspect, 0.35, 4.0);
+      this.viewportMetrics.aspect = this.viewportAspect;
     }
     if (clearWidthRatio !== undefined && Number.isFinite(clearWidthRatio)) {
       this.clearWidthRatio = clamp(clearWidthRatio, 0.22, 1.0);
+      this.viewportMetrics.clearWidthRatio = this.clearWidthRatio;
     }
     if (clearHeightRatio !== undefined && Number.isFinite(clearHeightRatio)) {
       this.clearHeightRatio = clamp(clearHeightRatio, 0.35, 1.0);
+      this.viewportMetrics.clearHeightRatio = this.clearHeightRatio;
     }
   }
 
@@ -1827,6 +2163,7 @@ export class CameraController {
       return;
     }
     this.mode = mode;
+    this.isHighWarpChaseActive = false;
     // Snap cleanly on mode switch so cockpit / surface views never fly through terrain
     this.hasInitializedPosition = false;
   }
@@ -1869,6 +2206,10 @@ export class CameraController {
       return;
     }
     if (this.mode === "CHASE_ORBIT") {
+      if (this.isHighWarpChaseActive) {
+        p.highWarpZoomFactor = clamp((p.highWarpZoomFactor ?? 1) * factor, 0.05, 4.0);
+        return;
+      }
       const refRadius =
         this.lastBoundingRadiusM ?? this.activeProfile.getVehicleBoundingRadiusM(null);
       const baseDist = Math.max(
@@ -1889,6 +2230,11 @@ export class CameraController {
         Math.min(minZoom, 0.01),
         Math.max(maxZoom, 20)
       );
+      return;
+    }
+    if (this.mode === "FREE_ORBIT") {
+      p.distanceM = clamp(p.distanceM * factor, p.minDistM, p.maxDistM);
+      p.zoomFactor = clamp((p.zoomFactor ?? 1) * factor, 0.002, 4.0);
       return;
     }
     p.distanceM = clamp(p.distanceM * factor, p.minDistM, p.maxDistM);
@@ -1938,6 +2284,21 @@ export class CameraController {
 
     const profile = this.activeProfile;
     const params = this.activeParams[this.mode];
+    const isReentryRecoveryEnu =
+      this.stageId === "TEI_REENTRY_SPLASHDOWN" &&
+      (snapshot?.stage?.frame?.id === "EARTH_RECOVERY_ENU" ||
+        (snapshot?.stage?.frame?.id !== "EARTH_INERTIAL" &&
+          (snapshot?.phase === "ENTRY_INTERFACE" ||
+            snapshot?.phase === "ENTRY_PLASMA" ||
+            snapshot?.phase === "DROGUE_DEPLOY" ||
+            snapshot?.phase === "MAIN_CHUTES" ||
+            snapshot?.phase === "SPLASHDOWN")));
+    this.isHighWarpChaseActive =
+      this.mode === "CHASE_ORBIT" &&
+      snapshot !== null &&
+      snapshot.timeScale >= 32 &&
+      (this.stageId === "CISLUNAR_LOI" ||
+        (this.stageId === "TEI_REENTRY_SPLASHDOWN" && !isReentryRecoveryEnu));
     const boundingRadiusM = profile.getVehicleBoundingRadiusM(snapshot);
     this.lastBoundingRadiusM = boundingRadiusM;
     const baseFramedDist = computeFramedDistanceM(
@@ -1957,20 +2318,23 @@ export class CameraController {
       params,
       snapshot,
       this.terrainMeta,
-      framedChaseDist
+      framedChaseDist,
+      this.viewportMetrics
     );
-    this.applySmoothing(desired, profile, dtSec);
+    this.applySmoothing(desired, profile, dtSec, snapshot);
   }
 
   /**
    * Shared exponential smoothing tail for exterior views and rigid snap for
    * cockpit / stage transitions, guaranteeing zero world-space target lag at
-   * orbital velocities and strict surface-floor clearance.
+   * orbital velocities, smooth log-space distance transitions across multi-order
+   * high-warp <-> close-up shifts, and strict surface/planetary-body clearance.
    */
   private applySmoothing(
     desired: CameraDesiredPose,
     profile: CameraStageProfile,
-    dtSec: number
+    dtSec: number,
+    snapshot: ObservatorySnapshot | null
   ): void {
     const safeTarget: Vec3Mut = [
       Number.isFinite(desired.target[0]) ? desired.target[0] : 0,
@@ -2004,18 +2368,68 @@ export class CameraController {
     } else {
       const safeDt = Number.isFinite(dtSec) ? clamp(dtSec, 0.001, 0.1) : 1 / 60;
       const alpha = 1 - Math.exp(-10 * safeDt);
-      this.targetEnuM = safeTarget;
       if (this.mode === "SURFACE_TRACK") {
         // Stationary ground observer: damp observer position smoothly while locking look-at target
-        this.positionEnuM = vec3Lerp(this.positionEnuM, safePos, alpha);
+        this.targetEnuM = desired.smoothTarget
+          ? vec3Lerp(this.targetEnuM, safeTarget, alpha)
+          : safeTarget;
+        this.positionEnuM = profile.clampAboveSurface(
+          vec3Lerp(this.positionEnuM, safePos, alpha),
+          desired.floorClearanceM,
+          this.terrainMeta,
+          snapshot
+        );
         this.offsetEnuM = vec3Sub(this.positionEnuM, this.targetEnuM);
       } else {
-        // Vehicle-following modes: damp only the relative offset so vehicle stays dead-center
-        this.offsetEnuM = vec3Lerp(this.offsetEnuM, desiredOffset, alpha);
+        const curDist = vec3Length(this.offsetEnuM);
+        const desDist = vec3Length(desiredOffset);
+        const largeScaleShift =
+          curDist > 0.1 && desDist > 0.1 && (desDist > curDist * 3 || curDist > desDist * 3);
+
+        let nextDist: number;
+        if (largeScaleShift) {
+          // Logarithmic distance damping for smooth cinematic 35 m <-> 72,000 km <-> 1,250,000 km transitions
+          const logAlpha = 1 - Math.exp(-6.0 * safeDt);
+          const logNext =
+            Math.log(Math.max(0.5, curDist)) +
+            (Math.log(Math.max(0.5, desDist)) - Math.log(Math.max(0.5, curDist))) * logAlpha;
+          nextDist = Math.exp(logNext);
+          const curDir = vec3Normalize(this.offsetEnuM, [1, 0, 0]);
+          const desDir = vec3Normalize(desiredOffset, curDir);
+          const nextDir = vec3Normalize(vec3Lerp(curDir, desDir, alpha), desDir);
+          this.offsetEnuM = vec3Scale(nextDir, nextDist);
+        } else {
+          this.offsetEnuM = vec3Lerp(this.offsetEnuM, desiredOffset, alpha);
+          nextDist = vec3Length(this.offsetEnuM);
+        }
+
+        if (desired.smoothTarget) {
+          if (nextDist < curDist && curDist > 0.1) {
+            // Zooming in: shrink target offset at least in lockstep with distance so vehicle is centered on arrival
+            const remainFrac = Math.min(1 - alpha, nextDist / curDist);
+            this.targetEnuM = [
+              safeTarget[0] + (this.targetEnuM[0] - safeTarget[0]) * remainFrac,
+              safeTarget[1] + (this.targetEnuM[1] - safeTarget[1]) * remainFrac,
+              safeTarget[2] + (this.targetEnuM[2] - safeTarget[2]) * remainFrac,
+            ];
+          } else if (desDist > curDist * 1.05 && desDist > 1) {
+            // Zooming out: ramp target glide smoothly as camera pulls away from spacecraft
+            const scaleBlend = Math.sqrt(clamp(nextDist / desDist, 0.001, 1));
+            const targetAlpha = clamp(alpha * scaleBlend, 0.002, alpha);
+            this.targetEnuM = vec3Lerp(this.targetEnuM, safeTarget, targetAlpha);
+          } else {
+            this.targetEnuM = vec3Lerp(this.targetEnuM, safeTarget, alpha);
+          }
+        } else {
+          // World-space ENU modes: lock target onto vehicle with zero translational lag
+          this.targetEnuM = safeTarget;
+        }
+
         this.positionEnuM = profile.clampAboveSurface(
           vec3Add(this.targetEnuM, this.offsetEnuM),
           desired.floorClearanceM,
-          this.terrainMeta
+          this.terrainMeta,
+          snapshot
         );
       }
       this.upEnu = vec3Normalize(vec3Lerp(this.upEnu, safeUp, alpha));

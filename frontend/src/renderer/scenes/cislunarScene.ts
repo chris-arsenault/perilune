@@ -57,6 +57,7 @@ import {
 import { LineSegmentBatch } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
+  clamp,
   mat4Identity,
   mat4ModelBodyToCamRel,
   mat4Multiply,
@@ -530,6 +531,7 @@ export class CislunarScene implements SceneDriver {
     // -------------------------------------------------------------------------
     // 2. COMPANION BODIES (`s4b-spent` open SLA, `lm-eagle-stowed`) IN FLOAT64
     // -------------------------------------------------------------------------
+    let maxNearCompanionCamDistM = 0;
     const companions = snapshot?.companionBodies;
     if (companions && companions.length > 0) {
       for (let i = 0; i < companions.length; i++) {
@@ -542,6 +544,15 @@ export class CislunarScene implements SceneDriver {
         this.compVehRel[1] = comp.positionM[1] - originEci[1];
         this.compVehRel[2] = comp.positionM[2] - originEci[2];
 
+        const dCompCam = Math.hypot(
+          this.compVehRel[0] - camPosRel[0],
+          this.compVehRel[1] - camPosRel[1],
+          this.compVehRel[2] - camPosRel[2]
+        );
+        if (Number.isFinite(dCompCam) && dCompCam > maxNearCompanionCamDistM && dCompCam < 50_000) {
+          maxNearCompanionCamDistM = dCompCam;
+        }
+
         const compGpu = this.resolveCompanionGpu(res, comp);
         const slot = drawLists.acquireCompanionSlot(compGpu);
         mat4ModelBodyToCamRel(this.compVehRel, comp.attitude, camPosRel, this.compModelMat);
@@ -550,7 +561,7 @@ export class CislunarScene implements SceneDriver {
     }
 
     // -------------------------------------------------------------------------
-    // 3. DUAL-BODY EARTH & MOON GLOBES (FLOAT64 SHIFT + DEPTH-SAFE ANGULAR PROXY)
+    // 3. DUAL-BODY EARTH & MOON GLOBES (FLOAT64 SHIFT + CONTAINED ANGULAR PROXY)
     // -------------------------------------------------------------------------
     const [nearPlaneM, farPlaneM] = getCameraStageProfile("CISLUNAR_LOI").computeNearFar(
       camera.mode,
@@ -570,14 +581,26 @@ export class CislunarScene implements SceneDriver {
 
     const earthDistTrue = Math.hypot(this.earthCamRel[0], this.earthCamRel[1], this.earthCamRel[2]);
     const moonDistTrue = Math.hypot(this.moonCamRel[0], this.moonCamRel[1], this.moonCamRel[2]);
-    // Keep nearby planetary surfaces well behind spacecraft & companions, while wide zooms
-    // (> 200 km) let both bodies sit at their true unscaled 3D positions along the trajectory!
+    const trueSurfaceAltM = Math.max(
+      0,
+      Math.min(earthDistTrue - EARTH_RADIUS, moonDistTrue - MOON_RADIUS)
+    );
+    const companionClearanceM = Math.min(maxNearCompanionCamDistM * 1.5, trueSurfaceAltM * 0.85);
+    // Keep planetary proxy surfaces strictly far behind spacecraft, companions & camera lens,
+    // while wide zooms (> 50 km) let both bodies sit at their true unscaled 3D positions!
     const baseClearanceM =
       camera.mode === "COCKPIT_LPD"
-        ? 100
+        ? Math.max(250, companionClearanceM)
         : camera.distanceM > 50_000
-          ? camera.distanceM * 2.0
-          : Math.max(120, camera.distanceM * 5);
+          ? Math.max(camera.distanceM * 2.0, companionClearanceM)
+          : Math.max(500, camera.distanceM * 6, companionClearanceM);
+
+    // Contain Earth & Moon angular radii so neither body ever swallows the sky from 185 km LEO
+    // or 110 km LLO, and ensure both globes remain crisp & legible in 2-body 384,400 km overview!
+    const maxAngularRad = camera.mode === "COCKPIT_LPD" ? 0.24 : 0.2;
+    const overviewBlend = clamp((camera.distanceM - 25_000_000) / 150_000_000, 0, 1);
+    const earthMinAngularRad = overviewBlend > 0 ? 0.055 * overviewBlend : undefined;
+    const moonMinAngularRad = overviewBlend > 0 ? 0.024 * overviewBlend : undefined;
 
     let earthProxyR: number;
     let moonProxyR: number;
@@ -589,7 +612,9 @@ export class CislunarScene implements SceneDriver {
         farPlaneM,
         this.moonProxyCenter,
         nearPlaneM,
-        baseClearanceM
+        baseClearanceM,
+        maxAngularRad,
+        moonMinAngularRad
       );
       const moonProxyDist = Math.hypot(
         this.moonProxyCenter[0],
@@ -604,7 +629,9 @@ export class CislunarScene implements SceneDriver {
         farPlaneM,
         this.earthProxyCenter,
         nearPlaneM,
-        Math.max(baseClearanceM, moonLimbDepthM * 1.06)
+        Math.max(baseClearanceM, moonLimbDepthM * 1.06),
+        maxAngularRad,
+        earthMinAngularRad
       );
     } else {
       // Nearer Earth first; keep farther Moon behind Earth's visible silhouette limb!
@@ -614,7 +641,9 @@ export class CislunarScene implements SceneDriver {
         farPlaneM,
         this.earthProxyCenter,
         nearPlaneM,
-        baseClearanceM
+        baseClearanceM,
+        maxAngularRad,
+        earthMinAngularRad
       );
       const earthProxyDist = Math.hypot(
         this.earthProxyCenter[0],
@@ -629,7 +658,9 @@ export class CislunarScene implements SceneDriver {
         farPlaneM,
         this.moonProxyCenter,
         nearPlaneM,
-        Math.max(baseClearanceM, earthLimbDepthM * 1.06)
+        Math.max(baseClearanceM, earthLimbDepthM * 1.06),
+        maxAngularRad,
+        moonMinAngularRad
       );
     }
 

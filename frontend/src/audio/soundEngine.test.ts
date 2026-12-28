@@ -2031,7 +2031,7 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
       fade: 2.2,
     });
 
-    // Advance >= 250ms and enter S-Band commBlackout -> modulates lp.Cutoff down & includes strips.DrumsVol
+    // During the swap commit window (< fade/2 + 120ms = 1220ms), adaptive modulation is deferred
     synthMock.set.mockClear();
     fakeNowMs = 2400;
     const reentryBlackoutSnap = makeAudioTestSnapshot(
@@ -2052,6 +2052,11 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
       })
     );
     engine.updateFromSnapshot(reentryBlackoutSnap);
+    expect(synthMock.set).not.toHaveBeenCalled();
+
+    // Once past the swap commit window (>= 3220ms), adaptive modulation applies cleanly from baseline
+    fakeNowMs = 3300;
+    engine.updateFromSnapshot(reentryBlackoutSnap);
     expect(synthMock.set).toHaveBeenCalledTimes(1);
     const [blackoutKnobs, blackoutOpts] = synthMock.set.mock.calls[0] as [
       Record<string, number>,
@@ -2064,19 +2069,41 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
     expect("strips.DrumsVol" in blackoutKnobs).toBe(true);
 
     // Within < 250ms throttle window, another snapshot does NOT call synth.set
-    fakeNowMs = 2500;
+    fakeNowMs = 3400;
     engine.updateFromSnapshot(reentryClearSnap);
     expect(synthMock.set).toHaveBeenCalledTimes(1);
 
     // After >= 250ms with identical blackout snapshot (delta < 0.012), skips synth.set
-    fakeNowMs = 2800;
+    fakeNowMs = 3700;
     engine.updateFromSnapshot(reentryBlackoutSnap);
     expect(synthMock.set).toHaveBeenCalledTimes(1);
 
-    // setMusicEnabled(false) stops synth; setMusicEnabled(true) resumes play
+    // setMusicEnabled(false) stops synth; switching tracks while stopped uses { fade: 0 } on resume
     engine.setMusicEnabled(false);
     expect(synthMock.stop).toHaveBeenCalledWith({ fade: 0.35 });
+    fakeNowMs = 4000;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_600,
+        "SPLASHDOWN",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          splashedDown: true,
+        })
+      )
+    );
+    expect(synthMock.load).toHaveBeenCalledTimes(1);
     engine.setMusicEnabled(true);
+    expect(synthMock.load).toHaveBeenCalledTimes(2);
+    expect(synthMock.load).toHaveBeenLastCalledWith(SOUNDTRACK_DOCUMENTS["return-splashdown"], {
+      fade: 0,
+    });
     expect(synthMock.play).toHaveBeenCalledTimes(2);
     expect(synthMock.play).toHaveBeenLastCalledWith({ fade: 0.45 });
 
@@ -2096,7 +2123,41 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
     expect(callOrder).toEqual(["synth.dispose", "ctx.close"]);
   });
 
-  it("falls back gracefully when AudioWorklet/createSynth fails without breaking procedural SFX", async () => {
+  it("ignores stale play() rejections across rapid play -> stop -> play without breaking subsequent stop()", async () => {
+    installMockWindowAudioContext();
+    const synthMock = makeMockSynth();
+
+    let rejectFirstPlay!: (err: Error) => void;
+    const firstPlayPromise = new Promise<void>((_resolve, reject) => {
+      rejectFirstPlay = reject;
+    });
+    synthMock.play.mockReturnValueOnce(firstPlayPromise).mockResolvedValueOnce(undefined);
+
+    const engine = new PeriluneSoundEngine({ synthFactory: () => synthMock.synth });
+
+    // Play #1 starts (pending)
+    engine.unlock();
+    expect(synthMock.play).toHaveBeenCalledTimes(1);
+
+    // Rapid stop -> play #2 supersedes play #1
+    engine.setMusicEnabled(false);
+    expect(synthMock.stop).toHaveBeenCalledTimes(1);
+    engine.setMusicEnabled(true);
+    expect(synthMock.play).toHaveBeenCalledTimes(2);
+
+    // Stale play #1 rejects AFTER play #2 succeeded — must NOT clobber musicPlaying or dispose synth
+    rejectFirstPlay(new Error("Stale interrupted play"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(synthMock.dispose).not.toHaveBeenCalled();
+
+    // Subsequent stop() still fires because musicPlaying remained true
+    engine.setMusicEnabled(false);
+    expect(synthMock.stop).toHaveBeenCalledTimes(2);
+    engine.dispose();
+  });
+
+  it("falls back gracefully when AudioWorklet/createSynth fails, stops retry storms, and guards post-dispose resume()", async () => {
     const audioMock = installMockWindowAudioContext();
 
     // Case 1: createSynth throws synchronously (e.g. stripped browser)
@@ -2113,15 +2174,58 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
     expect(audioMock.raw.createOscillator.mock.calls.length).toBeGreaterThan(oscCallsBefore);
     engine1.dispose();
 
-    // Case 2: synth.play() rejects asynchronously (e.g. non-secure context addModule rejection)
+    // Case 2: synth.play() rejects asynchronously on a running AudioContext -> sets synthFailed,
+    // disposes failed synth, and prevents repeated retries on subsequent unlock() gestures
     const rejectingSynth = makeMockSynth();
     rejectingSynth.play.mockRejectedValue(new Error("AudioWorklet requires HTTPS"));
-    const engine2 = new PeriluneSoundEngine({
-      synthFactory: () => rejectingSynth.synth,
-    });
+    const failingFactory = vi.fn(() => rejectingSynth.synth);
+    const engine2 = new PeriluneSoundEngine({ synthFactory: failingFactory });
     expect(() => engine2.unlock()).not.toThrow();
     await Promise.resolve();
+    await Promise.resolve();
+    expect(rejectingSynth.dispose).toHaveBeenCalledTimes(1);
+    expect(rejectingSynth.play).toHaveBeenCalledTimes(1);
+
+    // Subsequent gesture unlocks do NOT retry synthFactory or synth.play(), while SFX keep working
+    engine2.unlock();
+    engine2.unlock();
+    expect(failingFactory).toHaveBeenCalledTimes(1);
+    expect(rejectingSynth.play).toHaveBeenCalledTimes(1);
+    const oscBefore2 = audioMock.raw.createOscillator.mock.calls.length;
     expect(() => engine2.playDskyKey("PRO")).not.toThrow();
+    expect(audioMock.raw.createOscillator.mock.calls.length).toBeGreaterThan(oscBefore2);
     engine2.dispose();
+
+    // Case 3: dispose() while suspended AudioContext.resume() is pending does not boot synth
+    const suspendedMock = makeMockAudioContext();
+    suspendedMock.raw.state = "suspended";
+    let resolveResume!: () => void;
+    suspendedMock.raw.resume.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = () => {
+            suspendedMock.raw.state = "running";
+            resolve();
+          };
+        })
+    );
+    class SuspendedAudioContext {
+      constructor() {
+        return suspendedMock.ctx;
+      }
+    }
+    Object.defineProperty(globalThis, "window", {
+      value: { AudioContext: SuspendedAudioContext },
+      configurable: true,
+      writable: true,
+    });
+    const postDisposeFactory = vi.fn(() => makeMockSynth().synth);
+    const engine3 = new PeriluneSoundEngine({ synthFactory: postDisposeFactory });
+    engine3.unlock();
+    engine3.dispose();
+    resolveResume();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(postDisposeFactory).not.toHaveBeenCalled();
   });
 });

@@ -484,6 +484,8 @@ export class PeriluneSoundEngine {
   private synthFailed = false;
   private loadedTrack: SoundtrackTrackId | null = null;
   private musicPlaying = false;
+  private playSeq = 0;
+  private swapCommitGuardUntilMs = 0;
   private lastAdaptiveModMs = 0;
   private lastAppliedKnobs: Record<string, number> | null = null;
   private lastAppliedTempoBpm: number | null = null;
@@ -580,6 +582,7 @@ export class PeriluneSoundEngine {
       void this.ctx
         .resume()
         .then(() => {
+          if (this.disposed) return;
           this.unlocked = true;
           this.syncSoundtrackPlayback();
           this.emitState();
@@ -750,26 +753,44 @@ export class PeriluneSoundEngine {
 
       if (this.loadedTrack !== this.activeStage) {
         const nextTrack = this.activeStage;
-        this.loadedTrack = nextTrack;
-        this.lastAppliedKnobs = this.baselineKnobsFor(nextTrack);
-        this.lastAppliedTempoBpm = TRACK_ADAPTIVE_PROFILES[nextTrack].bpm;
-        this.lastAdaptiveModMs = 0;
+        const swapFade = this.musicPlaying ? TRACK_SWAP_FADE_SEC : 0;
         try {
-          synth.load(SOUNDTRACK_DOCUMENTS[nextTrack], { fade: TRACK_SWAP_FADE_SEC });
+          synth.load(SOUNDTRACK_DOCUMENTS[nextTrack], { fade: swapFade });
         } catch {
           this.musicPlaying = false;
           return;
         }
+        this.loadedTrack = nextTrack;
+        this.lastAppliedKnobs = this.baselineKnobsFor(nextTrack);
+        this.lastAppliedTempoBpm = TRACK_ADAPTIVE_PROFILES[nextTrack].bpm;
+        this.lastAdaptiveModMs = 0;
+        this.swapCommitGuardUntilMs =
+          swapFade > 0 ? performance.now() + (swapFade * 1000) / 2 + 120 : 0;
       }
 
       if (!this.musicPlaying) {
         this.musicPlaying = true;
-        try {
-          void Promise.resolve(synth.play({ fade: MUSIC_FADE_IN_SEC })).catch(() => {
-            this.musicPlaying = false;
-          });
-        } catch {
+        const seq = ++this.playSeq;
+        const handlePlayFailure = () => {
+          if (this.disposed || seq !== this.playSeq) return;
           this.musicPlaying = false;
+          if (this.ctx?.state === "running" || !this.ctx?.audioWorklet) {
+            this.synthFailed = true;
+            if (this.synth) {
+              try {
+                this.synth.dispose();
+              } catch {
+                // Ignore teardown errors from failed AudioWorklet
+              }
+              this.synth = null;
+            }
+            this.loadedTrack = null;
+          }
+        };
+        try {
+          void Promise.resolve(synth.play({ fade: MUSIC_FADE_IN_SEC })).catch(handlePlayFailure);
+        } catch {
+          handlePlayFailure();
         }
       }
 
@@ -780,6 +801,7 @@ export class PeriluneSoundEngine {
     }
 
     if (this.synth && this.musicPlaying) {
+      ++this.playSeq;
       this.musicPlaying = false;
       try {
         this.synth.stop({ fade: MUSIC_FADE_OUT_SEC });
@@ -794,6 +816,9 @@ export class PeriluneSoundEngine {
     if (this.loadedTrack !== this.activeStage) return;
 
     const nowMs = performance.now();
+    if (nowMs < this.swapCommitGuardUntilMs) {
+      return;
+    }
     if (this.lastAdaptiveModMs > 0 && nowMs - this.lastAdaptiveModMs < ADAPTIVE_MOD_INTERVAL_MS) {
       return;
     }
@@ -2064,6 +2089,8 @@ export class PeriluneSoundEngine {
     this.disposed = true;
     this.listeners.clear();
 
+    ++this.playSeq;
+    this.swapCommitGuardUntilMs = 0;
     this.musicPlaying = false;
     this.loadedTrack = null;
     this.lastAppliedKnobs = null;

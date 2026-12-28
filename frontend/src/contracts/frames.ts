@@ -80,7 +80,11 @@ export function getCelestialBody(id: CelestialBodyId): CelestialBodyConstants {
 
 /** Named coordinate frames used by simulation stages, orbital math, and renderers. */
 export type ReferenceFrameId =
-  "MOON_TRANQUILITY_ENU" | "MOON_INERTIAL" | "EARTH_KSC_ENU" | "EARTH_INERTIAL";
+  | "MOON_TRANQUILITY_ENU"
+  | "MOON_INERTIAL"
+  | "EARTH_KSC_ENU"
+  | "EARTH_RECOVERY_ENU"
+  | "EARTH_INERTIAL";
 
 /** Local East-North-Up tangent frame anchored to a surface site on a celestial body. */
 export interface SurfaceFrameOrigin {
@@ -127,6 +131,16 @@ export const KSC_LC39A_FRAME: SurfaceFrameOrigin = {
   elevationM: 0,
 };
 
+/** Apollo 11 Pacific Recovery Zone local ENU surface frame anchored near USS Hornet (CV-12). */
+export const PACIFIC_RECOVERY_FRAME: SurfaceFrameOrigin = {
+  frameId: "EARTH_RECOVERY_ENU",
+  bodyId: "EARTH",
+  siteName: "Pacific Recovery Zone (USS Hornet CV-12)",
+  latDeg: 13.3167,
+  lonDeg: -169.15,
+  elevationM: 0,
+};
+
 /** Pre-built frame descriptor for Tranquility Base Powered Descent / Lunar Ascent. */
 export const MOON_TRANQUILITY_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
   id: "MOON_TRANQUILITY_ENU",
@@ -145,6 +159,16 @@ export const EARTH_KSC_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
   originLatDeg: KSC_LC39A_FRAME.latDeg,
   originLonDeg: KSC_LC39A_FRAME.lonDeg,
   label: "KSC LC-39A ENU",
+};
+
+/** Pre-built frame descriptor for Apollo 11 Pacific Recovery Zone atmospheric entry & splashdown. */
+export const EARTH_RECOVERY_FRAME_DESCRIPTOR: ReferenceFrameDescriptor = {
+  id: "EARTH_RECOVERY_ENU",
+  bodyId: "EARTH",
+  kind: "LOCAL_ENU",
+  originLatDeg: PACIFIC_RECOVERY_FRAME.latDeg,
+  originLonDeg: PACIFIC_RECOVERY_FRAME.lonDeg,
+  label: "Pacific Recovery ENU (USS Hornet)",
 };
 
 /** Pre-built frame descriptor for Earth-Centered Inertial (ECI) orbital & cislunar flight. */
@@ -174,6 +198,7 @@ export const REFERENCE_FRAME_DESCRIPTORS: Readonly<
   MOON_TRANQUILITY_ENU: MOON_TRANQUILITY_FRAME_DESCRIPTOR,
   MOON_INERTIAL: MOON_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_KSC_ENU: EARTH_KSC_FRAME_DESCRIPTOR,
+  EARTH_RECOVERY_ENU: EARTH_RECOVERY_FRAME_DESCRIPTOR,
   EARTH_INERTIAL: EARTH_INERTIAL_FRAME_DESCRIPTOR,
 };
 

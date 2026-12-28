@@ -141,6 +141,8 @@ export const CISLUNAR_STATUS_BITS = {
   ORBIT_CAPTURED: 0o00010,
   /** Bit 4: IU/LVDC S-IVB TLI SECO-2 cutoff discrete (`0 = cutoff complete`). */
   LVDC_SECO2: 0o00020,
+  /** Bit 5: Earth Parking Orbit coast hold prior to dynamic TLI countdown (`0 = hold in P15 pre-TLI`). */
+  EPO_COAST_HOLD: 0o00040,
 } as const;
 
 /** Onboard Cislunar flight subphase state machine codes stored in `SUBPHASE`. */
@@ -891,6 +893,11 @@ SP_TLI_PRE:
         CA      SENS_OPTX               # Track prograde velocity bearing
         TS      CDUY_CMD
 
+        # Hold pre-TLI countdown while EPO_COAST_HOLD discrete (CH33 bit 5 active-low) is asserted
+        CA      SENS_CH33
+        MASK    G_BIT_EPOHOLD
+        BZF     TLI_EPO_HOLD
+
         # Countdown TGO_SEC = (100 - PHASE_TICKS) / 10
         CA      G_100
         SU      PHASE_TICKS
@@ -907,6 +914,13 @@ SP_TLI_PRE:
         BZMF    TLI_PRE_NO_ULL
         CA      G_ULLAGE_CMD
         TS      TRANS_CMD
+        TCF     CG_UPDATE_DSKY
+TLI_EPO_HOLD:
+        CA      ZERO
+        TS      PHASE_TICKS
+        TS      TRANS_CMD
+        CA      SENS_TLOI_SEC
+        TS      TGO_SEC
         TCF     CG_UPDATE_DSKY
 TLI_PRE_NO_ULL:
         CA      ZERO
@@ -1588,6 +1602,7 @@ G_BIT_DOCKCAP:  OCT     04000
 G_BIT_S4BLOW:   OCT     00002
 G_BIT_SPSLOW:   OCT     00004
 G_BIT_SECO2:    OCT     00020           # CH33 bit 4: IU/LVDC SECO-2 cutoff discrete (active-low)
+G_BIT_EPOHOLD:  OCT     00040           # CH33 bit 5: EPO coast hold before TLI countdown (active-low)
 G_CH14_SLA:     OCT     00001
 G_CH14_SEP:     OCT     00003           # DEPLOY_SLA | SEPARATE_S4B
 G_CH14_DOCK:    OCT     00005           # DEPLOY_SLA | DOCK_LM

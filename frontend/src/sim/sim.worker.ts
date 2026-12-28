@@ -23,12 +23,34 @@ const SNAPSHOT_INTERVAL_MS = 33; // ~30 Hz max continuous telemetry emission
 const MAX_WALL_DT_SEC = 0.05; // Cap wall-clock dt to prevent spiral of death on tab wake
 
 let sim: MissionStageController | null = null;
+let lastReadyStageId: MissionStageId | null = null;
+let lastReadyRomName: string | null = null;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 let lastTickWallMs = 0;
 let lastEmitWallMs = 0;
 
 function postMsg(msg: WorkerToUiMessage): void {
   self.postMessage(msg);
+}
+
+function emitReady(activeSim: MissionStageController): void {
+  lastReadyStageId = activeSim.stage.id;
+  lastReadyRomName = activeSim.rom.name;
+  postMsg({
+    type: "READY",
+    romName: activeSim.rom.name,
+    romVersion: activeSim.rom.version,
+    terrainMeta: activeSim.terrainMeta,
+    stage: activeSim.stage,
+  });
+}
+
+function syncReadyIfStageChanged(activeSim: MissionStageController): boolean {
+  if (activeSim.stage.id !== lastReadyStageId || activeSim.rom.name !== lastReadyRomName) {
+    emitReady(activeSim);
+    return true;
+  }
+  return false;
 }
 
 function emitSnapshot(nowMs = performance.now()): void {
@@ -71,8 +93,10 @@ function runTick(): void {
       const prevTimeScale = sim.getTimeScale();
       const scaledDt = rawDt * prevTimeScale;
       const snapshot = sim.step(scaledDt);
+      const stageChanged = syncReadyIfStageChanged(sim);
       const nowAfter = performance.now();
       if (
+        stageChanged ||
         nowAfter - lastEmitWallMs >= SNAPSHOT_INTERVAL_MS ||
         snapshot.timeScale !== prevTimeScale
       ) {
@@ -108,13 +132,7 @@ function activateStage(
   const nextSim = createStageController(stageId, resolvedPreset, perturbations);
   stopLoop();
   sim = nextSim;
-  postMsg({
-    type: "READY",
-    romName: sim.rom.name,
-    romVersion: sim.rom.version,
-    terrainMeta: sim.terrainMeta,
-    stage: sim.stage,
-  });
+  emitReady(sim);
   if (emitInitialSnapshot) {
     emitSnapshot();
   }
@@ -138,6 +156,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
     const activeSim = sim ?? activateStage(DEFAULT_STAGE_ID, undefined, undefined, false);
 
     const snapshot = activeSim.handleCommand(cmd);
+    syncReadyIfStageChanged(activeSim);
     lastEmitWallMs = performance.now();
     postMsg({ type: "SNAPSHOT", snapshot });
   } catch (err: unknown) {

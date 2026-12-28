@@ -46,6 +46,45 @@ export class AutomatedCrew {
     this.alarmAnswered = false;
   }
 
+  /**
+   * Reset crew state for dynamically scheduled continuous-mission procedures starting at
+   * `missionTimeSec` (clears static preset procedures without advancing `nextKeySec` into the future).
+   */
+  public resetDynamic(missionTimeSec: number): void {
+    this.pendingProcedures = [];
+    this.keyQueue = [];
+    this.nextKeySec = missionTimeSec;
+    this.lampSeenSec = null;
+    this.alarmAnswered = false;
+  }
+
+  /**
+   * Resume dynamically scheduled procedures when returning from `MANUAL` to `AUTO`,
+   * preserving upcoming procedures (`missionTimeSec >= now`) while discarding past ones.
+   */
+  public resumeDynamic(missionTimeSec: number): void {
+    this.pendingProcedures = this.pendingProcedures.filter(
+      (p) => p.missionTimeSec >= missionTimeSec
+    );
+    this.keyQueue = [];
+    this.nextKeySec = missionTimeSec;
+    this.lampSeenSec = null;
+    this.alarmAnswered = false;
+  }
+
+  /**
+   * Dynamically enqueue an upcoming DSKY procedure at a flight-solved mission timestamp
+   * (e.g., dynamically computed TLI countdown, MCC-2, LOI-2, LM Undocking, or DOI burn).
+   * Duplicate procedure IDs are ignored so transitions never double-type.
+   */
+  public scheduleProcedure(procedure: CrewProcedure): void {
+    if (this.pendingProcedures.some((p) => p.id === procedure.id)) {
+      return;
+    }
+    this.pendingProcedures.push(procedure);
+    this.pendingProcedures.sort((a, b) => a.missionTimeSec - b.missionTimeSec);
+  }
+
   /** Observe one tick and return the inputs made during it. */
   public step(seen: CrewObservation): CrewAction[] {
     const now = seen.missionTimeSec;

@@ -3,8 +3,10 @@ import type { DapAxisPhasePlane, DskyKey } from "../contracts";
 import {
   ALARM_REACTION_SEC,
   AutomatedCrew,
+  buildContinuousCrewCallout,
   CISLUNAR_CREW_TAPE,
   CISLUNAR_PROCEDURES,
+  CONTINUOUS_MILESTONE_KEYS,
   CREW_TAPE,
   DISPLAY_N62_KEYS,
   getActiveCislunarCrewCallout,
@@ -17,6 +19,7 @@ import {
   MONITOR_N40_KEYS,
   MONITOR_N62_KEYS,
   MONITOR_N68_KEYS,
+  MONITOR_N81_KEYS,
 } from "./index";
 
 const TICK = 0.025;
@@ -120,6 +123,57 @@ describe("AutomatedCrew", () => {
     const loiKeys = run(loiCrew, 267_555, 267_565);
     expect(loiKeys.map((p) => p.key)).toEqual(MONITOR_N40_KEYS);
     expect(loiKeys[0].t).toBeCloseTo(267_560.0, 6);
+  });
+
+  it("dynamically schedules deduplicated continuous-mission DSKY procedures and builds continuous voice callouts", () => {
+    const crew = new AutomatedCrew([]);
+    crew.takeOver(360_000);
+    crew.scheduleProcedure({
+      id: "cont-undock",
+      missionTimeSec: 363_005,
+      keys: CONTINUOUS_MILESTONE_KEYS.LM_UNDOCKING,
+    });
+    // Duplicate ID is ignored cleanly
+    crew.scheduleProcedure({
+      id: "cont-undock",
+      missionTimeSec: 363_006,
+      keys: MONITOR_N40_KEYS,
+    });
+    crew.scheduleProcedure({
+      id: "cont-doi",
+      missionTimeSec: 363_035,
+      keys: CONTINUOUS_MILESTONE_KEYS.DOI_BURN,
+    });
+
+    const keys = run(crew, 363_000, 363_045);
+    expect(keys.map((k) => k.key)).toEqual([...MONITOR_N81_KEYS, ...MONITOR_N40_KEYS]);
+
+    const undockCall = buildContinuousCrewCallout("LM_UNDOCKING", 363_000, 363_000);
+    expect(undockCall.getLabel).toBe("100:50:00");
+    expect(undockCall.text).toContain("Eagle has wings");
+    const doiCall = buildContinuousCrewCallout("DOI_IGNITION", 363_035, 363_035);
+    expect(doiCall.text).toContain("DOI ignition");
+  });
+
+  it("preserves upcoming dynamically scheduled procedures across AUTO -> MANUAL -> AUTO via resumeDynamic", () => {
+    const crew = new AutomatedCrew([]);
+    crew.resetDynamic(1_000);
+    crew.scheduleProcedure({
+      id: "past-proc",
+      missionTimeSec: 1_010,
+      keys: MONITOR_N62_KEYS,
+    });
+    crew.scheduleProcedure({
+      id: "future-proc",
+      missionTimeSec: 1_050,
+      keys: MONITOR_N40_KEYS,
+    });
+
+    // Returning to AUTO at t = 1,025 s drops past-proc but retains future-proc
+    crew.resumeDynamic(1_025);
+    const keys = run(crew, 1_025, 1_060);
+    expect(keys.map((k) => k.key)).toEqual(MONITOR_N40_KEYS);
+    expect(keys[0].t).toBeCloseTo(1_050, 6);
   });
 });
 

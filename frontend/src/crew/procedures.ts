@@ -17,6 +17,9 @@ export const DISPLAY_N62_KEYS: readonly DskyKey[] = ["VERB", "0", "6", "NOUN", "
 /** `V16N40E`: monitor burn TGO, VG, and accumulated delta-V continuously. */
 export const MONITOR_N40_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "4", "0", "ENTR"];
 
+/** `V16N81E`: monitor delta-V and rendezvous/docking range continuously. */
+export const MONITOR_N81_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "8", "1", "ENTR"];
+
 export interface CrewProcedure {
   id: string;
   /** Mission time at which the first key is pressed (s). */
@@ -53,3 +56,17 @@ export const CISLUNAR_PROCEDURES: readonly CrewProcedure[] = [
   { id: "cislunar-tde-preset-n62", missionTimeSec: 1802.0, keys: MONITOR_N62_KEYS },
   { id: "cislunar-loi-n40", missionTimeSec: 267_560.0, keys: MONITOR_N40_KEYS },
 ];
+
+/**
+ * Dynamic continuous-mission DSKY procedure templates keyed by flight milestone.
+ * Scheduled at runtime onto `AutomatedCrew` as dynamic maneuver windows are computed.
+ */
+export const CONTINUOUS_MILESTONE_KEYS = {
+  EPO_TLI_PREP: MONITOR_N40_KEYS,
+  TDE_DOCKING: MONITOR_N62_KEYS,
+  MCC2_BURN: MONITOR_N40_KEYS,
+  LOI1_APPROACH: MONITOR_N40_KEYS,
+  LOI2_BURN: MONITOR_N40_KEYS,
+  LM_UNDOCKING: MONITOR_N81_KEYS,
+  DOI_BURN: MONITOR_N40_KEYS,
+} as const;

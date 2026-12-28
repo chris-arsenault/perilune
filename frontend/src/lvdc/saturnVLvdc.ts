@@ -113,6 +113,16 @@ export interface LvdcTliCommand {
   readonly seco2Complete: boolean;
 }
 
+/** Dynamic TLI targeting parameters computed from the spacecraft's actual achieved EPO orbit. */
+export interface LvdcTliTargetOptions {
+  /** Required prograde delta-V to be gained by S-IVB J-2 (m / s). */
+  readonly targetVgoMps: number;
+  /** Target TLI ignition mission time (s). Omit to preserve current burn start time. */
+  readonly burnStartTimeSec?: number;
+  /** Unit orbital angular momentum normal in ECI (defaults to `[0, 0, 1]`). */
+  readonly orbitalNormalEci?: Vec3;
+}
+
 // ---------------------------------------------------------------------------
 // LVDC Constants & Calibration
 // ---------------------------------------------------------------------------
@@ -317,9 +327,9 @@ function computeBodyAttitudeErrorRad(qCurrent: Quat, qDesired: Quat): Vec3 {
 }
 
 /** Build a prograde/directed attitude quaternion in ECI matching `CislunarPhysicsEngine`. */
-function buildEciAttitude(thrustDirEci: Vec3): Quat {
+function buildEciAttitude(thrustDirEci: Vec3, refNormalEci: Vec3 = [0, 0, 1]): Quat {
   const bodyZ = vecNormalize(thrustDirEci, [1, 0, 0]);
-  const ref: Vec3 = [0, 0, 1];
+  const ref = vecNormalize(refNormalEci, [0, 0, 1]);
   const rawX = vecCross(ref, bodyZ);
   const bodyX =
     vecDot(rawX, rawX) > 1e-10
@@ -426,6 +436,8 @@ export class SaturnVLvdc {
 
   // TLI guidance state
   private tliPreset: CislunarScenarioPreset = "TLI_FULL";
+  private tliBurnStartTimeSec = TLI_PRE_IGNITION_COUNTDOWN_SEC;
+  private tliOrbitalNormalEci: Vec3 = [0, 0, 1];
   private seco2Complete = false;
 
   // Switch Selector discrete flags
@@ -995,12 +1007,17 @@ export class SaturnVLvdc {
 
   /**
    * Initialize the IBM LVDC and ST-124M inertial platform for S-IVB Trans-Lunar Injection (TLI).
+   * Supports dynamic TLI window (`burnStartTimeSec`) and 3D inclined orbital plane normal
+   * (`orbitalNormalEci`) computed from the spacecraft's actual achieved Earth Parking Orbit.
    */
   public resetForTli(
     preset: CislunarScenarioPreset,
     initPosEciM: Vec3,
     initVelEciMps: Vec3,
-    targetVgoMps: number = LVDC_DEFAULT_TLI_VGO_MPS
+    targetVgoMps: number = LVDC_DEFAULT_TLI_VGO_MPS,
+    options?: Omit<LvdcTliTargetOptions, "targetVgoMps"> & {
+      readonly currentMissionTimeSec?: number;
+    }
   ): void {
     this.tliPreset = preset;
     this.activeStage = 3;
@@ -1013,6 +1030,10 @@ export class SaturnVLvdc {
     this.navAltitudeM = Math.max(0, vecNorm(this.navPosEciM) - EARTH_RADIUS);
     this.navSpeedMps = vecNorm(this.navVelEciMps);
 
+    this.tliOrbitalNormalEci = options?.orbitalNormalEci
+      ? vecNormalize(sanitizeVec3(options.orbitalNormalEci), [0, 0, 1])
+      : [0, 0, 1];
+
     this.pitchIntegralRad = 0;
     this.yawIntegralRad = 0;
     this.gimbalPitchCmdRad = 0;
@@ -1022,13 +1043,22 @@ export class SaturnVLvdc {
     this.igmRollCmdDeg = 0;
 
     const safeVgo = Math.max(0, finiteOrZero(targetVgoMps));
+    const currentMissionTimeSec =
+      options?.currentMissionTimeSec !== undefined
+        ? finiteOrZero(options.currentMissionTimeSec)
+        : 0;
 
     if (preset === "TLI_FULL") {
       this.mode = "ORBIT_HOLD";
       this.lastAuthority = "LVDC_PRIMARY";
       this.seco2Complete = false;
+      this.tliBurnStartTimeSec =
+        options?.burnStartTimeSec !== undefined
+          ? finiteOrZero(options.burnStartTimeSec)
+          : TLI_PRE_IGNITION_COUNTDOWN_SEC;
       this.velocityToGoMps = safeVgo;
-      this.timeToCutoffSec = TLI_PRE_IGNITION_COUNTDOWN_SEC + safeVgo / 11.25;
+      this.timeToCutoffSec =
+        Math.max(0, this.tliBurnStartTimeSec - currentMissionTimeSec) + safeVgo / 11.25;
       this.discreteFlags = {
         holdDownRelease: true,
         centerEngineCutoff: false,
@@ -1041,6 +1071,10 @@ export class SaturnVLvdc {
       this.mode = "TLI_IGM";
       this.lastAuthority = "LVDC_PRIMARY";
       this.seco2Complete = false;
+      this.tliBurnStartTimeSec =
+        options?.burnStartTimeSec !== undefined
+          ? finiteOrZero(options.burnStartTimeSec)
+          : Number.NEGATIVE_INFINITY;
       this.velocityToGoMps = safeVgo;
       this.timeToCutoffSec = safeVgo / 11.25;
       this.discreteFlags = {
@@ -1056,6 +1090,7 @@ export class SaturnVLvdc {
       this.mode = "DETACHED";
       this.lastAuthority = "DETACHED";
       this.seco2Complete = true;
+      this.tliBurnStartTimeSec = Number.NEGATIVE_INFINITY;
       this.velocityToGoMps = 0;
       this.timeToCutoffSec = 0;
       this.discreteFlags = {
@@ -1067,6 +1102,27 @@ export class SaturnVLvdc {
         engineCutoff: true,
       };
     }
+  }
+
+  /**
+   * Update dynamic TLI target delta-V, ignition window, and orbital plane normal while
+   * preserving the ST-124M inertial platform's independent navigation state (zero truth reset).
+   */
+  public configureTliTarget(options: LvdcTliTargetOptions): void {
+    if (this.mode === "DETACHED") {
+      return;
+    }
+    const safeVgo = Math.max(0, finiteOrZero(options.targetVgoMps));
+    this.velocityToGoMps = safeVgo;
+    if (options.burnStartTimeSec !== undefined) {
+      this.tliBurnStartTimeSec = finiteOrZero(options.burnStartTimeSec);
+    }
+    if (options.orbitalNormalEci !== undefined) {
+      this.tliOrbitalNormalEci = vecNormalize(sanitizeVec3(options.orbitalNormalEci), [0, 0, 1]);
+    }
+    this.seco2Complete = false;
+    this.mode = "ORBIT_HOLD";
+    this.discreteFlags.engineCutoff = false;
   }
 
   /**
@@ -1112,26 +1168,30 @@ export class SaturnVLvdc {
     const omega = sanitizeVec3(sensors.angularVelocityBodyRadPerSec);
     const aSensedBody = sanitizeVec3(sensors.sensedSpecificForceBodyMps2);
 
-    // 1. Update independent ST-124M ECI inertial navigation state
+    // 1. Update independent ST-124M ECI inertial navigation state (substepped on long coast steps)
     if (dt > 0) {
       const aSensedEci = quatRotateVec(qAtt, aSensedBody);
-      const g0 = computeSt124mEarthGravityEci(this.navPosEciM);
-      const a0 = vecAdd(g0, aSensedEci);
-      const pMid = vecAddScaled(
-        vecAddScaled(this.navPosEciM, this.navVelEciMps, 0.5 * dt),
-        a0,
-        0.125 * dt * dt
-      );
-      const gMid = computeSt124mEarthGravityEci(pMid);
-      const aMid = vecAdd(gMid, aSensedEci);
-      const vNext = vecAddScaled(this.navVelEciMps, aMid, dt);
-      const pNext: Vec3 = [
-        this.navPosEciM[0] + 0.5 * (this.navVelEciMps[0] + vNext[0]) * dt,
-        this.navPosEciM[1] + 0.5 * (this.navVelEciMps[1] + vNext[1]) * dt,
-        this.navPosEciM[2] + 0.5 * (this.navVelEciMps[2] + vNext[2]) * dt,
-      ];
-      this.navPosEciM = sanitizeVec3(pNext);
-      this.navVelEciMps = sanitizeVec3(vNext);
+      const substeps = dt <= 0.1 ? 1 : Math.ceil(dt / 0.1);
+      const h = dt / substeps;
+      for (let s = 0; s < substeps; s++) {
+        const g0 = computeSt124mEarthGravityEci(this.navPosEciM);
+        const a0 = vecAdd(g0, aSensedEci);
+        const pMid = vecAddScaled(
+          vecAddScaled(this.navPosEciM, this.navVelEciMps, 0.5 * h),
+          a0,
+          0.125 * h * h
+        );
+        const gMid = computeSt124mEarthGravityEci(pMid);
+        const aMid = vecAdd(gMid, aSensedEci);
+        const vNext = vecAddScaled(this.navVelEciMps, aMid, h);
+        const pNext: Vec3 = [
+          this.navPosEciM[0] + 0.5 * (this.navVelEciMps[0] + vNext[0]) * h,
+          this.navPosEciM[1] + 0.5 * (this.navVelEciMps[1] + vNext[1]) * h,
+          this.navPosEciM[2] + 0.5 * (this.navVelEciMps[2] + vNext[2]) * h,
+        ];
+        this.navPosEciM = sanitizeVec3(pNext);
+        this.navVelEciMps = sanitizeVec3(vNext);
+      }
     }
     this.navAltitudeM = Math.max(0, vecNorm(this.navPosEciM) - EARTH_RADIUS);
     this.navSpeedMps = vecNorm(this.navVelEciMps);
@@ -1173,7 +1233,7 @@ export class SaturnVLvdc {
 
     // Desired prograde attitude strictly from independent ST-124M ECI velocity
     const progradeDir = vecNormalize(this.navVelEciMps, [0, -1, 0]);
-    const qDesired = buildEciAttitude(progradeDir);
+    const qDesired = buildEciAttitude(progradeDir, this.tliOrbitalNormalEci);
     const errRaw = computeBodyAttitudeErrorRad(qAtt, qDesired);
     const maxErrRad = 20 * DEG_TO_RAD;
     const errX = clamp(errRaw[0], -maxErrRad, maxErrRad);
@@ -1184,14 +1244,18 @@ export class SaturnVLvdc {
     this.igmYawCmdDeg = 0;
     this.igmRollCmdDeg = 0;
 
-    // 4. Pre-ignition ullage countdown on TLI_FULL (`T = 0..10 s`)
-    if (this.tliPreset === "TLI_FULL" && t < TLI_PRE_IGNITION_COUNTDOWN_SEC - 1e-6) {
+    // 4. Pre-ignition EPO orbit hold / ullage countdown until dynamic `tliBurnStartTimeSec`
+    const waitingForIgnition =
+      Number.isFinite(this.tliBurnStartTimeSec) &&
+      (this.tliPreset === "TLI_FULL" || this.tliBurnStartTimeSec > 0) &&
+      t < this.tliBurnStartTimeSec - 1e-6;
+    if (waitingForIgnition) {
       this.mode = "ORBIT_HOLD";
       this.gimbalPitchCmdRad = 0;
       this.gimbalYawCmdRad = 0;
       this.discreteFlags.engineCutoff = false;
       this.timeToCutoffSec =
-        Math.max(0, TLI_PRE_IGNITION_COUNTDOWN_SEC - t) + this.velocityToGoMps / 11.25;
+        Math.max(0, this.tliBurnStartTimeSec - t) + this.velocityToGoMps / 11.25;
 
       // Hold prograde attitude cleanly via S-IVB APS during countdown
       const rcsTorqueCmdBodyNm: Vec3 = [

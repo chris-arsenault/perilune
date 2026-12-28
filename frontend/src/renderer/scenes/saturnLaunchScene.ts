@@ -6,6 +6,7 @@
  */
 
 import {
+  EARTH_RADIUS,
   IDENTITY_QUAT,
   TRANQUILITY_TERRAIN_META,
   type CameraState,
@@ -22,10 +23,12 @@ import {
   buildKscPadGeometry,
   computeEarthOrbitalShellKey,
   earthOrbitalShellKeysEqual,
+  evaluateEarthAltitudeM,
   type EarthOrbitalShell,
   type KscPadGeometry,
 } from "../geometry/kscPadGeometry";
 import {
+  SATURN_V_RENDER_CONSTANTS,
   buildDetachedSubAssemblyGeometry,
   buildSaturnVOccluderMesh,
   buildSaturnVStowedLmWireframe,
@@ -36,7 +39,11 @@ import {
   type SaturnVGeometryState,
   type SaturnVSubAssemblyId,
 } from "../geometry/saturnVGeometry";
-import { KSC_LAUNCH_SUN_DIR_ENU, transformPointMat4Into } from "../lightingMath";
+import {
+  KSC_LAUNCH_SUN_DIR_ENU,
+  transformDirMat4Into,
+  transformPointMat4Into,
+} from "../lightingMath";
 import { LineSegmentBatch, SolidMeshBuilder } from "../lineBuffer";
 import type { GpuLineBuffer, GpuSolidMesh } from "../linePipeline";
 import {
@@ -49,8 +56,11 @@ import {
   type Vec3Mut,
 } from "../math";
 import { RIM_RGB, SILHOUETTE_RGBA, XRAY_RGB } from "../palette";
+import { buildOrientedPlumeBoxTransform } from "../volumetricPipeline";
 import {
+  ATMOSPHERE_KIND,
   SURFACE_MATERIAL_KIND,
+  VOLUMETRIC_KIND,
   type CompanionGpuEntry,
   type SceneContext,
   type SceneDrawLists,
@@ -120,6 +130,9 @@ export class SaturnLaunchScene implements SceneDriver {
   private readonly earthModelMat = new Float32Array(16);
   private readonly earthMvpMat = new Float32Array(16);
   private readonly plumeLightPosScratch: Vec3Mut = [0, 0, 0];
+  private readonly earthCenterCamRelScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeStartScratch: Vec3Mut = [0, 0, 0];
+  private readonly plumeDirScratch: Vec3Mut = [0, 0, -1];
 
   initGpu(ctx: SceneContext): void {
     if (this.gpu) {
@@ -210,13 +223,14 @@ export class SaturnLaunchScene implements SceneDriver {
     viewProjMat: Mat4,
     nowMs: number,
     drawLists: SceneDrawLists,
-    _graphics?: Readonly<GraphicsSettings>
+    graphics?: Readonly<GraphicsSettings>
   ): void {
     const res = this.gpu;
     if (!res) {
       return;
     }
     const { gl } = ctx;
+    const activeGraphics = graphics ?? drawLists.graphics;
 
     const refPosEnu = snapshot ? snapshot.vehicle.positionEnuM : DEFAULT_LAUNCH_POS_ENU;
     this.syncEnvironmentToGpu(gl, res, refPosEnu);
@@ -328,7 +342,8 @@ export class SaturnLaunchScene implements SceneDriver {
         camera.mode,
         overlays,
         TRANQUILITY_TERRAIN_META,
-        nowMs
+        nowMs,
+        activeGraphics.proceduralSurfaceFx
       );
     }
     res.worldOverlayGpu.upload(this.worldOverlayBatch, gl.DYNAMIC_DRAW);
@@ -339,9 +354,30 @@ export class SaturnLaunchScene implements SceneDriver {
 
     // Lighting context: KSC morning Sun (13:32 UTC) + dynamic F-1 / J-2 plume spill light
     drawLists.setSunLighting(KSC_LAUNCH_SUN_DIR_ENU, 1.0);
-    const altFade = clamp(1 - Math.max(0, refPosEnu[2]) / 45_000, 0, 1);
+    const vehicleAltM = evaluateEarthAltitudeM(refPosEnu);
+    const altFade = clamp(1 - Math.max(0, vehicleAltM) / 45_000, 0, 1);
     drawLists.setAmbientBounce(0.24, 0.38, 0.56, 0.14 + 0.22 * altFade);
-    drawLists.lighting.timeSec = nowMs * 0.001;
+    const timeSec = nowMs * 0.001;
+    drawLists.lighting.timeSec = timeSec;
+
+    // Analytical curved Earth horizon atmosphere (ramps in smoothly as Saturn V climbs above 5 km)
+    if (activeGraphics.rayMarchedAtmosphere) {
+      const atmoRamp = clamp((vehicleAltM - 3_500) / 28_000, 0, 1);
+      if (atmoRamp > 0.01) {
+        this.earthCenterCamRelScratch[0] = -camera.positionEnuM[0];
+        this.earthCenterCamRelScratch[1] = -camera.positionEnuM[1];
+        this.earthCenterCamRelScratch[2] = -EARTH_RADIUS - camera.positionEnuM[2];
+        drawLists.pushAtmosphere(
+          this.earthCenterCamRelScratch,
+          EARTH_RADIUS,
+          EARTH_RADIUS + 145_000,
+          KSC_LAUNCH_SUN_DIR_ENU,
+          ATMOSPHERE_KIND.EARTH_RAYLEIGH_MIE,
+          0.9 * atmoRamp,
+          0
+        );
+      }
+    }
 
     if (overlays.thrustAndRcsPlumes && this.svState.engineThrustN > 1_000) {
       const isSic = this.svState.activeStage === 1;
@@ -369,6 +405,108 @@ export class SaturnLaunchScene implements SceneDriver {
           0.95,
           55
         );
+      }
+
+      // Ray-marched volumetric Saturn V F-1 Mach-diamond plumes & J-2 vacuum bells
+      if (activeGraphics.volumetricPlumes && this.svState.enginesActive > 0) {
+        const cx = Math.cos(this.svState.gimbalYawRad);
+        const sx = Math.sin(this.svState.gimbalYawRad);
+        const cy = Math.cos(this.svState.gimbalPitchRad);
+        const sy = Math.sin(this.svState.gimbalPitchRad);
+        transformDirMat4Into(this.vehicleModelMat, -cx * sy, sx, -cx * cy, this.plumeDirScratch);
+
+        if (isSic) {
+          const atmoDensity = clamp((launch?.atmosphere.densityKgM3 ?? 1.225) / 1.225, 0, 1);
+          const thrustFrac = clamp(this.svState.engineThrustN / 33_850_000, 0.35, 1.15);
+          const plumeLen = (54 + 34 * (1 - atmoDensity)) * clamp(thrustFrac, 0.6, 1.1);
+          const halfR = 3.9 + 5.8 * (1 - atmoDensity);
+          const nozzleFrac = clamp(SATURN_V_RENDER_CONSTANTS.f1ExitRadiusM / halfR, 0.14, 0.72);
+          const outR = SATURN_V_RENDER_CONSTANTS.f1OutboardRadiusM * 0.70710678;
+
+          // 4 outboard F-1 plumes + center F-1 when not cut off
+          for (let eIdx = 0; eIdx < 5; eIdx++) {
+            if (eIdx === 0 && this.svState.centerEngineCutoff) {
+              continue;
+            }
+            const ox = eIdx === 0 ? 0 : eIdx === 1 || eIdx === 4 ? outR : -outR;
+            const oy = eIdx === 0 ? 0 : eIdx === 1 || eIdx === 2 ? outR : -outR;
+            transformPointMat4Into(
+              this.vehicleModelMat,
+              ox,
+              oy,
+              SATURN_V_RENDER_CONSTANTS.f1ExitZM,
+              this.plumeStartScratch
+            );
+            const slot = drawLists.acquireVolumetricSlot();
+            if (
+              buildOrientedPlumeBoxTransform(
+                this.plumeStartScratch[0],
+                this.plumeStartScratch[1],
+                this.plumeStartScratch[2],
+                this.plumeDirScratch[0],
+                this.plumeDirScratch[1],
+                this.plumeDirScratch[2],
+                plumeLen,
+                halfR,
+                viewProjMat,
+                slot.modelMat,
+                slot.invModelMat,
+                slot.mvp
+              )
+            ) {
+              slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_ATMO;
+              slot.intensity = 0.88 * thrustFrac;
+              slot.atmoDensity = atmoDensity;
+              slot.coreColor[0] = 1.0;
+              slot.coreColor[1] = 0.96;
+              slot.coreColor[2] = 0.84;
+              slot.outerColor[0] = 1.0;
+              slot.outerColor[1] = 0.48;
+              slot.outerColor[2] = 0.14;
+              slot.nozzleRadiusFrac = nozzleFrac;
+              slot.timeSec = timeSec + eIdx * 0.17;
+            }
+          }
+        } else {
+          // S-II (5x J-2 cluster) or S-IVB (1x J-2) vacuum ionization bell plume
+          const isS2 = this.svState.activeStage === 2;
+          const exitZ = isS2
+            ? SATURN_V_RENDER_CONSTANTS.s2J2ExitZM
+            : SATURN_V_RENDER_CONSTANTS.s4bJ2ExitZM;
+          const plumeLen = isS2 ? 42 : 28;
+          const halfR = isS2 ? 9.5 : 5.8;
+          const baseNozzleR = isS2 ? 3.2 : SATURN_V_RENDER_CONSTANTS.j2ExitRadiusM;
+          transformPointMat4Into(this.vehicleModelMat, 0, 0, exitZ, this.plumeStartScratch);
+          const slot = drawLists.acquireVolumetricSlot();
+          if (
+            buildOrientedPlumeBoxTransform(
+              this.plumeStartScratch[0],
+              this.plumeStartScratch[1],
+              this.plumeStartScratch[2],
+              this.plumeDirScratch[0],
+              this.plumeDirScratch[1],
+              this.plumeDirScratch[2],
+              plumeLen,
+              halfR,
+              viewProjMat,
+              slot.modelMat,
+              slot.invModelMat,
+              slot.mvp
+            )
+          ) {
+            slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_VACUUM;
+            slot.intensity = isS2 ? 1.05 : 0.95;
+            slot.atmoDensity = 0;
+            slot.coreColor[0] = 0.88;
+            slot.coreColor[1] = 0.98;
+            slot.coreColor[2] = 1.0;
+            slot.outerColor[0] = 0.42;
+            slot.outerColor[1] = 0.46;
+            slot.outerColor[2] = 1.0;
+            slot.nozzleRadiusFrac = clamp(baseNozzleR / halfR, 0.12, 0.72);
+            slot.timeSec = timeSec;
+          }
+        }
       }
     }
 

@@ -3,6 +3,12 @@
  */
 
 export {
+  ATMOSPHERE_FS,
+  ATMOSPHERE_SKY_VS,
+  ATMOSPHERE_SPHERE_VS,
+  AtmospherePipeline,
+} from "./atmospherePipeline";
+export {
   CLASSIC_GRAPHICS_SETTINGS,
   DEFAULT_GRAPHICS_SETTINGS,
   createDefaultGraphicsSettings,
@@ -27,6 +33,9 @@ export {
   isReentryStageSnapshot,
   pushCgTriad,
   pushFlightVectors,
+  pushKscFlameTrenchBillows,
+  pushLunarSurfaceInteractionFx,
+  pushPacificSplashdownRipples,
   pushPredictedTrajectory,
   pushTrajectoryRibbon,
   type FlightVectorScaleConfig,
@@ -161,11 +170,14 @@ export {
 export {
   APOLLO11_SUN_DIR_ECI,
   KSC_LAUNCH_SUN_DIR_ENU,
+  MAX_SHADER_CRATERS,
   PACIFIC_DAWN_SUN_DIR_ENU,
   SOLAR_ANGULAR_RADIUS_RAD,
   TRANQUILITY_SUN_DIR_ENU,
   computeCislunarSunVisibility,
   computePlanetaryEclipseFactor,
+  packCraterUniformData,
+  transformDirMat4Into,
   transformPointMat4Into,
 } from "./lightingMath";
 export {
@@ -207,6 +219,22 @@ export {
   type Rgb,
   type Rgba,
 } from "./palette";
-export { SURFACE_MATERIAL_KIND, type SceneLightingState, type SurfaceMaterialKind } from "./scenes";
+export {
+  ATMOSPHERE_KIND,
+  SURFACE_MATERIAL_KIND,
+  VOLUMETRIC_KIND,
+  type AtmosphereDrawSlot,
+  type AtmosphereKind,
+  type SceneLightingState,
+  type SurfaceMaterialKind,
+  type VolumetricDrawSlot,
+  type VolumetricKind,
+} from "./scenes";
 export { generateStarfieldData } from "./starfield";
 export { createVectorRenderer } from "./vectorRenderer";
+export {
+  VOLUMETRIC_FS,
+  VOLUMETRIC_VS,
+  VolumetricPipeline,
+  buildOrientedPlumeBoxTransform,
+} from "./volumetricPipeline";

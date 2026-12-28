@@ -25,6 +25,7 @@ import {
   type VectorRendererHandle,
   type ViewportSafeArea,
 } from "../contracts";
+import { AtmospherePipeline } from "./atmospherePipeline";
 import { BloomPipeline } from "./bloomPipeline";
 import { CameraController } from "./camera";
 import { createDefaultOverlayFlags } from "./dynamicOverlay";
@@ -44,9 +45,12 @@ import {
   type SceneContext,
   type SceneDriver,
 } from "./scenes";
+import { VolumetricPipeline } from "./volumetricPipeline";
 
 interface SharedGpuResources {
   readonly linePipeline: LinePipeline;
+  readonly atmospherePipeline: AtmospherePipeline;
+  readonly volumetricPipeline: VolumetricPipeline;
   readonly bloomPipeline: BloomPipeline;
   readonly sceneCtx: SceneContext;
 }
@@ -88,6 +92,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     rimIntensity: 0,
     lighting: drawLists.lighting,
     graphics,
+    terrainOriginEnu: [0, 0, 0],
   };
   const silhouetteDrawOpts: SilhouetteDrawOptions = {
     mvp: viewProjMat,
@@ -112,6 +117,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   }
 
   let lastRenderMs: number | null = null;
+  let currentFarPlaneM = 1_000_000;
   let disposed = false;
   let contextLost = false;
 
@@ -129,10 +135,16 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
 
   const initSharedGpu = (ctx: WebGL2RenderingContext): SharedGpuResources => {
     const linePipeline = new LinePipeline(ctx);
+    const atmospherePipeline = new AtmospherePipeline(ctx);
+    const volumetricPipeline = new VolumetricPipeline(ctx);
     const bloomPipeline = new BloomPipeline(ctx);
+    atmospherePipeline.resize(fbWidth, fbHeight);
+    volumetricPipeline.resize(fbWidth, fbHeight);
     bloomPipeline.resize(fbWidth, fbHeight);
     return {
       linePipeline,
+      atmospherePipeline,
+      volumetricPipeline,
       bloomPipeline,
       sceneCtx: { gl: ctx, linePipeline },
     };
@@ -146,6 +158,8 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     }
     if (sharedGpu) {
       sharedGpu.bloomPipeline.dispose();
+      sharedGpu.volumetricPipeline.dispose();
+      sharedGpu.atmospherePipeline.dispose();
       sharedGpu.linePipeline.dispose();
       sharedGpu = null;
     }
@@ -205,7 +219,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
   };
 
   const executeFourPassPipeline = (ctx: WebGL2RenderingContext, res: SharedGpuResources): void => {
-    const { linePipeline, bloomPipeline } = res;
+    const { linePipeline, atmospherePipeline, volumetricPipeline, bloomPipeline } = res;
 
     // =========================================================================
     // MAIN FRAMEBUFFER CLEAR & DEEP-SPACE INERTIAL STARFIELD BACKDROP
@@ -250,10 +264,32 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
         surfaceDrawOpts.surfaceKind = slot.surfaceKind;
         surfaceDrawOpts.rimColor = slot.rimColor;
         surfaceDrawOpts.rimIntensity = slot.rimIntensity;
+        surfaceDrawOpts.terrainOriginEnu = slot.terrainOriginEnu;
         linePipeline.drawSolidSurface(slot.mesh, surfaceDrawOpts);
       }
     }
     ctx.disable(ctx.POLYGON_OFFSET_FILL);
+
+    // =========================================================================
+    // PASS 1b: Analytical Ray-Marched Celestial Atmospheres (DEPTH = LEQUAL)
+    // =========================================================================
+    if (graphics.rayMarchedAtmosphere && drawLists.atmosphereCount > 0) {
+      ctx.enable(ctx.DEPTH_TEST);
+      ctx.depthFunc(ctx.LEQUAL);
+      ctx.depthMask(false);
+      ctx.enable(ctx.BLEND);
+      ctx.blendFunc(ctx.SRC_ALPHA, ctx.ONE);
+      for (let i = 0; i < drawLists.atmosphereCount; i++) {
+        atmospherePipeline.draw(
+          drawLists.atmospheres[i],
+          viewProjMat,
+          viewMat,
+          projMat,
+          currentFarPlaneM
+        );
+      }
+      ctx.disable(ctx.CULL_FACE);
+    }
 
     // =========================================================================
     // PASS 2: Chimera X-Ray Back-Edges (DEPTH_TEST = GREATER, muted slate)
@@ -342,6 +378,19 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
       }
     }
 
+    // PASS 3c: Analytical Ray-Marched Volumetric Plumes & Hypersonic Reentry Plasma
+    if (graphics.volumetricPlumes && drawLists.volumetricCount > 0) {
+      ctx.enable(ctx.DEPTH_TEST);
+      ctx.depthFunc(ctx.LEQUAL);
+      ctx.depthMask(false);
+      ctx.enable(ctx.BLEND);
+      ctx.blendFunc(ctx.SRC_ALPHA, ctx.ONE);
+      for (let i = 0; i < drawLists.volumetricCount; i++) {
+        volumetricPipeline.draw(drawLists.volumetrics[i], false);
+      }
+      ctx.disable(ctx.CULL_FACE);
+    }
+
     // =========================================================================
     // PASS 4: Multi-Pass Half-Resolution Additive HDR Bloom
     // =========================================================================
@@ -389,6 +438,19 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
         linePipeline.drawLines(slot.buffer, drawOpts);
       }
 
+      // PASS 4b: Volumetric Plume & Reentry Plasma Bloom Extraction
+      if (graphics.volumetricPlumes && drawLists.volumetricCount > 0) {
+        ctx.enable(ctx.DEPTH_TEST);
+        ctx.depthFunc(ctx.LEQUAL);
+        ctx.depthMask(false);
+        ctx.enable(ctx.BLEND);
+        ctx.blendFunc(ctx.ONE, ctx.ONE);
+        for (let i = 0; i < drawLists.volumetricCount; i++) {
+          volumetricPipeline.draw(drawLists.volumetrics[i], true);
+        }
+        ctx.disable(ctx.CULL_FACE);
+      }
+
       bloomPipeline.blurAndComposite(fbWidth, fbHeight, drawLists.bloomIntensity);
     }
 
@@ -411,6 +473,8 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     }
     camera.setViewportGeometry(cssWidth / cssHeight);
     if (sharedGpu && !contextLost) {
+      sharedGpu.atmospherePipeline.resize(fbWidth, fbHeight);
+      sharedGpu.volumetricPipeline.resize(fbWidth, fbHeight);
       sharedGpu.bloomPipeline.resize(fbWidth, fbHeight);
     }
   };
@@ -477,6 +541,7 @@ export function createVectorRenderer(canvas: HTMLCanvasElement): VectorRendererH
     const cam = camera.getCameraState();
     const upEnu = camera.getViewUpEnu();
     const [near, far] = camera.computeNearFar();
+    currentFarPlaneM = far;
 
     // Build exact camera-relative view & projection matrices (eye at [0, 0, 0])
     targetRel[0] = cam.targetEnuM[0] - cam.positionEnuM[0];

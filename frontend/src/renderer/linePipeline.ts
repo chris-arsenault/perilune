@@ -8,7 +8,7 @@
  * rounded caps.
  */
 
-import type { GraphicsSettings } from "../contracts";
+import type { GraphicsSettings, Vec3 } from "../contracts";
 import {
   LINE_INSTANCE_STRIDE_BYTES,
   SILHOUETTE_INSTANCE_STRIDE_BYTES,
@@ -354,6 +354,7 @@ export interface SolidSurfaceDrawOptions {
   rimIntensity: number;
   lighting: SceneLightingState;
   graphics: Readonly<GraphicsSettings>;
+  terrainOriginEnu?: Vec3;
 }
 
 /** Parameters controlling a Pass 3 dynamic GPU silhouette contour draw call. */
@@ -383,6 +384,7 @@ export class LinePipeline {
   private readonly occLitSurfacesLoc: WebGLUniformLocation | null;
   private readonly occDynamicLightingLoc: WebGLUniformLocation | null;
   private readonly occRayTracedShadowsLoc: WebGLUniformLocation | null;
+  private readonly occProceduralSurfaceFxLoc: WebGLUniformLocation | null;
   private readonly occSurfaceKindLoc: WebGLUniformLocation | null;
   private readonly occSunDirLoc: WebGLUniformLocation | null;
   private readonly occSunVisLoc: WebGLUniformLocation | null;
@@ -395,6 +397,11 @@ export class LinePipeline {
   private readonly occRimColorLoc: WebGLUniformLocation | null;
   private readonly occRimIntensityLoc: WebGLUniformLocation | null;
   private readonly occReentryHeatLoc: WebGLUniformLocation | null;
+  private readonly occTimeSecLoc: WebGLUniformLocation | null;
+  private readonly occTerrainOriginLoc: WebGLUniformLocation | null;
+  private readonly occCraterDataLoc: WebGLUniformLocation | null;
+  private readonly occCraterCountLoc: WebGLUniformLocation | null;
+  private readonly occSplashdownCenterLoc: WebGLUniformLocation | null;
 
   private readonly silhouetteProg: WebGLProgram;
   private readonly silMvpLoc: WebGLUniformLocation | null;
@@ -436,6 +443,10 @@ export class LinePipeline {
     this.occLitSurfacesLoc = gl.getUniformLocation(this.occluderProg, "uLitSurfaces");
     this.occDynamicLightingLoc = gl.getUniformLocation(this.occluderProg, "uDynamicLighting");
     this.occRayTracedShadowsLoc = gl.getUniformLocation(this.occluderProg, "uRayTracedShadows");
+    this.occProceduralSurfaceFxLoc = gl.getUniformLocation(
+      this.occluderProg,
+      "uProceduralSurfaceFx"
+    );
     this.occSurfaceKindLoc = gl.getUniformLocation(this.occluderProg, "uSurfaceKind");
     this.occSunDirLoc = gl.getUniformLocation(this.occluderProg, "uSunDir");
     this.occSunVisLoc = gl.getUniformLocation(this.occluderProg, "uSunVisibility");
@@ -451,6 +462,11 @@ export class LinePipeline {
     this.occRimColorLoc = gl.getUniformLocation(this.occluderProg, "uRimColor");
     this.occRimIntensityLoc = gl.getUniformLocation(this.occluderProg, "uRimIntensity");
     this.occReentryHeatLoc = gl.getUniformLocation(this.occluderProg, "uReentryHeat");
+    this.occTimeSecLoc = gl.getUniformLocation(this.occluderProg, "uTimeSec");
+    this.occTerrainOriginLoc = gl.getUniformLocation(this.occluderProg, "uTerrainOrigin");
+    this.occCraterDataLoc = gl.getUniformLocation(this.occluderProg, "uCraterData");
+    this.occCraterCountLoc = gl.getUniformLocation(this.occluderProg, "uCraterCount");
+    this.occSplashdownCenterLoc = gl.getUniformLocation(this.occluderProg, "uSplashdownCenter");
 
     // 2. Dynamic GPU view-dependent silhouette contour program
     this.silhouetteProg = createShaderProgram(gl, SILHOUETTE_VS, SILHOUETTE_FS);
@@ -578,8 +594,10 @@ export class LinePipeline {
 
     if (lit) {
       const l = opts.lighting;
+      const tOrig = opts.terrainOriginEnu;
       gl.uniform1f(this.occDynamicLightingLoc, opts.graphics.dynamicLighting ? 1.0 : 0.0);
       gl.uniform1f(this.occRayTracedShadowsLoc, opts.graphics.rayTracedShadows ? 1.0 : 0.0);
+      gl.uniform1f(this.occProceduralSurfaceFxLoc, opts.graphics.proceduralSurfaceFx ? 1.0 : 0.0);
       gl.uniform3f(this.occSunDirLoc, l.sunDirWorld[0], l.sunDirWorld[1], l.sunDirWorld[2]);
       gl.uniform1f(this.occSunVisLoc, l.sunVisibility);
       gl.uniform3f(
@@ -606,6 +624,23 @@ export class LinePipeline {
       gl.uniform3f(this.occRimColorLoc, opts.rimColor[0], opts.rimColor[1], opts.rimColor[2]);
       gl.uniform1f(this.occRimIntensityLoc, opts.rimIntensity);
       gl.uniform1f(this.occReentryHeatLoc, l.reentryHeatFactor);
+      gl.uniform1f(this.occTimeSecLoc, l.timeSec);
+      gl.uniform3f(
+        this.occTerrainOriginLoc,
+        tOrig ? tOrig[0] : 0,
+        tOrig ? tOrig[1] : 0,
+        tOrig ? tOrig[2] : 0
+      );
+      gl.uniform1i(this.occCraterCountLoc, l.craterCount);
+      if (l.craterCount > 0) {
+        gl.uniform4fv(this.occCraterDataLoc, l.craterData);
+      }
+      gl.uniform3f(
+        this.occSplashdownCenterLoc,
+        l.splashdownCenter[0],
+        l.splashdownCenter[1],
+        l.splashdownCenter[2]
+      );
     }
 
     gl.bindVertexArray(mesh.vao);

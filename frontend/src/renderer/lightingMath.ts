@@ -5,8 +5,17 @@
  * Zero DOM, WebGL, or React dependencies.
  */
 
-import { DEG_TO_RAD, EARTH_RADIUS, MOON_RADIUS, type Vec3 } from "../contracts";
+import {
+  DEG_TO_RAD,
+  EARTH_RADIUS,
+  MOON_RADIUS,
+  type TerrainPatchMeta,
+  type Vec3,
+} from "../contracts";
 import { clamp, vec3Normalize, type Mat4, type Vec3Mut } from "./math";
+
+/** Maximum number of analytical Tranquility Base craters packed into `OCCLUDER_FS` uniforms. */
+export const MAX_SHADER_CRATERS = 8;
 
 /** Mean angular radius of the Sun disk at 1 AU (0.2666 deg = 0.004654 rad). */
 export const SOLAR_ANGULAR_RADIUS_RAD = 0.2666 * DEG_TO_RAD;
@@ -168,4 +177,93 @@ export function transformPointMat4Into(
   out[0] = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
   out[1] = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
   out[2] = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+}
+
+/**
+ * Transform local 3D direction `(dx, dy, dz)` by the upper 3x3 of column-major
+ * 4x4 matrix `m` into `out` (zero heap allocations).
+ */
+export function transformDirMat4Into(
+  m: Mat4,
+  dx: number,
+  dy: number,
+  dz: number,
+  out: Vec3Mut
+): void {
+  out[0] = m[0] * dx + m[4] * dy + m[8] * dz;
+  out[1] = m[1] * dx + m[5] * dy + m[9] * dz;
+  out[2] = m[2] * dx + m[6] * dy + m[10] * dz;
+}
+
+/**
+ * Pack up to `MAX_SHADER_CRATERS` (8) major lunar craters from `TerrainPatchMeta`
+ * into a pre-allocated `Float32Array(32)` formatted as `[x, y, radiusM, depthM]`
+ * per crater for GPU heightfield ray-marched crater self-shadowing.
+ *
+ * Returns the packed crater count in `[0, MAX_SHADER_CRATERS]`. Zero per-frame
+ * allocations when called on `setTerrainMeta`.
+ */
+export function packCraterUniformData(
+  meta: TerrainPatchMeta | null | undefined,
+  outData: Float32Array
+): number {
+  outData.fill(0);
+  if (!meta || meta.craters.length === 0) {
+    return 0;
+  }
+
+  const craters = meta.craters;
+  const maxSlots = Math.min(MAX_SHADER_CRATERS, Math.floor(outData.length / 4));
+  if (maxSlots <= 0) {
+    return 0;
+  }
+
+  // If all craters fit directly, pack in canonical order (preserves West Crater, Little West, etc.)
+  if (craters.length <= maxSlots) {
+    let count = 0;
+    for (let i = 0; i < craters.length; i++) {
+      const c = craters[i];
+      if (
+        !Number.isFinite(c.centerEnuM[0]) ||
+        !Number.isFinite(c.centerEnuM[1]) ||
+        !Number.isFinite(c.radiusM) ||
+        !Number.isFinite(c.depthM) ||
+        c.radiusM <= 0 ||
+        c.depthM <= 0
+      ) {
+        continue;
+      }
+      const o = count * 4;
+      outData[o] = c.centerEnuM[0];
+      outData[o + 1] = c.centerEnuM[1];
+      outData[o + 2] = c.radiusM;
+      outData[o + 3] = c.depthM;
+      count++;
+    }
+    return count;
+  }
+
+  // More than 8 craters: select top `maxSlots` by visual prominence (radius * depth)
+  const sorted = [...craters].sort((a, b) => b.radiusM * b.depthM - a.radiusM * a.depthM);
+  let count = 0;
+  for (let i = 0; i < sorted.length && count < maxSlots; i++) {
+    const c = sorted[i];
+    if (
+      !Number.isFinite(c.centerEnuM[0]) ||
+      !Number.isFinite(c.centerEnuM[1]) ||
+      !Number.isFinite(c.radiusM) ||
+      !Number.isFinite(c.depthM) ||
+      c.radiusM <= 0 ||
+      c.depthM <= 0
+    ) {
+      continue;
+    }
+    const o = count * 4;
+    outData[o] = c.centerEnuM[0];
+    outData[o + 1] = c.centerEnuM[1];
+    outData[o + 2] = c.radiusM;
+    outData[o + 3] = c.depthM;
+    count++;
+  }
+  return count;
 }

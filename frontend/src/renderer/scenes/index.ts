@@ -22,8 +22,12 @@ export { LunarAscentScene } from "./lunarAscentScene";
 export { LunarDescentScene } from "./lunarDescentScene";
 export { SaturnLaunchScene } from "./saturnLaunchScene";
 export {
+  ATMOSPHERE_KIND,
   SURFACE_MATERIAL_KIND,
   SceneDrawLists,
+  VOLUMETRIC_KIND,
+  type AtmosphereDrawSlot,
+  type AtmosphereKind,
   type BloomLineDrawSlot,
   type CompanionDrawItem,
   type CompanionGpuEntry,
@@ -33,6 +37,8 @@ export {
   type SceneDriver,
   type SceneLightingState,
   type SurfaceMaterialKind,
+  type VolumetricDrawSlot,
+  type VolumetricKind,
   type XrayLineDrawSlot,
 } from "./types";
 

@@ -2998,9 +2998,7 @@ body,
 
 .obs-crew-text {
   color: var(--line-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 /* ===========================

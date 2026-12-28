@@ -61,7 +61,7 @@ function press(testId: string): void {
   act(() => el.click());
 }
 
-function openApp({ paused = false } = {}): void {
+function openApp({ paused = true } = {}): void {
   act(() => root.render(<App simClient={client} rendererFactory={() => renderer} />));
   act(() => listener({ type: "SNAPSHOT", snapshot: { ...snapshot, paused } }));
 }
@@ -113,10 +113,12 @@ describe("Splash screen", () => {
       });
     openApp();
     space();
-    expect(pauses()).toEqual([]);
-    press("splash-ok");
-    space();
     expect(pauses()).toEqual([true]);
+    press("splash-ok");
+    expect(pauses()).toEqual([true, false]);
+    act(() => listener({ type: "SNAPSHOT", snapshot: { ...snapshot, paused: false } }));
+    space();
+    expect(pauses()).toEqual([true, false, true]);
   });
 });
 
@@ -192,10 +194,12 @@ describe("Guided tour", () => {
   });
 
   it("leaves a simulation paused if it was paused before", () => {
-    openApp({ paused: true });
-    press("splash-tour");
+    openApp();
+    press("splash-ok");
+    press("btn-help");
+    press("help-tour");
     act(() => document.querySelector<HTMLElement>(".driver-popover-close-btn")?.click());
     expect(tourTitle()).toBeNull();
-    expect(pauses()).toEqual([true]);
+    expect(pauses()).toEqual([true, false]);
   });
 });

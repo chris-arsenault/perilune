@@ -375,10 +375,14 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
           break;
         }
         case "SNAPSHOT": {
-          const snap = msg.snapshot;
+          const raw = msg.snapshot;
           // Push straight to 60fps WebGL2 canvas & audio with zero React overhead
-          rendererHandleRef.current?.updateSnapshot(snap);
-          soundRef.current?.updateFromSnapshot(snap);
+          rendererHandleRef.current?.updateSnapshot(raw);
+          const activeCrewCallout = soundRef.current
+            ? soundRef.current.updateFromSnapshot(raw, msg.loaded)
+            : raw.activeCrewCallout;
+          const snap =
+            activeCrewCallout === raw.activeCrewCallout ? raw : { ...raw, activeCrewCallout };
           pendingHudSnapRef.current = snap;
 
           // Seamlessly synchronize activeStage when continuous mission crosses leg boundaries
@@ -404,6 +408,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.timeScale !== prev.timeScale ||
             snap.autoTimeScale !== prev.autoTimeScale ||
             snap.phase !== prev.phase ||
+            snap.activeCrewCallout?.id !== prev.activeCrewCallout?.id ||
             snap.stage?.id !== prev.stage?.id ||
             snap.stage?.maxTimeScale !== prev.stage?.maxTimeScale ||
             snap.stage?.frame.id !== prev.stage?.frame.id ||
@@ -520,15 +525,23 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     [flashDskyKey]
   );
 
-  const closeDialog = () => setDialog(null);
+  // Hold the pad while the introduction covers the HUD. Dismissing it also
+  // gives the browser the gesture it needs to play the first radio exchange.
+  useEffect(() => {
+    if (dialog === "SPLASH") sendCommand({ type: "SET_PAUSED", paused: true });
+  }, [dialog, sendCommand]);
+
+  const closeDialog = () => {
+    if (dialog === "SPLASH") sendCommand({ type: "SET_PAUSED", paused: false });
+    setDialog(null);
+  };
   const openHelp = () => setDialog("HELP");
 
   const startTour = () => {
     setDialog(null);
     setTour({
       phone,
-      // Before the first snapshot the simulation is still loading, and it starts by itself
-      wasPaused: snapshot?.paused ?? false,
+      wasPaused: dialog !== "SPLASH" && (snapshot?.paused ?? false),
       leftDockOpen,
       rightDockOpen,
       inspectorTab,
@@ -541,7 +554,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
   useEffect(() => {
     if (!tour) return;
-    sendCommand({ type: "SET_PAUSED", paused: true });
+    if (!pausedRef.current) sendCommand({ type: "SET_PAUSED", paused: true });
     const stopTour = startGuidedTour({
       steps: tour.phone ? PHONE_TOUR : DESKTOP_TOUR,
       onBeforeStep: (step) =>

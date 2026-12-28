@@ -31,3 +31,21 @@ export interface CrewTelemetry {
   stick: StickDeflection;
   lastKeypress: CrewKeypress | null;
 }
+
+/**
+ * Format Apollo 11 Ground Elapsed Time (seconds) as `HHH:MM:SS`
+ * (e.g., `369185` -> `"102:33:05"`).
+ */
+export function formatGet(getSec: number): string {
+  if (!Number.isFinite(getSec) || getSec < 0) {
+    return "---:--:--";
+  }
+  const totalSec = Math.floor(getSec);
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  const hStr = String(hours).padStart(3, "0");
+  const mStr = String(minutes).padStart(2, "0");
+  const sStr = String(seconds).padStart(2, "0");
+  return `${hStr}:${mStr}:${sStr}`;
+}

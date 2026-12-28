@@ -65,6 +65,7 @@ function emitSnapshot(nowMs = performance.now()): void {
   lastEmitWallMs = nowMs;
   postMsg({
     type: "SNAPSHOT",
+    loaded: true,
     snapshot: sim.getSnapshot(),
   });
 }
@@ -165,7 +166,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
     const snapshot = activeSim.handleCommand(cmd);
     syncReadyIfStageChanged(activeSim);
     lastEmitWallMs = performance.now();
-    postMsg({ type: "SNAPSHOT", snapshot });
+    postMsg({ type: "SNAPSHOT", snapshot, loaded: cmd.type === "LOAD_PRESET" });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     const stack = err instanceof Error ? err.stack : undefined;

@@ -58,6 +58,7 @@ export function CrewBanner({ callout, stageId, commBlackout = false }: CrewBanne
     >
       <span className="obs-crew-get">{callout.getLabel}</span>
       <span className={`obs-crew-speaker obs-crew-speaker--${callout.speaker.toLowerCase()}`}>
+        {!callout.id.startsWith("radio-") && "SIM · "}
         {callout.speaker}
       </span>
       <span className="obs-crew-text">“{callout.text}”</span>

@@ -33,7 +33,14 @@
  */
 
 import { createSynth, type Synth, type SynthOptions } from "voltaflora/engine";
-import type { DskyKey, GuidancePhase, MissionStageId, ObservatorySnapshot } from "../contracts";
+import { MissionRadio } from "./missionRadio";
+import type {
+  CrewTapeEvent,
+  DskyKey,
+  GuidancePhase,
+  MissionStageId,
+  ObservatorySnapshot,
+} from "../contracts";
 import {
   SOUNDTRACK_DOCUMENTS,
   TRACK_ADAPTIVE_PROFILES,
@@ -460,6 +467,7 @@ function createNoiseBuffer(ctx: AudioContext, durationSec: number, brown: boolea
 }
 
 export class PeriluneSoundEngine {
+  private readonly radio = new MissionRadio();
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
@@ -500,6 +508,7 @@ export class PeriluneSoundEngine {
 
   public constructor(options?: PeriluneSoundEngineOptions) {
     this.synthFactory = options?.synthFactory ?? createSynth;
+    void this.radio.load();
   }
 
   // Snapshot edge detectors for procedural SFX triggers
@@ -612,6 +621,7 @@ export class PeriluneSoundEngine {
     sfx.connect(master);
 
     this.masterGain = master;
+    void this.radio.load(ctx);
     this.musicGain = music;
     this.sfxGain = sfx;
 
@@ -1685,8 +1695,8 @@ export class PeriluneSoundEngine {
    * Drive continuous shudders, event-triggered boops/beeps, and stage-reactive
    * soundtrack crossfades from each incoming `ObservatorySnapshot`.
    */
-  public updateFromSnapshot(snapshot: ObservatorySnapshot): void {
-    if (this.disposed) return;
+  public updateFromSnapshot(snapshot: ObservatorySnapshot, loaded = false): CrewTapeEvent | null {
+    if (this.disposed) return null;
 
     // Detect scenario reset, preset jump, or manual stage switch to reset edge trackers cleanly.
     // Continuous mission leg handoffs (`handoffCount` incrementing, or same-frame
@@ -1794,7 +1804,7 @@ export class PeriluneSoundEngine {
         Math.abs(clockNow - clockPrev) > maxContinuousStepSec ||
         smEiPresetJump ||
         simTimeRewound);
-    const isReset = this.prevPhase === null || stageChanged || timeJumped || handoffReset;
+    const isReset = loaded || this.prevPhase === null || stageChanged || timeJumped || handoffReset;
     this.prevSimTime = snapshot.simTimeSec;
     this.prevMissionElapsedSec =
       mission !== null && Number.isFinite(mission.missionElapsedSec)
@@ -1802,6 +1812,12 @@ export class PeriluneSoundEngine {
         : -1;
 
     // 1. Update active soundtrack stage and apply throttled live Voltaflora modulation
+    const caption = this.radio.update(
+      isReset ? null : this.latestSnapshot,
+      snapshot,
+      this.ctx?.currentTime ?? performance.now() / 1000,
+      this.masterGain
+    );
     this.latestSnapshot = snapshot;
     const desiredStage = selectTrackForSnapshot(snapshot);
     if (desiredStage !== this.activeStage) {
@@ -2082,11 +2098,13 @@ export class PeriluneSoundEngine {
     this.prevAlarmCount = snapshot.agc.dsky.alarmCount;
     this.prevRcsMask = rcsMask;
     this.prevTimeScale = safeTimeScale;
+    return caption;
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.radio.reset();
     this.listeners.clear();
 
     ++this.playSeq;

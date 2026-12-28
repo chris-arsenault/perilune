@@ -208,9 +208,6 @@ import {
   CISLUNAR_PROCEDURES,
   CONTINUOUS_MILESTONE_KEYS,
   dapEquivalentStick,
-  getActiveCislunarCrewCallout,
-  getActiveCrewCallout,
-  getActiveLaunchCrewCallout,
   gimbalEquivalentStick,
   LAUNCH_PROCEDURES,
   REENTRY_MILESTONE_KEYS,
@@ -3774,7 +3771,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lastKeypress: this.lastKeypress,
       },
       events: this.eventRecorder.getEvents(),
-      activeCrewCallout: getActiveLaunchCrewCallout(vehicle.missionTimeSec),
+      activeCrewCallout: null,
       trajectoryHistoryEnuM: this.eventRecorder.getTrajectoryHistory(),
       predictedTrajectoryEnuM: predictLaunchOrbitalArc(vehicle, launch, this.perturbations),
       perf: { ...this.perf },
@@ -3962,11 +3959,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       vehicle.missionTimeSec - this.activeContinuousCallout.missionTimeSec <= 30
         ? this.activeContinuousCallout
         : null;
-    const activeCallout =
-      recentContinuous ??
-      (this.isDynamicContinuousCislunar
-        ? null
-        : getActiveCislunarCrewCallout(vehicle.missionTimeSec));
 
     return {
       stage: CISLUNAR_LOI_STAGE,
@@ -3994,7 +3986,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lastKeypress: this.lastKeypress,
       },
       events: this.eventRecorder.getEvents(),
-      activeCrewCallout: activeCallout,
+      activeCrewCallout: recentContinuous,
       trajectoryHistoryEnuM: this.eventRecorder.getTrajectoryHistory(),
       predictedTrajectoryEnuM: this.cachedPredictedArc,
       perf: { ...this.perf },
@@ -4010,7 +4002,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const vehicle = withTargetRanges(this.lmVehicle, klumpp.lpdTargetEnuM);
     const dap = this.descentComputer.readDap();
     const { controlMode, input } = this.descentComputer.switches;
-    const descentElapsedSec = Math.max(0, vehicle.missionTimeSec - this.pdiStartTimeSec);
 
     return {
       stage: POWERED_DESCENT_STAGE,
@@ -4036,7 +4027,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lastKeypress: this.lastKeypress,
       },
       events: this.eventRecorder.getEvents(),
-      activeCrewCallout: getActiveCrewCallout(descentElapsedSec),
+      activeCrewCallout: null,
       trajectoryHistoryEnuM: this.descentLog.getTrajectory(),
       predictedTrajectoryEnuM: predictTrajectory(vehicle, klumpp),
       perf: { ...this.perf },

@@ -221,6 +221,8 @@ export type WorkerToUiMessage =
     }
   | {
       type: "SNAPSHOT";
+      /** First sample after loading a stage or preset, even at the same clock reading. */
+      loaded?: boolean;
       snapshot: ObservatorySnapshot;
     }
   | {

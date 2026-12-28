@@ -1726,7 +1726,7 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: `Master audio switch combining procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-track live real-time Voltaflora WebAssembly synth soundtrack.`,
+      what: `Master audio switch combining Apollo 11 radio, procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-track live real-time Voltaflora WebAssembly synth soundtrack.`,
       howToRead: `Voltaflora synthesizes all ${SOUNDTRACK_TRACK_COUNT} mission cues live from bundled .vf patches—modulating filter cutoff, tape warmth, shimmer space, percussion, and tempo in real time with thrust, Max-Q, plasma blackout, and orbital coasts.`,
       now: soundState.muted
         ? "MUTED"
@@ -1734,7 +1734,7 @@ export function buildAudioPopup(
           ? `PLAYING: ${soundState.activeTrackTitle}`
           : "AWAITING FIRST CLICK",
       means: soundState.muted
-        ? "All music and cockpit sound effects are silenced. Click to unmute."
+        ? "Radio, music and cockpit sounds are muted. Captions stay on."
         : soundState.unlocked
           ? `Audio active — currently synthesizing the ${soundState.activeStage} mission phase.`
           : "Browsers require one click to unlock Web Audio. Click to enable audio.",
@@ -2748,16 +2748,16 @@ export function buildCrewBannerPopup(
       label: callout ? callout.speaker : isBlackout ? "BLACKOUT" : "STANDBY",
       tone: isBlackout ? "crimson" : callout?.highlight ? "amber" : "cyan",
     },
-    what: "Synchronized historical Apollo 11 voice callouts across all 5 mission legs between Neil Armstrong (CDR), Buzz Aldrin (LMP), Michael Collins (CMP), CAPCOM, GUIDO, and Flight Director (FLIGHT).",
+    what: "NASA Apollo 11 radio from the crew, CAPCOM and Mission Control (FLIGHT), restored by Apollo in Real Time. SIM marks written dialogue for other flight events.",
     howToRead:
-      "Callouts trigger automatically as the mission crosses matching flight phases, staging, 1202/1201 alarms, radar locks, lunar touchdown, rendezvous docking, S-band plasma blackout, and Pacific splashdown.",
+      "Live flight events start each recording. The time shows when the line began in this flight. Voices play at normal speed during time warp. Captions remain visible when muted.",
     now: callout
       ? `${callout.getLabel} · ${callout.speaker}`
       : isBlackout
         ? "S-BAND PLASMA IONIZATION — LOS"
         : "CHANNEL OPEN — STANDBY",
     means: callout
-      ? `Latest historical transmission: “${callout.text}”`
+      ? `Latest callout “${callout.text}”`
       : isBlackout
         ? "Ionized hypersonic bow-shock plasma blocks S-band radio contact with Houston until deceleration drops below ~Mach 10."
         : "No active transmission right now; callouts will appear automatically at key mission milestones.",

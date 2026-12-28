@@ -37,9 +37,7 @@ import {
 } from "../../contracts";
 import { LineSegmentBatch, SolidMeshBuilder, type SolidMeshData } from "../lineBuffer";
 import {
-  bodyPointToCamRel,
   clamp,
-  quatRotateVec3,
   vec3Add,
   vec3Cross,
   vec3Normalize,
@@ -1476,10 +1474,88 @@ export function buildLmDescentStageOnlyGeometry(
   };
 }
 
+// Pre-allocated scratch buffers for ZERO per-frame heap allocations in `pushApsPlume` & `pushLmRcsPlumes`
+const APS_PLUME_RING_FRACS = [0.08, 0.25, 0.48, 0.74, 1.0] as const;
+const APS_PLUME_RIBS = 8;
+const APS_PREV_RING: Vec3Mut[] = Array.from({ length: APS_PLUME_RIBS }, () => [0, 0, 0]);
+const APS_CUR_RING: Vec3Mut[] = Array.from({ length: APS_PLUME_RIBS }, () => [0, 0, 0]);
+const APS_NOZZLE_EXIT_REL: Vec3Mut = [0, 0, 0];
+const APS_EXHAUST_DIR: Vec3Mut = [0, 0, -1];
+const APS_U: Vec3Mut = [1, 0, 0];
+const APS_V: Vec3Mut = [0, 1, 0];
+const APS_CENTER: Vec3Mut = [0, 0, 0];
+const APS_ROOT_PT: Vec3Mut = [0, 0, 0];
+const APS_CORE_TIP: Vec3Mut = [0, 0, 0];
+const APS_OUTER_COL: [number, number, number, number] = [0, 0, 0, 1];
+const APS_CORE_COL: [number, number, number, number] = [0, 0, 0, 1];
+
+const RCS_ROOT_REL: Vec3Mut = [0, 0, 0];
+const RCS_EXHAUST_DIR: Vec3Mut = [0, 0, -1];
+const RCS_U: Vec3Mut = [1, 0, 0];
+const RCS_V: Vec3Mut = [0, 1, 0];
+const RCS_TIP: Vec3Mut = [0, 0, 0];
+const RCS_MID: Vec3Mut = [0, 0, 0];
+const RCS_CONE_PT: Vec3Mut = [0, 0, 0];
+const RCS_CORE_COL: [number, number, number, number] = [0, 0, 0, 1];
+const RCS_OUTER_COL: [number, number, number, number] = [0, 0, 0, 1];
+
+/** Zero-allocation helper: rotate `(vx, vy, vz)` by Hamilton quaternion `q` into `out`. */
+function writeQuatRotated(q: Quat, vx: number, vy: number, vz: number, out: Vec3Mut): void {
+  const w = q[0];
+  const qx = q[1];
+  const qy = q[2];
+  const qz = q[3];
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  out[0] = vx + w * tx + (qy * tz - qz * ty);
+  out[1] = vy + w * ty + (qz * tx - qx * tz);
+  out[2] = vz + w * tz + (qx * ty - qy * tx);
+}
+
+/** Zero-allocation helper: write `bodyPointToCamRel` into `out` in float64. */
+function writeBodyPointToCamRel(
+  pt: Vec3,
+  structOriginM: Vec3,
+  attitude: Quat,
+  cameraPosM: Vec3,
+  out: Vec3Mut
+): void {
+  writeQuatRotated(attitude, pt[0], pt[1], pt[2], out);
+  out[0] += structOriginM[0] - cameraPosM[0];
+  out[1] += structOriginM[1] - cameraPosM[1];
+  out[2] += structOriginM[2] - cameraPosM[2];
+}
+
+/** Zero-allocation helper: construct orthonormal basis `(outU, outV)` perpendicular to unit `dir`. */
+function writePerpBasis(dir: Vec3Mut, outU: Vec3Mut, outV: Vec3Mut): void {
+  const rx = Math.abs(dir[2]) < 0.85 ? 0 : 1;
+  const ry = 0;
+  const rz = Math.abs(dir[2]) < 0.85 ? 1 : 0;
+  const ux = dir[1] * rz - dir[2] * ry;
+  const uy = dir[2] * rx - dir[0] * rz;
+  const uz = dir[0] * ry - dir[1] * rx;
+  const uLen = Math.hypot(ux, uy, uz);
+  if (uLen > 1e-12) {
+    const inv = 1 / uLen;
+    outU[0] = ux * inv;
+    outU[1] = uy * inv;
+    outU[2] = uz * inv;
+  } else {
+    outU[0] = 1;
+    outU[1] = 0;
+    outU[2] = 0;
+  }
+  outV[0] = dir[1] * outU[2] - dir[2] * outU[1];
+  outV[1] = dir[2] * outU[0] - dir[0] * outU[2];
+  outV[2] = dir[0] * outU[1] - dir[1] * outU[0];
+}
+
 /**
  * Push an authentic fixed `15.57 kN` RS-18 / LMAE hypergolic Aerozine-50 / N2O4
  * vacuum exhaust plume emerging along body `-Z` from `apsNozzleExitBodyM` into
- * `plumeBatch` (additive HDR bloom, camera-relative Float64-shifted coordinates).
+ * `plumeBatch` (additive HDR bloom, camera-relative Float64-shifted coordinates,
+ * ZERO per-frame heap allocations).
  */
 export function pushApsPlume(
   plumeBatch: LineSegmentBatch,
@@ -1495,90 +1571,130 @@ export function pushApsPlume(
   }
 
   const timeSec = nowMs * 0.001;
-  const nozzleExitRel = bodyPointToCamRel(
+  writeBodyPointToCamRel(
     LM_GEOMETRY_CONSTANTS.apsNozzleExitBodyM,
     structOriginM,
     attitude,
-    cameraPosM
+    cameraPosM,
+    APS_NOZZLE_EXIT_REL
   );
-  const exhaustDir = vec3Normalize(quatRotateVec3(attitude, [0, 0, -1]));
-
-  const ref: Vec3 = Math.abs(exhaustDir[2]) < 0.85 ? [0, 0, 1] : [1, 0, 0];
-  const u = vec3Normalize(vec3Cross(exhaustDir, ref));
-  const v = vec3Cross(exhaustDir, u);
+  writeQuatRotated(attitude, 0, 0, -1, APS_EXHAUST_DIR);
+  const dirLen = Math.hypot(APS_EXHAUST_DIR[0], APS_EXHAUST_DIR[1], APS_EXHAUST_DIR[2]);
+  if (dirLen > 1e-12) {
+    const inv = 1 / dirLen;
+    APS_EXHAUST_DIR[0] *= inv;
+    APS_EXHAUST_DIR[1] *= inv;
+    APS_EXHAUST_DIR[2] *= inv;
+  } else {
+    APS_EXHAUST_DIR[0] = 0;
+    APS_EXHAUST_DIR[1] = 0;
+    APS_EXHAUST_DIR[2] = -1;
+  }
+  writePerpBasis(APS_EXHAUST_DIR, APS_U, APS_V);
 
   // Scaled cleanly for 15.57 kN (3,500 lbf) vacuum hypergolic bell plume
   const pulse = 1 + 0.045 * Math.sin(timeSec * 44) + 0.025 * Math.cos(timeSec * 69);
   const maxLen = (2.1 + 6.4 * level) * pulse;
   const exitR = LM_GEOMETRY_CONSTANTS.apsNozzleExitRadiusM * 0.94;
 
-  const ringFracs = [0.08, 0.25, 0.48, 0.74, 1.0];
-  const ribs = 8;
-  const prevRingOuter: Vec3Mut[] = [];
-
-  for (let rIdx = 0; rIdx < ringFracs.length; rIdx++) {
-    const f = ringFracs[rIdx];
+  for (let rIdx = 0; rIdx < APS_PLUME_RING_FRACS.length; rIdx++) {
+    const f = APS_PLUME_RING_FRACS[rIdx];
     const dist = f * maxLen;
-    const center = vec3Add(nozzleExitRel, vec3Scale(exhaustDir, dist));
+    APS_CENTER[0] = APS_NOZZLE_EXIT_REL[0] + APS_EXHAUST_DIR[0] * dist;
+    APS_CENTER[1] = APS_NOZZLE_EXIT_REL[1] + APS_EXHAUST_DIR[1] * dist;
+    APS_CENTER[2] = APS_NOZZLE_EXIT_REL[2] + APS_EXHAUST_DIR[2] * dist;
 
     const outerR = exitR * (1 + 1.85 * Math.pow(f, 0.88));
     const alphaOuter = clamp((1 - f * 0.74) * (0.45 + 0.55 * level), 0.1, 0.96);
-    const outerCol =
-      rIdx <= 1
-        ? withAlpha(PALETTE.spsPlumeInner, alphaOuter)
-        : withAlpha(PALETTE.spsPlumeOuter, alphaOuter);
+    const outerSrc = rIdx <= 1 ? PALETTE.spsPlumeInner : PALETTE.spsPlumeOuter;
+    APS_OUTER_COL[0] = outerSrc[0];
+    APS_OUTER_COL[1] = outerSrc[1];
+    APS_OUTER_COL[2] = outerSrc[2];
+    APS_OUTER_COL[3] = alphaOuter;
     const glowOuter = (1 - f * 0.45) * (0.6 + 0.4 * level);
 
-    plumeBatch.pushCircle(center, u, v, outerR, 16, outerCol, 1.7 - f * 0.45, glowOuter);
+    plumeBatch.pushCircle(
+      APS_CENTER,
+      APS_U,
+      APS_V,
+      outerR,
+      16,
+      APS_OUTER_COL,
+      1.7 - f * 0.45,
+      glowOuter
+    );
 
     if (f <= 0.76) {
       const machWave = 0.72 + 0.28 * Math.abs(Math.sin(f * Math.PI * 2.8 - timeSec * 15));
       const coreR = exitR * (0.62 - 0.42 * f) * machWave;
-      const coreCol = withAlpha(PALETTE.dpsPlumeCore, clamp(1 - f * 0.82, 0.22, 0.98));
-      plumeBatch.pushCircle(center, u, v, Math.max(0.05, coreR), 12, coreCol, 1.85, 1.0);
+      APS_CORE_COL[0] = PALETTE.dpsPlumeCore[0];
+      APS_CORE_COL[1] = PALETTE.dpsPlumeCore[1];
+      APS_CORE_COL[2] = PALETTE.dpsPlumeCore[2];
+      APS_CORE_COL[3] = clamp(1 - f * 0.82, 0.22, 0.98);
+      plumeBatch.pushCircle(
+        APS_CENTER,
+        APS_U,
+        APS_V,
+        Math.max(0.05, coreR),
+        12,
+        APS_CORE_COL,
+        1.85,
+        1.0
+      );
     }
 
-    const curRing: Vec3Mut[] = [];
-    for (let k = 0; k < ribs; k++) {
-      const ang = (k / ribs) * Math.PI * 2 + timeSec * 0.42;
+    for (let k = 0; k < APS_PLUME_RIBS; k++) {
+      const ang = (k / APS_PLUME_RIBS) * Math.PI * 2 + timeSec * 0.42;
       const c = Math.cos(ang) * outerR;
       const s = Math.sin(ang) * outerR;
-      curRing.push([
-        center[0] + u[0] * c + v[0] * s,
-        center[1] + u[1] * c + v[1] * s,
-        center[2] + u[2] * c + v[2] * s,
-      ]);
+      const dst = APS_CUR_RING[k];
+      dst[0] = APS_CENTER[0] + APS_U[0] * c + APS_V[0] * s;
+      dst[1] = APS_CENTER[1] + APS_U[1] * c + APS_V[1] * s;
+      dst[2] = APS_CENTER[2] + APS_U[2] * c + APS_V[2] * s;
     }
+
     if (rIdx === 0) {
-      for (let k = 0; k < ribs; k++) {
-        const ang = (k / ribs) * Math.PI * 2 + timeSec * 0.42;
+      for (let k = 0; k < APS_PLUME_RIBS; k++) {
+        const ang = (k / APS_PLUME_RIBS) * Math.PI * 2 + timeSec * 0.42;
         const c = Math.cos(ang) * exitR;
         const s = Math.sin(ang) * exitR;
-        const rootPt: Vec3 = [
-          nozzleExitRel[0] + u[0] * c + v[0] * s,
-          nozzleExitRel[1] + u[1] * c + v[1] * s,
-          nozzleExitRel[2] + u[2] * c + v[2] * s,
-        ];
-        plumeBatch.pushSegment(rootPt, curRing[k], outerCol, 1.35, glowOuter);
+        APS_ROOT_PT[0] = APS_NOZZLE_EXIT_REL[0] + APS_U[0] * c + APS_V[0] * s;
+        APS_ROOT_PT[1] = APS_NOZZLE_EXIT_REL[1] + APS_U[1] * c + APS_V[1] * s;
+        APS_ROOT_PT[2] = APS_NOZZLE_EXIT_REL[2] + APS_U[2] * c + APS_V[2] * s;
+        plumeBatch.pushSegment(APS_ROOT_PT, APS_CUR_RING[k], APS_OUTER_COL, 1.35, glowOuter);
       }
     } else {
-      for (let k = 0; k < ribs; k++) {
-        plumeBatch.pushSegment(prevRingOuter[k], curRing[k], outerCol, 1.15, glowOuter * 0.85);
+      for (let k = 0; k < APS_PLUME_RIBS; k++) {
+        plumeBatch.pushSegment(
+          APS_PREV_RING[k],
+          APS_CUR_RING[k],
+          APS_OUTER_COL,
+          1.15,
+          glowOuter * 0.85
+        );
       }
     }
-    prevRingOuter.length = 0;
-    for (const pt of curRing) {
-      prevRingOuter.push(pt);
+
+    for (let k = 0; k < APS_PLUME_RIBS; k++) {
+      const src = APS_CUR_RING[k];
+      const dst = APS_PREV_RING[k];
+      dst[0] = src[0];
+      dst[1] = src[1];
+      dst[2] = src[2];
     }
   }
 
-  const coreTip = vec3Add(nozzleExitRel, vec3Scale(exhaustDir, maxLen * 0.72));
-  plumeBatch.pushSegment(nozzleExitRel, coreTip, PALETTE.dpsPlumeCore, 2.3, 1.0);
+  const coreLen = maxLen * 0.72;
+  APS_CORE_TIP[0] = APS_NOZZLE_EXIT_REL[0] + APS_EXHAUST_DIR[0] * coreLen;
+  APS_CORE_TIP[1] = APS_NOZZLE_EXIT_REL[1] + APS_EXHAUST_DIR[1] * coreLen;
+  APS_CORE_TIP[2] = APS_NOZZLE_EXIT_REL[2] + APS_EXHAUST_DIR[2] * coreLen;
+  plumeBatch.pushSegment(APS_NOZZLE_EXIT_REL, APS_CORE_TIP, PALETTE.dpsPlumeCore, 2.3, 1.0);
 }
 
 /**
  * Push live firing plumes for the 16 LM-5 Eagle Marquardt R-4D RCS jets into
- * `plumeBatch` in camera-relative coordinates (shared by Descent & Ascent stages).
+ * `plumeBatch` in camera-relative coordinates (shared by Descent & Ascent stages,
+ * ZERO per-frame heap allocations).
  */
 export function pushLmRcsPlumes(
   plumeBatch: LineSegmentBatch,
@@ -1595,45 +1711,71 @@ export function pushLmRcsPlumes(
     if (intensity <= 0.03) {
       continue;
     }
-    const rootRel = bodyPointToCamRel(jet.positionBodyM, structOriginM, attitude, cameraPosM);
-    const exhaustBody: Vec3 = [-jet.forceDirBody[0], -jet.forceDirBody[1], -jet.forceDirBody[2]];
-    const exhaustDir = vec3Normalize(quatRotateVec3(attitude, exhaustBody));
+    writeBodyPointToCamRel(jet.positionBodyM, structOriginM, attitude, cameraPosM, RCS_ROOT_REL);
+    writeQuatRotated(
+      attitude,
+      -jet.forceDirBody[0],
+      -jet.forceDirBody[1],
+      -jet.forceDirBody[2],
+      RCS_EXHAUST_DIR
+    );
+    const dirLen = Math.hypot(RCS_EXHAUST_DIR[0], RCS_EXHAUST_DIR[1], RCS_EXHAUST_DIR[2]);
+    if (dirLen > 1e-12) {
+      const inv = 1 / dirLen;
+      RCS_EXHAUST_DIR[0] *= inv;
+      RCS_EXHAUST_DIR[1] *= inv;
+      RCS_EXHAUST_DIR[2] *= inv;
+    } else {
+      continue;
+    }
 
     const jitter = 0.9 + 0.14 * Math.sin(timeSec * 68 + jet.quad * 1.7);
     const len = (1.1 + 1.85 * intensity) * jitter;
-    const tip = vec3Add(rootRel, vec3Scale(exhaustDir, len));
+    RCS_TIP[0] = RCS_ROOT_REL[0] + RCS_EXHAUST_DIR[0] * len;
+    RCS_TIP[1] = RCS_ROOT_REL[1] + RCS_EXHAUST_DIR[1] * len;
+    RCS_TIP[2] = RCS_ROOT_REL[2] + RCS_EXHAUST_DIR[2] * len;
 
-    plumeBatch.pushSegment(
-      rootRel,
-      tip,
-      withAlpha(PALETTE.rcsPlumeCore, clamp(intensity * 1.1, 0.25, 1)),
-      2.1,
-      0.95 * intensity
-    );
+    RCS_CORE_COL[0] = PALETTE.rcsPlumeCore[0];
+    RCS_CORE_COL[1] = PALETTE.rcsPlumeCore[1];
+    RCS_CORE_COL[2] = PALETTE.rcsPlumeCore[2];
+    RCS_CORE_COL[3] = clamp(intensity * 1.1, 0.25, 1);
+    plumeBatch.pushSegment(RCS_ROOT_REL, RCS_TIP, RCS_CORE_COL, 2.1, 0.95 * intensity);
 
-    const ref: Vec3 = Math.abs(exhaustDir[2]) < 0.8 ? [0, 0, 1] : [1, 0, 0];
-    const u = vec3Normalize(vec3Cross(exhaustDir, ref));
-    const v = vec3Cross(exhaustDir, u);
-    const midCenter = vec3Add(rootRel, vec3Scale(exhaustDir, len * 0.68));
+    writePerpBasis(RCS_EXHAUST_DIR, RCS_U, RCS_V);
+    const midLen = len * 0.68;
+    RCS_MID[0] = RCS_ROOT_REL[0] + RCS_EXHAUST_DIR[0] * midLen;
+    RCS_MID[1] = RCS_ROOT_REL[1] + RCS_EXHAUST_DIR[1] * midLen;
+    RCS_MID[2] = RCS_ROOT_REL[2] + RCS_EXHAUST_DIR[2] * midLen;
+
     const coneR = 0.22 * (0.6 + 0.5 * intensity);
-    const outerCol = withAlpha(PALETTE.rcsPlumeOuter, clamp(intensity * 0.85, 0.2, 0.9));
+    RCS_OUTER_COL[0] = PALETTE.rcsPlumeOuter[0];
+    RCS_OUTER_COL[1] = PALETTE.rcsPlumeOuter[1];
+    RCS_OUTER_COL[2] = PALETTE.rcsPlumeOuter[2];
+    RCS_OUTER_COL[3] = clamp(intensity * 0.85, 0.2, 0.9);
+    const coneGlow = 0.75 * intensity;
 
-    const dirs: Vec3[] = [
-      vec3Scale(u, coneR),
-      vec3Scale(u, -coneR),
-      vec3Scale(v, coneR),
-      vec3Scale(v, -coneR),
-    ];
-    for (let d = 0; d < dirs.length; d++) {
-      plumeBatch.pushSegment(
-        rootRel,
-        vec3Add(midCenter, dirs[d]),
-        outerCol,
-        1.15,
-        0.75 * intensity
-      );
-    }
-    plumeBatch.pushCircle(midCenter, u, v, coneR, 8, outerCol, 1.0, 0.65 * intensity);
+    // 4 cardinal cone rays (+U, -U, +V, -V) using a single pre-allocated scratch Vec3Mut
+    RCS_CONE_PT[0] = RCS_MID[0] + RCS_U[0] * coneR;
+    RCS_CONE_PT[1] = RCS_MID[1] + RCS_U[1] * coneR;
+    RCS_CONE_PT[2] = RCS_MID[2] + RCS_U[2] * coneR;
+    plumeBatch.pushSegment(RCS_ROOT_REL, RCS_CONE_PT, RCS_OUTER_COL, 1.15, coneGlow);
+
+    RCS_CONE_PT[0] = RCS_MID[0] - RCS_U[0] * coneR;
+    RCS_CONE_PT[1] = RCS_MID[1] - RCS_U[1] * coneR;
+    RCS_CONE_PT[2] = RCS_MID[2] - RCS_U[2] * coneR;
+    plumeBatch.pushSegment(RCS_ROOT_REL, RCS_CONE_PT, RCS_OUTER_COL, 1.15, coneGlow);
+
+    RCS_CONE_PT[0] = RCS_MID[0] + RCS_V[0] * coneR;
+    RCS_CONE_PT[1] = RCS_MID[1] + RCS_V[1] * coneR;
+    RCS_CONE_PT[2] = RCS_MID[2] + RCS_V[2] * coneR;
+    plumeBatch.pushSegment(RCS_ROOT_REL, RCS_CONE_PT, RCS_OUTER_COL, 1.15, coneGlow);
+
+    RCS_CONE_PT[0] = RCS_MID[0] - RCS_V[0] * coneR;
+    RCS_CONE_PT[1] = RCS_MID[1] - RCS_V[1] * coneR;
+    RCS_CONE_PT[2] = RCS_MID[2] - RCS_V[2] * coneR;
+    plumeBatch.pushSegment(RCS_ROOT_REL, RCS_CONE_PT, RCS_OUTER_COL, 1.15, coneGlow);
+
+    plumeBatch.pushCircle(RCS_MID, RCS_U, RCS_V, coneR, 8, RCS_OUTER_COL, 1.0, 0.65 * intensity);
   }
 }
 

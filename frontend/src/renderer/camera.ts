@@ -925,13 +925,18 @@ const LUNAR_ASCENT_CAMERA_PROFILE: CameraStageProfile = {
       // Combined mated Ascent Stage + CSM-107 Columbia stack
       return 10.5;
     }
-    if (snapshot.phase === "LUNAR_DOCKING") {
-      // Smoothly frame both Eagle & Columbia during close docking approach, settling to 10.5 m at capture
+    if (snapshot.phase === "LUNAR_DOCKING" || snapshot.phase === "TPF_BRAKING") {
+      // Smoothly ramp framing envelope across the 150 m TPF -> LUNAR_DOCKING entry (<= 160 m)
+      // so both Eagle & Columbia stay framed with zero jump from 160 m -> 18 m -> 10.5 m hard dock
       const rangeM = ascent?.csmRangeM;
-      if (rangeM !== undefined && Number.isFinite(rangeM) && rangeM > 18 && rangeM < 120) {
-        return clamp(10.5 + (rangeM - 18) * 0.35, 10.5, 36);
+      if (rangeM !== undefined && Number.isFinite(rangeM) && rangeM <= 160) {
+        const entryT = clamp((160 - rangeM) / 40, 0, 1);
+        const dockR = rangeM > 18 ? clamp(10.5 + (rangeM - 18) * 0.25, 10.5, 36) : 10.5;
+        return 3.8 + (dockR - 3.8) * entryT;
       }
-      return 10.5;
+      if (snapshot.phase === "LUNAR_DOCKING") {
+        return 10.5;
+      }
     }
     // Standalone LM-5 Eagle Ascent Stage (ASCENT_BURN, ASCENT_ORBIT, CSI, CDH, TPI, TPF)
     return 3.8;
@@ -1146,9 +1151,9 @@ const LUNAR_ASCENT_CAMERA_PROFILE: CameraStageProfile = {
       }
     }
 
-    // Center combined Eagle + Columbia docked stack cleanly when hard-docked
+    // Center combined Eagle + Columbia docked stack symmetrically when hard-docked
     const dockedCenterOffset: Vec3Mut = isDocked
-      ? vec3Scale(vec3Normalize(quatRotateVec3(attitude, [0, 0, 1])), 2.4)
+      ? vec3Scale(vec3Normalize(quatRotateVec3(attitude, [0, 0, 1])), 5.0)
       : [0, 0, 0];
 
     switch (mode) {
@@ -1156,12 +1161,13 @@ const LUNAR_ASCENT_CAMERA_PROFILE: CameraStageProfile = {
         let target: Vec3Mut = [dockedCenterOffset[0], dockedCenterOffset[1], dockedCenterOffset[2]];
         if (
           !isDocked &&
-          snapshot?.phase === "LUNAR_DOCKING" &&
+          (snapshot?.phase === "LUNAR_DOCKING" || snapshot?.phase === "TPF_BRAKING") &&
           csmVehRel &&
           csmRangeM > 1 &&
-          csmRangeM <= 120
+          csmRangeM <= 160
         ) {
-          target = vec3Scale(csmVehRel, 0.38);
+          const blend = 0.38 * clamp((160 - csmRangeM) / 40, 0, 1);
+          target = vec3Scale(csmVehRel, blend);
         }
         const effDist = clamp(framedChaseDistanceM ?? p.distanceM, p.minDistM, p.maxDistM);
         const offset = computeEnuOrbitOffset(
@@ -1197,7 +1203,8 @@ const LUNAR_ASCENT_CAMERA_PROFILE: CameraStageProfile = {
       }
 
       case "SURFACE_TRACK": {
-        // Moon-anchored orbital tracker looking through Eagle toward the glowing 3D Moon sphere
+        // Moon-anchored orbital tracker positioned on the anti-Moon (far) side of Eagle
+        // looking *through* Eagle toward the glowing 3D Moon sphere (remapping ENU default -2.25 -> +0.34)
         const target: Vec3Mut = [
           dockedCenterOffset[0],
           dockedCenterOffset[1],
@@ -1208,7 +1215,11 @@ const LUNAR_ASCENT_CAMERA_PROFILE: CameraStageProfile = {
           p.minDistM,
           p.maxDistM
         );
-        const offset = computeEnuOrbitOffset(awayFromMoonAz + p.azimuthRad, p.elevationRad, dist);
+        const offset = computeEnuOrbitOffset(
+          awayFromMoonAz + (p.azimuthRad + 2.25) + 0.34,
+          p.elevationRad,
+          dist
+        );
         return {
           pos: vec3Add(target, offset),
           target,
@@ -1477,10 +1488,14 @@ export class CameraController {
       nextFrameId !== this.lastFrameId
     ) {
       // Internal reference frame handoff within a stage (e.g. MOON_TRANQUILITY_ENU -> MOON_INERTIAL):
-      // preserve clamped zoomFactor and snap cleanly to eliminate 1,737 km interpolation jump!
+      // preserve clamped zoomFactor, bound SURFACE_TRACK distance, and snap cleanly with zero jump!
       const curZoom = this.activeParams.CHASE_ORBIT.zoomFactor;
       if (curZoom !== undefined && Number.isFinite(curZoom)) {
         this.activeParams.CHASE_ORBIT.zoomFactor = clamp(curZoom, 0.55, 2.5);
+      }
+      const surfaceTrack = this.activeParams.SURFACE_TRACK;
+      if (Number.isFinite(surfaceTrack.distanceM)) {
+        surfaceTrack.distanceM = clamp(surfaceTrack.distanceM, 18, 450);
       }
       this.hasInitializedPosition = false;
     }
@@ -1500,11 +1515,10 @@ export class CameraController {
       this.clearWidthRatio,
       this.clearHeightRatio
     );
-    const framedChaseDist = clamp(
-      baseFramedDist * (params.zoomFactor ?? 1),
-      params.minDistM,
-      params.maxDistM
-    );
+    const framedChaseDist =
+      this.mode === "CHASE_ORBIT"
+        ? clamp(baseFramedDist * (params.zoomFactor ?? 1), params.minDistM, params.maxDistM)
+        : baseFramedDist;
     const desired = profile.computeDesiredPose(
       this.mode,
       params,

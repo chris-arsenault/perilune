@@ -568,13 +568,43 @@ export class LunarAscentScene implements SceneDriver {
           : camera.distanceM > 50_000
             ? camera.distanceM * 1.8
             : Math.max(120, camera.distanceM * 4.5);
+
+      // Keep undocked CSM-107 Columbia & near-field rendezvous/RR overlays (<= 4 km, e.g. TPF_BRAKING)
+      // strictly in front of the proxy Moon occluder while staying below 85% of true surface altitude
+      let effectiveClearanceM = baseClearanceM;
+      if (!isDocked && snapshot?.companionBodies) {
+        const comps = snapshot.companionBodies;
+        for (let i = 0; i < comps.length; i++) {
+          const comp = comps[i];
+          if (comp.docked || !isCsmCompanion(comp)) {
+            continue;
+          }
+          const cdx = comp.positionM[0] - originMci[0];
+          const cdy = comp.positionM[1] - originMci[1];
+          const cdz = comp.positionM[2] - originMci[2];
+          const csmRangeM = Math.hypot(cdx, cdy, cdz);
+          if (Number.isFinite(csmRangeM) && csmRangeM > 0 && csmRangeM <= 4_000) {
+            const trueSurfaceAltM = Math.max(
+              0,
+              Math.hypot(this.moonCamRel[0], this.moonCamRel[1], this.moonCamRel[2]) - MOON_RADIUS
+            );
+            const desiredClearanceM = Math.min(6_000, Math.max(baseClearanceM, csmRangeM * 1.35));
+            effectiveClearanceM = Math.min(
+              desiredClearanceM,
+              Math.max(baseClearanceM, trueSurfaceAltM * 0.85)
+            );
+          }
+          break;
+        }
+      }
+
       moonProxyR = computeAngularPreservingBodyProxy(
         this.moonCamRel,
         MOON_RADIUS,
         farPlaneM,
         this.moonProxyCenter,
         nearPlaneM,
-        baseClearanceM
+        effectiveClearanceM
       );
       const simTimeSec = snapshot ? snapshot.simTimeSec : nowMs * 0.001;
       const moonYawRad = simTimeSec * MOON_OMEGA;
@@ -663,7 +693,7 @@ export class LunarAscentScene implements SceneDriver {
 
         if (isDescentStageCompanion(comp)) {
           // Left-behind Descent Stage on Tranquility Base (only visible in ENU once staged)
-          if (!isStaged || isInertial) {
+          if (!isStaged || isInertial || drewDescentStage) {
             continue;
           }
           const dx = comp.positionM[0] - camera.positionEnuM[0];
@@ -689,6 +719,9 @@ export class LunarAscentScene implements SceneDriver {
         }
 
         if (isCsmCompanion(comp)) {
+          if (drewCsm) {
+            continue;
+          }
           if (comp.docked || isDocked) {
             // Hard-docked nose-to-drogue atop Eagle's +Z overhead docking hatch!
             const slot = drawLists.acquireCompanionSlot(res.csmCompanion);

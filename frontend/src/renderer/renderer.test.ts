@@ -150,6 +150,7 @@ import {
   mat4Perspective,
   projectCamRelToNdc,
   quatFromAxisAngle,
+  vec3Dot,
   vec3Length,
   vec3Sub,
   worldToCameraRelative,
@@ -4739,5 +4740,200 @@ describe("Stage 4 Phase 2 — Lunar Ascent & Rendezvous Renderer", () => {
     expect(stage4OrbitCam.distanceM).toBeGreaterThan(15);
 
     renderer.dispose();
+  });
+
+  it("regressions: RADAR_BEAM framing, MOON_INERTIAL SURFACE_TRACK Moon-facing framing, near-field Moon occluder clearance, smooth 150 m docking ramp & companion dedup", () => {
+    const ctrl = new CameraController();
+    ctrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+
+    // 1. Sev-1 #1: RADAR_BEAM in SURFACE_STAY & DOCKED_LUNAR_ORBIT must NEVER be crushed to 8.0 m
+    const staySnap = makeMockAscentSnapshot({
+      phase: "SURFACE_STAY",
+      inertial: false,
+      staged: false,
+      positionM: [0, 0, 3.8],
+    });
+    const eagleMci: Vec3 = [MOON_RADIUS + 110_000, 0, 0];
+    const dockedSnap = makeMockAscentSnapshot({
+      phase: "DOCKED_LUNAR_ORBIT",
+      inertial: true,
+      staged: true,
+      docked: true,
+      positionM: eagleMci,
+      csmRangeM: 0,
+      companions: [
+        {
+          id: "csm-columbia",
+          label: "CSM-107 Columbia",
+          vehicleModel: "CSM_COLUMBIA",
+          positionM: eagleMci,
+          velocityMps: [0, -1_630, 0],
+          attitude: quatFromAxisAngle([0, 1, 0], Math.PI),
+          docked: true,
+        },
+      ],
+    });
+
+    ctrl.setMode("RADAR_BEAM");
+    ctrl.update(staySnap, 1 / 60);
+    const stayRadarDist = ctrl.getCameraState().distanceM;
+    const expectedStayRadarMin = computeFramedDistanceM(5.8, 48, 16 / 9, 0.36, 0.56, 0.84);
+    expect(stayRadarDist).toBeGreaterThanOrEqual(expectedStayRadarMin - 0.5);
+
+    ctrl.update(dockedSnap, 1 / 60);
+    const dockedRadarState = ctrl.getCameraState();
+    const expectedDockedRadarMin = computeFramedDistanceM(10.5, 48, 16 / 9, 0.36, 0.56, 0.84);
+    expect(dockedRadarState.distanceM).toBeGreaterThanOrEqual(expectedDockedRadarMin - 0.5);
+    // Quick nit: docked stack target is centered symmetrically (~5.0 m along Eagle +Z)
+    expect(vec3Length(dockedRadarState.targetEnuM)).toBeCloseTo(5.0, 2);
+
+    // 2. Sev-1 #2: SURFACE_TRACK in MOON_INERTIAL sits on anti-Moon side looking through Eagle toward the Moon
+    const mciCtrl = new CameraController();
+    mciCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    mciCtrl.setMode("SURFACE_TRACK");
+    const tpiSnap = makeMockAscentSnapshot({
+      phase: "TPI_BURN",
+      inertial: true,
+      staged: true,
+      positionM: eagleMci,
+    });
+    mciCtrl.update(tpiSnap, 1 / 60);
+    const st = mciCtrl.getCameraState();
+    const toMoon: Vec3 = [-1, 0, 0]; // Moon is at [0, 0, 0], Eagle is at [+R+110km, 0, 0]
+    expect(vec3Dot(vec3Sub(st.positionEnuM, st.targetEnuM), toMoon)).toBeLessThan(0);
+
+    // Quick nit: SURFACE_TRACK.distanceM is clamped on internal ENU <-> MCI frame handoff
+    mciCtrl.zoom(1_000); // push SURFACE_TRACK distanceM very large in MCI
+    mciCtrl.update(tpiSnap, 1 / 60);
+    expect(mciCtrl.getCameraState().distanceM).toBeGreaterThan(1_000);
+    mciCtrl.update(staySnap, 1 / 60); // handoff back to MOON_TRANQUILITY_ENU
+    expect(mciCtrl.getCameraState().distanceM).toBeLessThanOrEqual(500);
+
+    // 3. Sev-2 #3: Smooth framing ramp across 150 m TPF_BRAKING -> LUNAR_DOCKING -> DOCKED_LUNAR_ORBIT
+    const ascentProfile = getCameraStageProfile("LUNAR_ASCENT_RENDEZVOUS");
+    const rAt160 = ascentProfile.getVehicleBoundingRadiusM(
+      makeMockAscentSnapshot({ phase: "TPF_BRAKING", inertial: true, csmRangeM: 160 })
+    );
+    const rAt150 = ascentProfile.getVehicleBoundingRadiusM(
+      makeMockAscentSnapshot({ phase: "LUNAR_DOCKING", inertial: true, csmRangeM: 150 })
+    );
+    const rAt120 = ascentProfile.getVehicleBoundingRadiusM(
+      makeMockAscentSnapshot({ phase: "LUNAR_DOCKING", inertial: true, csmRangeM: 120 })
+    );
+    const rAt18 = ascentProfile.getVehicleBoundingRadiusM(
+      makeMockAscentSnapshot({ phase: "LUNAR_DOCKING", inertial: true, csmRangeM: 18 })
+    );
+    const rDocked = ascentProfile.getVehicleBoundingRadiusM(dockedSnap);
+    expect(rAt160).toBeCloseTo(3.8, 3);
+    expect(rAt150).toBeGreaterThan(rAt160);
+    expect(rAt150).toBeLessThan(rAt120);
+    expect(rAt120).toBeCloseTo(36, 1);
+    expect(rAt18).toBeCloseTo(10.5, 3);
+    expect(rDocked).toBeCloseTo(10.5, 3);
+
+    // 4. Sev-2 #1 + Nit #3: Near-field TPF_BRAKING Moon proxy clearance > CSM range & duplicate companion dedup
+    const stub = createAscentStubContext();
+    const scene = new LunarAscentScene();
+    scene.setTerrainMeta(TRANQUILITY_TERRAIN_META);
+    scene.initGpu(stub.ctx);
+    const vp = mat4Identity();
+    const drawLists = new SceneDrawLists();
+    drawLists.prewarm();
+
+    const tpfCsmRangeM = 1_200;
+    const tpfSnap = makeMockAscentSnapshot({
+      phase: "TPF_BRAKING",
+      inertial: true,
+      staged: true,
+      radarLocked: true,
+      positionM: eagleMci,
+      csmRangeM: tpfCsmRangeM,
+      companions: [
+        {
+          id: "csm-columbia",
+          label: "CSM-107 Columbia",
+          vehicleModel: "CSM_COLUMBIA",
+          positionM: [eagleMci[0], eagleMci[1] - tpfCsmRangeM, eagleMci[2]],
+          velocityMps: [0, -1_630, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+        // Intentional duplicate CSM entry to verify deduplication guard
+        {
+          id: "csm-columbia",
+          label: "CSM-107 Columbia (dup)",
+          vehicleModel: "CSM_COLUMBIA",
+          positionM: [eagleMci[0], eagleMci[1] - tpfCsmRangeM, eagleMci[2]],
+          velocityMps: [0, -1_630, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+    const tpfCtrl = new CameraController();
+    tpfCtrl.setViewportGeometry(16 / 9, 0.56, 0.84);
+    tpfCtrl.update(tpfSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      tpfSnap,
+      tpfCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      6_000,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1); // Duplicate CSM deduplicated!
+    // Slot 0 occluder is the 3D Moon sphere: verify nearest proxy surface stays strictly behind Columbia (> 1,200 m)!
+    const moonMvp = drawLists.occluders[0].mvp;
+    const moonProxyCenterDist = Math.hypot(moonMvp[12], moonMvp[13], moonMvp[14]);
+    const moonProxyRadius = moonMvp[10]; // scale Z of R_z(yaw) * S(moonProxyR) with vp = I
+    const moonNearestSurfaceDist = moonProxyCenterDist - moonProxyRadius;
+    expect(moonNearestSurfaceDist).toBeGreaterThan(tpfCsmRangeM * 1.2);
+
+    // Duplicate left-behind Descent Stage entries in ENU are also deduplicated to 1
+    const dupDescentSnap = makeMockAscentSnapshot({
+      phase: "ASCENT_BURN",
+      inertial: false,
+      staged: true,
+      apsIgnited: true,
+      positionM: [0, 0, 45],
+      companions: [
+        {
+          id: "lm-descent-stage",
+          label: "LM-5 Descent Stage",
+          vehicleModel: "LM_EAGLE_DESCENT",
+          positionM: [0, 0, 2.35],
+          velocityMps: [0, 0, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+        {
+          id: "lm-descent-stage",
+          label: "LM-5 Descent Stage (dup)",
+          vehicleModel: "LM_EAGLE_DESCENT",
+          positionM: [0, 0, 2.35],
+          velocityMps: [0, 0, 0],
+          attitude: IDENTITY_QUAT,
+          docked: false,
+        },
+      ],
+    });
+    tpfCtrl.update(dupDescentSnap, 1 / 60);
+    drawLists.reset();
+    scene.prepareFrame(
+      stub.ctx,
+      dupDescentSnap,
+      tpfCtrl.getCameraState(),
+      createDefaultOverlayFlags(),
+      vp,
+      6_500,
+      drawLists
+    );
+    expect(drawLists.companionCount).toBe(1);
+
+    scene.dispose();
+    expect(stub.lineBuffersDisposed).toBe(stub.lineBuffersCreated);
+    expect(stub.solidMeshesDisposed).toBe(stub.solidMeshesCreated);
   });
 });

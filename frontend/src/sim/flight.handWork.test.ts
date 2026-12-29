@@ -80,28 +80,29 @@ const P61_DUE_SEC = 420;
 const separate = (sim: UnifiedMissionSimulation, pad: EntryPad) =>
   until(sim, pad.tSeparationSec + 5);
 
-const NOT_TURNING = "THE PLATFORM DID NOT TURN";
-const NOT_TURNED = "PLATFORM NOT TURNED FOR ENTRY";
+const STILL_OFF = "PLATFORM STILL NOT ALIGNED";
+const NOT_ALIGNED = "PLATFORM NOT ALIGNED FOR ENTRY";
+const SIGHTING = "STAR SIGHTING";
 const TURNING = "TURNING THE PLATFORM FOR ENTRY";
 const count = (titles: string[], title: string) => titles.filter((t) => t === title).length;
 
 describe("turning the platform for entry", () => {
-  it.each([27])(
-    "is not spoilt by an MCC-5 PAD left after %i keys",
-    (keys) => {
-      const { sim, pad, offDeg } = coastToEntryPad((s, mcc5) =>
-        press(s, maneuverPadKeys(mcc5).slice(0, keys))
-      );
-      expect(offDeg()).toBeGreaterThan(30);
-      setMode(sim, "AUTO");
-      const titles = separate(sim, pad);
-      expect(offDeg()).toBeLessThan(0.02);
-      expect(count(titles, TURNING)).toBe(1);
-      expect(titles).not.toContain(NOT_TURNING);
-      expect(titles).not.toContain(NOT_TURNED);
-    },
-    180_000
-  );
+  it("is not spoilt by an MCC-5 PAD left half keyed, and is sighted before and after", () => {
+    const { sim, pad, offDeg } = coastToEntryPad((s, mcc5) =>
+      press(s, maneuverPadKeys(mcc5).slice(0, 27))
+    );
+    expect(offDeg()).toBeGreaterThan(30);
+    setMode(sim, "AUTO");
+    const titles = separate(sim, pad);
+    expect(offDeg()).toBeLessThan(0.02);
+    expect(titles.filter((t) => t === SIGHTING || t === TURNING)).toEqual([
+      SIGHTING,
+      TURNING,
+      SIGHTING,
+    ]);
+    expect(titles).not.toContain(STILL_OFF);
+    expect(titles).not.toContain(NOT_ALIGNED);
+  }, 180_000);
 
   it("is finished by the crew if somebody took the keyboard from them in the middle", () => {
     const { sim, pad, offDeg } = coastToEntryPad(() => undefined);
@@ -109,16 +110,18 @@ describe("turning the platform for entry", () => {
     fly(sim, () => cmc(sim).readDsky().verb === "25");
     sim.step(1);
     setMode(sim, "MANUAL");
-    sim.step(20);
+    sim.step(5);
     setMode(sim, "AUTO");
-    separate(sim, pad);
+    // They sight again at once, not when the turn they did not get to key would have been over
+    until(sim, pad.tSeparationSec - P61_DUE_SEC);
     expect(offDeg()).toBeLessThan(0.02);
   }, 180_000);
 
-  it("is not done again when somebody has done it by hand", () => {
+  it("is not done again when somebody has done it by hand, whatever N93 shows", () => {
     const { sim, pad, offDeg } = coastToEntryPad(() => undefined);
     press(sim, platformTorqueKeys(pad.gyroTorqueDeg));
     while (cmc(sim).isTorquingPlatform()) sim.step(1);
+    press(sim, ["VERB", "4", "2", "ENTR"]); // Nothing is loaded: N93 goes to zero
     expect(offDeg()).toBeLessThan(0.02);
     setMode(sim, "AUTO");
     const titles = separate(sim, pad);
@@ -142,8 +145,8 @@ describe("turning the platform for entry", () => {
     setMode(sim, "AUTO");
     loseV42(sim, 1);
     const titles = separate(sim, pad);
-    expect(count(titles, NOT_TURNING)).toBe(1);
-    expect(titles).not.toContain(NOT_TURNED);
+    expect(count(titles, STILL_OFF)).toBe(1);
+    expect(titles).not.toContain(NOT_ALIGNED);
     expect(offDeg()).toBeLessThan(0.02);
   }, 180_000);
 
@@ -152,7 +155,9 @@ describe("turning the platform for entry", () => {
     setMode(sim, "AUTO");
     loseV42(sim, Infinity);
     const titles = separate(sim, pad);
-    expect(count(titles, NOT_TURNED)).toBe(1);
+    expect(count(titles, NOT_ALIGNED)).toBe(1);
+    expect(count(titles, STILL_OFF)).toBe(1);
+    expect(count(titles, SIGHTING)).toBe(2);
     expect(titles).toContain("PROGRAM 62 — CM/SM SEPARATION PREP");
     expect(offDeg()).toBeGreaterThan(30);
   }, 180_000);
@@ -185,6 +190,37 @@ describe("somebody at the page with the keyboard", () => {
     }
     const { verb, noun } = cmc(sim).readDsky();
     expect([verb, noun]).toEqual(["16", "93"]);
+  }, 180_000);
+
+  it("gets the answer to a key at once though the coast was on automatic warp", () => {
+    const { sim } = coastToEntryPad((s, pad) => {
+      until(s, pad.tIgnSec + 400);
+      press(s, platformTorqueKeys([8, 0, -15]));
+      fly(s, () => !cmc(s).isTorquingPlatform());
+    });
+    let snap = sim.getSnapshot();
+    expect(snap.timeScale).toBeGreaterThan(64);
+    const frames = (n: number) => {
+      for (let i = 0; i < n; i++) snap = sim.step(Math.max(0.05, snap.timeScale * 0.05));
+    };
+    for (const key of MONITOR_N93_KEYS) {
+      sim.handleCommand({ type: "DSKY_KEY", key });
+      frames(3);
+    }
+    const { noun, r1, r3 } = cmc(sim).readDsky();
+    expect([noun, r1.sign, r3.sign]).toEqual(["93", "+", "-"]);
+    expect(Math.abs(Number(r1.digits) - 800)).toBeLessThanOrEqual(2);
+    expect(Math.abs(Number(r3.digits) - 1500)).toBeLessThanOrEqual(2);
+  }, 180_000);
+
+  it("is not rushed by automatic warp while keying, though ignition is hours away", () => {
+    const sim = new UnifiedMissionSimulation("TRANSEARTH_COAST");
+    setMode(sim, "MANUAL");
+    const pad = waitForPad(sim);
+    press(sim, withoutP40({ ...pad, deltaVMps: 3, tIgnSec: pad.tIgnSec + 20_000 }));
+    expect(sim.step(1).timeScale).toBeLessThanOrEqual(16);
+    until(sim, nowSec(sim) + 400);
+    expect(sim.step(1).timeScale).toBeGreaterThan(64);
   }, 180_000);
 
   it("may key a whole PAD early and call P40 only shortly before ignition", () => {

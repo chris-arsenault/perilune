@@ -1337,12 +1337,42 @@ CG_N81_UP:
         BZF     CG_FMT_N93
         TCF     CG_FMT_N40
 CG_FMT_N93:
-        # NOUN 93 (Angles the last V42 has torqued the platform through about X, Y, Z, 0.01 deg)
+        # NOUN 93 (Platform torquing angles about X, Y, Z, 0.01 deg): the ones loaded, until V42 takes
+        # them, and then how far it has turned each axis
+        CA      GY_STEP
+        BZF     CG_N93_IDLE
+        TCF     CG_N93_TURN
+CG_N93_IDLE:
+        CA      GYX_HI
+        BZF     CG_N93_1
+        TCF     CG_N93_LOAD
+CG_N93_1:
+        CA      GYX_LO
+        BZF     CG_N93_2
+        TCF     CG_N93_LOAD
+CG_N93_2:
+        CA      GYY_HI
+        BZF     CG_N93_3
+        TCF     CG_N93_LOAD
+CG_N93_3:
+        CA      GYY_LO
+        BZF     CG_N93_4
+        TCF     CG_N93_LOAD
+CG_N93_4:
+        CA      GYZ_HI
+        BZF     CG_N93_5
+        TCF     CG_N93_LOAD
+CG_N93_5:
+        CA      GYZ_LO
+        BZF     CG_N93_6
+        TCF     CG_N93_LOAD
+CG_N93_6:
+CG_N93_TURN:
         DCA     GTX_HI
         DXCH    M_TMP0
         CA      GYX_SGN
         TS      M_TMP2
-        CA      GM_THREE                # GY_STEP is 3 while X is being torqued
+        CA      GM_THREE
         TC      CG_TORQUED
         TS      DSKY_R1
         DCA     GTY_HI
@@ -1361,16 +1391,43 @@ CG_FMT_N93:
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
+CG_N93_LOAD:
+        DCA     GYX_HI
+        DXCH    M_TMP0
+        CA      GYX_SGN
+        TS      M_TMP2
+        TC      CG_SCALE
+        TS      DSKY_R1
+        DCA     GYY_HI
+        DXCH    M_TMP0
+        CA      GYY_SGN
+        TS      M_TMP2
+        TC      CG_SCALE
+        TS      DSKY_R2
+        DCA     GYZ_HI
+        DXCH    M_TMP0
+        CA      GYZ_SGN
+        TS      M_TMP2
+        TC      CG_SCALE
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
 
 # ---- M_TMP0/1 = pulses for this axis, M_TMP2 = its sign bit, A = -its step -> A = 0.01 deg ----
 CG_TORQUED:
         AD      GY_STEP
         BZF     CT_LEFT
-        TCF     CT_SCALE
+        BZMF    CT_BEFORE
+        TCF     CG_SCALE
+CT_BEFORE:
+        CA      GY_STEP
+        BZF     CG_SCALE
+        CA      ZERO                    # Its turn is still to come
+        RETURN
 CT_LEFT:
         DCS     GY_HI                   # Take off what is still to come
         DAS     M_TMP0
-CT_SCALE:
+CG_SCALE:
         # 0.0171661 per pulse: 281.25 for the high word, and 4500 / 16 / 16384 for the low
         CA      M_TMP1
         MP      G_4500

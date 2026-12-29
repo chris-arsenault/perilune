@@ -23,7 +23,7 @@ export const MONITOR_N81_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "
 /** `V16N65E`: watch the computer's clock (h, min, s). */
 export const MONITOR_N65_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "6", "5", "ENTR"];
 
-/** `V16N93E`: watch how far the last `V42` has turned the platform. */
+/** `V16N93E`: the platform torquing angles loaded, then how far `V42` has turned it. */
 export const MONITOR_N93_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "9", "3", "ENTR"];
 
 /** `V37E 15E`: select CMC Program P15 (Translunar Injection). */

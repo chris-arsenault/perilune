@@ -1,6 +1,6 @@
 /** Messages between Mission Control and the spacecraft. */
 
-import type { Vec3 } from "./math";
+import type { Mat3, Vec3 } from "./math";
 
 /** Burns that Mission Control targets. */
 export type BurnId = "TLI" | "MCC2" | "LOI1" | "LOI2" | "DOI" | "TEI" | "MCC5";
@@ -99,8 +99,10 @@ export interface EntryPad {
   readonly kind: "ENTRY_PAD";
   /** When to separate the command module, seconds after liftoff. */
   readonly tSeparationSec: number;
-  /** Platform torquing angles about X, Y, Z (deg) to key in first. */
+  /** Platform torquing angles about X, Y, Z (deg) to key in first, from where it points now. */
   readonly gyroTorqueDeg: Vec3;
+  /** The alignment (REF -> ECI) those lead to, which everything else here is worked out for. */
+  readonly alignment: Mat3;
   /** Gimbal angles to separate at, on the torqued platform: roll, pitch, yaw, 0 to 360 (deg). */
   readonly gimbalDeg: readonly [roll: number, pitch: number, yaw: number];
   /** Predicted crossing of 400,000 ft: time, speed (m/s) and flight-path angle (deg). */

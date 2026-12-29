@@ -663,6 +663,12 @@ EXEC_NAV1:
         # Repeat for navigation cycles owed after a restart: each integrates a fixed 200 ms
         CA      NAV_CATCHUP
         BZMF    EXEC_GUID
+        # A pending restart waits for this job to end, so leave the rest for after it. Under a
+        # heavy load cycles fall due as fast as they are caught up, and the job would never end.
+        CA      OVF_CODE
+        BZF     EXEC_CATCHUP
+        TCF     EXEC_GUID
+EXEC_CATCHUP:
         INHINT
         CA      NAV_CATCHUP
         AD      KM_ONE

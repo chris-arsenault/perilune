@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ManeuverPad } from "../contracts";
+import type { ManeuverPad, Quat, VehicleState6Dof } from "../contracts";
 import { PadBook } from "../crew";
+import { quatConj, quatMul } from "../physics";
+import { ONCE_TUMBLED } from "./lgcAttitude.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 /** Fly from undocking until powered descent starts or `endSec` after undocking. */
@@ -11,13 +13,18 @@ function flyDoi(endSec: number, manual = false) {
   let snap = sim.getSnapshot();
   const startSec = snap.vehicle.missionTimeSec;
   let lit = false;
+  let peakRateRadPerSec = 0;
   while (snap.vehicle.missionTimeSec < startSec + endSec) {
     snap = sim.step(snap.timeScale > 16 ? snap.timeScale * 0.05 : 0.25);
     lit ||= snap.vehicle.dps.ignited;
+    peakRateRadPerSec = Math.max(
+      peakRateRadPerSec,
+      Math.hypot(...snap.vehicle.angularVelocityBodyRadPerSec)
+    );
     for (const e of snap.events) seen.set(e.title, e.detail);
     if (snap.mission!.activeLeg !== "CISLUNAR") break;
   }
-  return { seen, lit, snap };
+  return { seen, lit, snap, peakRateDegPerSec: (peakRateRadPerSec * 180) / Math.PI };
 }
 
 function alterDoiPad(change: Partial<ManeuverPad>): void {
@@ -25,6 +32,22 @@ function alterDoiPad(change: Partial<ManeuverPad>): void {
   vi.spyOn(PadBook.prototype, "pad").mockImplementation(function (this: PadBook, burn) {
     const pad = real.call(this, burn);
     return burn === "DOI" && pad ? { ...pad, ...change } : pad;
+  });
+}
+
+/** Hold Columbia so that Eagle leaves it in this attitude. */
+function undockAt(eagle: Quat): void {
+  interface Undocking {
+    cislunarStep: { state: VehicleState6Dof };
+    beginLmUndocking(): void;
+  }
+  const proto = UnifiedMissionSimulation.prototype as unknown as Undocking;
+  const real = proto.beginLmUndocking;
+  vi.spyOn(proto, "beginLmUndocking").mockImplementation(function (this: Undocking) {
+    const attitude = quatMul(eagle, quatConj([0, 1, 0, 0])); // Eagle is docked upside down
+    const { state } = this.cislunarStep;
+    this.cislunarStep = { ...this.cislunarStep, state: { ...state, attitude } };
+    real.call(this);
   });
 }
 
@@ -39,6 +62,16 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
     expect(snap.mission!.activeLeg).toBe("DESCENT");
     expect(snap.vehicle.altitudeM).toBeGreaterThan(14_500);
     expect(snap.vehicle.altitudeM).toBeLessThan(16_000);
+  }, 120_000);
+
+  it("lights the engine from the attitude that once made Eagle tumble", () => {
+    undockAt(ONCE_TUMBLED);
+    const { seen, lit, peakRateDegPerSec } = flyDoi(700);
+    expect(peakRateDegPerSec).toBeLessThan(6);
+    expect(lit).toBe(true);
+    expect(seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT")).toMatch(
+      /LGC P40 cut off after 2\d\.\d/
+    );
   }, 120_000);
 
   it("does not start down after a burn that is too small", () => {

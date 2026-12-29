@@ -34,6 +34,8 @@ import {
   getLocalUpUnitEnu,
   getSurfaceEnuZ,
   mat3Transpose,
+  quatConj,
+  quatMul,
   quatRotateVec,
   vecDistance,
   vecScale,
@@ -347,7 +349,11 @@ export function readOrbitGuidance(
     quatRotateVec(commandedAttitude, [0, 0, 1]),
     vehicle.dps.thrustN
   );
-  const errorDeg = (addr: number) => fromAgc15(e[addr]) / FSW_SCALES.CDU_LSB_PER_DEG;
+  // The whole turn still to make. The autopilot's own error cells are cut short during a turn.
+  const [w, x, y, z] = quatMul(quatConj(vehicle.attitude), commandedAttitude);
+  const sine = Math.hypot(x, y, z);
+  const degPerSine =
+    sine < 1e-9 ? 0 : ((2 * Math.atan2(sine, Math.abs(w)) * Math.sign(w || 1)) / sine) * RAD_TO_DEG;
   return {
     program: clampProgramId(fromAgc15(e[FSW_ERASABLE.PROG_ID])),
     tgoSec: Math.max(0, fromAgc15(e[FSW_ERASABLE.TGO_SEC])),
@@ -360,11 +366,7 @@ export function readOrbitGuidance(
     lpdAngleDeg: 0,
     lpdTargetEnuM: moonPositionEciM,
     redesignationOffsetEnuM: [0, 0],
-    attitudeErrorDeg: [
-      errorDeg(FSW_ERASABLE.DAP_ERR_X),
-      errorDeg(FSW_ERASABLE.DAP_ERR_Y),
-      errorDeg(FSW_ERASABLE.DAP_ERR_Z),
-    ],
+    attitudeErrorDeg: [x * degPerSine, y * degPerSine, z * degPerSine],
   };
 }
 

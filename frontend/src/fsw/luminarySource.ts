@@ -46,6 +46,7 @@
  *   7-bit 2's-complement fields in Channel `0o12` (bits 6..0 pitch, bits 13..7 roll).
  */
 
+import { BODY_AXES_SOURCE } from "./bodyAxesSource";
 import { assembleAgc, toAgc15, toAgc15Frac, toAgcDP } from "../agc";
 import type { AgcRomImage } from "../contracts";
 import {
@@ -186,6 +187,7 @@ export const FSW_ERASABLE = {
   CDUX_PREV: 0o0136,
   CDUY_PREV: 0o0137,
   CDUZ_PREV: 0o0140,
+  // Attitude errors and rates about the body axes: roll, pitch, yaw
   DAP_ERR_X: 0o0141,
   DAP_ERR_Y: 0o0142,
   DAP_ERR_Z: 0o0143,
@@ -362,6 +364,8 @@ export const FSW_ERASABLE = {
   VG_LO: 0o0374,
   TGO_SEC: 0o0375, // Time to ignition, then to cutoff (s)
   BURN_DV: 0o0376, // Velocity gained this burn (PIPA pulses)
+
+  ATT_OFF: 0o1123, // Largest gimbal angle still to turn through (CDU LSB)
 } as const;
 
 /** Executive resource pools (Luminary: 8 core sets, 5 VAC areas). */
@@ -3364,6 +3368,7 @@ DAP_FIRST_INIT:
         TCF     DAP_OFF
 
 DAP_RUN:
+        TC      BODYAXES                # Errors and rates about the ship's own axes
         # Check deadband selection (Channel 0o30 bit 5 active-low -> wide 5 deg deadband)
         READ    CHAN_MODE_FLAGS
         TS      I_TMP7
@@ -3403,15 +3408,7 @@ DAP_CHK_MAN:
         AD      DM_MODE_MASK
         BZF     DAP_MANUAL_DIR
 
-        # ---- Axis 1: ROLL (CDUX) ----
-        CA      CDUX
-        MSU     CDUX_PREV               # Rate w_x = dCDUX (CDU LSB / 0.1 s)
-        TS      DAP_RATE_X
-        CA      CDUX
-        TS      CDUX_PREV
-        CA      CDUX_CMD
-        MSU     CDUX                    # Error e_x = CDUX_CMD - CDUX (CDU LSB)
-        TS      DAP_ERR_X
+        # ---- Axis 1: ROLL ----
         CA      DAP_ERR_X
         TS      I_TMP0                  # e
         CA      DAP_RATE_X
@@ -3420,45 +3417,30 @@ DAP_CHK_MAN:
         CA      I_TMP2
         TS      DAP_FIRE_X
         CA      I_TMP3
-        TS      I_D0                    # |S_roll|
+        TS      I_D0
 
-        # ---- Axis 2: PITCH (CDUY) ----
-        CA      CDUY
-        MSU     CDUY_PREV
-        TS      DAP_RATE_Y
-        CA      CDUY
-        TS      CDUY_PREV
-        CA      CDUY_CMD
-        MSU     CDUY
-        TS      DAP_ERR_Y
+        # ---- Axis 2: PITCH ----
         CA      DAP_ERR_Y
-        TS      I_TMP0
+        TS      I_TMP0                  # e
         CA      DAP_RATE_Y
-        TS      I_TMP1
-        TC      PHASE_PLANE_AXIS
+        TS      I_TMP1                  # w
+        TC      PHASE_PLANE_AXIS        # Returns I_TMP2 = firing (-1,0,+1), I_TMP3 = |S|
         CA      I_TMP2
         TS      DAP_FIRE_Y
         CA      I_TMP3
-        TS      I_D1                    # |S_pitch|
+        TS      I_D1
 
-        # ---- Axis 3: YAW (CDUZ) ----
-        CA      CDUZ
-        MSU     CDUZ_PREV
-        TS      DAP_RATE_Z
-        CA      CDUZ
-        TS      CDUZ_PREV
-        CA      CDUZ_CMD
-        MSU     CDUZ
-        TS      DAP_ERR_Z
+        # ---- Axis 3: YAW ----
         CA      DAP_ERR_Z
-        TS      I_TMP0
+        TS      I_TMP0                  # e
         CA      DAP_RATE_Z
-        TS      I_TMP1
-        TC      PHASE_PLANE_AXIS
+        TS      I_TMP1                  # w
+        TC      PHASE_PLANE_AXIS        # Returns I_TMP2 = firing (-1,0,+1), I_TMP3 = |S|
         CA      I_TMP2
         TS      DAP_FIRE_Z
         CA      I_TMP3
-        TS      I_D2                    # |S_yaw|
+        TS      I_D2
+
         TCF     DAP_OUTPUT_JETS
 
 DAP_MANUAL_DIR:
@@ -4100,6 +4082,7 @@ CH6_2JET_TBL:
         OCT     00000
         OCT     00021
 
+${BODY_AXES_SOURCE}
 # ==============================================================================
 # BANK 07 (SWITCHED 0o2000..0o3777): DSKYMON (T4RUPT) & KEYPROC (KEYRUPT1)
 # ==============================================================================
@@ -5238,7 +5221,23 @@ PD_SLEW:
         CA      ZERO
         TS      BURN_DV
 
-${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
+${IGNITION_COUNTDOWN_SOURCE}        # Every gimbal within 5 deg of its keyed angle. The autopilot's own error will not do: it is
+        # cut short during a turn, and may be from before the angles were set
+        CA      P_TWO
+PX_AIM: TS      M_TMP0
+        INDEX   M_TMP0
+        CA      EXT_CDUX
+        EXTEND
+        INDEX   M_TMP0
+        MSU     CDUX
+        TC      PX_ABS
+        AD      PM_455
+        BZMF    PX_AIMED
+        TCF     PX_EXIT
+PX_AIMED:
+        CCS     M_TMP0
+        TCF     PX_AIM
+PX_IGNITE:
         INHINT                          # The crew may have just left P40
         CA      PROG_ID
         AD      PM_40

@@ -9,24 +9,26 @@
  */
 
 import { AgcCpu } from "../agc";
-import type {
-  AgcRomImage,
-  AgcSnapshot,
-  AgcWaitlistEntry,
-  CislunarTelemetry,
-  DapPhasePlaneState,
-  DskyKey,
-  FlightComputerId,
-  GuidancePhase,
-  KlumppState,
-  Mat3,
-  SimScenarioPreset,
-  Vec3,
-  VehicleState6Dof,
+import {
+  AgcChannelIds,
+  type AgcRomImage,
+  type AgcSnapshot,
+  type AgcWaitlistEntry,
+  type CislunarTelemetry,
+  type DapPhasePlaneState,
+  type DskyKey,
+  type FlightComputerId,
+  type GuidancePhase,
+  type KlumppState,
+  type Mat3,
+  type SimScenarioPreset,
+  type Vec3,
+  type VehicleState6Dof,
 } from "../contracts";
-import { buildLuminaryRom } from "../fsw";
+import { ASCENT_ERASABLE, buildLuminaryRom, ENGINE_ON_BIT } from "../fsw";
 import type { LmActuatorCommand } from "../physics";
 import {
+  AscentDapRecorder,
   DapRecorder,
   ExecutiveMonitor,
   readDescentPreparation,
@@ -35,12 +37,17 @@ import {
   readOrbitBurn,
   readOrbitGuidance,
   readProgramState,
+  readRendezvous,
   readWaitlist,
 } from "./agcDownlink";
 import type { AgcDapRecorder, AgcExecutiveMonitor } from "./agcDownlinkBase";
-import { AgcVehicleInterface, type AscentAgcSensorInputs } from "./agcInterface";
+import { AgcVehicleInterface, type AscentStageInputs } from "./agcInterface";
 import type { BaseAgcHardwareInterface, CockpitSwitches } from "./agcInterfaceBase";
-import { writeCheckpointMemory } from "./agcCheckpoint";
+import {
+  writeAscentCheckpointMemory,
+  writeCheckpointMemory,
+  type AscentCheckpointMemory,
+} from "./agcCheckpoint";
 
 export interface ComputerProgramState {
   readonly progId: number;
@@ -214,6 +221,7 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
   boolean
 > {
   public readonly computerId: FlightComputerId = "LGC_LUMINARY";
+  private readonly ascentDap = new AscentDapRecorder();
 
   constructor() {
     super(
@@ -225,7 +233,7 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
   }
 
   /**
-   * Start the computer part-way through descent or ascent for a jump-in preset, by writing its
+   * Start the computer part-way through descent for a jump-in preset, by writing its
    * memory. Nothing else does that: from orbit it learns its state by uplink and keyboard.
    */
   public loadCheckpoint(
@@ -240,6 +248,15 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
     this.cpu.advanceMcts(250); // GOJAM
     this.resetTelemetryMonitors();
     return this.readProgramState();
+  }
+
+  /** The same for a preset that starts on the Moon or in the rendezvous. */
+  public loadAscentCheckpoint(memory: AscentCheckpointMemory): void {
+    this.latchedRestartCount = 0;
+    this.cpu.loadRom(this.rom);
+    this.cpu.runClockOnly(memory.missionTimeSec);
+    writeAscentCheckpointMemory(this.cpu, memory);
+    this.resetTelemetryMonitors();
   }
 
   /**
@@ -290,12 +307,49 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
     this.io.pushSensors(vehicle, pipaDeltaPulses);
   }
 
-  public pushAscentSensors(
-    vehicle: VehicleState6Dof,
-    pipaDeltaPulses: Vec3,
-    ascent: AscentAgcSensorInputs
-  ): void {
-    this.io.pushAscentSensors(vehicle, pipaDeltaPulses, ascent);
+  /** The ascent stage's autopilot has taken over from the one of the descent. */
+  private get ascentAutopilot(): boolean {
+    return this.cpu.memory.erasable[ASCENT_ERASABLE.DAPON] !== 0;
+  }
+
+  protected override resetTelemetryMonitors(): void {
+    super.resetTelemetryMonitors();
+    this.ascentDap.reset();
+  }
+
+  public override recordTelemetry(mctsAdvanced: number): void {
+    super.recordTelemetry(mctsAdvanced);
+    if (this.ascentAutopilot) this.ascentDap.record(this.cpu);
+  }
+
+  public override readDap(): DapPhasePlaneState {
+    return this.ascentAutopilot ? this.ascentDap.read(this.cpu) : super.readDap();
+  }
+
+  public readRendezvous(): ReturnType<typeof readRendezvous> {
+    return readRendezvous(this.cpu);
+  }
+
+  public pushAscentStage(inputs: AscentStageInputs): void {
+    this.io.pushAscentStage(inputs);
+  }
+
+  public readAscentStageOutputs(): ReturnType<AgcVehicleInterface["readAscentStageOutputs"]> {
+    return this.io.readAscentStageOutputs();
+  }
+
+  /** Run until the engine or a jet is switched, for `maxMcts` at most. Returns the time taken. */
+  public advanceUntilSwitching(maxMcts: number): number {
+    const outputs = (): number =>
+      this.cpu.getChannel(AgcChannelIds.CHAN_PYJETS) |
+      (this.cpu.getChannel(AgcChannelIds.CHAN_ROLLJETS) << 8) |
+      ((this.cpu.getChannel(AgcChannelIds.CHAN_DSALMOUT) & ENGINE_ON_BIT) << 8);
+    const start = this.cpu.getCycles();
+    const before = outputs();
+    while (this.cpu.getCycles() - start < maxMcts && outputs() === before) {
+      this.cpu.stepInstruction();
+    }
+    return this.cpu.getCycles() - start;
   }
 
   public pushDiscretes(vehicle: VehicleState6Dof): void {

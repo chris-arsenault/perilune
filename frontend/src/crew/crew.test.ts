@@ -3,8 +3,6 @@ import type { DapAxisPhasePlane, DskyKey } from "../contracts";
 import {
   ALARM_REACTION_SEC,
   ASCENT_CREW_TAPE,
-  ASCENT_MILESTONE_KEYS,
-  ASCENT_PROCEDURES,
   AutomatedCrew,
   buildAscentCrewCallout,
   buildContinuousCrewCallout,
@@ -27,15 +25,9 @@ import {
   MONITOR_N64_KEYS,
   MONITOR_N67_KEYS,
   MONITOR_N68_KEYS,
-  MONITOR_N76_KEYS,
   MONITOR_N81_KEYS,
-  PROCEED_KEYS,
   REENTRY_CREW_TAPE,
   REENTRY_MILESTONE_KEYS,
-  SELECT_P12_KEYS,
-  SELECT_P32_KEYS,
-  SELECT_P34_KEYS,
-  SELECT_P35_KEYS,
   SELECT_P00_KEYS,
   SELECT_P61_KEYS,
   SELECT_P62_KEYS,
@@ -196,43 +188,6 @@ describe("AutomatedCrew", () => {
     const keys = run(crew, 1_025, 1_060);
     expect(keys.map((k) => k.key)).toEqual(MONITOR_N40_KEYS);
     expect(keys[0].t).toBeCloseTo(1_050, 6);
-  });
-
-  it("executes Stage 4 ASCENT_PROCEDURES and dynamic ASCENT_MILESTONE_KEYS (V37E 12E, V16N76E, PRO, P32/P34/P35 V16N81E)", () => {
-    const crew = new AutomatedCrew(ASCENT_PROCEDURES);
-    crew.takeOver(0);
-    const prepKeys = run(crew, 0, 12);
-    expect(prepKeys.map((k) => k.key)).toEqual([...SELECT_P12_KEYS, ...MONITOR_N76_KEYS]);
-
-    const proKeys = run(crew, 113, 116);
-    expect(proKeys.map((k) => k.key)).toEqual(PROCEED_KEYS);
-
-    const dyn = new AutomatedCrew([]);
-    dyn.resetDynamic(400);
-    dyn.scheduleProcedure({
-      id: "ascent-csi",
-      missionTimeSec: 405,
-      keys: ASCENT_MILESTONE_KEYS.P32_CSI_SELECT,
-    });
-    dyn.scheduleProcedure({
-      id: "ascent-tpi",
-      missionTimeSec: 420,
-      keys: ASCENT_MILESTONE_KEYS.P34_TPI_SELECT,
-    });
-    dyn.scheduleProcedure({
-      id: "ascent-tpf",
-      missionTimeSec: 435,
-      keys: ASCENT_MILESTONE_KEYS.P35_TPF_SELECT,
-    });
-    const dynKeys = run(dyn, 400, 445);
-    expect(dynKeys.map((k) => k.key)).toEqual([
-      ...SELECT_P32_KEYS,
-      ...MONITOR_N81_KEYS,
-      ...SELECT_P34_KEYS,
-      ...MONITOR_N81_KEYS,
-      ...SELECT_P35_KEYS,
-      ...MONITOR_N81_KEYS,
-    ]);
   });
 
   it("executes the dynamic REENTRY_MILESTONE_KEYS (P00/N62 -> P61 -> P62 -> P63/N64 -> P64/N64 -> P67/N67)", () => {

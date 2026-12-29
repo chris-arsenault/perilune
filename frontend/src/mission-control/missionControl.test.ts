@@ -1,16 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   CM_REENTRY_SPEC,
-  DEG_TO_RAD,
-  MOON_RADIUS,
-  TRANQUILITY_TERRAIN_META,
   type AscentScenarioPreset,
   type GroundMessage,
   type CislunarScenarioPreset,
   type ReentryScenarioPreset,
 } from "../contracts";
 import {
-  computeRendezvousGeometryMci,
   getMoonStateEci,
   isOccultedByMoon,
   LUNAR_EQUATOR_FRAME,
@@ -22,6 +18,7 @@ import {
   vecAddScaled,
   vecNormalize,
   vecScale,
+  vecSub,
 } from "../physics";
 import {
   ascentCheckpoint,
@@ -32,7 +29,7 @@ import {
   returnCheckpoint,
 } from "./index";
 import * as publicInterface from "./index";
-import { coastTo, lunarAltitudeM, relativeToMoon } from "./propagation";
+import { coastTo, lunarAltitudeM } from "./propagation";
 import { DOI_ENGINE, massAfterSpsBurn, referenceMission } from "./referenceMission";
 import {
   lunarOrbit,
@@ -170,31 +167,24 @@ describe("checkpoints", () => {
     expect(times.every(Number.isFinite)).toBe(true);
   });
 
-  it("starts the rendezvous checkpoints beside the Columbia that is really there", () => {
+  it("starts the rendezvous checkpoints behind the Columbia that is really there", () => {
     const presets: AscentScenarioPreset[] = ["CSI_BURN", "TPI_RENDEZVOUS", "LUNAR_DOCKING"];
     for (const preset of presets) {
-      const c = ascentCheckpoint(preset);
-      const real = columbiaAt(c.missionTimeSec);
-      expect(vecDistance(c.csmPosMciM, real.posMciM)).toBeLessThan(1);
-      const geometry = computeRendezvousGeometryMci(
-        c.lmPosMciM,
-        c.lmVelMciMps,
-        c.csmPosMciM,
-        c.csmVelMciMps
-      );
-      expect(geometry.csmRangeM).toBeLessThan(700_000);
+      const { missionTimeSec, columbia, eagle } = ascentCheckpoint(preset);
+      const real = columbiaAt(missionTimeSec);
+      const moon = getMoonStateEci(missionTimeSec);
+      expect(
+        vecDistance(vecSub(columbia.positionEciM, moon.positionEciM), real.posMciM)
+      ).toBeLessThan(1);
+      expect(vecDistance(eagle!.positionEciM, columbia.positionEciM)).toBeLessThan(700_000);
     }
   });
 
-  it("waits on the surface at the landing site for Columbia", () => {
-    const c = ascentCheckpoint("ASCENT_FULL");
-    const siteEastM = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM[0];
-    expect(Math.abs(siteEastM)).toBeLessThan(20_000);
-    expect(vecNorm(c.lmPosMciM)).toBeCloseTo(MOON_RADIUS, -4);
-    expect(Math.abs(c.missionTimeSec - FLIGHT_PLAN.lunarLiftoffSec)).toBeLessThan(60 * MINUTE);
-    const columbia = relativeToMoon(coastTo(referenceMission().loi2.cutoff, c.missionTimeSec));
-    const lead = Math.acos(vecDot(vecNormalize(c.lmPosMciM), vecNormalize(columbia.posMciM)));
-    expect(lead).toBeLessThan(40 * DEG_TO_RAD);
+  it("waits on the surface for Columbia", () => {
+    const { eagle, pad, missionTimeSec } = ascentCheckpoint("ASCENT_FULL");
+    expect(eagle).toBeNull();
+    expect(pad.liftoffSec - missionTimeSec).toBeCloseTo(1_000, 6);
+    expect(Math.abs(pad.liftoffSec - FLIGHT_PLAN.lunarLiftoffSec)).toBeLessThan(60 * MINUTE);
   });
 });
 

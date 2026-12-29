@@ -18,7 +18,9 @@ import {
   type VehicleState6Dof,
 } from "../contracts";
 import {
+  ASCENT_ERASABLE,
   cduWordToRad,
+  decodeFloat,
   DAP_LAW,
   EXEC_LIMITS,
   FSW_ERASABLE,
@@ -27,6 +29,7 @@ import {
   ORBIT_NAV_ERASABLE,
   P63_STAGE,
   RADAR_CTRL_BITS,
+  RENDEZVOUS_ERASABLE,
 } from "../fsw";
 import {
   cduAnglesToQuat,
@@ -99,6 +102,9 @@ export function programToPhase(progId: number): GuidancePhase {
       return "DOI_BURN";
     case 12:
       return "ASCENT_BURN";
+    case 20:
+    case 41:
+      return "ASCENT_ORBIT";
     case 32:
       return "CSI_BURN";
     case 33:
@@ -134,6 +140,8 @@ function clampProgramId(progId: number): KlumppState["program"] {
     progId === 11 ||
     progId === 12 ||
     progId === 15 ||
+    progId === 20 ||
+    progId === 41 ||
     progId === 32 ||
     progId === 33 ||
     progId === 34 ||
@@ -217,6 +225,67 @@ export class DapRecorder extends AgcDapRecorder {
       },
     });
   }
+}
+
+/** Attitude error on a gimbal axis, wrapped to half a turn (CDU units). */
+const gimbalError =
+  (command: number, axis: number) =>
+  (e: AgcCpu["memory"]["erasable"]): number => {
+    const error = (e[command] - e[AgcAddr.CDUX + axis]) & 0o77777;
+    return error > 0o37777 ? error - 0o100000 : error;
+  };
+
+/** The autopilot of the ascent stage, which works to its own timing and scales. */
+export class AscentDapRecorder extends AgcDapRecorder {
+  constructor() {
+    const axis = (command: number, i: number) => ({
+      errAddr: gimbalError(command, i),
+      rateAddr: ASCENT_ERASABLE.WHX + i,
+      fireAddr: ASCENT_ERASABLE.ONX + i,
+    });
+    super({
+      axes: {
+        roll: axis(FSW_ERASABLE.CDUX_CMD, 0),
+        pitch: axis(FSW_ERASABLE.CDUY_CMD, 1),
+        yaw: axis(FSW_ERASABLE.CDUZ_CMD, 2),
+      },
+      cduLsbPerDeg: FSW_SCALES.CDU_LSB_PER_DEG,
+      // Sixteenths of a CDU unit per 100 ms
+      rateLsbPerDps: 1.6 * FSW_SCALES.CDU_LSB_PER_DEG,
+      firingThreshold: 0,
+      switchLinearSec: SWITCH_LINEAR_SEC,
+      switchQuadSec2PerDeg: SWITCH_QUAD_SEC2_PER_DEG,
+      limits: {
+        kind: "static",
+        deadbandDeg: { addr: ASCENT_ERASABLE.DBAND },
+        rateLimitDegPerSec: 4,
+      },
+    });
+  }
+}
+
+/** Burn data and state vector of the ascent and rendezvous programs. */
+export function readRendezvous(cpu: AgcCpu): {
+  readonly progId: number;
+  readonly ignitionSec: number;
+  readonly toGoSec: number;
+  readonly toGainMps: number;
+  readonly posM: Vec3;
+  readonly velMps: Vec3;
+} {
+  const e = cpu.memory.erasable;
+  const float = (addr: number): number => decodeFloat([e[addr], e[addr + 1], e[addr + 2]]);
+  const vector = (addr: number): Vec3 => [float(addr), float(addr + 3), float(addr + 6)];
+  const { TIG, TGO, VG, DVM, LR, LV } = RENDEZVOUS_ERASABLE;
+  const progId = fromAgc15(e[FSW_ERASABLE.PROG_ID]);
+  return {
+    progId,
+    ignitionSec: float(TIG.addr),
+    toGoSec: float(TGO.addr),
+    toGainMps: progId === 12 ? float(DVM.addr) : Math.hypot(...vector(VG.addr)),
+    posM: vector(LR.addr),
+    velMps: vector(LV.addr),
+  };
 }
 
 export function readGuidance(

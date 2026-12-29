@@ -70,5 +70,36 @@ export interface LgcUplink {
   };
 }
 
+/** What Eagle's crew is told about liftoff from the Moon and the rendezvous. */
+export interface AscentPad {
+  readonly kind: "ASCENT_PAD";
+  readonly liftoffSec: number;
+  /** Speeds at insertion, level and upward (m/s). */
+  readonly horizontalMps: number;
+  readonly radialMps: number;
+  /** The coelliptic sequence and terminal phase burns, seconds after liftoff from Earth. */
+  readonly csiSec: number;
+  readonly tpiSec: number;
+}
+
+/** No liftoff in the next revolutions leads to a rendezvous. */
+export interface NoAscentMessage {
+  readonly kind: "NO_ASCENT";
+}
+
+/** Columbia's position and velocity for the lunar module's computer, on its platform's axes. */
+export interface ColumbiaUplink {
+  readonly kind: "COLUMBIA_UPLINK";
+  readonly stateVector: LgcUplink["stateVector"];
+}
+
 export type GroundMessage =
-  ManeuverPad | NoBurnMessage | InjectionReport | DescentPad | NoDescentMessage | LgcUplink;
+  | ManeuverPad
+  | NoBurnMessage
+  | InjectionReport
+  | DescentPad
+  | NoDescentMessage
+  | LgcUplink
+  | AscentPad
+  | NoAscentMessage
+  | ColumbiaUplink;

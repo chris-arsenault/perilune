@@ -93,7 +93,8 @@ export class AgcExecutiveMonitor {
 // ---------------------------------------------------------------------------
 
 export interface AgcDapAxisAddresses {
-  readonly errAddr: number;
+  /** Where the attitude error is kept, or how to work it out from other cells. */
+  readonly errAddr: number | ((erasable: AgcCpu["memory"]["erasable"]) => number);
   readonly rateAddr: number;
   readonly fireAddr: number;
 }
@@ -108,7 +109,7 @@ export type AgcDapLimitsConfig =
     }
   | {
       readonly kind: "static";
-      readonly deadbandDeg: number;
+      readonly deadbandDeg: number | { readonly addr: number };
       readonly rateLimitDegPerSec: number;
       readonly wideDeadband?: boolean;
       readonly minImpulseMode?: boolean;
@@ -152,7 +153,9 @@ export class AgcDapRecorder {
     const { cduLsbPerDeg, rateLsbPerDps, firingThreshold, axes } = this.config;
 
     const pushPoint = (trail: DapPhasePoint[], addrs: AgcDapAxisAddresses): void => {
-      const errDeg = fromAgc15(e[addrs.errAddr]) / cduLsbPerDeg;
+      const { errAddr } = addrs;
+      const error = typeof errAddr === "number" ? fromAgc15(e[errAddr]) : errAddr(e);
+      const errDeg = error / cduLsbPerDeg;
       const rateDps = fromAgc15(e[addrs.rateAddr]) / rateLsbPerDps;
       const fireRaw = fromAgc15(e[addrs.fireAddr]);
       const firing: -1 | 0 | 1 =
@@ -186,7 +189,11 @@ export class AgcDapRecorder {
     } else {
       wideDeadband = limits.wideDeadband ?? false;
       minImpulseMode = limits.minImpulseMode ?? false;
-      deadbandDeg = limits.deadbandDeg;
+      const deadband = limits.deadbandDeg;
+      deadbandDeg =
+        typeof deadband === "number"
+          ? deadband
+          : fromAgc15(cpu.memory.erasable[deadband.addr]) / cduLsbPerDeg;
       rateLimitDegPerSec = limits.rateLimitDegPerSec;
     }
 

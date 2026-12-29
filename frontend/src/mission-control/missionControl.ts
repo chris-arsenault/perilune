@@ -29,6 +29,7 @@ import {
   vecNorm,
   vecNormalize,
 } from "../physics";
+import { ascentPad, columbiaUplink, planAscent } from "./ascentTargeting";
 import { descentPad, lgcUplink } from "./descentTargeting";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
@@ -51,6 +52,8 @@ export type TrackedPhase =
   | "LUNAR_CAPTURE_ORBIT"
   | "LUNAR_PARKING_ORBIT"
   | "DESCENT_ORBIT"
+  /** Eagle stands on the Moon; the state tracked is Columbia's. */
+  | "LUNAR_SURFACE"
   | "RENDEZVOUS_COMPLETE"
   | "TRANSEARTH_COAST";
 
@@ -62,6 +65,9 @@ const TLI_SEARCH_LEAD_SEC = 3_000;
 /** How long before arrival at the Moon the LOI-1 PAD is worked out, and when it is too late (s). */
 const LOI1_PAD_LEAD_SEC = 3 * 3600;
 const LOI1_PAD_CUTOFF_SEC = 3600;
+/** How long before the planned lunar liftoff its PAD goes up, and the shortest notice (s). */
+const ASCENT_PAD_LEAD_SEC = 3_600;
+const ASCENT_NOTICE_SEC = 900;
 /** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
 const MIDDLE_GIMBAL_LIMIT_DEG = 45;
 
@@ -132,6 +138,7 @@ export class MissionControl {
   readonly #transmit: (message: GroundMessage, sentSec: number) => void;
   readonly #answered = new Set<BurnId>();
   #descentAnswered = false;
+  #ascentAnswered = false;
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
 
@@ -180,6 +187,8 @@ export class MissionControl {
         return this.#send("DOI", now, () => targetDescentOrbit(state, DOI_ENGINE, massKg));
       case "DESCENT_ORBIT":
         return this.#sendDescentData(state, massKg);
+      case "LUNAR_SURFACE":
+        return this.#sendAscentData(state);
       case "RENDEZVOUS_COMPLETE":
         return this.#send("TEI", now, () => targetTransearthInjection(state, massKg));
       case "TRANSEARTH_COAST":
@@ -209,6 +218,20 @@ export class MissionControl {
     if (!pad) return this.#transmit({ kind: "NO_DESCENT" }, state.tSec);
     this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
     this.#transmit(pad, state.tSec);
+  }
+
+  /** Before liftoff: Columbia's state vector for the LGC, and the PAD. */
+  #sendAscentData(columbia: TrajectoryState): void {
+    if (this.#ascentAnswered || columbia.tSec < FLIGHT_PLAN.lunarLiftoffSec - ASCENT_PAD_LEAD_SEC) {
+      return;
+    }
+    if (isOccultedByMoon(columbia.posEciM, getMoonStateEci(columbia.tSec).positionEciM)) return;
+    this.#ascentAnswered = true;
+    const earliest = Math.max(columbia.tSec + ASCENT_NOTICE_SEC, FLIGHT_PLAN.lunarLiftoffSec);
+    const plan = planAscent(columbia, earliest);
+    if (!plan) return this.#transmit({ kind: "NO_ASCENT" }, columbia.tSec);
+    this.#transmit(columbiaUplink(columbia), columbia.tSec);
+    this.#transmit(ascentPad(plan), columbia.tSec);
   }
 
   #sendMidcourse(burn: BurnId, now: number, tIgnSec: number, solve: () => Solution | null): void {

@@ -1,5 +1,7 @@
+export * from "./ascentCrew";
 export * from "./ascentCrewTape";
 export * from "./automatedCrew";
+export * from "./brakingPilot";
 export * from "./cislunarCrewTape";
 export * from "./crewTape";
 export * from "./launchCrewTape";

@@ -3,6 +3,7 @@
  * telemetry contracts for Perilune.
  */
 
+import type { CrewSwitchId, TranslationInput } from "./physics";
 import type { AgcSnapshot, DskyKey } from "./agc";
 import type { AscentPhase, AscentRendezvousTelemetry, AscentScenarioPreset } from "./ascent";
 import type { CislunarPhase, CislunarScenarioPreset, CislunarTelemetry } from "./cislunar";
@@ -203,6 +204,8 @@ export type SimCommand =
   | { type: "SET_OPERATION_MODE"; mode: OperationMode }
   | { type: "SET_CONTROL_MODE"; mode: ControlMode }
   | { type: "SET_MANUAL_INPUT"; input: Partial<ManualControlInput> }
+  | { type: "SET_TRANSLATION"; translation: TranslationInput }
+  | { type: "OPERATE_SWITCH"; switch: CrewSwitchId }
   | { type: "SET_PERTURBATIONS"; perturbations: Partial<PerturbationConfig> }
   | { type: "INJECT_RR_OVERLOAD" }
   | { type: "REDESIGNATE_LPD"; downrangeClicks: number; crossrangeClicks: number }

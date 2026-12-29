@@ -14,6 +14,7 @@ import type {
   DskyKey,
   ImuState,
   ManualControlInput,
+  TranslationInput,
   Vec3,
 } from "../contracts";
 import { radToCduWord } from "../fsw";
@@ -23,7 +24,11 @@ import { clamp } from "../physics";
 export interface CockpitSwitches {
   controlMode: ControlMode;
   input: ManualControlInput;
+  /** Translation hand controller. */
+  translation: TranslationInput;
 }
+
+export const CENTRED: TranslationInput = [0, 0, 0];
 
 export const NEUTRAL_INPUT: ManualControlInput = {
   pitchRateCmd: 0,
@@ -61,6 +66,7 @@ export abstract class BaseAgcHardwareInterface {
   public switches: CockpitSwitches = {
     controlMode: "PGNS_AUTO",
     input: { ...NEUTRAL_INPUT },
+    translation: CENTRED,
   };
 
   constructor(protected readonly cpu: AgcCpu) {}
@@ -70,6 +76,7 @@ export abstract class BaseAgcHardwareInterface {
     this.switches = {
       controlMode,
       input: { ...NEUTRAL_INPUT },
+      translation: CENTRED,
     };
   }
 

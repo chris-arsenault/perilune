@@ -3608,7 +3608,7 @@ describe("LVDC vs. AGC Authority UI & Inspectable Telemetry", () => {
     act(() => {
       mock.emit({
         type: "READY",
-        romName: "COLOSSUS-249-PERILUNE",
+        romName: "COLOSSUS-249",
         romVersion: "1.0",
         terrainMeta: null,
         stage: LAUNCH_TLI_STAGE,
@@ -4149,7 +4149,7 @@ describe("Continuous Full-Mission Leg Tracking, Propellant Tree & LM-5 Hardware 
     act(() => {
       mock.emit({
         type: "READY",
-        romName: "COLOSSUS-249-CISLUNAR",
+        romName: "COLOSSUS-249",
         romVersion: "2.49",
         terrainMeta: null,
         stage: CISLUNAR_LOI_STAGE,

@@ -11,6 +11,7 @@ import {
   type LaunchVehicleTelemetry,
   type LvdcAuthority,
   type LvdcSnapshot,
+  type Mat3,
   type Quat,
   type VehicleState6Dof,
 } from "../contracts";
@@ -25,14 +26,21 @@ import { launchTargets } from "../mission-control";
 import {
   kscEnuToEci,
   quatInvRotateVec,
+  st124mAxes,
   St124mPlatform,
   vecAdd,
   type CislunarStepResult,
 } from "../physics";
 
 /** A launch state on inertial axes. */
-function launchStateEci(v: VehicleState6Dof) {
+export function launchStateEci(v: VehicleState6Dof) {
   return kscEnuToEci(v.positionEnuM, v.velocityEnuMps, v.attitude, v.missionTimeSec);
+}
+
+/** The command module platform's launch alignment (REF -> ECI): downrange, port, up at the pad. */
+export function launchPlatform(): Mat3 {
+  const [up, right, down] = st124mAxes(launchTargets());
+  return [down[0], -right[0], up[0], down[1], -right[1], up[1], down[2], -right[2], up[2]];
 }
 
 export class InstrumentUnit {

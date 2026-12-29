@@ -1159,6 +1159,7 @@ export class SaturnVLvdc {
       this.gimbalYawCmdRad = 0;
       this.discreteFlags.engineCutoff = true;
       const waiting = target && !this.seco2Complete;
+      this.velocityToGoMps = waiting ? target.deltaVMps : 0;
       this.timeToCutoffSec = waiting
         ? target.tIgnSec - t + this.velocityToGoMps / INJECTION_MEAN_ACCEL_MPS2
         : 0;

@@ -9,6 +9,7 @@ import type {
   SimCommand,
   StickDeflection,
 } from "../contracts";
+import { DockingControls } from "./DockingControls";
 import { formatControlMode, formatSigned } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import {
@@ -520,6 +521,8 @@ export function ControlPanel({
           </div>
         </div>
       )}
+
+      {!isAuto && stageId === "CISLUNAR_LOI" && <DockingControls onCommand={onCommand} />}
 
       {/* Collapsible Physics Perturbation Lab */}
       <div className="obs-perturb-block">

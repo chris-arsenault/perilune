@@ -20,6 +20,18 @@ export const MONITOR_N40_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "
 /** `V16N81E`: monitor delta-V and rendezvous/docking range continuously. */
 export const MONITOR_N81_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "8", "1", "ENTR"];
 
+/** `V16N65E`: watch the computer's clock (h, min, s). */
+export const MONITOR_N65_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "6", "5", "ENTR"];
+
+/** `V37E 15E`: select CMC Program P15 (Translunar Injection). */
+const SELECT_P15_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "1", "5", "ENTR"];
+
+/** `V37E 20E`: select CMC Program P20 (transposition and docking under the hand controllers). */
+export const SELECT_P20_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "2", "0", "ENTR"];
+
+/** `V79E`: start the passive thermal control roll. */
+export const START_PTC_KEYS: readonly DskyKey[] = ["VERB", "7", "9", "ENTR"];
+
 /** `V37E 12E`: select LGC Program P12 (Powered Ascent Guidance). */
 export const SELECT_P12_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "1", "2", "ENTR"];
 
@@ -87,7 +99,7 @@ export const APOLLO11_PROCEDURES: readonly CrewProcedure[] = [
 ];
 
 /**
- * Apollo 11 Saturn V Launch crew DSKY procedures (`COLOSSUS-249-PERILUNE` Program `P11`
+ * Apollo 11 Saturn V Launch crew DSKY procedures (`COLOSSUS-249` Program `P11`
  * monitoring while the IBM Saturn V LVDC flies primary ascent guidance).
  */
 export const LAUNCH_PROCEDURES: readonly CrewProcedure[] = [
@@ -96,26 +108,8 @@ export const LAUNCH_PROCEDURES: readonly CrewProcedure[] = [
   { id: "launch-orbit-n62", missionTimeSec: 552.0, keys: MONITOR_N62_KEYS },
 ];
 
-/**
- * Apollo 11 Cislunar & LOI crew DSKY procedures (`COLOSSUS-249-CISLUNAR`):
- * CMP Collins monitors S-IVB TLI under LVDC primary, TD&E after SECO-2 handoff,
- * and SPS LOI-1 burn parameters before far-side lunar orbit capture.
- */
-export const CISLUNAR_PROCEDURES: readonly CrewProcedure[] = [
-  { id: "cislunar-tli-n40", missionTimeSec: 2.0, keys: MONITOR_N40_KEYS },
-  { id: "cislunar-tde-n62", missionTimeSec: 296.0, keys: MONITOR_N62_KEYS },
-  { id: "cislunar-tde-preset-n62", missionTimeSec: 1802.0, keys: MONITOR_N62_KEYS },
-  { id: "cislunar-loi-n40", missionTimeSec: 267_560.0, keys: MONITOR_N40_KEYS },
-];
-
-/**
- * Dynamic continuous-mission DSKY procedure templates keyed by flight milestone.
- * Scheduled at runtime onto `AutomatedCrew` as dynamic maneuver windows are computed.
- */
-export const CONTINUOUS_MILESTONE_KEYS = {
-  EPO_TLI_PREP: MONITOR_N40_KEYS,
-  TDE_DOCKING: MONITOR_N62_KEYS,
-} as const;
+/** Leaving `P11` in parking orbit: idle in `P00`, watching the clock. */
+export const PARKING_ORBIT_KEYS: readonly DskyKey[] = [...SELECT_P00_KEYS, ...MONITOR_N65_KEYS];
 
 /**
  * Dynamic Stage 4 Lunar Ascent & Rendezvous DSKY procedure templates keyed by milestone.
@@ -177,21 +171,33 @@ export function platformTorqueKeys(anglesDeg: Vec3): readonly DskyKey[] {
 
 const FEET_PER_METRE = 1 / 0.3048;
 
+/** `V25` loads of ignition time, gimbal angles and velocity to be gained from a PAD. */
+function padLoadKeys(pad: ManeuverPad): readonly DskyKey[] {
+  const cs = Math.round(pad.tIgnSec * 100);
+  const time = [Math.floor(cs / 360_000), Math.floor(cs / 6_000) % 60, cs % 6_000];
+  const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
+  return [
+    ...loadKeys("33", time),
+    ...loadKeys("22", angles),
+    ...loadKeys("81", [pad.deltaVMps * FEET_PER_METRE * 10, 0, 0]),
+    ...MONITOR_N40_KEYS,
+  ];
+}
+
 /**
  * Key a maneuver PAD into the CMC or LGC and hand the burn to it: `V37E30E`, then ignition time
  * (`N33`: h, min, s x 100), gimbal angles (`N22`: 0.01 deg) and velocity to be gained
  * (`N81`: 0.1 ft/s along the thrust axis), then `V37E40E` with the `N40` burn monitor.
  */
 export function maneuverPadKeys(pad: ManeuverPad): readonly DskyKey[] {
-  const cs = Math.round(pad.tIgnSec * 100);
-  const time = [Math.floor(cs / 360_000), Math.floor(cs / 6_000) % 60, cs % 6_000];
-  const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
   return [
     ...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const),
-    ...loadKeys("33", time),
-    ...loadKeys("22", angles),
-    ...loadKeys("81", [pad.deltaVMps * FEET_PER_METRE * 10, 0, 0]),
-    ...MONITOR_N40_KEYS,
+    ...padLoadKeys(pad),
     ...SELECT_P40_KEYS,
   ];
+}
+
+/** Key the injection PAD into `P15`, which counts down and measures the burn beside the LVDC. */
+export function injectionPadKeys(pad: ManeuverPad): readonly DskyKey[] {
+  return [...SELECT_P15_KEYS, ...padLoadKeys(pad)];
 }

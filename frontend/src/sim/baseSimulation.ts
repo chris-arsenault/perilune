@@ -13,6 +13,7 @@ import {
   AGC_MCT_SEC,
   type AgcRomImage,
   type ControlMode,
+  type CrewSwitchId,
   type CrewKeypress,
   type DskyKey,
   type MissionEvent,
@@ -27,7 +28,7 @@ import {
   type VehicleState6Dof,
 } from "../contracts";
 import { clamp } from "../physics";
-import type { CockpitSwitches } from "./agcInterfaceBase";
+import { CENTRED, type CockpitSwitches } from "./agcInterfaceBase";
 import type { MissionStageController } from "./stageDirector";
 
 /** 40 Hz deterministic closed-loop tick (1/4 of 100 ms T5RUPT, 1x of 25 ms TIME6). */
@@ -92,6 +93,11 @@ export abstract class BaseStageSimulation implements MissionStageController {
   /** Optional hook for stage-specific commands (e.g. Powered Descent LPD/ROD/RR overload). */
   protected handleStageCommand(_cmd: StageSpecificCommand, _by: CrewKeypress["by"]): void {
     // No-op in stages that do not implement these commands.
+  }
+
+  /** Optional hook for a guarded panel switch. */
+  protected operateSwitch(_id: CrewSwitchId): void {
+    // No-op in stages without these switches.
   }
 
   /** Dispatch a command from the UI/caller and return the updated snapshot. */
@@ -162,6 +168,17 @@ export abstract class BaseStageSimulation implements MissionStageController {
         computer.pushDiscretes(this.getActiveVehicle());
         return;
       }
+
+      case "SET_TRANSLATION": {
+        const computer = this.getComputer();
+        computer.switches.translation = cmd.translation;
+        computer.pushDiscretes(this.getActiveVehicle());
+        return;
+      }
+
+      case "OPERATE_SWITCH":
+        this.operateSwitch(cmd.switch);
+        return;
 
       case "SET_PERTURBATIONS":
         this.setPerturbations(cmd.perturbations);
@@ -247,6 +264,7 @@ export abstract class BaseStageSimulation implements MissionStageController {
       rollRateCmd: 0,
       yawRateCmd: 0,
     });
+    this.getComputer().switches.translation = CENTRED;
     this.onOperationModeChanged(mode);
     this.setControlMode(this.stage.defaultControlMode[mode]);
   }

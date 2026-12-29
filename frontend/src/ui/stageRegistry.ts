@@ -999,7 +999,7 @@ const LAUNCH_META: StageUiMeta = {
       "Click to launch Saturn V SA-506 from Kennedy Space Center Pad 39A on the primary continuous LC-39A → Moon → Pacific Splashdown mission (FULL_MISSION).",
     computerTitle: "IBM LVDC + CMC COLOSSUS",
     romWhat:
-      "During Saturn V launch, IBM's Instrument Unit LVDC steers all 3 stages (S-IC tilt program, S-II/S-IVB IGM) and commands staging in AUTO, while the emulated Block II CMC (COLOSSUS-249-PERILUNE) executes real opcodes in P11 Ascent Monitor on its own IMU.",
+      "During Saturn V launch, IBM's Instrument Unit LVDC steers all 3 stages (S-IC tilt program, S-II/S-IVB IGM) and commands staging in AUTO, while the emulated Block II CMC (COLOSSUS-249) executes real opcodes in P11 Ascent Monitor on its own IMU.",
     romActiveMeans:
       "IBM LVDC is steering TVC & staging as LVDC PRIMARY while Block II CMC Colossus monitors ascent in P11 (DSKY V16/V06 N62) and stands ready to take over as CMC BACKUP in MANUAL.",
     autoWhat:
@@ -1024,7 +1024,7 @@ const LAUNCH_META: StageUiMeta = {
     metCompletePrefix: "Earth Parking Orbit achieved at",
     metRunningSuffix: "seconds elapsed since Saturn V liftoff.",
     agcTabWhat:
-      "Exposes the live Block II CMC Colossus (COLOSSUS-249-PERILUNE) running P11 Ascent Monitor on its own IMU: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
+      "Exposes the live Block II CMC Colossus (COLOSSUS-249) running P11 Ascent Monitor on its own IMU: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
     agcTabRead:
       "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus P11 monitors Saturn V ascent (and steers as CMC BACKUP in MANUAL).",
     guidanceTabTitle: "LVDC / ST-124M & P11 / IGM ASCENT GUIDANCE",
@@ -1096,7 +1096,7 @@ const CISLUNAR_META: StageUiMeta = {
       "Click to load CSM-107 Columbia + S-IVB in 185.2 km Earth Parking Orbit ready for TLI ignition (TLI_FULL).",
     computerTitle: "IBM LVDC (TLI) + CMC COLOSSUS",
     romWhat:
-      "During S-IVB TLI, IBM's Instrument Unit LVDC steers the J-2 burn (VG = 3,158.6 m/s) and commands SECO-2 while Block II CMC (COLOSSUS-249-CISLUNAR) monitors in P15. After SECO-2 detachment, CMC Colossus holds 100% primary command of P20 TD&E, P00 Coast/PTC, and P40 SPS LOI-1.",
+      "During S-IVB TLI, IBM's Instrument Unit LVDC steers the J-2 burn to the target Mission Control sent up and commands SECO-2 while Block II CMC (COLOSSUS-249) monitors in P15. After SECO-2 detachment, CMC Colossus flies Columbia: P20 TD&E under the crew's hand controllers, P00 Coast/PTC, and P40 SPS LOI-1.",
     romActiveMeans:
       "IBM LVDC guides S-IVB TLI (with CMC P15 monitoring / ready as CMC BACKUP in MANUAL); after SECO-2 separation, Block II CMC Colossus flies TD&E, coast, and LOI-1 as primary.",
     autoWhat:
@@ -1122,7 +1122,7 @@ const CISLUNAR_META: StageUiMeta = {
     metCompletePrefix: "Lunar Orbit Insertion (LOI-1) achieved at",
     metRunningSuffix: "seconds elapsed in the Apollo 11 cislunar mission.",
     agcTabWhat:
-      "Exposes the live Block II CMC Colossus (COLOSSUS-249-CISLUNAR) internals: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
+      "Exposes the live Block II CMC Colossus (COLOSSUS-249) internals: 15-bit registers, Executive load, WAITLIST, opcode trace, I/O channels, and erasable RAM.",
     agcTabRead:
       "Watch authentic octal words and 15-bit hardware channel LEDs toggle as Colossus monitors P15 TLI and commands P20 TD&E, P00 Coast/PTC, and P40 LOI-1.",
     guidanceTabTitle: "LVDC (TLI) & CMC P15 / P40 CISLUNAR GUIDANCE",

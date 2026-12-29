@@ -58,12 +58,6 @@ export interface FlightComputerHarness<
 > {
   readonly computerId: FlightComputerId;
   readonly rom: AgcRomImage;
-  resetWithUplink(
-    preset: SimScenarioPreset,
-    vehicle: TVehicle,
-    initialDeltaPulses: Vec3,
-    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
-  ): ComputerProgramState;
   readActuators(): TActuator;
   pushSensors(
     vehicle: TVehicle,
@@ -112,10 +106,11 @@ export abstract class BaseAgcHarness<
     rom: AgcRomImage,
     createIo: (cpu: AgcCpu) => TInterface,
     dap: AgcDapRecorder,
-    executive: AgcExecutiveMonitor
+    executive: AgcExecutiveMonitor,
+    cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 })
   ) {
     this.rom = rom;
-    this.cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 });
+    this.cpu = cpu;
     this.io = createIo(this.cpu);
     this.dap = dap;
     this.executive = executive;
@@ -194,12 +189,6 @@ export abstract class BaseAgcHarness<
     this.executive.reset(this.cpu);
   }
 
-  public abstract resetWithUplink(
-    preset: SimScenarioPreset,
-    vehicle: TVehicle,
-    initialDeltaPulses: Vec3,
-    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
-  ): ComputerProgramState;
   public abstract readActuators(): TActuator;
   public abstract pushSensors(
     vehicle: TVehicle,

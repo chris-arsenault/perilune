@@ -7,7 +7,7 @@
  *   3-stage ambient-pressure propulsion, ballistic companion spent stages, PIPA/CDU sensors)
  * - `SaturnVLvdc` (IBM Saturn V Launch Vehicle Digital Computer & ST-124M inertial platform
  *   providing primary ascent guidance, staging, and TVC steering in `AUTO` / `LVDC_PRIMARY`)
- * - `LaunchComputerHarness` (Block II `AgcCpu` executing clean-room `COLOSSUS-249-PERILUNE`
+ * - `LaunchComputerHarness` (Block II `AgcCpu` executing clean-room `COLOSSUS-249`
  *   Program `P11` Monitor + Backup TVC DAP strictly across hardware I/O channels on every tick,
  *   assuming primary steering in `MANUAL` / `CMC_BACKUP`)
  * - `AutomatedCrew` (scripted Apollo 11 crew typing `V16 N62 E` / `V06 N62 E` DSKY procedures)
@@ -262,12 +262,10 @@ export class LaunchSimulation extends BaseStageSimulation {
     else this.instrumentUnit.loadLaunchCheckpoint(stepRes.state, stepRes.launch.activeStage);
     this.crew.takeOver(stepRes.state.missionTimeSec);
 
-    const { progId, phase } = this.computer.resetWithUplink(
-      launchPreset,
-      stepRes.state,
-      [0, 0, 0],
-      stepRes.launch
-    );
+    const { progId, phase } =
+      launchPreset === "LAUNCH_FULL"
+        ? this.computer.powerUpOnPad(stepRes.state, stepRes.launch)
+        : this.computer.loadCheckpoint(stepRes.state, stepRes.launch);
 
     this.recorder.reset(stepRes.state.positionEnuM);
     this.prevStage = stepRes.launch.activeStage;

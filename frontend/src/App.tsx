@@ -195,7 +195,7 @@ function fallbackRomNameForComputer(computer: FlightComputerId, stageId?: Missio
     case "LVDC":
       return "COLOSSUS-249-SATURN";
     case "CMC_COLOSSUS":
-      return stageId === "TEI_REENTRY_SPLASHDOWN" ? "COLOSSUS-249-RETURN" : "COLOSSUS-249-CISLUNAR";
+      return stageId === "TEI_REENTRY_SPLASHDOWN" ? "COLOSSUS-249-RETURN" : "COLOSSUS-249";
     case "LGC_LUMINARY":
       return "LUMINARY-099-PERILUNE";
   }

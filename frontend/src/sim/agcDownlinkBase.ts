@@ -1,6 +1,6 @@
 /**
  * Parameterized read-only Block II AGC downlink primitives shared across flight software
- * builds (`LUMINARY-099-PERILUNE`, `COLOSSUS-249-PERILUNE`, and future stages).
+ * builds (`LUMINARY-099-PERILUNE`, `COLOSSUS-249`, and future stages).
  *
  * Strictly read-only telemetry decoders: nothing here writes AGC memory or affects flight.
  */

@@ -183,7 +183,7 @@ export function buildLvdcAuthorityPopup(
       category: "CONTROL",
       title: "FLIGHT COMPUTER AUTHORITY: CMC PRIMARY",
       badge: { label: "CMC PRI", tone: "emerald" },
-      what: "Following S-IVB SECO-2 and separation, the Saturn V Instrument Unit IBM LVDC is permanently detached. Block II CMC (COLOSSUS-249-CISLUNAR) holds 100% primary command of CSM-107 Columbia.",
+      what: "Following S-IVB SECO-2 and separation, the Saturn V Instrument Unit IBM LVDC is permanently detached. Block II CMC (COLOSSUS-249) holds 100% primary command of CSM-107 Columbia.",
       howToRead:
         "CMC PRI (emerald) confirms all SM RCS docking maneuvers, Passive Thermal Control (PTC) roll, and AJ10-137 SPS LOI-1 capture burns are commanded solely by Block II CMC Colossus.",
       now: "CMC PRIMARY · LVDC DETACHED",

@@ -46,6 +46,10 @@ export const KEY_INTERVAL_SEC = 0.2;
 export class AutomatedCrew {
   private pendingProcedures: CrewProcedure[] = [];
   private keyQueue: DskyKey[] = [];
+  /** The procedures those keys belong to, the one being typed first. */
+  private underway: (readonly DskyKey[])[] = [];
+  /** The procedure last typed again because an alarm broke into it. */
+  private retyped: readonly DskyKey[] | null = null;
   private nextKeySec = 0;
   private lampSeenSec: number | null = null;
   private alarmAnswered = false;
@@ -58,6 +62,7 @@ export class AutomatedCrew {
     this.pendingProcedures = this.procedures.filter((p) => p.missionTimeSec >= missionTimeSec);
     this.landingConfirmed = false;
     this.keyQueue = [];
+    this.underway = [];
     this.nextKeySec = missionTimeSec;
     this.lampSeenSec = null;
     this.alarmAnswered = false;
@@ -70,6 +75,7 @@ export class AutomatedCrew {
   public resetDynamic(missionTimeSec: number): void {
     this.pendingProcedures = [];
     this.keyQueue = [];
+    this.underway = [];
     this.nextKeySec = missionTimeSec;
     this.lampSeenSec = null;
     this.alarmAnswered = false;
@@ -84,6 +90,7 @@ export class AutomatedCrew {
       (p) => p.missionTimeSec >= missionTimeSec
     );
     this.keyQueue = [];
+    this.underway = [];
     this.nextKeySec = missionTimeSec;
     this.lampSeenSec = null;
     this.alarmAnswered = false;
@@ -130,6 +137,7 @@ export class AutomatedCrew {
     while (this.pendingProcedures.length > 0 && this.pendingProcedures[0].missionTimeSec <= now) {
       const { keys, action } = this.pendingProcedures.shift()!;
       this.keyQueue.push(...keys);
+      if (keys.length > 0) this.underway.push(keys);
       if (action) actions.push({ type: action });
     }
 
@@ -140,11 +148,23 @@ export class AutomatedCrew {
       this.lampSeenSec = now;
     } else if (!this.alarmAnswered && now - this.lampSeenSec >= ALARM_REACTION_SEC) {
       this.alarmAnswered = true;
-      this.keyQueue = ["KEY_REL"];
+      this.answerAlarm();
     }
 
     if (this.keyQueue.length === 0 || now < this.nextKeySec) return actions;
     this.nextKeySec = now + KEY_INTERVAL_SEC;
-    return [...actions, { type: "DSKY_KEY", key: this.keyQueue.shift()! }];
+    const key = this.keyQueue.shift()!;
+    if (this.keyQueue.length <= this.underway.slice(1).flat().length) this.underway.shift();
+    return [...actions, { type: "DSKY_KEY", key }];
+  }
+
+  /**
+   * `KEY REL` ends a data load, so a procedure it breaks into is typed again from its first key.
+   * Only once: the procedure may be what raises the alarm.
+   */
+  private answerAlarm(): void {
+    if (this.underway.length > 0 && this.underway[0] === this.retyped) this.underway.shift();
+    this.retyped = this.underway[0] ?? null;
+    this.keyQueue = ["KEY_REL", ...this.underway.flat()];
   }
 }

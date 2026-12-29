@@ -3032,7 +3032,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   /** Back from MANUAL: a scheduled burn that did not get as far as P40 is keyed in from the start. */
   private resumeColumbiaKeys(): void {
-    if (!this.cislunarComputer.readPendingBurn()?.armed) this.putKeyedBurnBack();
+    const pending = this.cislunarComputer.readPendingBurn();
+    if (!pending?.armed) {
+      this.putKeyedBurnBack();
+      return;
+    }
+    const pad = this.keyedBurn?.lit ? null : this.keyedBurn?.pad;
+    if (!pad || pending.tIgnSec === null || pending.tIgnSec < pad.tIgnSec + BURN_WATCH_SEC) return;
+    this.recordEvent(
+      "ALARM",
+      "warn",
+      `${BURN_NAMES[pad.burn]} IS NOT IN THE CMC`,
+      `P40 holds a burn keyed in by hand, for ${(pending.tIgnSec - pad.tIgnSec).toFixed(0)} s after ${BURN_NAMES[pad.burn]} is due. The crew leaves it alone.`
+    );
   }
 
   /** The crew has the ship, and the CMC no longer has the scheduled burn: it is to be keyed again. */

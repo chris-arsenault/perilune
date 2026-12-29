@@ -221,6 +221,28 @@ describe("a burn keyed over the one the crew had keyed", () => {
     expect(seen).toContain("LOI-1 IGNITION — AJ10-137 SPS");
   }, 60_000);
 
+  it("is keyed again after an alarm that a burn by hand has left lit", () => {
+    const sim = new UnifiedMissionSimulation("LOI_BURN");
+    const pad = insides(sim).crewPads.pad("LOI1")!;
+    flyWhile(sim, (t) => t < pad.tIgnSec - 240);
+    // With the jets on the stick nothing turns the ship, so P40 refuses the burn
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    keyBurn(sim, Math.round(pad.tIgnSec) - 180, 3, 60);
+    const isLampLit = () => insides(sim).cislunarComputer.isProgLampLit();
+    flyWhile(sim, (t) => t < pad.tIgnSec - 130 && !isLampLit(), 1);
+    expect(isLampLit()).toBe(true);
+    toAuto(sim);
+    const seen = flyWhile(sim, (t) => t < pad.tIgnSec + 5);
+    expect(seen).toContain("LOI-1 IGNITION — AJ10-137 SPS");
+  }, 60_000);
+
+  it("is reported at once when the CMC holds a later burn", () => {
+    const { sim, pad } = keyOverLoi1(400, 3);
+    toAuto(sim);
+    expect(nowSec(sim)).toBeLessThan(pad.tIgnSec);
+    expect(detailOf(sim, "LOI-1 IS NOT IN THE CMC")).toContain("400 s after LOI-1");
+  }, 60_000);
+
   it("says so when it is too late for that", () => {
     const { sim, pad } = keyOverLoi1(-36, 30);
     toAuto(sim);

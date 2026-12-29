@@ -1567,6 +1567,17 @@ CG_DSKY_NORM:
 
 CG_FMT_N62:
         # NOUN 62 (Velocity/Altitude Monitor: R1=Speed m/s, R2=Alt km, R3=Moon Range 100 km)
+        CA      EN_SEP
+        BZF     CG_N62_SM
+        CA      EN_SHOWV                # On its own the capsule has only the CMC's navigation
+        TS      DSKY_R1
+        CA      EN_SHOWK
+        TS      DSKY_R2
+        CA      ZERO
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+CG_N62_SM:
         CA      SENS_VEL_MPS
         TS      DSKY_R1
         CA      SENS_ALT_KM
@@ -3170,11 +3181,11 @@ GY_LAST:
         CA      ZERO
         TS      GY_LO
 GY_SEND:
-        CA      M_TMP0
-        TS      GYROCMD
-        CA      PYRO_CH14
+        CA      PYRO_CH14               # Axis and enable first: the counter drains at any moment
         AD      GY_SEL
         WRITE   CHAN_DPS_THROTTLE
+        CA      M_TMP0
+        TS      GYROCMD
         TCF     GY_OUT
 
 GY_NEXT:

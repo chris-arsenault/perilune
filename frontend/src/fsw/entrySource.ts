@@ -59,6 +59,7 @@ const CELLS: readonly (readonly [string, number])[] = [
   ["UL_MODE", 1],
   ["UL_ACC", 1],
   ["UL_IDX", 1],
+  ["UL_DIG", 1], // Digits so far in this word
   ["UL_READY", 1],
   ["UL_T", 2],
   ...xyz("UL_R", 2),
@@ -121,6 +122,7 @@ const CELLS: readonly (readonly [string, number])[] = [
   ["EN_SHOWV", 1],
   ["EN_SHOWR", 1],
   ["EN_SHOWH", 1],
+  ["EN_SHOWK", 1],
   // Autopilot
   ...xyz("ED_Z", 1), // Wanted body Z and X axes
   ...xyz("ED_X", 1),
@@ -471,6 +473,12 @@ function quantitiesBank(): string {
     const level = cell("EN_T1", 14);
     const x = cell("EN_T2", 1);
     const xx = cell("EN_T3", 1);
+    const radius = cell("EN_HI", 24);
+    // Angle whose sine is x, over x
+    const series = [1, 1 / 6, 3 / 40, 15 / 336, 35 / 1152, 63 / 2816, 231 / 13_312].map((k) =>
+      num(k, 1)
+    );
+    const arc = series.reduceRight((rest, k) => sum(1, k, times(xx, rest)));
     bank
       .setVector(Q, cross(15, W, U))
       .set(level, root(dot(28, Q, Q)))
@@ -481,31 +489,30 @@ function quantitiesBank(): string {
       )
       .set(CROSS, times(dot(1, T, C), num(EARTH_RADIUS)))
       .set(x, dot(1, T, cross(1, U, C)))
+      .set(radius, num(EARTH_RADIUS))
+      .ifNotPositive(sum(1, x, num(-0.4)), "NB_NEAR")
+      // Far round the Earth: twice the arc of half the angle, which the series can take
+      .set(xx, dot(1, T, U))
+      .set(x, root(sum(2, num(0.5), minus(half(xx)))))
+      .set(radius, num(2 * EARTH_RADIUS))
+      .raw("NB_NEAR:")
       .set(xx, times(x, x))
-      .set(
-        DOWN,
-        times(
-          times(
-            x,
-            sum(
-              1,
-              num(1),
-              times(
-                xx,
-                sum(1, num(1 / 6), times(xx, sum(1, num(3 / 40), times(xx, num(15 / 336)))))
-              )
-            )
-          ),
-          num(EARTH_RADIUS)
-        )
-      );
+      .set(DOWN, times(times(x, arc), radius));
   });
   slice(bank, "EN_NAV8", () => {
     const show = (name: string, expr: Expr) => bank.single(expr, 14).raw(`        TS      ${name}`);
     show("EN_SHOWG", times(DRAG, num(10 / STANDARD_G0)));
     show("EN_SHOWV", SPEED);
     show("EN_SHOWR", times(DOWN, num(0.001)));
-    show("EN_SHOWH", times(sum(24, cell("EN_RM", 24), num(-EARTH_RADIUS)), num(0.01)));
+    const altitude = cell("EN_T1", 24);
+    const highestShownM = 163_800 * 10;
+    bank.set(altitude, sum(24, cell("EN_RM", 24), num(-EARTH_RADIUS)));
+    show("EN_SHOWK", times(altitude, num(0.001)));
+    bank
+      .ifNotPositive(sum(24, altitude, num(-highestShownM)), "NB_LOW") // N67 stops at five digits
+      .set(altitude, num(highestShownM))
+      .raw("NB_LOW:");
+    show("EN_SHOWH", times(altitude, num(0.01)));
     bank.raw(`        CA      EN_SHOWR
         BZMF    NB_ABS
         TCF     EN_NAV8X
@@ -532,7 +539,7 @@ const ENTRY_LAW = {
   /** P65 becomes P67 when the capsule sinks again below this speed. */
   loftSpeedMps: 6_200,
   gain: 6,
-  gLimitMps2: 6 * STANDARD_G0,
+  gLimitMps2: 8 * STANDARD_G0,
   gLimitRateMps: -60,
   crossMinM: 1_500,
   crossPerSpeedSq: 12_000 / 7_800 ** 2,
@@ -1214,8 +1221,8 @@ ED_JETSY:       OCT     00300
 
 /**
  * `V71E`, then the state vector as octal words each closed by `ENTR`, then `V33E`. Each character
- * arrives as its key code, the complement of it and the code again, as Apollo's uplink did, and a
- * character whose copies disagree spoils the whole load.
+ * arrives as its key code, the complement of it and the code again, as Apollo's uplink did. A
+ * character whose copies disagree spoils the whole load, and so does a word without five digits.
  */
 const UPLINK_SOURCE = `        BANK    35
         SETLOC  2000
@@ -1262,6 +1269,7 @@ UP_GOOD:
         CA      I_TMP0
         MASK    UP_LO3
         ADS     UL_ACC
+        INCR    UL_DIG
         TCF     UP_DONE
 UP_VERB:
         CA      UP_ONE
@@ -1274,6 +1282,12 @@ UP_ENTR:
         BZF     UP_DONE
         AD      UP_MONE
         BZF     UP_ENTVERB
+        CA      UL_DIG
+        AD      UP_MFIVE
+        BZF     UP_FIVE
+        TCF     UP_FULL
+UP_FIVE:
+        TS      UL_DIG
         CA      UL_IDX
         AD      UP_MCOUNT
         BZMF    UP_ROOM
@@ -1301,12 +1315,14 @@ UP_ENTVERB:
 UP_IDLE:
         CA      ZERO
         TS      UL_MODE
+        TS      UL_IDX                  # The next V33 needs words of its own
         TCF     UP_DONE
 UP_V71:
         CA      UP_TWO
         TS      UL_MODE
         CA      ZERO
         TS      UL_ACC
+        TS      UL_DIG
         TS      UL_IDX
         TS      UL_READY
         TS      EN_STATE
@@ -1328,6 +1344,7 @@ UP_DONE:
 UP_ONE:         DEC     1
 UP_TWO:         DEC     2
 UP_MONE:        DEC     -1
+UP_MFIVE:       DEC     -5
 UP_32:          DEC     32
 UP_SPOILT:      DEC     1000
 UP_MCOUNT:      DEC     ${-UPLINK_STATE_WORDS}

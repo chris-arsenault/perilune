@@ -105,14 +105,17 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     return this.platform;
   }
 
-  /** Drain the gyro pulse counter into the platform, on the axis channel `0o14` selects. */
+  /**
+   * Drain the gyro pulse counter into the platform, on the axis channel `0o14` selects. Without an
+   * axis and the enable bit the hardware leaves the counter alone.
+   */
   private driveGyros(): void {
     const pulses = fromAgc15(this.cpu.memory.erasable[AgcAddr.GYROCMD]);
     if (pulses <= 0) return;
-    this.cpu.setInputCounter(AgcAddr.GYROCMD, 0);
     const ch14 = this.cpu.getChannel(AgcChannelIds.CHAN_DPS_THROTTLE);
     const axis = (ch14 & CISLUNAR_CH14_BITS.GYRO_AXIS_MASK) >>> CISLUNAR_CH14_BITS.GYRO_AXIS_SHIFT;
     if ((ch14 & CISLUNAR_CH14_BITS.GYRO_ENABLE_BIT) === 0 || axis === 0) return;
+    this.cpu.setInputCounter(AgcAddr.GYROCMD, 0);
     const sign = (ch14 & CISLUNAR_CH14_BITS.GYRO_MINUS_BIT) !== 0 ? -1 : 1;
     this.platform = turnPlatform(
       this.platform,

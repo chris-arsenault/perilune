@@ -29,7 +29,9 @@ import { assembleAgc, toAgcDP } from "../agc";
 import { AGC_PIPA_PULSE_MPS, type AgcRomImage } from "../contracts";
 import { COLOSSUS_INJECTION_SOURCE } from "./colossusInjectionSource";
 import { COLOSSUS_LAUNCH_SOURCE, LAUNCH_ONLY_ERASABLE } from "./colossusLaunchSource";
+import { CMC_BODY_AXES_SOURCE } from "./bodyAxesSource";
 import {
+  CMC_POINTING_SOURCE,
   IGNITION_COUNTDOWN_SOURCE,
   KEYED_BURN_ABS_SOURCE,
   KEYED_BURN_CONSTANTS_SOURCE,
@@ -357,6 +359,14 @@ export const CISLUNAR_ERASABLE = {
   STK_X: 0o0330,
   STK_Y: 0o0331,
   STK_Z: 0o0332,
+
+  // Sines and cosines of the middle (X) and outer (Z) gimbal angles, and which to refresh next
+  BA_NEXT: 0o0333, // 0: all of them
+  BA_SZ: 0o0334,
+  BA_CZ: 0o0335,
+  BA_SX: 0o0336,
+  BA_CX: 0o0337,
+  ATT_OFF: 0o0340, // Largest gimbal angle still to turn through (CDU LSB)
 } as const;
 
 /** Every erasable cell `P11` uses: its own, and those it shares with the rest of the ROM. */
@@ -713,11 +723,18 @@ ISR_T5:
         XCH     ARUPT
         LXCH    LRUPT
         QXCH    QRUPT
-        CA      K_T5_INIT
+        # Counts since the timer ran out, while another interrupt or an INHINT held this one off,
+        # still count: a late start must not put off the next pass
+        CA      TIME5
+        AD      K_RAN_OUT
+        AD      K_T5_INIT
         TS      TIME5
         CA      PROG_ID
         AD      KM_P11
         BZF     T5_LAUNCH
+        CA      BB_BANK24
+        TS      FB
+        TC      BODYAXES
         CA      BB_BANK06
         TS      FB
         TC      CDAP_ENTRY
@@ -739,7 +756,9 @@ ISR_T3:
         CA      PX_CUT
         AD      KM_ONE
         BZF     T3_CUTOFF
-        CA      K_T3_INIT
+        CA      TIME3                   # As in T5RUPT
+        AD      K_RAN_OUT
+        AD      K_T3_INIT
         TS      TIME3
         CA      VAC_USED
         AD      KM_VAC_LIM
@@ -760,7 +779,9 @@ T3_ENQ:
         INCR    CORE_SETS
         TCF     T3_DONE
 T3_CUTOFF:
-        CA      PX_REARM                # P40's time to go ran out between two passes
+        CA      TIME3                   # P40's time to go ran out between two passes
+        AD      K_RAN_OUT
+        AD      PX_REARM
         TS      TIME3
         INCR    PX_CUT
         CA      K_NOT_IGN
@@ -833,6 +854,7 @@ BB_BANK10:      BBCON   10
 BB_BANK20:      BBCON   20
 BB_BANK21:      BBCON   21
 BB_BANK22:      BBCON   22
+BB_BANK24:      BBCON   24
 BB_BANK23:      BBCON   23
 KM_P11:         DEC     -11
 K_ONE:          DEC     1
@@ -847,6 +869,7 @@ KM_VAC_LIM:     DEC     ${1 - CISLUNAR_EXEC_LIMITS.VAC_AREAS}
 KM_CORE_LIM:    DEC     ${1 - CISLUNAR_EXEC_LIMITS.CORE_SETS}
 KM_V16:         DEC     -16
 K_T3_START:     OCT     37773           # 5 x 10 ms = 50 ms initial stagger
+K_RAN_OUT:      DEC     16383           # -> 10 ms counts since a timer ran out
 K_T3_INIT:      OCT     37766           # 10 x 10 ms = 100 ms (10 Hz CNAVINT + CGUID)
 K_T4_INIT:      OCT     37754           # 20 x 10 ms = 200 ms (5 Hz DSKYMON)
 K_T5_INIT:      OCT     37766           # 10 x 10 ms = 100 ms (10 Hz CDAP)
@@ -1278,61 +1301,7 @@ CD_FIRST_INIT:
         TCF     CD_ZERO_ACT
 
 CD_RUN:
-        # 1. Sample 3-axis CDU rates (w = CDU - CDU_PREV) & wrapped errors (e = CDU_CMD - CDU)
-        # Guard every MSU -> TS store against exact +/-180 deg (0o40000 -> 0o137777) overflow skip
-        # -- Yaw (CDUX) --
-        CA      CDUX
-        MSU     CDUX_PREV
-        TS      DAP_RATE_X
-        TCF     CD_RX_OK
-        CA      D_MAX15
-        TS      DAP_RATE_X
-CD_RX_OK:
-        CA      CDUX
-        TS      CDUX_PREV
-        CA      CDUX_CMD
-        MSU     CDUX
-        TS      DAP_ERR_X
-        TCF     CD_EX_OK
-        CA      D_MAX15
-        TS      DAP_ERR_X
-CD_EX_OK:
-
-        # -- Pitch (CDUY) --
-        CA      CDUY
-        MSU     CDUY_PREV
-        TS      DAP_RATE_Y
-        TCF     CD_RY_OK
-        CA      D_MAX15
-        TS      DAP_RATE_Y
-CD_RY_OK:
-        CA      CDUY
-        TS      CDUY_PREV
-        CA      CDUY_CMD
-        MSU     CDUY
-        TS      DAP_ERR_Y
-        TCF     CD_EY_OK
-        CA      D_MAX15
-        TS      DAP_ERR_Y
-CD_EY_OK:
-
-        # -- Roll (CDUZ) --
-        CA      CDUZ
-        MSU     CDUZ_PREV
-        TS      DAP_RATE_Z
-        TCF     CD_RZ_OK
-        CA      D_MAX15
-        TS      DAP_RATE_Z
-CD_RZ_OK:
-        CA      CDUZ
-        TS      CDUZ_PREV
-        CA      CDUZ_CMD
-        MSU     CDUZ
-        TS      DAP_ERR_Z
-        TCF     CD_EZ_OK
-        CA      D_MAX15
-        TS      DAP_ERR_Z
-CD_EZ_OK:
+        # 1. Errors and rates about the ship's own axes come from BODYAXES: X yaw, Y pitch, Z roll
 
         # 2. Check MANUAL_DIRECT mode on Channel 0o30 bits 3..2 (== 3 -> 0o14)
         READ    CHAN_MODE_FLAGS
@@ -1562,23 +1531,6 @@ CD_RCS_MODE:
         TS      RCS_R_INT
         TS      DAP_FIRE_Z
 
-        # If |roll error| > 15 deg (1365 CDU LSB), hold pitch/yaw off until roll settles
-        CA      DAP_ERR_Z
-        BZMF    CD_RCHK_NEG
-        TCF     CD_RCHK_ABS
-CD_RCHK_NEG:
-        CS      DAP_ERR_Z
-CD_RCHK_ABS:
-        AD      DM_1365
-        BZMF    CD_RCS_PY
-        CA      ZERO
-        TS      RCS_P_INT
-        TS      RCS_Y_INT
-        TS      DAP_FIRE_Y
-        TS      DAP_FIRE_X
-        TCF     CD_PACK_OUT
-
-CD_RCS_PY:
         # -- Pitch SM RCS (rate-limited PD phase-plane with deadband) --
         CA      DAP_ERR_Y
         TS      I_TMP0
@@ -1603,6 +1555,29 @@ CD_CREW:
         CA      ZERO
         TS      GIMB_P_INT
         TS      GIMB_Y_INT
+        # A turn about one body axis moves every gimbal, so all three angles to hold follow the ship
+        CA      P_RHC
+        BZF     CD_CR_Q
+        TCF     CD_CR_FOLLOW
+CD_CR_Q:
+        CA      Q_RHC
+        BZF     CD_CR_R
+        TCF     CD_CR_FOLLOW
+CD_CR_R:
+        CA      R_RHC
+        BZF     CD_CR_ROLL
+CD_CR_FOLLOW:
+        CA      CDUX
+        TS      CDUX_CMD
+        CA      CDUY
+        TS      CDUY_CMD
+        CA      CDUZ
+        TS      CDUZ_CMD
+        CA      ZERO
+        TS      DAP_ERR_X
+        TS      DAP_ERR_Y
+        TS      DAP_ERR_Z
+CD_CR_ROLL:
         # Roll
         CA      DAP_RATE_Z
         TS      I_TMP1
@@ -1610,8 +1585,6 @@ CD_CREW:
         BZF     CD_CR_HOLD
         TC      CD_STICK
         TS      RCS_R_INT
-        CA      CDUZ
-        TS      CDUZ_CMD
         TCF     CD_CR_PITCH
 CD_CR_HOLD:
         CA      DAP_ERR_Z
@@ -1627,8 +1600,6 @@ CD_CR_PITCH:
         BZF     CD_CP_HOLD
         TC      CD_STICK
         TS      RCS_P_INT
-        CA      CDUY
-        TS      CDUY_CMD
         TCF     CD_CR_YAW
 CD_CP_HOLD:
         CA      DAP_ERR_Y
@@ -1644,8 +1615,6 @@ CD_CR_YAW:
         BZF     CD_CY_HOLD
         TC      CD_STICK
         TS      RCS_Y_INT
-        CA      CDUX
-        TS      CDUX_CMD
         TCF     CD_CR_OUT
 CD_CY_HOLD:
         CA      DAP_ERR_X
@@ -1892,12 +1861,39 @@ RL_RABS:
         AD      DM_ONE
         BZMF    RL_ZERO
 RL_ACTIVE:
-        # Roll authority is high (~1.4 deg/s^2): target rate = clamp(err / 32, -32, +32)
+        # Target rate = err / 128 as in pitch and yaw, so that a turn on all axes goes straight, but
+        # err / 32 up to 3 counts for the last 4 degrees
+        CA      I_TMP0
+        MP      D_K128
+        TS      I_TMP2
+        CCS     I_TMP2
+        TCF     RL_FAR
+        TCF     RL_NEAR
+        TCF     RL_FAR
+RL_NEAR:
         CA      I_TMP0
         MP      D_K512
-        TC      CD_CLAMP_32
+        TC      CD_CLAMP_3
+        TCF     RL_TARGET
+RL_FAR:
+        AD      DM_TWO                  # CCS left |err / 128| - 1
+        BZF     RL_FAR_OK
+        BZMF    RL_NEAR
+RL_FAR_OK:
+        CA      I_TMP2
+        TC      CD_CLAMP_28
+RL_TARGET:
         SU      I_TMP1
-        BZF     RL_ZERO
+        TS      I_TMP2
+        # The least one jet pulse turns the light ship is 5 counts of rate: leave less than half alone
+        BZMF    RL_RE_NEG
+        COM
+RL_RE_NEG:
+        AD      D_THREE
+        BZMF    RL_FIRE
+        TCF     RL_ZERO
+RL_FIRE:
+        CA      I_TMP2
         MP      D_MUL8
         LXCH    I_TMP3
         CA      I_TMP3
@@ -1984,20 +1980,20 @@ CC28_MIN:
         CS      D_28
         RETURN
 
-CD_CLAMP_32:
+CD_CLAMP_3:
         TS      I_TMP5
-        AD      DM_32
-        BZMF    CC32_LO
-        CA      D_32
+        AD      DM_THREE
+        BZMF    CC3_LO
+        CA      D_THREE
         RETURN
-CC32_LO:
+CC3_LO:
         CA      I_TMP5
-        AD      D_32
-        BZMF    CC32_MIN
+        AD      D_THREE
+        BZMF    CC3_MIN
         CA      I_TMP5
         RETURN
-CC32_MIN:
-        CS      D_32
+CC3_MIN:
+        CS      D_THREE
         RETURN
 
 CD_CLAMP_63:
@@ -2030,7 +2026,9 @@ C7_ZERO:
 
 D_ONE:          DEC     1
 DM_ONE:         DEC     -1
-D_MAX15:        OCT     37777           # +16383 (+180 deg clamp on exact MSU 0o40000 overflow)
+D_THREE:        DEC     3
+DM_THREE:       DEC     -3
+DM_TWO:         DEC     -2
 D_28:           DEC     28
 DM_28:          DEC     -28
 D_32:           DEC     32
@@ -2065,6 +2063,12 @@ DM_SP_ORBIT:    DEC     ${-CISLUNAR_SUBPHASE.LUNAR_ORBIT}
 DM_SP_P30:      DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
 DM_EXT_OFS:     DEC     ${CISLUNAR_SUBPHASE.LUNAR_ORBIT - CISLUNAR_SUBPHASE.EXT_SLEW}
 
+# ==============================================================================
+# BANK 24 (SWITCHED 0o2000..0o3777): BODYAXES, for CDAP
+# ==============================================================================
+        BANK    24
+        SETLOC  2000
+${CMC_BODY_AXES_SOURCE}
 # ==============================================================================
 # BANK 07 (SWITCHED 0o2000..0o3777): DSKYMON (T4RUPT) & KEYPROC (KEYRUPT1)
 # ==============================================================================
@@ -3057,7 +3061,7 @@ PX_SLEW:
         CA      EXT_VG_LO
         TS      VG_LO
 
-${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
+${IGNITION_COUNTDOWN_SOURCE}${CMC_POINTING_SOURCE}PX_IGNITE:
         CA      ZERO
         TS      GIMB_P_ACC
         TS      GIMB_Y_ACC

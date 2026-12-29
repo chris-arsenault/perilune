@@ -13,7 +13,7 @@ import { CislunarComputerHarness } from "./cislunarComputerHarness";
 const DEG = 180 / Math.PI;
 
 /** One burn keyed in on the way to the Moon: what it gained, and the thrust in every step (N). */
-function fly(deltaVMps: number, spsPropellantKg: number, docked: boolean) {
+function fly(deltaVMps: number, spsPropellantKg: number, docked: boolean, rollOffDeg = 0) {
   const init = cislunarCheckpoint("LOI_BURN");
   const physics = new CislunarPhysicsEngine({
     ...init,
@@ -34,7 +34,7 @@ function fly(deltaVMps: number, spsPropellantKg: number, docked: boolean) {
     burn: "MCC2",
     tIgnSec: step.state.missionTimeSec + 60,
     deltaVMps,
-    gimbalDeg: [outer, middle, inner],
+    gimbalDeg: [(outer + rollOffDeg) % 360, middle, inner],
     directionEci: [0, 0, 1],
     burnSec: 0,
     onTarget: true,
@@ -55,7 +55,7 @@ function fly(deltaVMps: number, spsPropellantKg: number, docked: boolean) {
     cmc.pushSensors(step.state, step.pipaDeltaPulses, step.cislunar);
     cmc.advanceMcts(FIXED_TICK_SEC / AGC_MCT_SEC);
   }
-  expect(lit).toBe(true);
+  expect(lit).toBe(rollOffDeg === 0);
   const accelMps2 = CSM_SPEC.spsThrustVacN / totalMassKg;
   return { errorMps: gained - deltaVMps, thrustN, accelMps2 };
 }
@@ -109,4 +109,9 @@ describe("a burn keyed into P40 gives the velocity on its PAD", () => {
       expect(burnSec[i] - burnSec[i - 1]).toBeLessThan(0.06);
     }
   }, 60_000);
+
+  it("only once every gimbal is at its keyed angle, roll too", () => {
+    // 120 degrees takes over 90 s, and ignition is 60 s away
+    expect(fly(2.37, 18_000, true, 120).thrustN).toHaveLength(0);
+  }, 30_000);
 });

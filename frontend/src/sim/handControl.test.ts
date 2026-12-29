@@ -50,6 +50,42 @@ describe("Columbia's stick in MANUAL", () => {
     expect(turnDeg(held.vehicle.attitude, later.vehicle.attitude)).toBeLessThan(5);
   });
 
+  it.each(["20", "30"])(
+    "turns the ship about its own axes in P%s, however far it has rolled",
+    (prog) => {
+      const sim = byHand(
+        "TRANSLUNAR_COAST",
+        "VERB",
+        "3",
+        "7",
+        "ENTR",
+        prog[0] as DskyKey,
+        "0",
+        "ENTR"
+      );
+      push(sim, { rollRateCmd: 1 });
+      sim.step(60); // Rolled about 100 degrees: the gimbals of pitch and yaw have changed places
+      push(sim, { rollRateCmd: 0 });
+      sim.step(20);
+      expect(sim.getSnapshot().agc.dsky.prog).toBe(prog);
+      push(sim, { pitchRateCmd: 1 });
+      sim.step(20);
+      const [yaw, pitch, roll] = rateDegPerSec(sim);
+      expect(pitch).toBeGreaterThan(1.2);
+      expect(Math.abs(yaw)).toBeLessThan(0.25);
+      expect(Math.abs(roll)).toBeLessThan(0.25);
+      push(sim, { pitchRateCmd: 0, yawRateCmd: 1 });
+      sim.step(30);
+      const after = rateDegPerSec(sim);
+      expect(after[0]).toBeGreaterThan(1.2);
+      expect(Math.abs(after[1])).toBeLessThan(0.25);
+      push(sim, { yawRateCmd: 0 });
+      sim.step(40);
+      expect(Math.max(...rateDegPerSec(sim).map(Math.abs))).toBeLessThan(0.3);
+    },
+    30_000
+  );
+
   it("turns the S-IVB's thrust in P15, and P15 burns on from there", () => {
     const attitudeAfter = (pitchRateCmd: number) => {
       const sim = byHand("TLI_BURN");

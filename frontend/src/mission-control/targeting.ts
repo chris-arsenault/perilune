@@ -444,6 +444,23 @@ function entryResiduals(p: EntryPrediction | null): readonly number[] | null {
 /** Vacuum perigee radius that meets the entry interface at the planned flight-path angle (m). */
 const ENTRY_PERIGEE_RADIUS_M = EARTH_RADIUS + 38_500;
 
+/**
+ * How far off the entry may be before the coast home has to be corrected. The CMC steers these
+ * misses out: entryGuidance.test.ts flies to the ship from entries at least this far off.
+ */
+const ENTRY_LEEWAY = { flightPathDeg: 0.3, downrangeM: 200_000, crossrangeM: 30_000 };
+
+/** The coast as it is comes to an entry from which the capsule can steer to the ship. */
+export function entersWithinLeeway(tracked: TrajectoryState): boolean {
+  const p = predictEntry(tracked);
+  return (
+    p !== null &&
+    Math.abs(p.flightPathDeg - CM_REENTRY_SPEC.targetEntryGammaDeg) < ENTRY_LEEWAY.flightPathDeg &&
+    Math.abs(p.downrangeMissM) < ENTRY_LEEWAY.downrangeM &&
+    Math.abs(p.crossrangeMissM) < ENTRY_LEEWAY.crossrangeM
+  );
+}
+
 /** Transearth injection to the entry corridor above the recovery ship. */
 export function targetTransearthInjection(
   tracked: TrajectoryState,

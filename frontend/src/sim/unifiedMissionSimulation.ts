@@ -345,13 +345,15 @@ const CAPSULE_MAX_ALTITUDE_M = 10_000_000;
 const PLATFORM_WATCH_SEC = 200;
 /** How long the crew stays after cutoff, or waits for a late ignition, before moving on (s). */
 const BURN_WATCH_SEC = 30;
+/** Automatic warp stays low for this long after somebody at the page presses a DSKY key (s). */
+const TYPING_PAUSE_SEC = 60;
+/** A burn lit by hand this close to the next one on the timetable is that burn (s). */
+const HAND_KEYED_EARLY_SEC = 3_600;
 /** Ignition time that never comes (s). */
 const NEVER_SEC = 1e9;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
 /** Largest gap between perilune and apolune in an orbit called circular (m). */
 const CIRCULAR_ORBIT_SPREAD_M = 30_000;
-/** Shortest SPS burn (s): P40 lights the engine and looks at its accelerometers 0.1 s later. */
-const SHORTEST_SPS_BURN_SEC = 0.1;
 /** The landing-site alignment Eagle's platform is given before undocking. */
 const LM_PLATFORM = landingSitePlatform(FLIGHT_PLAN.landingSec);
 /** S-IVB propellant left when the J-2 can no longer run (kg). */
@@ -405,6 +407,13 @@ const COAST_EXIT_BEFORE_CREW_SEC = 30;
 
 /** Slowest roll the crew takes for an established PTC (rad/s). */
 const PTC_ESTABLISHED_RAD_S = (0.2 * Math.PI) / 180;
+/**
+ * Rate on any axis under which the CMC has the ship held (rad/s). Its limit cycle stays below this
+ * in both configurations, and a long step leaves out the rest of that cycle.
+ */
+const HELD_RAD_S = (0.15 * Math.PI) / 180;
+/** Rate across the roll axis that the CMC goes on taking out in PTC: 3 of its counts (rad/s). */
+const PTC_WOBBLE_RAD_S = (0.33 * Math.PI) / 180;
 /** Lead time before the crew or the LVDC next acts at which EPO coast returns to 40 Hz ticks (s). */
 const EPO_COAST_EXIT_BEFORE_EVENT_SEC = 10;
 /** When the crew starts keying the injection PAD into P15, before ignition (s). */
@@ -903,6 +912,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private descentGivenUp = false;
   /** Burns still ahead that the crew keys into the CMC on this coast. */
   private coastBurns: CoastBurnId[] = [];
+  /** The last burn whose time went by without it, or that fell short: it may still be keyed in. */
+  private burnLeftUndone: CoastBurnId | null = null;
   /** The burn the crew has keyed in and is seeing through. */
   private keyedBurn: { readonly pad: ManeuverPad; lit: boolean; cutoffSec: number | null } | null =
     null;
@@ -1144,6 +1155,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         `NO ${BURN_NAMES[message.burn]} SOLUTION`,
         `Mission Control found no burn from this trajectory. ${delay}`
       );
+    } else if (message.kind === "BURN_NOT_NEEDED") {
+      this.recordEvent(
+        "PHASE",
+        "info",
+        `${BURN_NAMES[message.burn]} NOT NEEDED`,
+        `Mission Control: only ${message.deltaVMps.toFixed(2)} m/s is wanted, less than the SPS can give. The coast goes on without it. ${delay}`
+      );
     } else if (message.kind === "DESCENT_PAD") {
       this.recordEvent(
         "PHASE",
@@ -1290,6 +1308,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.lvdcCountedDown = false;
     this.lastDockingContactSec = null;
     this.coastBurns = [];
+    this.burnLeftUndone = null;
     this.keyedBurn = null;
     this.platformTurnedFor = null;
     this.mcc2DeltaVMps = null;
@@ -1784,6 +1803,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         doiBurnActive: this.keyedBurn?.lit ?? false,
       });
       if (this.isColumbiaFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
+      else if (alarmCode === null) this.timeScale = this.paceBurnInHand(this.timeScale);
+      if (!this.lmOrbit && this.cislunarMode !== "EPO_COAST") this.waitForCmc();
       return;
     }
 
@@ -1823,6 +1844,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         timeToNextEventSec: this.estimateReturnNextEventEtaSec(),
       });
       if (this.isColumbiaFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
+      if (this.returnMode === "LM_JETTISON" || this.returnMode === "TRANSEARTH_COAST") {
+        this.waitForCmc();
+      }
       return;
     }
 
@@ -2321,6 +2345,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   } | null {
     // Long steps do not carry the CMC's attitude loop, which the stick works through
     if (this.timeScale <= 16 || this.isColumbiaFlownByHand()) return null;
+    // Nor the keyboard, nor P40 turning the ship and lighting the engine
+    if (!this.lmOrbit && this.isBurnInHand()) return null;
+    const flownByCmc = !this.lmOrbit && this.cislunarMode !== "EPO_COAST";
+    if (flownByCmc && this.isCmcSettling()) return null;
 
     if (this.cislunarMode === "EPO_COAST") {
       if (this.isCrewBusy() || this.cislunarComputer.readProgramState().progId === 15) return null;
@@ -2420,7 +2448,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     const result = this.cislunarPhysics.stepCoast(hSec, {
       ptcRollActive: ptcActive,
-      ptcRollRateRadPerSec: this.cislunarStep.state.angularVelocityBodyRadPerSec[2],
+      freeTurnRadPerSec: this.driftRates(),
       holdTorqueBodyNm: holding?.rcsTorqueCmdBodyNm,
     });
     this.cislunarStep = result;
@@ -2555,6 +2583,26 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.operationMode === "MANUAL" &&
       this.reentryStep === null &&
       [input.pitchRateCmd, input.rollRateCmd, input.yawRateCmd, ...translation].some((c) => c !== 0)
+    );
+  }
+
+  /** Turn a long coast step carries on. Rates are the CMC's to remove, so none is dropped here. */
+  private driftRates(): Vec3 {
+    // What is left once held is a limit cycle about the attitude held, with no net turn
+    return this.cislunarComputer.isHoldingAttitude()
+      ? ZERO_VEC3
+      : this.cislunarStep.state.angularVelocityBodyRadPerSec;
+  }
+
+  /** The CMC is still damping a turn, or starting the PTC roll: too soon for long steps. */
+  private isCmcSettling(): boolean {
+    const [yaw, pitch, roll] = this.cislunarStep.state.angularVelocityBodyRadPerSec;
+    const across = Math.max(Math.abs(yaw), Math.abs(pitch));
+    if (this.cislunarComputer.isRollingForPtc()) {
+      return roll < PTC_ESTABLISHED_RAD_S || across > PTC_WOBBLE_RAD_S;
+    }
+    return (
+      this.cislunarComputer.isHoldingAttitude() && Math.max(across, Math.abs(roll)) > HELD_RAD_S
     );
   }
 
@@ -2781,22 +2829,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     this.coastBurns.shift();
-    if (!pad) this.reportMissingPad(burn);
     if (!pad) {
-      if (burn === "MCC5") this.finishReturnMidcourse(false);
-      return;
-    }
-    const smallestMps =
-      (SHORTEST_SPS_BURN_SEC * CSM_SPEC.spsThrustVacN) / this.cislunarStep.state.mass.totalMassKg;
-    // Under half of that, the burn would miss by more than leaving it out does
-    if (pad.deltaVMps < 0.5 * smallestMps) {
-      this.recordEvent(
-        "PHASE",
-        "info",
-        `${BURN_NAMES[burn]} NOT FLOWN — TOO SMALL FOR THE SPS`,
-        `${pad.deltaVMps.toFixed(2)} m/s is wanted. The SPS cannot give less than ${smallestMps.toFixed(2)} m/s at this weight.`
-      );
-      if (burn === "LOI2") this.enterLunarParkingOrbit();
+      if (!this.crewPads.isNotNeeded(burn)) this.reportMissingPad(burn);
+      else if (burn === "LOI2") this.enterLunarParkingOrbit();
       if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
     }
@@ -2832,6 +2867,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       }
     } else {
       if (burn.lit || missionTimeSec < burn.pad.tIgnSec + BURN_WATCH_SEC) return;
+      // Somebody may be keying it for later than the PAD says, or P40 waiting for that time.
+      if (this.isTurningPlatform() || this.isBurnInHand()) return;
       this.recordEvent(
         "ALARM",
         "warn",
@@ -2839,8 +2876,29 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "The ignition time passed and the engine did not light."
       );
       this.cislunarMode = id === "LOI2" ? "LOI2_COAST" : "AGC_TLI_TDE_COAST";
+      this.burnLeftUndone = id === "LOI1" || id === "LOI2" ? id : "MCC2";
     }
     this.keyedBurn = null;
+  }
+
+  /**
+   * The engine lit for a burn the crew's timetable was not following: keyed ahead of it, or after
+   * the ignition time had passed. Follow it to its cutoff like any other.
+   */
+  private takeUpHandKeyedBurn(): typeof this.keyedBurn {
+    const now = this.cislunarStep.state.missionTimeSec;
+    const offSec = (burn: CoastBurnId) => Math.abs(this.coastBurnTimeSec(burn) - now);
+    const next = this.coastBurns[0];
+    const late = this.burnLeftUndone;
+    let id = next && offSec(next) < HAND_KEYED_EARLY_SEC ? next : null;
+    if (late && (!id || offSec(late) < offSec(id))) id = late;
+    const pad = id && this.crewPads.pad(id);
+    if (!id || !pad) return null;
+    if (id === next) this.coastBurns.shift();
+    if (id === late) this.burnLeftUndone = null;
+    if (id === "LOI1") this.cislunarMode = "LOI1_AGC";
+    else if (id === "LOI2") this.cislunarMode = "LOI2_AGC";
+    return { pad, lit: true, cutoffSec: null };
   }
 
   private checkLunarCapture(): void {
@@ -2848,6 +2906,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const orbit = computeLunarOrbitElements(positionEnuM, velocityEnuMps, missionTimeSec);
     if (!orbit.isClosedOrbit) {
       this.cislunarMode = "AGC_TLI_TDE_COAST";
+      this.burnLeftUndone = "LOI1";
       this.recordEvent(
         "ALARM",
         "warn",
@@ -3384,6 +3443,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     if (c.engineIgnited && !this.prevCislunarIgnited) {
       this.prevCislunarEngine = c.activeEngine;
+      if (c.activeEngine === "SPS") this.keyedBurn ??= this.takeUpHandKeyedBurn();
       const keyed = this.keyedBurn;
       if (keyed) keyed.lit = true;
       const label =
@@ -3542,8 +3602,31 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { stackConfig } = this.cislunarStep.cislunar;
     if (stackConfig === "SIVB_STACK") return this.injectionFlown ? "TDE_DOCKING" : "TLI_BURN";
     if (stackConfig === "CSM_FREE_TDE") return "TDE_DOCKING";
+    // P30 or P40 left running with nobody working on a burn is a coast like any other.
+    const idle = !this.keyedBurn && !this.cislunarStep.cislunar.engineIgnited;
+    if (phase === "MCC_BURN" && idle && !this.isBurnInHand()) return "TRANSLUNAR_COAST";
     // P20 left running after the job is done is only holding attitude.
     return phase === "TDE_DOCKING" && !this.dockingPilot.flying ? "TRANSLUNAR_COAST" : phase;
+  }
+
+  /** Automatic warp stays where every autopilot pass is run while the CMC steadies the ship. */
+  private waitForCmc(): void {
+    if (this.isCmcSettling()) this.timeScale = Math.min(this.timeScale, 8);
+  }
+
+  /** Automatic warp that lets the CMC keep up with the keys, and stops for the keyed ignition. */
+  private paceBurnInHand(timeScale: number): number {
+    const { state, cislunar } = this.cislunarStep;
+    if (this.lmOrbit || cislunar.engineIgnited) return timeScale;
+    const key = this.lastKeypress;
+    const typing =
+      key?.by === "USER" && state.missionTimeSec - key.missionTimeSec < TYPING_PAUSE_SEC;
+    if (!this.isBurnInHand()) return typing ? Math.min(timeScale, 8) : timeScale;
+    const tIgnSec = this.cislunarComputer.readPendingBurn()?.tIgnSec ?? null;
+    if (tIgnSec === null) return Math.min(timeScale, 8);
+    const waitSec = tIgnSec - state.missionTimeSec;
+    if (waitSec > PAD_ENTRY_LEAD_SEC) return 64;
+    return Math.min(timeScale, waitSec > 60 ? 8 : 1);
   }
 
   private estimateTimeToNextCislunarEventSec(): number | null {
@@ -6043,7 +6126,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (!this.returnCsm) return null;
     if (this.returnCoastElapsedSec < 8.0) return null;
 
-    if (this.isTurningPlatform()) return null;
+    if (this.isTurningPlatform() || this.isReturnCrewTyping() || this.isCmcSettling()) return null;
     const crewStartSec = this.nextCrewStartSec();
     const beforeCrew =
       crewStartSec === null
@@ -6090,12 +6173,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return null;
   }
 
+  private isReturnCrewTyping(): boolean {
+    return this.operationMode === "AUTO" && this.returnCrew.isTyping(this.returnTimeSec);
+  }
+
   private stepReturnHighWarpSubstep(hSec: number): number {
     const tBefore = this.returnTimeSec;
-    const farFromMoon = this.cislunarStep.cislunar.moonDistanceM > LUNAR_SOI_RADIUS_M;
     this.followReturnCsm(
       this.cislunarPhysics.stepCoast(hSec, {
-        ptcRollActive: this.returnMode === "TRANSEARTH_COAST" && farFromMoon,
+        ptcRollActive: this.cislunarComputer.isRollingForPtc(),
+        freeTurnRadPerSec: this.driftRates(),
       })
     );
     this.stepReturnCompanion(tBefore, hSec);
@@ -6346,11 +6433,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     else this.finishReturnMidcourse(true);
   }
 
-  private keyReturnCoastMonitor(id: string): void {
+  private keyReturnCoastMonitor(id: string, keys: readonly DskyKey[]): void {
     this.returnCrew.scheduleProcedure({
       id,
       missionTimeSec: this.returnTimeSec + 1.0,
-      keys: REENTRY_MILESTONE_KEYS.P00_COAST_MONITOR,
+      keys,
     });
   }
 
@@ -6358,10 +6445,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { positionEnuM, velocityEnuMps, missionTimeSec } = this.cislunarStep.state;
     const gained = `CMC P40 cut off after ${this.cislunarComputer.readAccumulatedDeltaVMps().toFixed(1)} m/s on its accelerometers (${Math.round(this.propTree.spsPropKg)} kg SPS prop remaining).`;
     this.returnCoastElapsedSec = 0;
-    this.keyReturnCoastMonitor("return-post-tei-p00-n62");
+    const stuck = computeLunarOrbitElements(
+      positionEnuM,
+      velocityEnuMps,
+      missionTimeSec
+    ).isClosedOrbit;
+    const { P00_COAST_MONITOR, P00_COAST_PTC } = REENTRY_MILESTONE_KEYS;
+    this.keyReturnCoastMonitor(
+      "return-post-tei-p00-n62",
+      stuck ? P00_COAST_MONITOR : P00_COAST_PTC
+    );
     this.triggerReturnCallout("TEI_CUTOFF", this.returnTimeSec, this.returnGetSec);
 
-    if (computeLunarOrbitElements(positionEnuM, velocityEnuMps, missionTimeSec).isClosedOrbit) {
+    if (stuck) {
       this.returnMode = "LM_JETTISON";
       this.refreshReturnPrediction();
       this.recordEvent(
@@ -6398,7 +6494,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnCoastElapsedSec = 0;
     this.returnMccCompleted = true;
     this.refreshReturnPrediction();
-    this.keyReturnCoastMonitor("return-post-mcc-p00-n62");
+    this.keyReturnCoastMonitor("return-post-mcc-p00-n62", REENTRY_MILESTONE_KEYS.P00_COAST_PTC);
     if (flown) {
       this.returnMccDeltaVMps = this.cislunarComputer.readAccumulatedDeltaVMps();
       this.triggerReturnCallout("MCC_RETURN", this.returnTimeSec, this.returnGetSec);
@@ -6440,7 +6536,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const burn = this.cislunarComputer.readPendingBurn();
     if (!burn) return false;
     if (burn.tIgnSec === null) return this.operationMode === "MANUAL";
-    return this.returnTimeSec < burn.tIgnSec + BURN_WATCH_SEC;
+    return this.cislunarStep.state.missionTimeSec < burn.tIgnSec + BURN_WATCH_SEC;
   }
 
   private workReturnBurns(): void {

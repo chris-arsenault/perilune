@@ -398,6 +398,14 @@ function generateCislunarErasableEquates(): string {
     .join("\n");
 }
 
+/**
+ * How much earlier P40 stops the SPS than its pulse count says (cs). Without it the cutoff is 20 to
+ * 28 ms late on average: a count of whole pulses is half a pulse behind, and the count and the
+ * engine command each cross the hardware interface at its next 25 ms pass. The SPS model has no
+ * tail-off, so nothing is allowed for that.
+ */
+const SPS_CUTOFF_LEAD_CS = 2;
+
 /** `V25 N93`: platform torquing angles, a load only the CMC takes. */
 const CMC_NOUN_TESTS = `        CA      DSKY_NOUN
         AD      PM_N93
@@ -1441,7 +1449,7 @@ CD_GUIDED:
         BZF     CD_COAST
         CA      SUBPHASE
         AD      DM_SP_ORBIT
-        BZF     CD_ZERO_ACT
+        BZF     CD_LATCH
         BZMF    CD_NOT_ENTRY
         AD      DM_EXT_OFS
         BZF     CD_NOT_ENTRY            # 16, 17: P40 for a keyed burn
@@ -1711,28 +1719,46 @@ CD_MAN_RCS:
         TS      GIMB_Y_INT
         TCF     CD_PACK_OUT
 
-# P00: spin up to the PTC roll rate once asked for, then let the ship turn by itself
+# P00: hold the attitude, or once asked for, roll at the PTC rate with no other turn
 CD_COAST:
-        CA      ZERO
-        TS      RCS_R_INT
         CA      PTC_FLG
-        BZF     CD_ZERO_ACT
+        BZF     CD_LATCH
+        CA      ZERO
+        TS      GIMB_P_INT
+        TS      GIMB_Y_INT
+        TS      I_TMP0                  # No attitude to hold in pitch and yaw, only their rates
         CA      D_PTC_RATE
         SU      DAP_RATE_Z
-        BZMF    CD_ZERO_ACT
+        BZMF    CO_FAST
+        TCF     CO_FIRE
+CO_FAST:
+        AD      D_THREE                 # Let a small excess turn on, as one pulse gives more
+        BZMF    CO_SLOW
+        CA      ZERO
+        TCF     CO_ROLL
+CO_SLOW:
+        CA      D_PTC_RATE
+        SU      DAP_RATE_Z
+CO_FIRE:
         MP      D_MUL8
         LXCH    I_TMP3
         CA      I_TMP3
         TC      CD_CLAMP_63
+CO_ROLL:
         TS      RCS_R_INT
         TS      DAP_FIRE_Z
-        CA      ZERO
-        TS      GIMB_P_INT
-        TS      GIMB_Y_INT
+        CA      DAP_RATE_Y
+        TS      I_TMP1
+        TC      CD_PY_CTRL
         TS      RCS_P_INT
+        TS      DAP_FIRE_Y
+        CA      ZERO
+        TS      I_TMP0
+        CA      DAP_RATE_X
+        TS      I_TMP1
+        TC      CD_PY_CTRL
         TS      RCS_Y_INT
         TS      DAP_FIRE_X
-        TS      DAP_FIRE_Y
         TCF     CD_PACK_OUT
 
 CD_ZERO_ACT:
@@ -2695,6 +2721,12 @@ KP_SET_P30:
         AD      YM_EXTDV
         BZF     KP_P30_SEL
         CA      SUBPHASE
+        AD      YM_EXTSLEW
+        BZF     KP_P30_SEL              # Back from P40 to key again: it is not a place to resume
+        CA      SUBPHASE
+        AD      YM_EXTBURN
+        BZF     KP_P30_SEL
+        CA      SUBPHASE
         TS      EXT_RET                 # Resume here once the burn is over
 KP_P30_SEL:
         CA      Y_P30
@@ -2854,6 +2886,8 @@ YM_V79:         DEC     -79
 YM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 Y_FOUR:         DEC     4
 YM_EXTDV:       DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
+YM_EXTSLEW:     DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
+YM_EXTBURN:     DEC     ${-CISLUNAR_SUBPHASE.EXT_BURN}
 Y_SP_EXTSLEW:   DEC     ${CISLUNAR_SUBPHASE.EXT_SLEW}
 Y_P15:          DEC     15
 YM_P15:         DEC     -15
@@ -3164,10 +3198,10 @@ PX_TIME:
         CA      ZERO
         LXCH    M_TMP1
         DV      PX_SUM
+        AD      PM_LEAD
         TS      M_TMP0
         BZMF    PX_END                  # Nothing left to gain
-        # Stop the engine by TIME3 if that comes before the next pass. The SPS model has no
-        # tail-off, so there is none to allow for.
+        # Stop the engine by TIME3 if that comes before the next pass
         INHINT
         CA      TIME3
         AD      M_TMP0
@@ -3233,6 +3267,7 @@ ${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}PM_16:          DEC     ${
 P_SP_BURN:      DEC     ${CISLUNAR_SUBPHASE.EXT_BURN}
 PM_15:          DEC     -15
 PM_40:          DEC     -40
+PM_LEAD:        DEC     ${-SPS_CUTOFF_LEAD_CS}
 PM_MAX:         DEC     -16383
 P_EIGHT:        DEC     8
 P_SPS_ON:       OCT     01400           # SPS selected, ignition

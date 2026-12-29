@@ -5,6 +5,7 @@ import type { BurnId, DescentPad, EntryPad, GroundMessage, ManeuverPad } from ".
 export class PadBook {
   readonly #pads = new Map<BurnId, ManeuverPad>();
   readonly #ruledOut = new Set<BurnId>();
+  readonly #notNeeded = new Set<BurnId>();
   #descent: DescentPad | null = null;
   #entry: EntryPad | null = null;
 
@@ -12,9 +13,11 @@ export class PadBook {
     if (message.kind === "MANEUVER_PAD") {
       this.#pads.set(message.burn, message);
       this.#ruledOut.delete(message.burn);
-    } else if (message.kind === "NO_BURN") {
+      this.#notNeeded.delete(message.burn);
+    } else if (message.kind === "NO_BURN" || message.kind === "BURN_NOT_NEEDED") {
       this.#pads.delete(message.burn);
       this.#ruledOut.add(message.burn);
+      if (message.kind === "BURN_NOT_NEEDED") this.#notNeeded.add(message.burn);
     } else if (message.kind === "DESCENT_PAD") {
       this.#descent = message;
     } else if (message.kind === "ENTRY_PAD") {
@@ -32,6 +35,11 @@ export class PadBook {
 
   public entryPad(): EntryPad | null {
     return this.#entry;
+  }
+
+  /** Mission Control said the coast is good enough without this burn. */
+  public isNotNeeded(burn: BurnId): boolean {
+    return this.#notNeeded.has(burn);
   }
 
   /** Whether Mission Control has answered for this burn, with a PAD or without one. */

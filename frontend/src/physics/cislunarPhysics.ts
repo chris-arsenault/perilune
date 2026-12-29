@@ -212,6 +212,8 @@ export interface CislunarCoastOptions {
   readonly ptcRollActive?: boolean;
   /** PTC roll angular rate about body `+Z` (rad / s; default `0.3 deg/s`). */
   readonly ptcRollRateRadPerSec?: number;
+  /** The turn the body has, on body axes (rad / s), carried on unchanged. Replaces the PTC roll rate. */
+  readonly freeTurnRadPerSec?: Vec3;
   /**
    * Attitude control torque held over the step, on body axes (N*m). With it the attitude is
    * integrated as the turning body it is. Without it the body is taken to hold still or roll.
@@ -1421,7 +1423,12 @@ export class CislunarPhysicsEngine {
     const ptcRate = this.ptcRollActive
       ? finiteOrZero(opts?.ptcRollRateRadPerSec ?? DEFAULT_PTC_ROLL_RATE_RAD_S)
       : 0;
-    if (!holdTorque) this.omegaBody = [0, 0, ptcRate];
+    const freeTurn = this.latched ? undefined : opts?.freeTurnRadPerSec;
+    const turn: Vec3 = freeTurn
+      ? [finiteOrZero(freeTurn[0]), finiteOrZero(freeTurn[1]), finiteOrZero(freeTurn[2])]
+      : [0, 0, ptcRate];
+    const turnRate = vecNorm(turn);
+    if (!holdTorque) this.omegaBody = turn;
 
     // Turn off any active RCS plume flags cleanly
     for (let i = 0; i < this.rcsJets.length; i++) {
@@ -1454,10 +1461,10 @@ export class CislunarPhysicsEngine {
       this.velEci = next.vel;
       if (holdTorque) this.turnUnderTorque(h, holdTorque);
 
-      // Analytic unit-norm PTC roll about body +Z (zero quaternion drift over 75h coast)
-      if (Math.abs(ptcRate) > 1e-12) {
+      // Analytic unit-norm turn, mostly the PTC roll (zero quaternion drift over 75h coast)
+      if (!holdTorque && turnRate > 1e-12) {
         this.attitude = quatNormalize(
-          quatMul(this.attitude, quatFromAxisAngle([0, 0, 1], ptcRate * h))
+          quatMul(this.attitude, quatFromAxisAngle(vecScale(turn, 1 / turnRate), turnRate * h))
         );
       }
 

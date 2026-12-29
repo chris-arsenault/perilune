@@ -11,6 +11,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     const cmc = guardCmcMemory();
     onTestFinished(cmc.remove);
     const sim = new UnifiedMissionSimulation("FULL_MISSION");
+    cmc.startOver(); // The launch data are in: hands off from here
     let snap = sim.getSnapshot();
 
     // 1. Initial pad state on LC-39A T+0
@@ -119,7 +120,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
           sawLoi2 = true;
           // One computer from the pad to here, and nothing but its own program wrote its memory
           expect([...cmc.outsideWrites]).toEqual([]);
-          expect(cmc.powerUps).toBe(1);
+          expect(cmc.powerUps).toBe(0);
         }
         if (snap.phase === "LM_UNDOCKING") {
           if (!sawLmUndocking) {

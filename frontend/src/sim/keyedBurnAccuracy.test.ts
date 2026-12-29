@@ -84,6 +84,19 @@ describe("a burn keyed into P40 gives the velocity on its PAD", () => {
     60_000
   );
 
+  it.each([
+    { spsKg: 18_000, docked: true },
+    { spsKg: 1_500, docked: false },
+  ])(
+    "neither long nor short on average, with $spsKg kg aboard, docked: $docked",
+    ({ spsKg, docked }) => {
+      const burns = Array.from({ length: 16 }, (_, i) => fly(2 + 0.137 * i, spsKg, docked));
+      const meanMps = burns.reduce((sum, { errorMps }) => sum + errorMps, 0) / burns.length;
+      expect(Math.abs(meanMps / burns[0].accelMps2)).toBeLessThan(0.014);
+    },
+    60_000
+  );
+
   it("on the scale of a lunar orbit insertion", () => {
     const { errorMps, accelMps2 } = fly(203, 18_000, true);
     expect(Math.abs(errorMps)).toBeLessThan(allowedMps(accelMps2));

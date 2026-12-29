@@ -43,6 +43,7 @@
 import { assembleAgc, toAgcDP } from "../agc";
 import { AGC_PIPA_PULSE_MPS, type AgcRomImage } from "../contracts";
 import {
+  CMC_POINTING_SOURCE,
   IGNITION_COUNTDOWN_SOURCE,
   KEYED_BURN_ABS_SOURCE,
   KEYED_BURN_CONSTANTS_SOURCE,
@@ -3219,7 +3220,7 @@ PX_SLEW:
         CA      EXT_VG_LO
         TS      VG_LO
 
-${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
+${IGNITION_COUNTDOWN_SOURCE}${CMC_POINTING_SOURCE}PX_IGNITE:
         CA      ZERO
         TS      GIMB_P_ACC
         TS      GIMB_Y_ACC

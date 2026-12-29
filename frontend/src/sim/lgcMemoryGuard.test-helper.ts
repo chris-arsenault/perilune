@@ -77,8 +77,12 @@ export function guardLgcMemory(): LgcMemoryGuard {
 
   /** An input to a counter: expected if hardware can do it to that counter. */
   const input = (cpu: AgcCpu, addr: number, allowed: ReadonlySet<number>, write: () => void) => {
-    write();
     const before = expected.get(cpu);
+    // Before the input hides it: has the cell been changed since it was last seen?
+    if (before && cpu.memory.erasable[addr] !== before[addr]) {
+      guard.outsideWrites.add(addr.toString(8));
+    }
+    write();
     if (!before) return;
     if (!allowed.has(addr)) guard.outsideWrites.add(addr.toString(8));
     before[addr] = cpu.memory.erasable[addr];

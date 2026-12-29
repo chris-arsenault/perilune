@@ -42,6 +42,8 @@ export class LgcBench {
   readonly lgc = new LuminaryLgcHarness();
   readonly #receiver = new UplinkReceiver();
   readonly #vehicle: VehicleState6Dof;
+  /** A landing probe has touched the ground. */
+  contactLight = false;
 
   /** `orbit` gives the true state; the platform is aligned with the landing site at `alignSec`. */
   constructor(
@@ -96,7 +98,11 @@ export class LgcBench {
     const { CDUX_CMD, CDUY_CMD, CDUZ_CMD } = FSW_ERASABLE;
     const gimbalAnglesRad: Vec3 = [angle(CDUX_CMD), angle(CDUY_CMD), angle(CDUZ_CMD)];
     const { imu } = this.#vehicle;
-    this.lgc.pushSensors({ ...this.#vehicle, imu: { ...imu, gimbalAnglesRad } }, pipaPulses);
+    const { contactLight } = this;
+    this.lgc.pushSensors(
+      { ...this.#vehicle, contactLight, imu: { ...imu, gimbalAnglesRad } },
+      pipaPulses
+    );
   }
 
   run(
@@ -132,11 +138,15 @@ export class LgcBench {
     }
   }
 
-  /** Remember the computer as it is; the returned function goes back to that. */
+  /** Remember the computer and its inputs as they are; the returned function goes back to that. */
   checkpoint(): () => void {
     const cpu = saveFields(this.cpu);
     const memory = saveFields(this.cpu.memory);
+    const { contactLight } = this;
+    const { engineStop } = this.lgc.switches.input;
     return () => {
+      this.contactLight = contactLight;
+      this.lgc.switches.input.engineStop = engineStop;
       restoreFields(this.cpu, cpu);
       restoreFields(this.cpu.memory, memory);
     };

@@ -414,17 +414,10 @@ PG_AT_TIG:
         BZMF    P63_REFUSE_T            # 3 s late and still not pointed
         READ    CHAN_MODE_FLAGS         # Only PGNS AUTO turns the ship to where guidance wants
         MASK    Q_MODE_MASK
-        BZF     PG_CHK_ROLL
+        BZF     PG_POINTED
         TCF     ON_DONE
-PG_CHK_ROLL:
-        CA      DAP_ERR_X
-        TC      ON_ABS
-        AD      QM_455
-        BZMF    PG_CHK_PITCH
-        TCF     ON_DONE
-PG_CHK_PITCH:
-        CA      DAP_ERR_Y
-        TC      ON_ABS
+PG_POINTED:
+        CA      ATT_OFF
         AD      QM_455
         BZMF    PG_IGNITE
         TCF     ON_DONE

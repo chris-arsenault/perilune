@@ -79,6 +79,7 @@ import {
 } from "../physics";
 import {
   formatAlarmCode,
+  P63_REFUSAL_ALARMS,
   programAlarmMeaning,
   AgcChannelIds,
   CISLUNAR_LOI_STAGE,
@@ -726,10 +727,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private descentPadKeyedSec: number | null = null;
   /** P63 was running in orbit when last seen, on its way to ignition. */
   private eagleInP63 = false;
+  /** Why P63 last ended before ignition, unless it has been selected again since. */
+  private p63Ended: string | null = null;
   /** Last LGC alarm logged in orbit, with the restart count then. */
   private eagleAlarm: { readonly code: number; readonly restarts: number } | null = null;
   /** Powered descent has a scheduled ignition that has not happened yet. */
   private awaitingPdi = false;
+  /** The descent leg has logged that the ignition time passed without a burn. */
+  private descentGivenUp = false;
   /** Burns still ahead that the crew keys into the CMC on this coast. */
   private coastBurns: CoastBurnId[] = [];
   /** The burn the crew has keyed in and is seeing through. */
@@ -892,6 +897,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.descentPadKeyedSec = null;
     this.awaitingPdi = false;
     this.eagleInP63 = false;
+    this.p63Ended = null;
     this.eagleAlarm = null;
   }
 
@@ -2686,6 +2692,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "LM-5 EAGLE UNDOCKING — COLUMBIA & EAGLE SEPARATE",
       `LM-5 Eagle undocked from CSM-107 Columbia at alt ${(this.cislunarStep.cislunar.moonAltitudeM / 1000).toFixed(1)} km; unfolding landing gear. Eagle's own computer is in control, idling in P00.`
     );
+    const { gimbalAnglesRad, gimbalLockWarning } = this.lmOrbit.state.imu;
+    if (gimbalLockWarning) {
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "EAGLE UNDOCKED NEAR GIMBAL LOCK",
+        `Eagle's platform has its middle gimbal at ${(gimbalAnglesRad[2] * RAD_TO_DEG).toFixed(0)}°, beyond the 70° warning. At 90° it cannot hold its alignment.`
+      );
+    }
   }
 
   /** Eagle under its own computer, from undocking to powered descent. */
@@ -2876,16 +2891,31 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
   }
 
-  /** Why P63 stopped before ignition, from what the panel shows. */
+  /** Why P63 stopped before ignition, from the downlink and the panel. */
   private p63EndReason(): string {
-    const { alarmCode } = this.descentComputer.readProgramState();
-    if (alarmCode !== null) {
-      const { name, detail } = programAlarmMeaning(alarmCode);
-      return `The LGC gave up P63 with alarm ${formatAlarmCode(alarmCode)}: ${name}. ${detail}`;
+    // The LGC drops the ignition time when it gives up P63, but not when the crew leaves it.
+    if (this.descentComputer.readDescentPreparation().hasIgnitionTime) {
+      return "The crew left P63 for P00 before ignition.";
     }
-    return this.descentComputer.switches.input.engineStop
-      ? "ENGINE STOP ended P63 before ignition."
-      : "P63 was left for P00 before ignition.";
+    const { alarmCode } = this.descentComputer.readProgramState();
+    if (!this.descentComputer.switches.input.engineStop && alarmCode !== null) {
+      if (P63_REFUSAL_ALARMS.has(alarmCode)) {
+        const { name, detail } = programAlarmMeaning(alarmCode);
+        return `The LGC gave up P63 with alarm ${formatAlarmCode(alarmCode)}: ${name}. ${detail}`;
+      }
+    }
+    return "ENGINE STOP ended P63 before ignition.";
+  }
+
+  /** Log it when P63 ends before ignition. The crew can still select it again. */
+  private watchP63(inP63: boolean): void {
+    if (inP63) {
+      this.p63Ended = null;
+    } else if (this.eagleInP63) {
+      this.p63Ended = this.p63EndReason();
+      this.recordEvent("ALARM", "warn", "P63 ENDED BEFORE IGNITION", this.p63Ended);
+    }
+    this.eagleInP63 = inP63;
   }
 
   /** Watch Eagle's orbit, and follow it into powered descent once P63 is flying. */
@@ -2907,11 +2937,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.performHandoff2CislunarToDescent(lm);
       return;
     }
+    this.watchP63(lgc.inP63);
     if (this.cislunarMode !== "DOI_COAST_TO_PDI") return;
 
     this.eagleGroundLoop(lm);
-    if (this.eagleInP63 && !lgc.inP63) this.giveUpDescent(this.p63EndReason());
-    this.eagleInP63 = lgc.inP63;
     if (lgc.inP63 || this.cislunarMode !== "DOI_COAST_TO_PDI") return;
 
     const pad = this.crewPads.descent;
@@ -2919,19 +2948,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       (pad?.tIgnSec ?? this.pdiEstimatedTimeSec ?? missionTimeSec) + BURN_WATCH_SEC;
     if (missionTimeSec < lastChanceSec) return;
     this.giveUpDescent(
-      !pad
-        ? "No descent PAD reached Eagle."
-        : lgc.hasStateVector && lgc.hasLandingSite
-          ? "The ignition time passed and P63 was not running."
-          : "The LGC has no state vector and landing site from Mission Control, so it cannot run P63."
+      this.p63Ended ??
+        (!pad
+          ? "No descent PAD reached Eagle."
+          : lgc.hasStateVector && lgc.hasLandingSite
+            ? "The ignition time passed and P63 was not running."
+            : "The LGC has no state vector and landing site from Mission Control, so it cannot run P63.")
     );
   }
 
   private giveUpDescent(reason: string): void {
-    this.awaitingPdi = false;
     if (this.activeLeg === "CISLUNAR") this.cislunarMode = "LM_ORBIT";
     this.pdiEstimatedTimeSec = null;
-    this.recordEvent("ALARM", "warn", "NO POWERED DESCENT", `${reason} Eagle stays in orbit.`);
+    this.recordEvent("ALARM", "warn", "NO POWERED DESCENT", `${reason} Eagle is still in orbit.`);
   }
 
   /**
@@ -2969,6 +2998,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { tIgnSec } = this.descentComputer.readDescentPreparation();
     this.pdiStartTimeSec = tIgnSec;
     this.awaitingPdi = true;
+    this.descentGivenUp = false;
     this.hasLiveCsmCompanion = true;
     this.cachedCsmCompanionEnu = handoff.csmCompanion;
 
@@ -3005,10 +3035,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       );
       return;
     }
-    // P63 stays the program from average-G to ignition, unless it is given up.
-    if (this.descentComputer.readProgramState().progId !== 63) {
-      this.giveUpDescent(this.p63EndReason());
-    }
+    // P63 stays the program from average-G to ignition, unless it ends early.
+    const inP63 = this.descentComputer.readProgramState().progId === 63;
+    this.watchP63(inP63);
+    if (inP63 || this.p63Ended === null || this.descentGivenUp) return;
+    if (missionTimeSec < this.pdiStartTimeSec + BURN_WATCH_SEC) return;
+    this.descentGivenUp = true;
+    this.giveUpDescent(this.p63Ended);
   }
 
   private getCislunarLvdcAuthority(): LvdcAuthority {

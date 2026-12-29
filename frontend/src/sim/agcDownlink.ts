@@ -37,6 +37,8 @@ import {
   getLocalUpUnitEnu,
   getSurfaceEnuZ,
   mat3Transpose,
+  quatConj,
+  quatMul,
   quatRotateVec,
   vecDistance,
   vecScale,
@@ -377,6 +379,8 @@ export function readDescentPreparation(cpu: AgcCpu): {
   readonly hasLandingSite: boolean;
   /** P63 is selected and has not lit the engine yet. */
   readonly inP63: boolean;
+  /** An ignition time is loaded. The LGC drops it when it gives up P63 itself. */
+  readonly hasIgnitionTime: boolean;
   /** Keyed ignition time (s). */
   readonly tIgnSec: number;
   /** Average-G navigation is running and P63 is counting down to ignition. */
@@ -387,6 +391,7 @@ export function readDescentPreparation(cpu: AgcCpu): {
     hasStateVector: e[ORBIT_NAV_ERASABLE.HAVE_SV] !== 0,
     hasLandingSite: e[ORBIT_NAV_ERASABLE.HAVE_LS] !== 0,
     inP63: e[ORBIT_NAV_ERASABLE.P63_PH] !== 0,
+    hasIgnitionTime: e[FSW_ERASABLE.HAVE_TIG] !== 0,
     tIgnSec: fromAgcDP(e[FSW_ERASABLE.EXT_TIG_HI], e[FSW_ERASABLE.EXT_TIG_LO]) / 100,
     averageG: e[ORBIT_NAV_ERASABLE.P63_PH] === P63_STAGE.AVERAGE_G,
   };
@@ -413,7 +418,11 @@ export function readOrbitGuidance(
     quatRotateVec(commandedAttitude, [0, 0, 1]),
     vehicle.dps.thrustN
   );
-  const errorDeg = (addr: number) => fromAgc15(e[addr]) / FSW_SCALES.CDU_LSB_PER_DEG;
+  // The whole turn still to make. The autopilot's own error cells are cut short during a turn.
+  const [w, x, y, z] = quatMul(quatConj(vehicle.attitude), commandedAttitude);
+  const sine = Math.hypot(x, y, z);
+  const degPerSine =
+    sine < 1e-9 ? 0 : ((2 * Math.atan2(sine, Math.abs(w)) * Math.sign(w || 1)) / sine) * RAD_TO_DEG;
   return {
     program: clampProgramId(fromAgc15(e[FSW_ERASABLE.PROG_ID])),
     tgoSec: Math.max(0, fromAgc15(e[FSW_ERASABLE.TGO_SEC])),
@@ -426,11 +435,7 @@ export function readOrbitGuidance(
     lpdAngleDeg: 0,
     lpdTargetEnuM: moonPositionEciM,
     redesignationOffsetEnuM: [0, 0],
-    attitudeErrorDeg: [
-      errorDeg(FSW_ERASABLE.DAP_ERR_X),
-      errorDeg(FSW_ERASABLE.DAP_ERR_Y),
-      errorDeg(FSW_ERASABLE.DAP_ERR_Z),
-    ],
+    attitudeErrorDeg: [x * degPerSine, y * degPerSine, z * degPerSine],
   };
 }
 

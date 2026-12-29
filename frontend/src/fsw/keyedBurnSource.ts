@@ -377,7 +377,10 @@ PX_AT_TIG:
         CA      PX_T_LO
         AD      P_300
         BZMF    PX_REFUSE
-        CA      DAP_ERR_X
+`;
+
+/** The CMC's pointing check: ignites within 5 degrees in pitch and yaw. Follows the countdown. */
+export const CMC_POINTING_SOURCE = `        CA      DAP_ERR_X
         TC      PX_ABS
         AD      PM_455
         BZMF    PX_CHK_PITCH

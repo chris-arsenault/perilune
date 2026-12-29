@@ -773,24 +773,43 @@ ASCDAP_ENTRY:
         READ    CHAN_MODE_FLAGS
         MASK    A_MODE_MASK
         TS      I_TMP7                  # 0 AUTO, 4 attitude hold, 14 octal manual
+        BZF     AD_AXES
+        # While the stick is out of detent on any axis, the attitude to hold is wherever the ship is.
+        # One turn of the ship moves all three gimbals
+        CA      P_RHC
+        TC      AD_DETENT
+        BZMF    AD_STK_Q
+        TCF     AD_FOLLOW
+AD_STK_Q:
+        CA      Q_RHC
+        TC      AD_DETENT
+        BZMF    AD_STK_R
+        TCF     AD_FOLLOW
+AD_STK_R:
+        CA      R_RHC
+        TC      AD_DETENT
+        BZMF    AD_AXES
+AD_FOLLOW:
+        CA      CDUX
+        TS      CDUX_CMD
+        CA      CDUY
+        TS      CDUY_CMD
+        CA      CDUZ
+        TS      CDUZ_CMD
+        CA      ZERO
+        TS      DAP_ERR_X
+        TS      DAP_ERR_Y
+        TS      DAP_ERR_Z
+AD_AXES:
         CA      A_AXIS2
 AD_AXIS:
         TS      AD_I
-        # Rate over the last 100 ms, in sixteenths of a CDU unit
+        # Rate over the last 100 ms about this axis of the ship, in sixteenths of a CDU unit
         INDEX   AD_I
-        CA      CDUX
-        TS      I_TMP1
-        EXTEND
-        INDEX   AD_I
-        MSU     CDUX_PREV
-        INDEX   AD_I
-        TS      DAP_RATE_X
+        CA      DAP_RATE_X
         TC      AD_LIM1000
         MP      A_16
         LXCH    I_TMP2
-        CA      I_TMP1
-        INDEX   AD_I
-        TS      CDUX_PREV
         # What it should be by now: the jets and the disturbance have worked on it
         INDEX   AD_I
         CA      APX
@@ -815,14 +834,8 @@ AD_AXIS:
         INDEX   AD_I
         ADS     DHX
 
-        # Attitude error
         INDEX   AD_I
-        CA      CDUX_CMD
-        EXTEND
-        INDEX   AD_I
-        MSU     CDUX
-        INDEX   AD_I
-        TS      DAP_ERR_X
+        CA      DAP_ERR_X
         TS      I_TMP4
         # The rotation controller, except in AUTO
         CA      I_TMP7
@@ -833,17 +846,8 @@ AD_AXIS:
         INDEX   I_TMP5
         CA      0
         TS      I_TMP5
-        BZMF    AD_STK_N
-        TCF     AD_STK_P
-AD_STK_N:
-        COM
-AD_STK_P:
-        AD      AM_DETENT
+        TC      AD_DETENT
         BZMF    AD_AUTO                 # In detent: hold this attitude
-        INDEX   AD_I
-        CA      CDUX
-        INDEX   AD_I
-        TS      CDUX_CMD
         CA      I_TMP5
         MP      A_STICK_RATE
         TCF     AD_WANT
@@ -855,6 +859,13 @@ AD_AUTO:
         MP      A_ERR_GAIN
         AD      I_TMP5
         TS      I_TMP5
+        # On the way to a new attitude the deadband waits: the errors passed on are cut short, and
+        # may each be smaller than it
+        CA      ATT_OFF
+        AD      AM_TURNING
+        BZMF    AD_STEADY
+        TCF     AD_FINE
+AD_STEADY:
         # Inside the deadband, only stop the rate
         CA      I_TMP4
         BZMF    AD_E_N
@@ -1023,6 +1034,14 @@ T6_ARM: TC      AD_ARM
         RETURN
 
 ${addStretch(5)}${addStretch(6)}
+# ---- A = |A| less the stick's detent ----
+AD_DETENT:
+        BZMF    AT_NEG
+        TCF     AT_POS
+AT_NEG: COM
+AT_POS: AD      AM_DETENT
+        RETURN
+
 # ---- Limiters ----
 AD_LIM1000:
         TS      I_D2
@@ -1070,6 +1089,7 @@ A_1000:         DEC     1000
 A_550:          DEC     550
 A_320:          DEC     310
 AM_DETENT:      DEC     -150
+AM_TURNING:     DEC     -364            # 4 deg
 AM_FINE:        DEC     -100            # Deadbands above this are for coasting
 A_RETURN:       DEC     16              # 0.05 deg/s
 A_STICK_RATE:   DEC     9324            # 4 deg/s at full deflection

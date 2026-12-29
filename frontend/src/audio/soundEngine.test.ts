@@ -2086,12 +2086,15 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
       expect(target).not.toHaveBeenCalled();
 
       engine.updateFromSnapshot(pad);
-      const ducked = target.mock.lastCall![0];
-      expect(ducked).toBeCloseTo(normal * 0.35);
+      const [ducked, , attack] = target.mock.lastCall!;
+      expect(ducked).toBeCloseTo(normal * 0.65);
+      expect(attack).toBeCloseTo(0.22);
       const firstEnd = raw.createBufferSource.mock.results.at(-1)!.value.onended;
       engine.updateFromSnapshot({ ...pad, paused: true });
-      expect(target.mock.lastCall![0]).toBe(normal);
+      expect(target).toHaveBeenLastCalledWith(normal, raw.currentTime + 0.45, 0.5);
+      music.gain.cancelScheduledValues.mockClear();
       engine.updateFromSnapshot(pad);
+      expect(music.gain.cancelScheduledValues).toHaveBeenCalledWith(raw.currentTime);
       firstEnd(); // Late end from the old source cannot lift the new call.
       expect(target.mock.lastCall![0]).toBe(ducked);
       engine.setMusicEnabled(false);
@@ -2099,7 +2102,7 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
       engine.setMusicEnabled(true);
       expect(target.mock.lastCall![0]).toBe(ducked);
       raw.createBufferSource.mock.results.at(-1)!.value.onended();
-      expect(target.mock.lastCall![0]).toBe(normal);
+      expect(target).toHaveBeenLastCalledWith(normal, raw.currentTime + 0.45, 0.5);
       expect(master.gain.setTargetAtTime).not.toHaveBeenCalled();
       expect(sfx.gain.setTargetAtTime).not.toHaveBeenCalled();
     } finally {

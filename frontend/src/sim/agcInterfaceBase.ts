@@ -133,7 +133,8 @@ export abstract class BaseAgcHardwareInterface {
       }
       this.cpu.releaseDskyProceed();
     } else {
-      this.runUntilServiced("KEYRUPT1", 500);
+      // Long enough for an autopilot pass and the timer interrupts to go first
+      this.runUntilServiced("KEYRUPT1", 2_000);
     }
     return this.cpu.getCycles() - before;
   }

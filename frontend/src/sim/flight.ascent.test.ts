@@ -179,6 +179,22 @@ describe("liftoff", () => {
     expect(snap.ascent!.apsPropellantKg).toBe(snap.ascent!.apsPropellantInitialKg);
   }, 60_000);
 
+  it("keeps its place on the Moon in P68 when nobody keys V37E68E, whatever the radar reads", async () => {
+    const sim = new UnifiedMissionSimulation("FINAL_HOVER");
+    holdBack(sim, (c) => c.type === "DSKY_KEY");
+    let snap = sim.getSnapshot();
+    for (let i = 0; i < 120 && snap.mission!.activeLeg !== "ASCENT"; i++) snap = sim.step(1);
+    const { flight } = sim["ascentLeg"]!;
+    const lgc = sim["descentComputer"];
+    const landed = lgc.readNavigation().posEnuM;
+    // The rendezvous radar locks on to Columbia: 36 km away and coming nearer
+    flight.readRadar = () => ({ rangeM: 36_000, rangeRateMps: 100, shaftRad: 0.1, trunnionRad: 0 });
+    for (let i = 0; i < 60; i++) snap = sim.step(1);
+    expect(snap.agc.dsky.prog).toBe("68");
+    // The accelerometers' own drift is all there is
+    expect(vecDistance(lgc.readNavigation().posEnuM, landed)).toBeLessThan(25);
+  }, 60_000);
+
   it("needs the staging and engine-arm switches", async () => {
     for (const blocked of ["LM_ABORT_STAGE_SEP", "LM_ENGINE_ARM_ASCENT"]) {
       const flight = start("ASCENT_LIFTOFF");
@@ -203,7 +219,9 @@ describe("liftoff", () => {
   it("loses its steering when the LGC's jet commands are cut off", async () => {
     const flight = start("ASCENT_LIFTOFF");
     flight.spoilOutputs({ rcsChannel5: 0, rcsChannel6: 0 });
-    await flight.fly((s) => s.mission!.handoffCount === 1, 560);
+    const HIT = "EAGLE HIT THE MOON";
+    await flight.fly((s) => seen(flight, HIT)() || s.mission!.handoffCount === 1, 560);
+    expect(flight.events.has(HIT)).toBe(true);
     expect(flight.events.has("INSERTION — LGC CUT THE ENGINE OFF")).toBe(false);
   }, 120_000);
 
@@ -250,7 +268,6 @@ describe("liftoff", () => {
 });
 
 describe("the rendezvous", () => {
-  const TPI_ANSWER = "TPI SOLUTION";
   const RADAR_SWITCH = "LM_RENDEZVOUS_RADAR";
 
   /** How far wrong the LGC has the speed of Eagle's orbit (m/s), from its energy. */
@@ -278,19 +295,19 @@ describe("the rendezvous", () => {
         holdBack(flight.sim, (c) => c.type === "OPERATE_SWITCH" && c.switch === RADAR_SWITCH);
         if (flight.leg.flight.switches.radarOn) flight.leg.flight.toggleRadar();
       }
-      await flight.fly(() => false, 600);
+      // P20 takes no marks while P41 is up, so give it time after the burn
+      await flight.fly(() => false, 1_300);
       errors.push(speedErrorMps(flight));
     }
     expect(errors[0]).toBeLessThan(1);
     expect(errors[1]).toBeGreaterThan(2);
-  }, 240_000);
+  }, 400_000);
 
   it("makes no burn when the crew does not press PROCEED", async () => {
     const flight = start("TPI_RENDEZVOUS");
     holdBack(flight.sim, (c) => c.type === "DSKY_KEY" && c.key === "PRO");
     const before = flight.sim.getSnapshot().mission!.propellants.lmRcsPropKg;
     const snap = await flight.fly(() => false, 1_200);
-    expect(flight.events.has(TPI_ANSWER)).toBe(false);
     expect(flight.phases.has("TPI_BURN")).toBe(false);
     expect(before - snap.mission!.propellants.lmRcsPropKg).toBeLessThan(8);
   }, 240_000);

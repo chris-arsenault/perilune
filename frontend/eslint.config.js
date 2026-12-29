@@ -18,7 +18,8 @@ const ALLOWED_IMPORTS = {
   fsw: ["contracts", "agc"],
   crew: ["contracts"],
   "mission-control": ["contracts", "physics"],
-  sim: ["contracts", "agc", "lvdc", "physics", "fsw", "crew", "mission-control"],
+  radio: ["contracts", "physics"],
+  sim: ["contracts", "agc", "lvdc", "physics", "fsw", "crew", "mission-control", "radio"],
   renderer: ["contracts"],
   audio: ["contracts"],
   ui: ["contracts", "renderer", "audio"],
@@ -32,6 +33,7 @@ const REACT_FREE = new Set([
   "fsw",
   "crew",
   "mission-control",
+  "radio",
   "sim",
   "renderer",
   "audio",
@@ -43,6 +45,10 @@ function moduleBoundary(module, allowed) {
     {
       regex: `^(\\.\\./)+(${banned.join("|")})(/|$)`,
       message: `src/${module} may only import from: ${allowed.join(", ") || "nothing"}.`,
+    },
+    {
+      regex: "^(\\.\\./)+mission-control/",
+      message: "Mission Control's solvers are private; its answers arrive by radio.",
     },
     {
       regex: "^(\\.\\./)+(App|main)$",

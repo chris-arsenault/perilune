@@ -23,13 +23,13 @@ import {
 } from "./cislunarPhysics";
 import { getMoonStateEci } from "./ephemeris";
 import { vecAddScaled, vecDistance, vecNorm, vecNormalize, vecScale } from "./vecMath";
+import { cislunarCheckpoint } from "../mission-control";
+import { referenceMission } from "../mission-control/referenceMission";
 import {
-  cislunarCheckpoint,
-  referenceMission,
   targetLunarArrival,
   targetLunarOrbitInsertion,
   type TargetedManeuver,
-} from "../mission-control";
+} from "../mission-control/targeting";
 
 function assertAllFiniteVec3(v: readonly [number, number, number]): void {
   expect(Number.isFinite(v[0])).toBe(true);

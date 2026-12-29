@@ -19,7 +19,7 @@ import {
   extractCmBankAngleRad,
   predictRemainingEntryRangeM,
 } from "./reentryPhysics";
-import { returnCheckpoint } from "../mission-control";
+import { flightPlanPad, returnCheckpoint } from "../mission-control";
 import {
   eciToRecoveryEnu,
   getRecoveryEnuBasisEci,
@@ -286,7 +286,7 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
 
       if (preset === "TEI_FULL") {
         expect(init.frameId).toBe("EARTH_INERTIAL");
-        expect(init.tei).not.toBeNull();
+        expect(flightPlanPad("TEI")).not.toBeNull();
         expect(init.spsPropellantKg).toBeGreaterThan(5_000);
       } else if (preset === "TRANSEARTH_COAST") {
         expect(init.frameId).toBe("EARTH_INERTIAL");

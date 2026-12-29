@@ -26,7 +26,8 @@ import {
   type SaturnVActuatorCommand,
   type SaturnVStepResult,
 } from "../physics";
-import { cislunarCheckpoint, referenceMission } from "../mission-control";
+import { cislunarCheckpoint } from "../mission-control";
+import { referenceMission } from "../mission-control/referenceMission";
 import {
   LVDC_DEFAULT_TLI_VGO_MPS,
   LVDC_ROLL_TORQUE_FULL_SCALE_NM,

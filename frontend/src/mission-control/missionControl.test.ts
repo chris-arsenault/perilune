@@ -5,6 +5,7 @@ import {
   MOON_RADIUS,
   TRANQUILITY_TERRAIN_META,
   type AscentScenarioPreset,
+  type GroundMessage,
   type CislunarScenarioPreset,
   type ReentryScenarioPreset,
 } from "../contracts";
@@ -22,16 +23,16 @@ import {
 import {
   ascentCheckpoint,
   cislunarCheckpoint,
-  coastTo,
   columbiaAt,
-  DOI_ENGINE,
   FLIGHT_PLAN,
-  lunarAltitudeM,
-  lunarOrbit,
-  massAfterSpsBurn,
-  referenceMission,
-  relativeToMoon,
+  MissionControl,
   returnCheckpoint,
+} from "./index";
+import * as publicInterface from "./index";
+import { coastTo, lunarAltitudeM, relativeToMoon } from "./propagation";
+import { DOI_ENGINE, massAfterSpsBurn, referenceMission } from "./referenceMission";
+import {
+  lunarOrbit,
   targetCircularization,
   targetDescentOrbit,
   targetEntryCorridor,
@@ -39,7 +40,7 @@ import {
   targetLunarOrbitInsertion,
   targetTransearthInjection,
   targetTranslunarInjection,
-} from "./index";
+} from "./targeting";
 
 const MINUTE = 60;
 
@@ -175,5 +176,37 @@ describe("checkpoints", () => {
     const columbia = relativeToMoon(coastTo(referenceMission().loi2.cutoff, c.missionTimeSec));
     const lead = Math.acos(vecDot(vecNormalize(c.lmPosMciM), vecNormalize(columbia.posMciM)));
     expect(lead).toBeLessThan(40 * DEG_TO_RAD);
+  });
+});
+
+describe("Mission Control", () => {
+  const plan = referenceMission();
+
+  it("keeps its solvers private", () => {
+    expect(
+      Object.keys(publicInterface).filter((k) => /^(target|predict|burn|solve)/.test(k))
+    ).toEqual([]);
+  });
+
+  it("answers only through its transmitter, once per burn", () => {
+    const sent: { message: GroundMessage; sentSec: number }[] = [];
+    const ground = new MissionControl((message, sentSec) => sent.push({ message, sentSec }));
+    const orbit = coastTo(plan.loi1.cutoff, plan.loi1.cutoff.tSec + 60);
+    expect(ground.track("LUNAR_CAPTURE_ORBIT", orbit, 32_000)).toBeUndefined();
+    ground.track("LUNAR_CAPTURE_ORBIT", orbit, 32_000);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].sentSec).toBe(orbit.tSec);
+    expect(sent[0].message).toMatchObject({ kind: "MANEUVER_PAD", burn: "LOI2", onTarget: true });
+  });
+
+  it("sends a midcourse PAD half an hour ahead, and never after the ignition time", () => {
+    const sent: GroundMessage[] = [];
+    const ground = new MissionControl((message) => sent.push(message));
+    const at = (beforeSec: number) => coastTo(plan.tli.cutoff, FLIGHT_PLAN.mcc2Sec - beforeSec);
+    ground.track("TRANSLUNAR_COAST", at(3_600), 46_000);
+    ground.track("TRANSLUNAR_COAST", at(-10), 46_000);
+    expect(sent).toHaveLength(0);
+    ground.track("TRANSLUNAR_COAST", at(1_200), 46_000);
+    expect(sent).toMatchObject([{ burn: "MCC2", tIgnSec: FLIGHT_PLAN.mcc2Sec }]);
   });
 });

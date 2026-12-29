@@ -29,6 +29,7 @@
     "src/fsw",
     "src/crew",
     "src/mission-control",
+    "src/radio",
     "src/sim",
     "src/hostGlobals.d.ts"
   ],

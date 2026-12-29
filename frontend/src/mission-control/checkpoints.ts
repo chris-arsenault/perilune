@@ -39,7 +39,7 @@ import {
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, relativeToMoon, type TrajectoryState } from "./propagation";
 import { lunarVelocity, massAfterSpsBurn, referenceMission } from "./referenceMission";
-import { targetEntryCorridor, type EntryPrediction, type TargetedManeuver } from "./targeting";
+import { targetEntryCorridor, type EntryPrediction } from "./targeting";
 
 const TLI_LEAD_SEC = 10;
 const LOI_LEAD_SEC = 600;
@@ -229,8 +229,6 @@ export interface ReturnCheckpoint {
   readonly cmRcsPropellantKg: number;
   readonly lmJettisoned: boolean;
   readonly smJettisoned: boolean;
-  /** The transearth injection still to be flown, for `TEI_FULL`. */
-  readonly tei: TargetedManeuver | null;
 }
 
 let cachedReturn: { cutoff: TrajectoryState; entry: EntryPrediction; massKg: number } | null = null;
@@ -279,7 +277,6 @@ export function returnCheckpoint(preset: ReentryScenarioPreset): ReturnCheckpoin
       cmRcsPropellantKg,
       lmJettisoned: false,
       smJettisoned: false,
-      tei: plan.tei,
     };
   }
 
@@ -302,7 +299,6 @@ export function returnCheckpoint(preset: ReentryScenarioPreset): ReturnCheckpoin
       cmRcsPropellantKg,
       lmJettisoned: true,
       smJettisoned: false,
-      tei: null,
     };
   }
 
@@ -312,7 +308,6 @@ export function returnCheckpoint(preset: ReentryScenarioPreset): ReturnCheckpoin
     smRcsPropellantKg: 0,
     lmJettisoned: true,
     smJettisoned: true,
-    tei: null,
   } as const;
 
   const { entry } = correctedReturn().entry;

@@ -175,11 +175,16 @@ import {
   type TerrainPatchMeta,
   type Vec3,
   type VehicleState6Dof,
+  formatGet,
+  type BurnId,
+  type GroundMessage,
+  type ManeuverPad,
 } from "../contracts";
 import {
   APOLLO11_PROCEDURES,
   ASCENT_MILESTONE_KEYS,
   AutomatedCrew,
+  PadBook,
   buildAscentCrewCallout,
   buildContinuousCrewCallout,
   buildReentryCrewCallout,
@@ -212,23 +217,16 @@ import { CislunarComputerHarness } from "./cislunarComputerHarness";
 import {
   ascentCheckpoint,
   cislunarCheckpoint,
-  coastTo,
   columbiaAt,
-  DOI_ENGINE,
   FLIGHT_PLAN,
-  lunarAltitudeM,
+  flightPlanPad,
   lunarOrbitCheckpoint,
-  referenceMission,
+  MissionControl,
   returnCheckpoint,
-  targetCircularization,
-  targetDescentOrbit,
-  targetEntryCorridor,
-  targetLunarArrival,
-  targetTranslunarInjection,
-  targetTransearthInjection,
-  type TargetedManeuver,
+  type TrackedPhase,
   type TrajectoryState,
 } from "../mission-control";
+import { RadioLink } from "../radio";
 import { CISLUNAR_LOI_APPROACH_LEAD_SEC, computeTimeToLoiIgnitionSec } from "./cislunarInterface";
 import { LuminaryLgcHarness } from "./computerHarness";
 import { FlightRecorder } from "./flightRecorder";
@@ -304,8 +302,15 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
 /** Viewing hold in `DOCKED_LUNAR_ORBIT` before seamless `ASCENT -> RETURN` handoff (s). */
 const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
 
-/** How early Mission Control starts looking for a translunar injection before the planned time (s). */
-const TLI_SEARCH_LEAD_SEC = 3_000;
+const BURN_NAMES: Readonly<Record<BurnId, string>> = {
+  TLI: "TLI",
+  MCC2: "MCC-2",
+  LOI1: "LOI-1",
+  LOI2: "LOI-2",
+  DOI: "DOI",
+  TEI: "TEI",
+  MCC5: "MCC-5",
+};
 /** Ignition time that never comes (s). */
 const NEVER_SEC = 1e9;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
@@ -319,8 +324,6 @@ const S4B_DEPLETED_KG = 30;
 const RECOVERY_ZONE_RADIUS_M = 25_000;
 /** The liftoff window search starts this long before the planned liftoff (s). */
 const LIFTOFF_WINDOW_LEAD_SEC = 3_600;
-
-type DescentOrbitPlan = NonNullable<ReturnType<typeof targetDescentOrbit>>;
 
 /** Lead time before Earth Entry Interface at which `SM_JETTISON` begins (s; 4 min, ~2,000 km alt). */
 const SM_JETTISON_BEFORE_EI_SEC = 240.0;
@@ -868,7 +871,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private cislunarStep!: CislunarStepResult;
   private cislunarMode: CislunarSubMode = "EPO_COAST";
   private isDynamicContinuousCislunar = true;
-  private tliPlan: TargetedManeuver | null = null;
+  private radio = new RadioLink();
+  private missionControl = new MissionControl(() => undefined);
+  private crewPads = new PadBook();
   private mcc2ScheduledTimeSec: number | null = null;
   private mcc2Completed = false;
   private mcc2DeltaVMps: number | null = null;
@@ -897,8 +902,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private gearDeployElapsedSec = 0;
   private gearLockedLogged = false;
   private undockElapsedSec = 0;
-  private doiPlan: DescentOrbitPlan | null = null;
-  private loi2Plan: TargetedManeuver | null = null;
   private doiBurnDirMci: Vec3 = ZERO_VEC3;
   private doiTargetDvMps = 0;
   private doiDvDoneMps = 0;
@@ -965,7 +968,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private returnSmJettisoned = false;
   private returnSpsIgnited = false;
   private returnSpsThrustN = 0;
-  private returnTeiPlan: TargetedManeuver | null = null;
   private returnTeiTargetDvMps = 0;
   private returnTeiDvDoneMps = 0;
   private returnTeiBurnElapsedSec = 0;
@@ -1040,12 +1042,105 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return this.ascentMode !== "SURFACE_STAY" && this.ascentMode !== "ASCENT_BURN";
   }
 
+  // The crew's PADs are the only burn targets aboard; each is null until it has been read up.
+  private get tliPlan(): ManeuverPad | null {
+    return this.crewPads.pad("TLI");
+  }
+  private get loi2Plan(): ManeuverPad | null {
+    return this.crewPads.pad("LOI2");
+  }
+  private get doiPlan(): ManeuverPad | null {
+    return this.crewPads.pad("DOI");
+  }
+  private get returnTeiPlan(): ManeuverPad | null {
+    return this.crewPads.pad("TEI");
+  }
+
+  private openMissionControl(): void {
+    const radio = new RadioLink();
+    this.radio = radio;
+    this.missionControl = new MissionControl((message, sentSec) =>
+      radio.transmit(message, sentSec)
+    );
+    this.crewPads = new PadBook();
+  }
+
+  /** Let Mission Control follow the flight, and hand the crew whatever has reached them. */
+  private workGroundLoop(
+    phase: TrackedPhase | null,
+    state: TrajectoryState,
+    burnMassKg: number
+  ): void {
+    if (phase) this.missionControl.track(phase, state, burnMassKg);
+    for (const { message, sentSec } of this.radio.receive(state.tSec, state.posEciM)) {
+      this.crewPads.copy(message);
+      this.logGroundMessage(message, state.tSec - sentSec);
+    }
+  }
+
+  private logGroundMessage(message: GroundMessage, delaySec: number): void {
+    const delay = `Received ${delaySec.toFixed(2)} s after transmission.`;
+    if (message.kind === "MANEUVER_PAD") {
+      const name = BURN_NAMES[message.burn];
+      this.recordEvent(
+        message.onTarget ? "PHASE" : "ALARM",
+        message.onTarget ? "info" : "warn",
+        message.onTarget ? `${name} PAD RECEIVED` : `${name} PAD RECEIVED — OFF TARGET`,
+        `Ignition ${formatGet(message.tIgnSec)}, ${message.deltaVMps.toFixed(1)} m/s${message.onTarget ? "" : ", the best burn found, does not reach its target"}. ${delay}`
+      );
+    } else if (message.kind === "NO_BURN") {
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        `NO ${BURN_NAMES[message.burn]} SOLUTION`,
+        `Mission Control found no burn from this trajectory. ${delay}`
+      );
+    } else {
+      const { speedErrorMps } = message;
+      this.recordEvent(
+        "PHASE",
+        "info",
+        "MISSION CONTROL — INJECTION TRACKED",
+        `${Math.abs(speedErrorMps).toFixed(1)} m/s ${speedErrorMps < 0 ? "below" : "above"} the target. ${delay}`
+      );
+    }
+  }
+
+  private cislunarGroundLoop(): void {
+    const { totalMassKg } = this.cislunarStep.state.mass;
+    const state = this.trackSpacecraft();
+    if (this.cislunarMode === "LOI2_COAST") {
+      this.workGroundLoop("LUNAR_CAPTURE_ORBIT", state, totalMassKg);
+    } else if (this.cislunarMode === "CIRCULAR_ORBIT") {
+      const { lmDpsFuelKg, lmDpsOxKg, lmRcsPropKg } = this.propTree;
+      const lmMassKg = LM5_DRY_PLUS_ASCENT_KG + lmDpsFuelKg + lmDpsOxKg + lmRcsPropKg;
+      this.workGroundLoop("LUNAR_PARKING_ORBIT", state, lmMassKg);
+    } else {
+      const coasting =
+        this.cislunarMode === "AGC_TLI_TDE_COAST" &&
+        !this.mcc2Completed &&
+        this.cislunarComputer.readProgramState().phase === "TRANSLUNAR_COAST";
+      this.workGroundLoop(coasting ? "TRANSLUNAR_COAST" : null, state, totalMassKg);
+    }
+  }
+
+  private returnGroundLoop(): void {
+    const csm = this.returnCsm;
+    if (!csm) return;
+    const coasting = this.returnMode === "TRANSEARTH_COAST" && !this.returnMccCompleted;
+    this.workGroundLoop(
+      coasting ? "TRANSEARTH_COAST" : null,
+      { tSec: this.returnTimeSec, posEciM: csm.posEci, velEciMps: csm.velEci },
+      computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg
+    );
+  }
+
   /** Reset and load any Apollo 11 preset (continuous full mission or any mid-flight checkpoint). */
   public loadPreset(preset: SimScenarioPreset): ObservatorySnapshot {
     this.currentPreset = preset;
     this.resetTickAccumulators();
     this.handoffCount = 0;
-    this.tliPlan = null;
+    this.openMissionControl();
     this.mcc2ScheduledTimeSec = null;
     this.mcc2Completed = false;
     this.mcc2DeltaVMps = null;
@@ -1055,8 +1150,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.doiWindowSec = null;
     this.lmOrbital = null;
     this.csmOrbital = null;
-    this.doiPlan = null;
-    this.loi2Plan = null;
     this.doiDpsIgnited = false;
     this.doiDpsThrottle = 0;
     this.doiDpsThrustN = 0;
@@ -1661,7 +1754,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.isDynamicContinuousCislunar = true;
     this.cislunarComputer.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
 
-    const plan = referenceMission();
+    this.crewPads.copy(flightPlanPad("TLI"));
+    const tli = flightPlanPad("TLI");
     const stepRes = this.cislunarPhysics.resetFromExactEciState(cislunarCheckpoint(cislunarPreset));
     this.cislunarStep = stepRes;
     this.cachedPredictedArc = this.cislunarPhysics.predictTrajectory(80).pointsEciM;
@@ -1681,9 +1775,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       cislunarPreset,
       stepRes.state.positionEnuM,
       stepRes.state.velocityEnuMps,
-      plan.tli.deltaVMps,
+      tli.deltaVMps,
       {
-        burnStartTimeSec: plan.tli.tIgnSec,
+        burnStartTimeSec: tli.tIgnSec,
         orbitalNormalEci: vecNormalize(
           vecCross(stepRes.state.positionEnuM, stepRes.state.velocityEnuMps)
         ),
@@ -1705,11 +1799,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       stepRes.state,
       [0, 0, 0],
       stepRes.cislunar,
-      { tliVgMps: plan.tli.deltaVMps, loiVgMps: plan.loi1.deltaVMps }
+      { tliVgMps: tli.deltaVMps, loiVgMps: flightPlanPad("LOI1").deltaVMps }
     );
 
     this.cislunarMode = cislunarPreset === "LOI_BURN" ? "LOI1_AGC" : "AGC_TLI_TDE_COAST";
-    this.tliPlan = plan.tli;
     this.mcc2ScheduledTimeSec = FLIGHT_PLAN.mcc2Sec;
     this.mcc2Completed = stepRes.state.missionTimeSec >= FLIGHT_PLAN.mcc2Sec;
 
@@ -1789,7 +1882,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "Apollo 11 in 110 km circular retrograde lunar orbit over Statio Tranquillitatis corridor; initiating LM-5 Eagle undocking."
     );
 
-    this.targetDoi();
+    this.crewPads.copy(flightPlanPad("DOI"));
     // Begin LM-5 Eagle undocking immediately so gear unfolds 0 -> 1 before DOI ignition
     this.beginLmUndocking();
   }
@@ -1931,6 +2024,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     // After SECO-1 settles briefly in Earth Parking Orbit, perform exact zero-reset Handoff 1
     if (result.launch.activeStage === 4) {
       this.epoSettleElapsedSec += dtSec;
+      const orbit = convertLaunchStateToCislunarInitial(result.state, result.launch, this.propTree);
+      this.workGroundLoop(
+        "PARKING_ORBIT",
+        {
+          tSec: orbit.missionTimeSec,
+          posEciM: orbit.positionEciM,
+          velEciMps: orbit.velocityEciMps,
+        },
+        result.state.mass.totalMassKg
+      );
       if (this.epoSettleElapsedSec >= EPO_HANDOFF_SETTLE_SEC - 1e-9) {
         this.performHandoff1LaunchToCislunar();
       }
@@ -1947,23 +2050,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const cislunarInit = convertLaunchStateToCislunarInitial(secoState, secoLaunch, this.propTree);
     this.cislunarStep = this.cislunarPhysics.resetFromExactEciState(cislunarInit);
 
-    const tliPlan = targetTranslunarInjection(
-      this.trackSpacecraft(),
-      this.cislunarStep.state.mass.totalMassKg,
-      Math.max(
-        this.cislunarStep.state.missionTimeSec + 600,
-        FLIGHT_PLAN.translunarInjectionSec - TLI_SEARCH_LEAD_SEC
-      )
-    );
-    this.tliPlan = tliPlan;
-    if (!tliPlan) {
-      this.recordEvent(
-        "ALARM",
-        "warn",
-        "NO TRANSLUNAR INJECTION",
-        "Mission Control has no translunar injection from this parking orbit; staying in Earth orbit."
-      );
-    }
+    const tliPlan = this.crewPads.pad("TLI");
     const tliVgMps = tliPlan?.deltaVMps ?? 0;
     const tliIgnSec = tliPlan?.tIgnSec ?? NEVER_SEC;
 
@@ -1993,7 +2080,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.cislunarStep.cislunar,
       {
         tliVgMps: tliVgMps,
-        loiVgMps: referenceMission().loi1.deltaVMps,
+        loiVgMps: flightPlanPad("LOI1").deltaVMps,
         epoCoastHold: true,
         countdownOverrideSec: tToTli,
       }
@@ -2033,7 +2120,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "STAGE",
       "success",
       "HANDOFF 1 — EARTH PARKING ORBIT (ECI)",
-      `Zero-reset KSC ENU -> ECI transform complete (${Math.round(this.propTree.s4bPropKg)} kg S-IVB fuel, ${tliPlan ? `TLI TIG at T+${Math.round(tliIgnSec)} s, Vgo ${tliVgMps.toFixed(1)} m/s` : "no TLI target"}).`
+      `Zero-reset KSC ENU -> ECI transform complete (${Math.round(this.propTree.s4bPropKg)} kg S-IVB fuel, ${tliPlan ? `TLI TIG at T+${Math.round(tliIgnSec)} s, Vgo ${tliVgMps.toFixed(1)} m/s` : "no TLI PAD aboard"}).`
     );
   }
 
@@ -2189,6 +2276,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       };
     }
 
+    if (
+      (this.cislunarMode === "LOI2_COAST" && !this.loi2Plan) ||
+      (this.cislunarMode === "CIRCULAR_ORBIT" && !this.doiPlan)
+    ) {
+      // Coasting until the next PAD comes up.
+      return { budgetSec: remaining, maxSubstepSec: HIGH_WARP_ORBIT_SUBSTEP_SEC };
+    }
+
     if (this.cislunarMode === "LOI2_COAST") {
       const tToPe = this.estimateTimeToLoi2Sec();
       if (tToPe !== null && tToPe > 60) {
@@ -2277,6 +2372,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       );
     }
 
+    this.cislunarGroundLoop();
     if (this.cislunarMode === "LOI2_COAST") {
       this.checkLoi2Window();
     } else if (this.cislunarMode === "CIRCULAR_ORBIT") {
@@ -2442,6 +2538,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarComputer.recordTelemetry(mctsAdvanced);
     this.eventRecorder.recordPosition(result.state.positionEnuM);
 
+    this.cislunarGroundLoop();
     // Check continuous state-machine transitions after AGC & physics step
     this.evaluateCislunarModeTransitions();
 
@@ -2461,13 +2558,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         state.missionTimeSec >= this.mcc2ScheduledTimeSec - SPS_SLEW_LEAD_SEC
       ) {
         this.mcc2Completed = true;
-        const mcc2 = targetLunarArrival(
-          this.trackSpacecraft(),
-          state.missionTimeSec + SPS_SLEW_LEAD_SEC,
-          state.mass.totalMassKg
-        );
-        this.reportTargeting("MCC-2", mcc2);
-        this.mcc2DeltaVMps = mcc2?.deltaVMps ?? 0;
+        const mcc2 = this.crewPads.pad("MCC2");
+        this.mcc2DeltaVMps = mcc2?.deltaVMps ?? null;
+        if (!mcc2) this.reportMissingPad("MCC2");
         if (mcc2 && mcc2.deltaVMps > MIN_SPS_BURN_MPS) {
           this.cislunarCrew.scheduleProcedure({
             id: "cont-mcc2-n40",
@@ -2511,8 +2604,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         return;
       }
 
-      this.loi2Plan = targetCircularization(this.trackSpacecraft(), state.mass.totalMassKg);
-      this.reportTargeting("LOI-2", this.loi2Plan);
       this.cislunarMode = "LOI2_COAST";
       this.recordEvent(
         "PHASE",
@@ -2557,40 +2648,32 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return { tSec: missionTimeSec, posEciM: positionEnuM, velEciMps: velocityEnuMps };
   }
 
-  /** Compare the S-IVB's injection with the one Mission Control asked for. */
   private reportInjection(): void {
     const { s4bPropellantKg, earthSpeedMps } = this.cislunarStep.cislunar;
-    const track = this.trackSpacecraft();
-    const at = Math.max(track.tSec, this.tliPlan?.cutoff.tSec ?? 0);
-    const shortMps = this.tliPlan
-      ? vecNorm(coastTo(this.tliPlan.cutoff, at).velEciMps) - vecNorm(coastTo(track, at).velEciMps)
-      : 0;
     const depleted = s4bPropellantKg < S4B_DEPLETED_KG;
     this.recordEvent(
       "PROP",
       depleted ? "warn" : "success",
       depleted ? "SECO-2 — S-IVB PROPELLANT DEPLETED" : "SECO-2 — TRANSLUNAR INJECTION",
-      `Cutoff at T+${track.tSec.toFixed(1)} s, ${earthSpeedMps.toFixed(1)} m/s, ${Math.abs(shortMps).toFixed(1)} m/s ${shortMps >= 0 ? "below" : "above"} the target.`
+      `Cutoff at T+${this.cislunarStep.state.missionTimeSec.toFixed(1)} s, ${earthSpeedMps.toFixed(1)} m/s.`
     );
+    this.missionControl.trackInjection(this.trackSpacecraft());
   }
 
-  /** Say so when Mission Control could not find a burn, or could not reach its target. */
-  private reportTargeting(name: string, plan: TargetedManeuver | null): void {
-    if (plan?.onTarget) return;
+  /** A burn whose PAD never reached the crew is not flown. */
+  private reportMissingPad(burn: BurnId): void {
     this.recordEvent(
       "ALARM",
       "warn",
-      plan ? `${name} OFF TARGET` : `NO ${name} SOLUTION`,
-      plan
-        ? `The best ${name} burn found (${plan.deltaVMps.toFixed(1)} m/s) does not reach its target.`
-        : `Mission Control found no ${name} burn from this trajectory.`
+      `${BURN_NAMES[burn]} NOT FLOWN`,
+      `The crew has no ${BURN_NAMES[burn]} PAD from Mission Control.`
     );
   }
 
   private startManagedSpsManeuver(
     mode: "MCC2_BURN" | "LOI2_BURN",
     label: string,
-    plan: TargetedManeuver
+    plan: ManeuverPad
   ): void {
     this.cislunarMode = mode;
     this.activeSpsManeuver = {
@@ -2785,7 +2868,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       state.missionTimeSec
     );
     this.cislunarMode = "CIRCULAR_ORBIT";
-    this.targetDoi();
     const tToUndock = this.estimateTimeToUndockingSec();
     this.doiWindowSec =
       tToUndock !== null ? state.missionTimeSec + tToUndock + UNDOCK_BEFORE_DOI_SEC : null;
@@ -2936,6 +3018,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           this.doiBurnDurationSec = 0;
           this.doiDpsIgnited = true;
           this.doiDpsThrottle = DOI_DPS_THROTTLE;
+          this.doiDpsThrustN = DOI_DPS_THROTTLE * DPS_MAX_THRUST_N;
           this.doiWindowSec = this.lmOrbitalTimeSec;
           this.cislunarMode = "DOI_BURN";
 
@@ -2949,7 +3032,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             "PROP",
             "success",
             "DOI IGNITION — LM-5 EAGLE DPS",
-            `Descent Orbit Insertion retrograde burn (${doiPlan.deltaVMps.toFixed(2)} m/s) lowering perilune to ${(lunarAltitudeM(doiPlan.perilune) / 1000).toFixed(2)} km.`
+            `Descent Orbit Insertion retrograde burn (${doiPlan.deltaVMps.toFixed(2)} m/s) lowering perilune to ${((doiPlan.perilune?.altitudeM ?? 0) / 1000).toFixed(2)} km.`
           );
         }
       }
@@ -3044,7 +3127,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.doiDpsThrustN = 0;
         this.doiCoastElapsedSec = 0;
         this.doiCoastPrevVr = Number.POSITIVE_INFINITY;
-        this.pdiEstimatedTimeSec = this.doiPlan?.perilune.tSec ?? this.lmOrbitalTimeSec + 3_420;
+        this.pdiEstimatedTimeSec = this.doiPlan?.perilune?.tSec ?? this.lmOrbitalTimeSec + 3_420;
         this.cislunarMode = "DOI_COAST_TO_PDI";
 
         const postElems = computeLunarOrbitElements(lm.posEci, lm.velEci, this.lmOrbitalTimeSec);
@@ -3442,16 +3525,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private estimateTimeToUndockingSec(): number | null {
     if (!this.doiPlan) return null;
     return this.doiPlan.tIgnSec - UNDOCK_BEFORE_DOI_SEC - this.cislunarStep.state.missionTimeSec;
-  }
-
-  private targetDoi(): void {
-    const lmMassKg =
-      LM5_DRY_PLUS_ASCENT_KG +
-      this.propTree.lmDpsFuelKg +
-      this.propTree.lmDpsOxKg +
-      this.propTree.lmRcsPropKg;
-    this.doiPlan = targetDescentOrbit(this.trackSpacecraft(), DOI_ENGINE, lmMassKg);
-    this.reportTargeting("DOI", this.doiPlan);
   }
 
   private triggerContinuousCallout(id: ContinuousMilestoneCalloutId): void {
@@ -5169,7 +5242,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     if (!this.descentComputer.switches.input.engineStop) {
       this.dockedHoldElapsedSec += dtSec;
-      if (this.dockedHoldElapsedSec >= DOCKED_HOLD_BEFORE_RETURN_SEC - 1e-9) {
+      const moon = getMoonStateEci(this.ascentOrbitTimeSec);
+      this.workGroundLoop(
+        "RENDEZVOUS_COMPLETE",
+        {
+          tSec: this.ascentOrbitTimeSec,
+          posEciM: vecAdd(moon.positionEciM, csm.posMci),
+          velEciMps: vecAdd(moon.velocityEciMps, csm.velMci),
+        },
+        computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg
+      );
+      // The crew stays docked until Mission Control has answered about the way home.
+      if (
+        this.dockedHoldElapsedSec >= DOCKED_HOLD_BEFORE_RETURN_SEC - 1e-9 &&
+        this.crewPads.hasAnswer("TEI")
+      ) {
         this.transitionAscentToReturn();
       }
     }
@@ -5600,7 +5687,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnSmJettisoned = false;
     this.returnSpsIgnited = false;
     this.returnSpsThrustN = 0;
-    this.returnTeiPlan = null;
     this.returnTeiTargetDvMps = 0;
     this.returnTeiDvDoneMps = 0;
     this.returnTeiBurnElapsedSec = 0;
@@ -5638,7 +5724,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
 
     const init = returnCheckpoint(preset);
-    this.returnTeiPlan = init.tei;
+    if (preset === "TEI_FULL") this.crewPads.copy(flightPlanPad("TEI"));
     this.returnTimeSec = init.missionTimeSec;
     this.returnGetSec = init.missionTimeSec;
     this.returnLmJettisoned = init.lmJettisoned;
@@ -5796,7 +5882,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             : CISLUNAR_SUBPHASE.LUNAR_ORBIT,
       dispVerb: 16,
       dispNoun: preset === "TEI_FULL" ? 40 : 62,
-      teiVgMps: init.tei?.deltaVMps ?? 0,
+      teiVgMps: this.returnTeiPlan?.deltaVMps ?? 0,
       countdownSec,
       isAtmosphericEntry: false,
       cislunar: cis,
@@ -5848,18 +5934,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const csmVelEci = vecAdd(moonNow.velocityEciMps, csm.velMci);
     const lmVelEci = vecAdd(moonNow.velocityEciMps, lm.velMci);
 
-    const teiPlan = targetTransearthInjection(
-      { tSec: tCur, posEciM: csmPosEci, velEciMps: csmVelEci },
-      computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg
-    );
-    this.reportTargeting("TEI", teiPlan);
+    const teiPlan = this.crewPads.pad("TEI");
 
     this.resetReturnStateFields();
     this.activeLeg = "RETURN";
     this.returnMode = "LM_JETTISON";
     this.returnTimeSec = tCur;
     this.returnGetSec = getCur;
-    this.returnTeiPlan = teiPlan;
     this.returnLmJettisoned = false;
     this.returnSmJettisoned = false;
     this.propTree.smJettisoned = false;
@@ -6012,6 +6093,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnTimeSec += hSec;
     this.returnGetSec += hSec;
     this.returnCoastElapsedSec += hSec;
+    this.returnGroundLoop();
 
     // Keep attitude aligned cleanly in high-warp coast
     if (this.returnMode === "LM_JETTISON") {
@@ -6099,6 +6181,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private stepReturnEciTick(dtSec: number): number {
     const csm = this.returnCsm!;
     const tBefore = this.returnTimeSec;
+    this.returnGroundLoop();
 
     // 1. AutomatedCrew acts ONLY in AUTO mode and presses genuine DSKY keys
     if (this.operationMode === "AUTO") {
@@ -6501,13 +6584,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.returnMccScheduledTimeSec !== null &&
         this.returnTimeSec >= this.returnMccScheduledTimeSec
       ) {
-        const mcc = targetEntryCorridor(
-          { tSec: this.returnTimeSec, posEciM: csm.posEci, velEciMps: csm.velEci },
-          this.returnTimeSec,
-          computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg
-        );
-        this.reportTargeting("MCC-5", mcc);
-        this.returnMccDeltaVMps = mcc?.deltaVMps ?? 0;
+        const mcc = this.crewPads.pad("MCC5");
+        this.returnMccDeltaVMps = mcc?.deltaVMps ?? null;
+        if (!mcc) this.reportMissingPad("MCC5");
         if (mcc && mcc.deltaVMps >= 0.02 && this.propTree.spsPropKg > 2 && !engineStop) {
           this.returnMode = "MCC_RETURN_BURN";
           this.returnMccTargetDvMps = mcc.deltaVMps;
@@ -6546,8 +6625,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           this.recordEvent(
             "PHASE",
             "info",
-            "MCC-5 CORRIDOR VERIFIED NOMINAL",
-            `Entry corridor already on target (${this.returnPredEi.entryGammaDeg?.toFixed(2) ?? "-6.48"} deg); proceeding to P61 Entry Prep.`
+            mcc ? "MCC-5 NOT REQUIRED" : "CONTINUING WITHOUT MCC-5",
+            `Predicted entry angle ${this.returnPredEi.entryGammaDeg?.toFixed(2) ?? "N/A"} deg; proceeding to P61 Entry Prep.`
           );
         }
       } else if (this.returnMccCompleted) {

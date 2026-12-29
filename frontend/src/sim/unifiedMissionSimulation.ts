@@ -339,7 +339,7 @@ const PDI_MAX_ALTITUDE_M = 30_000;
 /** The landing-site alignment Eagle's platform is given before undocking. */
 const LM_PLATFORM = landingSitePlatform(FLIGHT_PLAN.landingSec);
 /** S-IVB propellant left when the J-2 can no longer run (kg). */
-const S4B_DEPLETED_KG = 30;
+const S4B_DEPLETED_KG = 1;
 /** Farthest splashdown from the ship that still counts as on target (m). */
 const RECOVERY_ZONE_RADIUS_M = 25_000;
 /** The liftoff window search starts this long before the planned liftoff (s). */

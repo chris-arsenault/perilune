@@ -175,6 +175,7 @@ describe("a person has the S-IVB in parking orbit", () => {
     );
     const missed = /^([\d.]+) m\/s/.exec(log.get("MISSION CONTROL — INJECTION TRACKED") ?? "")?.[1];
     expect(Number(missed)).toBeLessThan(12);
+    expect(log.has("SECO-2 — TRANSLUNAR INJECTION")).toBe(true);
   }, 120_000);
 
   it("misses the injection, and says why, with P15 selected and no data in it", () => {

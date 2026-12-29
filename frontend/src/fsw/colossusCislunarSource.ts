@@ -398,6 +398,14 @@ function generateCislunarErasableEquates(): string {
     .join("\n");
 }
 
+/**
+ * How much earlier P40 stops the SPS than its pulse count says (cs). Without it the cutoff is 20 to
+ * 28 ms late on average: a count of whole pulses is half a pulse behind, and the count and the
+ * engine command each cross the hardware interface at its next 25 ms pass. The SPS model has no
+ * tail-off, so nothing is allowed for that.
+ */
+const SPS_CUTOFF_LEAD_CS = 2;
+
 /** `V25 N93`: platform torquing angles, a load only the CMC takes. */
 const CMC_NOUN_TESTS = `        CA      DSKY_NOUN
         AD      PM_N93
@@ -3190,10 +3198,10 @@ PX_TIME:
         CA      ZERO
         LXCH    M_TMP1
         DV      PX_SUM
+        AD      PM_LEAD
         TS      M_TMP0
         BZMF    PX_END                  # Nothing left to gain
-        # Stop the engine by TIME3 if that comes before the next pass. The SPS model has no
-        # tail-off, so there is none to allow for.
+        # Stop the engine by TIME3 if that comes before the next pass
         INHINT
         CA      TIME3
         AD      M_TMP0
@@ -3259,6 +3267,7 @@ ${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}PM_16:          DEC     ${
 P_SP_BURN:      DEC     ${CISLUNAR_SUBPHASE.EXT_BURN}
 PM_15:          DEC     -15
 PM_40:          DEC     -40
+PM_LEAD:        DEC     ${-SPS_CUTOFF_LEAD_CS}
 PM_MAX:         DEC     -16383
 P_EIGHT:        DEC     8
 P_SPS_ON:       OCT     01400           # SPS selected, ignition

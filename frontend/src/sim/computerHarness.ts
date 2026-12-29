@@ -70,7 +70,7 @@ export interface FlightComputerHarness<
   injectCycleSteal(mcts: number): void;
   advanceMcts(mcts: number): { mctsAdvanced: number };
   stepSingleInstruction(): { mctCost: number };
-  pressDskyKey(key: DskyKey): void;
+  pressDskyKey(key: DskyKey): number;
   isProgLampLit(): boolean;
   syncDisplayAlarms(): ComputerProgramState;
   recordTelemetry(mctsAdvanced: number): void;
@@ -141,8 +141,8 @@ export abstract class BaseAgcHarness<
     return this.cpu.stepInstruction();
   }
 
-  public pressDskyKey(key: DskyKey): void {
-    this.io.pressDskyKey(key);
+  public pressDskyKey(key: DskyKey): number {
+    return this.io.pressDskyKey(key);
   }
 
   public isProgLampLit(): boolean {

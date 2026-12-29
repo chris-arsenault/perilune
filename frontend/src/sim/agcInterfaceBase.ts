@@ -112,8 +112,12 @@ export abstract class BaseAgcHardwareInterface {
     return encodeControlModeBits(mode);
   }
 
-  /** Press a DSKY key and advance the CPU until `KEYRUPT1` (or `PRO` level hold) is serviced. */
-  public pressDskyKey(key: DskyKey): void {
+  /**
+   * Press a DSKY key and advance the CPU until `KEYRUPT1` (or `PRO` level hold) is serviced.
+   * Returns the MCTs that took.
+   */
+  public pressDskyKey(key: DskyKey): number {
+    const before = this.cpu.getCycles();
     this.cpu.pressDskyKey(key);
     if (key === "PRO") {
       // PRO is a level on Channel 0o32, not an interrupt: hold it long enough to be sampled
@@ -124,6 +128,7 @@ export abstract class BaseAgcHardwareInterface {
     } else {
       this.runUntilServiced("KEYRUPT1", 500);
     }
+    return this.cpu.getCycles() - before;
   }
 
   /** Step CPU instructions until the given hardware interrupt is no longer pending or active. */

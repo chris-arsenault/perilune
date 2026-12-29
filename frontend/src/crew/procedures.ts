@@ -1,6 +1,6 @@
 /** DSKY key sequences and the timeline on which the scripted crew uses them. */
 
-import type { DskyKey } from "../contracts";
+import type { DskyKey, ManeuverPad } from "../contracts";
 
 /** `V37E 66E`: select P66 rate-of-descent. */
 export const SELECT_P66_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"];
@@ -182,3 +182,34 @@ export const REENTRY_PROCEDURES: readonly CrewProcedure[] = [
     keys: REENTRY_MILESTONE_KEYS.P67_FINAL_CHUTES,
   },
 ];
+
+/** Three five-digit registers keyed in with `V25`. */
+function loadKeys(noun: string, values: readonly number[]): DskyKey[] {
+  const keys = ["VERB", "2", "5", "NOUN", ...noun, "ENTR"] as DskyKey[];
+  for (const value of values) {
+    const digits = Math.round(value).toString().padStart(5, "0");
+    keys.push("PLUS", ...(digits.split("") as DskyKey[]), "ENTR");
+  }
+  return keys;
+}
+
+const FEET_PER_METRE = 1 / 0.3048;
+
+/**
+ * Key a maneuver PAD into the CMC and hand the burn to it: `V37E30E`, then ignition time
+ * (`N33`: h, min, s x 100), gimbal angles (`N22`: 0.01 deg) and velocity to be gained
+ * (`N81`: 0.1 ft/s along the thrust axis), then `V37E40E` with the `N40` burn monitor.
+ */
+export function maneuverPadKeys(pad: ManeuverPad): readonly DskyKey[] {
+  const cs = Math.round(pad.tIgnSec * 100);
+  const time = [Math.floor(cs / 360_000), Math.floor(cs / 6_000) % 60, cs % 6_000];
+  const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
+  return [
+    ...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const),
+    ...loadKeys("33", time),
+    ...loadKeys("22", angles),
+    ...loadKeys("81", [pad.deltaVMps * FEET_PER_METRE * 10, 0, 0]),
+    ...MONITOR_N40_KEYS,
+    ...SELECT_P40_KEYS,
+  ];
+}

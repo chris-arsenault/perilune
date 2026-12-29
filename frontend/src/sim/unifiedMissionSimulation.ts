@@ -184,6 +184,7 @@ import {
   APOLLO11_PROCEDURES,
   ASCENT_MILESTONE_KEYS,
   AutomatedCrew,
+  maneuverPadKeys,
   PadBook,
   buildAscentCrewCallout,
   buildContinuousCrewCallout,
@@ -302,6 +303,7 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
 /** Viewing hold in `DOCKED_LUNAR_ORBIT` before seamless `ASCENT -> RETURN` handoff (s). */
 const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
 
+const FLOWN_BY_SIMULATOR = "Flown by the simulator, not yet by the flight computer.";
 const BURN_NAMES: Readonly<Record<BurnId, string>> = {
   TLI: "TLI",
   MCC2: "MCC-2",
@@ -311,6 +313,10 @@ const BURN_NAMES: Readonly<Record<BurnId, string>> = {
   TEI: "TEI",
   MCC5: "MCC-5",
 };
+/** When the crew starts keying a PAD into the CMC, before ignition (s). */
+const PAD_ENTRY_LEAD_SEC = 300;
+/** How long after a planned cutoff the crew stays with a burn before coasting on (s). */
+const BURN_WATCH_SEC = 30;
 /** Ignition time that never comes (s). */
 const NEVER_SEC = 1e9;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
@@ -377,7 +383,7 @@ const HIGH_WARP_ORBIT_SUBSTEP_SEC = 2.0;
 const COAST_EXIT_BEFORE_LOI_SEC = CISLUNAR_LOI_APPROACH_LEAD_SEC + 30; // 210 s
 
 /** Lead time before MCC-2 at which high-warp coast returns to 40 Hz ticks (s). */
-const COAST_EXIT_BEFORE_MCC2_SEC = 60.0;
+const COAST_EXIT_BEFORE_MCC2_SEC = PAD_ENTRY_LEAD_SEC + 30;
 
 /** Lead time before dynamic TLI ignition at which EPO coast hands off to 40 Hz pre-TLI countdown (s). */
 const EPO_COAST_EXIT_BEFORE_TLI_SEC = 30.0;
@@ -411,7 +417,6 @@ type CislunarSubMode =
   | "EPO_COAST"
   | "AGC_TLI_TDE_COAST"
   | "SPS_TLI_COMPLETION"
-  | "MCC2_BURN"
   | "LOI1_AGC"
   | "LOI2_COAST"
   | "LOI2_BURN"
@@ -890,6 +895,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private prevCislunarPhase: GuidancePhase = "EARTH_ORBIT";
   private prevCislunarIgnited = false;
   private prevCislunarEngine: CislunarEngineId = "NONE";
+  /** The burn under way was keyed in from a PAD (P30/P40). */
+  private keyedBurnLit = false;
   private prevStackConfig: CislunarStackConfig = "SIVB_STACK";
   private prevDominantBody: CelestialBodyId = "EARTH";
   private prevLosBehindMoon = false;
@@ -1086,7 +1093,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         message.onTarget ? "PHASE" : "ALARM",
         message.onTarget ? "info" : "warn",
         message.onTarget ? `${name} PAD RECEIVED` : `${name} PAD RECEIVED — OFF TARGET`,
-        `Ignition ${formatGet(message.tIgnSec)}, ${message.deltaVMps.toFixed(1)} m/s${message.onTarget ? "" : ", the best burn found, does not reach its target"}. ${delay}`
+        `Ignition ${formatGet(message.tIgnSec)}, ${message.deltaVMps.toFixed(1)} m/s${message.onTarget ? "" : ", the best burn found, does not reach its target"}. Roll, pitch, yaw ${message.gimbalDeg.map((deg) => deg.toFixed(2)).join(", ")}°. ${delay}`
       );
     } else if (message.kind === "NO_BURN") {
       this.recordEvent(
@@ -2248,6 +2255,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (phase !== "TRANSLUNAR_COAST") return null;
 
       const tNow = this.cislunarStep.state.missionTimeSec;
+      if (this.isCrewAtMcc2()) return null;
       const tLoi = computeTimeToLoiIgnitionSec(this.cislunarStep.cislunar);
       let maxBeforeEvent = remaining;
       let hittingLoiBoundary = false;
@@ -2411,6 +2419,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       mctsAdvanced = this.cislunarComputer.advanceMcts(COAST_AGC_MONITOR_MCTS).mctsAdvanced;
       this.cislunarComputer.recordTelemetry(mctsAdvanced);
     }
+    this.cislunarComputer.runClockOnly(hSec - (mctsAdvanced * 3) / 256_000);
 
     this.observeCislunar();
     this.eventRecorder.recordPosition(this.cislunarStep.state.positionEnuM);
@@ -2439,7 +2448,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return this.stepLmOrbitalTick(dtSec);
     }
 
-    if (this.cislunarMode === "MCC2_BURN" || this.cislunarMode === "LOI2_BURN") {
+    if (this.cislunarMode === "LOI2_BURN") {
       return this.stepManagedSpsBurnTick(dtSec);
     }
 
@@ -2555,20 +2564,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         phase === "TRANSLUNAR_COAST" &&
         !this.mcc2Completed &&
         this.mcc2ScheduledTimeSec !== null &&
-        state.missionTimeSec >= this.mcc2ScheduledTimeSec - SPS_SLEW_LEAD_SEC
+        state.missionTimeSec >= this.mcc2ScheduledTimeSec - PAD_ENTRY_LEAD_SEC
       ) {
         this.mcc2Completed = true;
         const mcc2 = this.crewPads.pad("MCC2");
-        this.mcc2DeltaVMps = mcc2?.deltaVMps ?? null;
         if (!mcc2) this.reportMissingPad("MCC2");
         if (mcc2 && mcc2.deltaVMps > MIN_SPS_BURN_MPS) {
+          // The crew keys the PAD in; the CMC flies the burn.
           this.cislunarCrew.scheduleProcedure({
-            id: "cont-mcc2-n40",
-            missionTimeSec: state.missionTimeSec + 0.5,
-            keys: CONTINUOUS_MILESTONE_KEYS.MCC2_BURN,
+            id: "cont-mcc2-pad",
+            missionTimeSec: state.missionTimeSec,
+            keys: maneuverPadKeys(mcc2),
           });
           this.triggerContinuousCallout("MCC2_BURN");
-          this.startManagedSpsManeuver("MCC2_BURN", "MCC-2 MIDCOURSE CORRECTION", mcc2);
           return;
         }
       }
@@ -2670,11 +2678,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
   }
 
-  private startManagedSpsManeuver(
-    mode: "MCC2_BURN" | "LOI2_BURN",
-    label: string,
-    plan: ManeuverPad
-  ): void {
+  private startManagedSpsManeuver(mode: "LOI2_BURN", label: string, plan: ManeuverPad): void {
     this.cislunarMode = mode;
     this.activeSpsManeuver = {
       label,
@@ -2690,7 +2694,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "PROP",
       "info",
       `${label} INITIATED`,
-      `Slewing CSM+LM to burn attitude for ${plan.deltaVMps.toFixed(2)} m/s AJ10-137 SPS maneuver.`
+      `Slewing for a ${plan.deltaVMps.toFixed(2)} m/s SPS burn. ${FLOWN_BY_SIMULATOR}`
     );
   }
 
@@ -2762,7 +2766,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           "PROP",
           "success",
           `${man.label} — SPS IGNITION`,
-          `AJ10-137 SPS ignited for ${man.targetDvMps.toFixed(2)} m/s burn.`
+          `AJ10-137 SPS ignited for ${man.targetDvMps.toFixed(2)} m/s burn. ${FLOWN_BY_SIMULATOR}`
         );
       }
 
@@ -2849,11 +2853,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       `${man.label} COMPLETE`,
       `SPS cutoff after ${man.dvDoneMps.toFixed(2)} m/s (${Math.round(this.propTree.spsPropKg)} kg SPS prop remaining).`
     );
-
-    if (completedMode === "MCC2_BURN") {
-      this.cislunarMode = "AGC_TLI_TDE_COAST";
-      return;
-    }
 
     if (completedMode === "LOI2_BURN") {
       this.enterCircularLunarOrbit();
@@ -3032,7 +3031,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             "PROP",
             "success",
             "DOI IGNITION — LM-5 EAGLE DPS",
-            `Descent Orbit Insertion retrograde burn (${doiPlan.deltaVMps.toFixed(2)} m/s) lowering perilune to ${((doiPlan.perilune?.altitudeM ?? 0) / 1000).toFixed(2)} km.`
+            `Descent Orbit Insertion retrograde burn (${doiPlan.deltaVMps.toFixed(2)} m/s) lowering perilune to ${((doiPlan.perilune?.altitudeM ?? 0) / 1000).toFixed(2)} km. ${FLOWN_BY_SIMULATOR}`
           );
         }
       }
@@ -3333,11 +3332,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (c.engineIgnited && !this.prevCislunarIgnited) {
       this.prevCislunarEngine = c.activeEngine;
       if (this.activeSpsManeuver === null) {
+        const keyedBurn = program.phase === "MCC_BURN";
+        this.keyedBurnLit = keyedBurn;
         const label =
           c.activeEngine === "J2_TLI"
             ? "TLI IGNITION — S-IVB J-2"
-            : "LOI-1 IGNITION — AJ10-137 SPS";
-        if (this.isDynamicContinuousCislunar) {
+            : keyedBurn
+              ? "MCC-2 IGNITION — AJ10-137 SPS"
+              : "LOI-1 IGNITION — AJ10-137 SPS";
+        if (this.isDynamicContinuousCislunar && !keyedBurn) {
           this.triggerContinuousCallout(
             c.activeEngine === "J2_TLI" ? "TLI_IGNITION" : "LOI1_IGNITION"
           );
@@ -3353,13 +3356,22 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.prevCislunarEngine = c.activeEngine;
     } else if (!c.engineIgnited && this.prevCislunarIgnited) {
       if (this.activeSpsManeuver === null) {
-        if (this.isDynamicContinuousCislunar) {
+        const keyedBurn = this.keyedBurnLit;
+        if (this.isDynamicContinuousCislunar && !keyedBurn) {
           this.triggerContinuousCallout(
             this.prevCislunarEngine === "J2_TLI" ? "TLI_SECO2" : "LOI1_SECO"
           );
         }
         if (this.prevCislunarEngine === "J2_TLI") {
           this.reportInjection();
+        } else if (keyedBurn) {
+          this.mcc2DeltaVMps = this.cislunarComputer.readAccumulatedDeltaVMps();
+          this.recordEvent(
+            "PROP",
+            "success",
+            "MCC-2 CUTOFF",
+            `CMC P40 cut off after ${this.mcc2DeltaVMps.toFixed(1)} m/s on its accelerometers.`
+          );
         } else {
           this.recordEvent(
             "PROP",
@@ -3476,8 +3488,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     switch (this.cislunarMode) {
       case "EPO_COAST":
         return "EARTH_ORBIT";
-      case "MCC2_BURN":
-        return "MCC_BURN";
       case "LOI2_BURN":
         return "LOI_BURN";
       case "LOI2_COAST":
@@ -3493,11 +3503,20 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
   }
 
+  /** The crew is keying in, watching or closing out MCC-2, so time runs at its normal rate. */
+  private isCrewAtMcc2(): boolean {
+    const pad = this.crewPads.pad("MCC2");
+    if (!pad) return false;
+    const t = this.cislunarStep.state.missionTimeSec;
+    return t >= pad.tIgnSec - PAD_ENTRY_LEAD_SEC && t < pad.tIgnSec + pad.burnSec + BURN_WATCH_SEC;
+  }
+
   private estimateTimeToNextCislunarEventSec(): number | null {
     if (this.cislunarMode === "EPO_COAST" && this.tliPlan) {
       return Math.max(0, this.tliPlan.tIgnSec - this.cislunarStep.state.missionTimeSec);
     }
     if (this.cislunarMode === "AGC_TLI_TDE_COAST") {
+      if (this.isCrewAtMcc2()) return 0;
       if (!this.mcc2Completed && this.mcc2ScheduledTimeSec !== null) {
         return Math.max(0, this.mcc2ScheduledTimeSec - this.cislunarStep.state.missionTimeSec);
       }
@@ -4485,7 +4504,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "STAGE",
         "success",
         "PYROTECHNIC STAGING & RS-18 APS IGNITION",
-        `LM-5 Eagle Ascent Stage separated from Descent Stage at Tranquility Base; 15.57 kN RS-18 APS ignited for P12 Powered Ascent.`
+        `LM-5 Eagle Ascent Stage separated from Descent Stage at Tranquility Base; 15.57 kN RS-18 APS ignited for P12 Powered Ascent. ${FLOWN_BY_SIMULATOR}`
       );
     }
 
@@ -4843,7 +4862,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "PROP",
       "success",
       "CSI IGNITION — P32 COELLIPTIC INITIATION",
-      `LM RCS 4-jet burn (${plan.deltaVMagMps.toFixed(2)} m/s) raising perilune toward ${(plan.targetCoellipticAltM / 1000).toFixed(1)} km coelliptic corridor.`
+      `LM RCS 4-jet burn (${plan.deltaVMagMps.toFixed(2)} m/s) raising perilune toward ${(plan.targetCoellipticAltM / 1000).toFixed(1)} km coelliptic corridor. ${FLOWN_BY_SIMULATOR}`
     );
   }
 
@@ -4870,7 +4889,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "PROP",
       "success",
       "CDH IGNITION — P33 CONSTANT DELTA HEIGHT",
-      `LM RCS 4-jet burn (${plan.deltaVMagMps.toFixed(2)} m/s, plane match ${plan.outOfPlaneDvMps.toFixed(2)} m/s) establishing Δh = ${(plan.deltaAltitudeM / 1000).toFixed(1)} km below Columbia.`
+      `LM RCS 4-jet burn (${plan.deltaVMagMps.toFixed(2)} m/s, plane match ${plan.outOfPlaneDvMps.toFixed(2)} m/s) establishing Δh = ${(plan.deltaAltitudeM / 1000).toFixed(1)} km below Columbia. ${FLOWN_BY_SIMULATOR}`
     );
   }
 
@@ -4905,7 +4924,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "PROP",
       "success",
       "TPI IGNITION — P34 LAMBERT INTERCEPT",
-      `Columbia at ${elevDeg.toFixed(1)}° elevation! LM RCS 4-jet TPI burn (${plan.deltaVMagMps.toFixed(2)} m/s, 130° transfer in ${Math.round(plan.transferDurationSec)} s, predicted miss ${plan.predictedMissDistanceM.toFixed(1)} m).`
+      `Columbia at ${elevDeg.toFixed(1)}° elevation! LM RCS 4-jet TPI burn (${plan.deltaVMagMps.toFixed(2)} m/s, 130° transfer in ${Math.round(plan.transferDurationSec)} s, predicted miss ${plan.predictedMissDistanceM.toFixed(1)} m). ${FLOWN_BY_SIMULATOR}`
     );
   }
 
@@ -6259,7 +6278,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           "PROP",
           "success",
           "TEI IGNITION — AJ10-137 SPS BURN",
-          `Far-side Trans-Earth Injection ignited: target dV ${this.returnTeiTargetDvMps.toFixed(1)} m/s (${Math.round(this.propTree.spsPropKg)} kg SPS prop).`
+          `Far-side Trans-Earth Injection ignited: target dV ${this.returnTeiTargetDvMps.toFixed(1)} m/s (${Math.round(this.propTree.spsPropKg)} kg SPS prop). ${FLOWN_BY_SIMULATOR}`
         );
       }
     } else if (this.returnMode === "TEI_BURN") {
@@ -6604,7 +6623,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             "PROP",
             "info",
             "MCC-5 RETURN MIDCOURSE BURN INITIATED",
-            `Targeting -6.48 deg Entry Interface corridor with ${mcc.deltaVMps.toFixed(2)} m/s AJ10-137 SPS trim.`
+            `Targeting -6.48 deg Entry Interface corridor with ${mcc.deltaVMps.toFixed(2)} m/s AJ10-137 SPS trim. ${FLOWN_BY_SIMULATOR}`
           );
         } else {
           this.returnMccCompleted = true;

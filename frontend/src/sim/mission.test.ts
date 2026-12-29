@@ -313,6 +313,13 @@ describe("MissionSimulation commands and time warp", () => {
     expect(smJettSnap.vehicle.rcsJets[0]?.id).toMatch(/^CM-/);
   });
 
+  it("drops old keystrokes before milestones when the event log is full", () => {
+    const rec = new FlightRecorder({ maxEvents: 4 });
+    rec.addEvent(1, "PHASE", "info", "SECO-2", "");
+    for (let i = 0; i < 20; i++) rec.addEvent(2 + i, "DSKY", "info", `Key ${i}`, "");
+    expect(rec.getEvents().map((e) => e.title)).toEqual(["SECO-2", "Key 17", "Key 18", "Key 19"]);
+  });
+
   it("enforces bounded event ring buffer and 2x trajectory compaction in FlightRecorder", () => {
     const rec = new FlightRecorder({
       idPrefix: "test-evt",

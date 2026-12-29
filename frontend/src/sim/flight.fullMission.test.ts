@@ -101,7 +101,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
         }
         if (snap.phase === "TDE_DOCKING") sawTde = true;
         if (snap.phase === "TRANSLUNAR_COAST") sawTranslunarCoast = true;
-        if (snap.phase === "MCC_BURN" && m.mcc2DeltaVMps !== null) sawMcc2 = true;
+        if (snap.phase === "MCC_BURN" && snap.cislunar?.engineIgnited) sawMcc2 = true;
         if (snap.phase === "LOI_BURN" && !sawLoi1 && snap.cislunar?.engineIgnited) {
           sawLoi1 = true;
         }
@@ -189,6 +189,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(sawTde).toBe(true);
     expect(sawTranslunarCoast).toBe(true);
     expect(sawMcc2).toBe(true);
+    expect(finalMission.mcc2DeltaVMps).toBeGreaterThan(0);
     expect(sawLoi1).toBe(true);
     expect(sawLoi2).toBe(true);
     expect(sawLmUndocking).toBe(true);

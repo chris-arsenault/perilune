@@ -162,7 +162,12 @@ export const CISLUNAR_SUBPHASE = {
   ENTRY_INIT: 12,
   ENTRY_POST05G: 13,
   ENTRY_FINAL: 14,
+  /** P30: external delta-V data being keyed in. */
   EXT_DV: 15,
+  /** P40 for a keyed burn: hold the keyed attitude and count down on the CMC clock. */
+  EXT_SLEW: 16,
+  /** P40 for a keyed burn: SPS thrusting until the keyed velocity is gained. */
+  EXT_BURN: 17,
 } as const;
 
 /** Executive resource pools for Colossus 249 Cislunar. */
@@ -314,6 +319,39 @@ export const CISLUNAR_ERASABLE = {
   E_TEN: 0o0233,
   E_EIGHT: 0o0234,
   E_DIVTMP: 0o0235,
+
+  // Keyed data loads (V25) and the external delta-V burn (P30 / P40)
+  DSKY_R1H: 0o0236, // High words of R1..R3 while five-digit data is keyed in
+  DSKY_R2H: 0o0237,
+  DSKY_R3H: 0o0240,
+  I_D5HI: 0o0241, // High word handed to DEC_5DIG
+  LD_IDX: 0o0242, // Register being keyed (0..2)
+  LD_CNT: 0o0243, // Digits keyed so far
+  LD_SIGN: 0o0244, // 1 once the sign key is pressed
+  LD_HI: 0o0245, // First three digits
+  LD_LO: 0o0246, // Last two digits
+  LD_DPH: 0o0247, // Keyed value (DP)
+  LD_DPL: 0o0250,
+  LD_VH1: 0o0251, // Completed registers, first three digits
+  LD_VH2: 0o0252,
+  LD_VH3: 0o0253,
+  LD_VL1: 0o0254, // Completed registers, last two digits
+  LD_VL2: 0o0255,
+  LD_VL3: 0o0256,
+  EXT_TIG_HI: 0o0257, // Keyed ignition time (DP, cs)
+  EXT_TIG_LO: 0o0260,
+  EXT_CDUX: 0o0261, // Keyed burn attitude (CDU 2's comp)
+  EXT_CDUY: 0o0262,
+  EXT_CDUZ: 0o0263,
+  EXT_VG_HI: 0o0264, // Keyed velocity to be gained (DP PIPA pulses)
+  EXT_VG_LO: 0o0265,
+  HAVE_TIG: 0o0266, // Which PAD entries are in
+  HAVE_ATT: 0o0267,
+  HAVE_VG: 0o0270,
+  EXT_RET: 0o0271, // Subphase to go back to after the burn
+  PX_T_HI: 0o0272, // Time to ignition (DP, cs)
+  PX_T_LO: 0o0273,
+  E_HUND: 0o0274,
 } as const;
 
 /** Encode delta-V (m/s) into canonical positive AGC DP PIPA pulse count `[hi, lo]`. */
@@ -343,7 +381,7 @@ export const COLOSSUS_CISLUNAR_SOURCE: string = `
         ENTRY   GOJAM
 
 # ==============================================================================
-# ERASABLE CORE SYMBOL MAP (Unswitched E0: 0o0061..0o0235)
+# ERASABLE CORE SYMBOL MAP (Unswitched E0)
 # ==============================================================================
 ${generateCislunarErasableEquates()}
 
@@ -428,6 +466,8 @@ GOJAM_INIT:
         TS      E_TEN
         CA      K_EIGHT
         TS      E_EIGHT
+        CA      K_HUND
+        TS      E_HUND
         # Emit initial DSKY display right away
         CA      BB_BANK07
         TS      FB
@@ -495,6 +535,10 @@ EXEC_RUN_SERV:
         CA      BB_BANK04
         TS      FB
         TC      CNAVINT_ENTRY
+        # Dispatch P40 for a keyed burn (Bank 10)
+        CA      BB_BANK10
+        TS      FB
+        TC      P40X_ENTRY
         # Dispatch SERVICER Part 2: P15/P20/P00/P40 Cislunar Flight Sequencer (Bank 05)
         CA      BB_BANK05
         TS      FB
@@ -628,9 +672,18 @@ ISR_KEY1:
         XCH     ARUPT
         LXCH    LRUPT
         QXCH    QRUPT
+        CA      KEY_MODE
+        AD      KM_FOUR
+        BZF     KEY1_LOAD               # A V25 data load is taking the keys
         CA      BB_BANK07
         TS      FB
         TC      KEYPROC_ENTRY
+        TCF     KEY1_DONE
+KEY1_LOAD:
+        CA      BB_BANK10
+        TS      FB
+        TC      LOADPROC_ENTRY
+KEY1_DONE:
         QXCH    QRUPT
         LXCH    LRUPT
         XCH     ARUPT
@@ -641,12 +694,15 @@ BB_BANK04:      BBCON   04
 BB_BANK05:      BBCON   05
 BB_BANK06:      BBCON   06
 BB_BANK07:      BBCON   07
+BB_BANK10:      BBCON   10
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
 K_FIVE:         DEC     5
 K_EIGHT:        DEC     8
 K_NINE:         DEC     9
 K_TEN:          DEC     10
+K_HUND:         DEC     100
+KM_FOUR:        DEC     -4
 KM_VAC_LIM:     DEC     ${1 - CISLUNAR_EXEC_LIMITS.VAC_AREAS}
 KM_CORE_LIM:    DEC     ${1 - CISLUNAR_EXEC_LIMITS.CORE_SETS}
 KM_V16:         DEC     -16
@@ -893,7 +949,9 @@ CG_DISPATCH:
         BZF     SP_P64_GUID             # 13: P64 Post-0.05G Entry Guidance
         AD      GM_ONE
         BZF     SP_P67_FINAL            # 14: P67 Final Phase / Chutes & Splashdown
-        TCF     SP_P30_EXTDV            # 15: P30 External Delta-V Prep
+        AD      GM_ONE
+        BZF     SP_P30_EXTDV            # 15: P30 External Delta-V Prep
+        TCF     CG_UPDATE_DSKY          # 16, 17: P40 for a keyed burn runs in Bank 10
 
 # ------------------------------------------------------------------------------
 # SUBPHASE 0 (P15): Pre-TLI Prograde Hold & Ullage Countdown (T = 0..10 s)
@@ -1544,8 +1602,12 @@ SP_ENTRY_PASSIVE:
 # DSKY Live Telemetry Register Formatter (N40, N62, N64, N67, N81)
 # ------------------------------------------------------------------------------
 CG_UPDATE_DSKY:
+        CA      KEY_MODE
+        AD      GM_FOUR
+        BZF     CG_DSKY_HOLD            # Leave the registers to the crew during a V25 load
         CA      LAST_ALARM
         BZF     CG_DSKY_NORM
+CG_DSKY_HOLD:
         QXCH    M_RET1
         RETURN
 CG_DSKY_NORM:
@@ -1628,6 +1690,7 @@ CG_N81_DOCK:
 G_ONE:          DEC     1
 GM_ONE:         DEC     -1
 G_TWO:          DEC     2
+GM_FOUR:        DEC     -4
 GM_FIVE:        DEC     -5
 GM_SIX:         DEC     -6
 GM_16:          DEC     -16
@@ -1791,7 +1854,9 @@ CD_EZ_OK:
         AD      DM_SP_ORBIT
         BZF     CD_ZERO_ACT
         BZMF    CD_NOT_ENTRY
-        TCF     CD_ZERO_ACT
+        AD      DM_EXT_OFS
+        BZF     CD_NOT_ENTRY            # 16, 17: P40 for a keyed burn
+        BZMF    CD_ZERO_ACT
 CD_NOT_ENTRY:
 
         # 4. Powered Flight (ENG_IGN_FLG != 0) -> TVC Pitch/Yaw + Roll Hold
@@ -2272,6 +2337,7 @@ D_IGN_BIT:      OCT     01000
 D_PTC_BIT:      OCT     02000
 DM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 DM_SP_ORBIT:    DEC     ${-CISLUNAR_SUBPHASE.LUNAR_ORBIT}
+DM_EXT_OFS:     DEC     ${CISLUNAR_SUBPHASE.LUNAR_ORBIT - CISLUNAR_SUBPHASE.EXT_SLEW}
 
 # ==============================================================================
 # BANK 07 (SWITCHED 0o2000..0o3777): DSKYMON (T4RUPT) & KEYPROC (KEYRUPT1)
@@ -2308,6 +2374,8 @@ DSKYMON_ENTRY:
         TC      OCT_5DIG
         TCF     DM_R1_EMIT
 DM_R1_DEC:
+        CA      DSKY_R1H
+        TS      I_D5HI
         CA      DSKY_R1
         TC      DEC_5DIG
 DM_R1_EMIT:
@@ -2347,6 +2415,8 @@ DM_R1M_WR:
         WRITE   CHAN_DSKY_OUT
 
         # 5. Register R2 (Relays 5, 4, plus D4 carried into Relay 3)
+        CA      DSKY_R2H
+        TS      I_D5HI
         CA      DSKY_R2
         TC      DEC_5DIG
         CA      I_D0
@@ -2384,6 +2454,8 @@ DM_R2M_WR:
         TS      I_TMP6
 
         # 6. Register R3 (Relays 3, 2, 1)
+        CA      DSKY_R3H
+        TS      I_D5HI
         CA      DSKY_R3
         TC      DEC_5DIG
         CA      I_TMP6
@@ -2542,7 +2614,7 @@ D5_ZERO:
         CA      Y_ONE
         TS      I_SIGN
 D5_LOOP:
-        CA      ZERO
+        CA      I_D5HI
         LXCH    I_TMP2
         DV      E_TEN
         TS      I_TMP2
@@ -2830,6 +2902,12 @@ KP_SET_P20:
         TS      SUBPHASE
         TCF     KP_PROG_OK
 KP_SET_P30:
+        CA      SUBPHASE
+        AD      YM_EXTDV
+        BZF     KP_P30_SEL
+        CA      SUBPHASE
+        TS      EXT_RET                 # Resume here once the burn is over
+KP_P30_SEL:
         CA      Y_P30
         TS      PROG_ID
         CA      Y_SP_P30
@@ -2838,7 +2916,14 @@ KP_SET_P30:
 KP_SET_P40:
         CA      Y_P40
         TS      PROG_ID
+        CA      SUBPHASE
+        AD      YM_EXTDV
+        BZF     KP_P40_EXT              # From P30: fly the keyed burn
         CA      Y_SP_LOI
+        TS      SUBPHASE
+        TCF     KP_PROG_OK
+KP_P40_EXT:
+        CA      Y_SP_EXTSLEW
         TS      SUBPHASE
         TCF     KP_PROG_OK
 KP_SET_P61:
@@ -2883,6 +2968,9 @@ KP_PROG_OK:
 
 KP_COMMIT_VN:
         CA      DSKY_VERB
+        AD      YM_V25
+        BZF     KP_START_V25
+        CA      DSKY_VERB
         TS      DISP_VERB
         CA      DSKY_NOUN
         TS      DISP_NOUN
@@ -2892,6 +2980,24 @@ KP_COMMIT_VN:
         TS      DSKY_OPRERR
         TS      LAST_ALARM
         TS      DSKY_R1_OCT
+
+        TCF     KP_REFRESH
+
+KP_START_V25:
+        CA      Y_FOUR
+        TS      KEY_MODE
+        CA      Y_ONE
+        TS      DSKY_FLASH
+        CA      ZERO
+        TS      DSKY_OPRERR
+        TS      LD_IDX
+        TS      LD_CNT
+        TS      LD_SIGN
+        TS      LD_HI
+        TS      LD_LO
+        TS      DSKY_R1
+        TS      DSKY_R2
+        TS      DSKY_R3
 
 KP_REFRESH:
         CA      PROG_ID
@@ -2924,6 +3030,10 @@ YM_THREE:       DEC     -3
 YM_NINE:        DEC     -9
 Y_TEN:          DEC     10
 YM_V37:         DEC     -37
+YM_V25:         DEC     -25
+Y_FOUR:         DEC     4
+YM_EXTDV:       DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
+Y_SP_EXTSLEW:   DEC     ${CISLUNAR_SUBPHASE.EXT_SLEW}
 Y_P15:          DEC     15
 YM_P15:         DEC     -15
 Y_P20:          DEC     20
@@ -2994,6 +3104,513 @@ DIGIT_TBL:
         OCT     00023                   # '7'
         OCT     00035                   # '8'
         OCT     00037                   # '9'
+
+# ==============================================================================
+# BANK 10 (SWITCHED 0o2000..0o3777): V25 DATA LOADS & P40 FOR A KEYED BURN
+# ==============================================================================
+        BANK    10
+        SETLOC  2000
+
+# ---- LOADPROC: takes the keys during V25 (KEYRUPT1). Three registers, each sign + 5 digits ----
+        ROUTINE LOADPROC
+LOADPROC_ENTRY:
+        QXCH    I_RET0
+        READ    CHAN_DSKY_IN
+        MASK    P_LO5
+        TS      I_TMP0
+        AD      PM_KEY_PLUS
+        BZF     LD_PLUS
+        CA      I_TMP0
+        AD      PM_KEY_ENTR
+        BZF     LD_ENTER
+        CA      I_TMP0
+        AD      PM_KEY_CLR
+        BZF     LD_CLEAR
+        CA      I_TMP0
+        AD      PM_KEY_ZERO
+        BZF     LD_ZERO
+        CA      I_TMP0
+        AD      PM_NINE
+        BZMF    LD_DIGIT
+        TCF     LD_ABANDON              # VERB, NOUN, KEY REL and RSET give up the load
+
+LD_PLUS:
+        CA      P_ONE
+        TS      LD_SIGN
+        TCF     LD_DONE
+
+LD_CLEAR:
+        CA      ZERO
+        TS      LD_CNT
+        TS      LD_SIGN
+        TS      LD_HI
+        TS      LD_LO
+        TS      DSKY_OPRERR
+        TCF     LD_SHOW
+
+LD_ZERO:
+        CA      ZERO
+        TS      I_TMP0
+LD_DIGIT:
+        CA      LD_SIGN
+        BZF     LD_ERROR                # Decimal data needs its sign first
+        CA      LD_CNT
+        AD      PM_FIVE
+        BZF     LD_ERROR
+        CA      LD_CNT
+        AD      PM_TWO
+        BZMF    LD_DIG_HI
+        CA      LD_LO
+        MP      P_TEN
+        LXCH    LD_LO
+        CA      I_TMP0
+        ADS     LD_LO
+        TCF     LD_DIG_CNT
+LD_DIG_HI:
+        CA      LD_HI
+        MP      P_TEN
+        LXCH    LD_HI
+        CA      I_TMP0
+        ADS     LD_HI
+LD_DIG_CNT:
+        INCR    LD_CNT
+
+LD_SHOW:
+        # Show the number keyed so far in the register being loaded
+        CA      ZERO
+        TS      LD_DPH
+        CA      LD_HI
+        TS      LD_DPL
+        CA      LD_CNT
+        AD      PM_THREE
+        BZMF    LD_SHOW_OUT
+        AD      PM_ONE
+        BZF     LD_SHOW_4
+        CA      LD_HI
+        MP      P_HUND
+        TCF     LD_SHOW_ADD
+LD_SHOW_4:
+        CA      LD_HI
+        MP      P_TEN
+LD_SHOW_ADD:
+        DXCH    LD_DPH
+        CA      LD_LO
+        TS      I_TMP2
+        CA      ZERO
+        LXCH    I_TMP2
+        DAS     LD_DPH
+LD_SHOW_OUT:
+        CA      LD_DPH
+        INDEX   LD_IDX
+        TS      DSKY_R1H
+        CA      LD_DPL
+        INDEX   LD_IDX
+        TS      DSKY_R1
+        TCF     LD_DONE
+
+LD_ENTER:
+        CA      LD_CNT
+        AD      PM_FIVE
+        BZF     LD_STORE
+        TCF     LD_ERROR
+LD_STORE:
+        CA      LD_HI
+        INDEX   LD_IDX
+        TS      LD_VH1
+        CA      LD_LO
+        INDEX   LD_IDX
+        TS      LD_VL1
+        CA      ZERO
+        TS      LD_CNT
+        TS      LD_SIGN
+        TS      LD_HI
+        TS      LD_LO
+        INCR    LD_IDX
+        CA      LD_IDX
+        AD      PM_THREE
+        BZF     LD_COMMIT
+        TCF     LD_DONE
+
+LD_COMMIT:
+        CA      DSKY_NOUN
+        AD      PM_N33
+        BZF     LC_TIG
+        CA      DSKY_NOUN
+        AD      PM_N22
+        BZF     LC_ATT
+        CA      DSKY_NOUN
+        AD      PM_N81
+        BZF     LC_VG
+        TCF     LD_ABANDON
+
+# N33: ignition time as hours, minutes, seconds x 100 -> centiseconds (DP)
+LC_TIG:
+        CA      LD_VH1
+        AD      PM_SEVEN
+        BZMF    LC_TIG_MIN
+        TCF     LD_ABANDON
+LC_TIG_MIN:
+        CA      LD_VH2
+        BZF     LC_TIG_OK
+        TCF     LD_ABANDON
+LC_TIG_OK:
+        CA      LD_VH1
+        MP      P_HUND
+        LXCH    I_TMP2
+        CA      LD_VL1
+        ADS     I_TMP2                  # Hours
+        # 360000 cs per hour = 21 x 16384 + 15936
+        CA      I_TMP2
+        MP      P_21
+        LXCH    EXT_TIG_HI
+        CA      ZERO
+        TS      EXT_TIG_LO
+        CA      I_TMP2
+        MP      P_15936
+        DAS     EXT_TIG_HI
+        CA      LD_VL2
+        MP      P_6000
+        DAS     EXT_TIG_HI
+        CA      LD_VH3
+        MP      P_HUND
+        DAS     EXT_TIG_HI
+        CA      LD_VL3
+        TS      I_TMP2
+        CA      ZERO
+        LXCH    I_TMP2
+        DAS     EXT_TIG_HI
+        CA      P_ONE
+        TS      HAVE_TIG
+        TCF     LD_FINISH
+
+# N22: gimbal angles in 0.01 deg, roll, pitch, yaw -> CDU words
+LC_ATT:
+        CA      LD_VH1
+        TS      I_TMP2
+        CA      LD_VL1
+        TS      I_TMP3
+        TC      LD_ANGLE
+        TS      EXT_CDUZ
+        CA      LD_VH2
+        TS      I_TMP2
+        CA      LD_VL2
+        TS      I_TMP3
+        TC      LD_ANGLE
+        TS      EXT_CDUY
+        CA      LD_VH3
+        TS      I_TMP2
+        CA      LD_VL3
+        TS      I_TMP3
+        TC      LD_ANGLE
+        TS      EXT_CDUX
+        CA      P_ONE
+        TS      HAVE_ATT
+        TCF     LD_FINISH
+
+# N81: velocity to be gained along the thrust axis in 0.1 ft/s -> PIPA pulses (x 0.521026)
+LC_VG:
+        CA      LD_VH1
+        MP      P_52
+        DXCH    EXT_VG_HI
+        CA      LD_VH1
+        MP      P_K1026
+        TS      I_TMP2
+        CA      LD_VL1
+        MP      P_K5210
+        AD      I_TMP2
+        AD      P_ONE                   # Both products were rounded down
+        TS      I_TMP2
+        CA      ZERO
+        LXCH    I_TMP2
+        DAS     EXT_VG_HI
+        CA      P_ONE
+        TS      HAVE_VG
+        TCF     LD_FINISH
+
+LD_ABANDON:
+        CA      P_ONE
+        TS      DSKY_OPRERR
+LD_FINISH:
+        CA      ZERO
+        TS      KEY_MODE
+        TS      DSKY_FLASH
+        TS      DSKY_R1H
+        TS      DSKY_R2H
+        TS      DSKY_R3H
+        CA      DISP_VERB
+        TS      DSKY_VERB
+        CA      DISP_NOUN
+        TS      DSKY_NOUN
+        TCF     LD_DONE
+
+LD_ERROR:
+        CA      P_ONE
+        TS      DSKY_OPRERR
+LD_DONE:
+        QXCH    I_RET0
+        RETURN
+
+# ---- LD_ANGLE: I_TMP2 = whole degrees (0..359), I_TMP3 = hundredths -> A = CDU word ----
+LD_ANGLE:
+        CA      I_TMP2
+        AD      PM_180
+        BZF     LA_NEG
+        BZMF    LA_POS
+LA_NEG: CA      I_TMP2
+        AD      PM_360
+        TS      I_TMP2
+        CA      P_ONE                   # 1's comp -> 2's comp
+        TS      I_TMP4
+        TCF     LA_SCALE
+LA_POS: CA      ZERO
+        TS      I_TMP4
+LA_SCALE:
+        # 32768 / 360 = 91 + 364 / 16384 per degree
+        CA      I_TMP2
+        MP      P_91
+        LXCH    I_TMP5
+        CA      I_TMP2
+        MP      P_364
+        AD      I_TMP4
+        ADS     I_TMP5
+        CA      I_TMP3
+        MP      P_K9102
+        AD      I_TMP5
+        RETURN
+
+# ---- P40 for a keyed burn: 10 Hz, main thread ----
+        ROUTINE P40EXTDV
+P40X_ENTRY:
+        QXCH    M_RET1
+        CA      SUBPHASE
+        AD      PM_16
+        BZF     PX_SLEW
+        AD      PM_ONE
+        BZF     PX_BURN
+        QXCH    M_RET1
+        RETURN
+
+PX_SLEW:
+        CA      ZERO
+        TS      ENG_IGN_FLG
+        TS      ENG_THROT
+        TS      TRANS_CMD
+        TS      PTC_FLG
+        TS      DV_HI
+        TS      DV_LO
+        CA      P_TWO
+        TS      ENG_ID                  # Pre-select SPS
+        CA      PYRO_CH14
+        MASK    P_NOT_PTC
+        TS      PYRO_CH14
+        WRITE   CHAN_DPS_THROTTLE
+        CA      SENS_CH30
+        MASK    P_BIT_STOP
+        BZF     PX_END                  # Crew stopped the burn
+        CA      HAVE_TIG
+        BZF     PX_REFUSE
+        CA      HAVE_ATT
+        BZF     PX_REFUSE
+        CA      HAVE_VG
+        BZF     PX_REFUSE
+
+        CA      EXT_CDUX
+        TS      CDUX_CMD
+        CA      EXT_CDUY
+        TS      CDUY_CMD
+        CA      EXT_CDUZ
+        TS      CDUZ_CMD
+        CA      EXT_VG_HI
+        TS      VG_HI
+        CA      EXT_VG_LO
+        TS      VG_LO
+
+        # Time to ignition = keyed time - CMC clock
+        DCA     EXT_TIG_HI
+        DXCH    PX_T_HI
+        DCS     TIME2
+        DAS     PX_T_HI
+        # The words can differ in sign: -1 high with a positive low word is just past ignition
+        CA      PX_T_HI
+        AD      P_ONE
+        BZF     PX_T_CARRY
+        CA      PX_T_HI
+        BZF     PX_T_SHORT
+        BZMF    PX_REFUSE               # Ignition time went by long ago
+        CA      PX_T_LO
+        BZMF    PX_T_BORROW
+        TCF     PX_T_DIV
+PX_T_BORROW:
+        CA      PX_T_HI
+        AD      PM_ONE
+        TS      PX_T_HI
+        CA      PX_T_LO
+        AD      P_8192
+        AD      P_8192
+        TS      PX_T_LO
+        TCF     PX_T_DIV
+PX_T_CARRY:
+        CA      PX_T_LO
+        AD      PM_8192
+        AD      PM_8192
+        TS      PX_T_LO
+        CA      ZERO
+        TS      PX_T_HI
+PX_T_SHORT:
+        CA      PX_T_LO
+        BZMF    PX_AT_TIG
+PX_T_DIV:
+        CA      PX_T_HI
+        AD      PM_99
+        BZMF    PX_T_SEC
+        CA      P_MAX
+        TS      TGO_SEC
+        TCF     PX_EXIT
+PX_T_SEC:
+        CA      PX_T_LO
+        TS      M_TMP0
+        CA      PX_T_HI
+        LXCH    M_TMP0
+        DV      E_HUND
+        TS      TGO_SEC
+        TCF     PX_EXIT
+
+PX_AT_TIG:
+        # Ignite within 3 s of the keyed time, once pointed within 5 deg
+        CA      ZERO
+        TS      TGO_SEC
+        CA      PX_T_LO
+        AD      P_300
+        BZMF    PX_REFUSE
+        CA      DAP_ERR_X
+        TC      PX_ABS
+        AD      PM_455
+        BZMF    PX_CHK_PITCH
+        TCF     PX_EXIT
+PX_CHK_PITCH:
+        CA      DAP_ERR_Y
+        TC      PX_ABS
+        AD      PM_455
+        BZMF    PX_IGNITE
+        TCF     PX_EXIT
+
+PX_IGNITE:
+        CA      ZERO
+        TS      GIMB_P_ACC
+        TS      GIMB_Y_ACC
+        TS      PHASE_TICKS
+        CA      P_FULL
+        TS      ENG_THROT
+        CA      P_ONE
+        TS      ENG_IGN_FLG
+        CA      P_SP_BURN
+        TS      SUBPHASE
+        TCF     PX_EXIT
+
+PX_BURN:
+        CA      SENS_CH30
+        MASK    P_BIT_STOP
+        BZF     PX_END
+        CA      SENS_CH33
+        MASK    P_BIT_SPSLOW
+        BZF     PX_END
+        CA      P_FULL
+        TS      ENG_THROT
+        CA      VG_HI
+        BZMF    PX_CHK_LO
+        TCF     PX_TGO
+PX_CHK_LO:
+        CA      VG_LO
+        BZMF    PX_END                  # Velocity gained: cut off
+        AD      PM_32
+        BZMF    PX_FINE
+        TCF     PX_TGO
+PX_FINE:
+        CA      P_16
+        TS      ENG_THROT
+PX_TGO:
+        CA      VG_MPS
+        MP      P_INV23
+        TS      TGO_SEC
+        TCF     PX_EXIT
+
+PX_REFUSE:
+        CA      P_ALM_1703              # No usable ignition: too late, not pointed, or data missing
+        TS      LAST_ALARM
+PX_END:
+        CA      ZERO
+        TS      ENG_IGN_FLG
+        TS      ENG_ID
+        TS      ENG_THROT
+        TS      TGO_SEC
+        TS      PHASE_TICKS
+        TS      GIMB_P_ACC
+        TS      GIMB_Y_ACC
+        TS      HAVE_TIG
+        TS      HAVE_ATT
+        TS      HAVE_VG
+        TS      PROG_ID
+        INHINT
+        WRITE   CHAN_GIMBAL_CMD
+        WRITE   CHAN_RADAR_CTRL
+        RELINT
+        CA      EXT_RET
+        TS      SUBPHASE
+PX_EXIT:
+        QXCH    M_RET1
+        RETURN
+
+PX_ABS: BZMF    PX_ABS_NEG
+        RETURN
+PX_ABS_NEG:
+        COM
+        RETURN
+
+P_ONE:          DEC     1
+PM_ONE:         DEC     -1
+P_TWO:          DEC     2
+PM_TWO:         DEC     -2
+PM_THREE:       DEC     -3
+PM_FIVE:        DEC     -5
+PM_SEVEN:       DEC     -7
+PM_NINE:        DEC     -9
+P_TEN:          DEC     10
+P_16:           DEC     16
+PM_16:          DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
+P_SP_BURN:      DEC     ${CISLUNAR_SUBPHASE.EXT_BURN}
+P_21:           DEC     21
+PM_N22:         DEC     -22
+PM_32:          DEC     -32
+PM_N33:         DEC     -33
+P_52:           DEC     52
+PM_N81:         DEC     -81
+P_91:           DEC     91
+PM_99:          DEC     -99
+P_HUND:         DEC     100
+P_FULL:         DEC     127
+PM_180:         DEC     -180
+P_300:          DEC     300
+PM_360:         DEC     -360
+P_364:          DEC     364
+PM_455:         DEC     -455
+P_K1026:        DEC     1681            # 0.1026 x 16384
+P_6000:         DEC     6000
+P_INV23:        DEC     7123            # (1/2.3) x 16384
+P_8192:         DEC     8192
+PM_8192:        DEC     -8192
+P_K5210:        DEC     8536            # 0.521026 x 16384
+P_K9102:        DEC     14913           # 0.910222 x 16384
+P_15936:        DEC     15936
+P_MAX:          DEC     16383
+P_LO5:          OCT     00037
+PM_KEY_ZERO:    DEC     -16
+PM_KEY_PLUS:    DEC     -26
+PM_KEY_ENTR:    DEC     -28
+PM_KEY_CLR:     DEC     -30
+P_BIT_STOP:     OCT     00002
+P_BIT_SPSLOW:   OCT     00004
+P_NOT_PTC:      OCT     77767
+P_ALM_1703:     OCT     01703
 `;
 
 let cachedColossusCislunarRom: AgcRomImage | null = null;

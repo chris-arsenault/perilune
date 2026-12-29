@@ -347,6 +347,7 @@ function isPseudoAlias(srcMnemonic: string, decodedMnemonic: string): boolean {
  */
 export class AgcCpu implements DskyCpuBus {
   public readonly memory = new AgcMemory();
+  private idleClockCs = 0;
   public readonly dsky: DskyHardware;
 
   private readonly channels = new Uint16Array(TOTAL_CHANNELS);
@@ -401,6 +402,7 @@ export class AgcCpu implements DskyCpuBus {
 
   /** Reset CPU state, erasable memory, channels, timers, and DSKY (retains loaded ROM). */
   public reset(entryAddress = this.entryAddress): void {
+    this.idleClockCs = 0;
     this.entryAddress = entryAddress & 0o7777;
     this.memory.reset(this.entryAddress);
     this.channels.fill(0);
@@ -496,6 +498,11 @@ export class AgcCpu implements DskyCpuBus {
     if (mcts > 0) {
       this.pendingStolenMcts += Math.trunc(mcts);
     }
+  }
+
+  /** Total MCTs run since reset. */
+  public getCycles(): number {
+    return this.cycles;
   }
 
   /** Total MCTs consumed by injected cycle steals since reset. */
@@ -666,6 +673,21 @@ export class AgcCpu implements DskyCpuBus {
       this.disassembly.set(key, dis);
     }
     return dis;
+  }
+
+  /**
+   * Let the 100 Hz mission clock (`TIME2`/`TIME1`) count on while no instructions run, for coast
+   * periods too long to emulate. Fractions of a count carry over to the next call.
+   */
+  public runClockOnly(seconds: number): void {
+    this.idleClockCs += Math.max(0, seconds) * 100;
+    const counts = Math.floor(this.idleClockCs);
+    if (counts === 0) return;
+    this.idleClockCs -= counts;
+    const e = this.memory.erasable;
+    const total = e[AgcAddr.TIME2] * 16_384 + e[AgcAddr.TIME1] + counts;
+    e[AgcAddr.TIME1] = total % 16_384;
+    e[AgcAddr.TIME2] = Math.floor(total / 16_384) % 16_384;
   }
 
   /**

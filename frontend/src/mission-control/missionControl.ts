@@ -5,8 +5,19 @@
  * returns a result to the caller, so the only way out is the transmitter it was built with.
  */
 
-import type { BurnId, GroundMessage, ManeuverPad } from "../contracts";
-import { vecNorm } from "../physics";
+import {
+  RAD_TO_DEG,
+  type BurnId,
+  type GroundMessage,
+  type ManeuverPad,
+  type Vec3,
+} from "../contracts";
+import {
+  buildCislunarAttitude,
+  computeCislunarCmcGimbalAngles,
+  LUNAR_EQUATOR_FRAME,
+  vecNorm,
+} from "../physics";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
 import { DOI_ENGINE, referenceMission } from "./referenceMission";
@@ -34,15 +45,27 @@ const MIDCOURSE_PAD_LEAD_SEC = 1_800;
 /** Earliest translunar injection, ahead of the flight-plan time (s). */
 const TLI_SEARCH_LEAD_SEC = 3_000;
 
+/** Gimbal angles that point the engine along `directionEci`: roll, pitch, yaw. */
+function gimbalAnglesDeg(directionEci: Vec3): ManeuverPad["gimbalDeg"] {
+  const attitude = buildCislunarAttitude(directionEci, LUNAR_EQUATOR_FRAME.basisZ);
+  const [yaw, pitch, roll] = computeCislunarCmcGimbalAngles(attitude).gimbalAnglesRad;
+  const degrees = (rad: number) => (((rad * RAD_TO_DEG) % 360) + 360) % 360;
+  return [degrees(roll), degrees(pitch), degrees(yaw)];
+}
+
 type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
 function writePad(burn: BurnId, plan: Solution): ManeuverPad {
-  const { tIgnSec, deltaVMps, directionEci, burnSec, onTarget } = plan;
-  const pad = { kind: "MANEUVER_PAD", burn, tIgnSec, deltaVMps, directionEci, burnSec, onTarget };
-  const { perilune } = plan;
+  const { tIgnSec, deltaVMps, directionEci, burnSec, onTarget, perilune } = plan;
   return {
-    ...pad,
     kind: "MANEUVER_PAD",
+    burn,
+    tIgnSec,
+    deltaVMps,
+    directionEci,
+    burnSec,
+    gimbalDeg: gimbalAnglesDeg(directionEci),
+    onTarget,
     ...(burn === "DOI" &&
       perilune && { perilune: { tSec: perilune.tSec, altitudeM: lunarAltitudeM(perilune) } }),
   };

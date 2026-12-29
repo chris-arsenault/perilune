@@ -15,6 +15,8 @@ export interface ManeuverPad {
   /** Unit thrust direction on inertial axes, held throughout the burn. */
   readonly directionEci: Vec3;
   readonly burnSec: number;
+  /** Platform gimbal angles at that attitude: roll, pitch, yaw, each 0 to 360 (deg). */
+  readonly gimbalDeg: readonly [roll: number, pitch: number, yaw: number];
   /** False when this is the best burn found but it does not reach its target. */
   readonly onTarget: boolean;
   /** Lowest point of the orbit after the burn, where that is the point of the burn. */

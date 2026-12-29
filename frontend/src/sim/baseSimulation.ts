@@ -38,7 +38,8 @@ export interface StageComputerHandle {
   readonly switches: CockpitSwitches;
   advanceMcts(mcts: number): { mctsAdvanced: number };
   stepSingleInstruction(): { mctCost: number };
-  pressDskyKey(key: DskyKey): void;
+  /** Press a key and give the MCTs run while it was read. */
+  pressDskyKey(key: DskyKey): number;
   pushDiscretes(vehicle: VehicleState6Dof): void;
 }
 
@@ -226,7 +227,7 @@ export abstract class BaseStageSimulation implements MissionStageController {
 
   /** Press a DSKY key through hardware I/O, update keypress telemetry, observe, and log. */
   protected pressDskyKey(key: DskyKey, by: CrewKeypress["by"]): void {
-    this.getComputer().pressDskyKey(key);
+    this.mctResidual -= this.getComputer().pressDskyKey(key); // Already run: the next ticks owe it
     this.keypressSeq += 1;
     this.lastKeypress = {
       seq: this.keypressSeq,

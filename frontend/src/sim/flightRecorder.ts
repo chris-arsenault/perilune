@@ -52,7 +52,7 @@ export class FlightRecorder {
     this.trajectoryHistoryEnuM = initialPosEnuM ? [initialPosEnuM] : [];
   }
 
-  /** Append a mission event to the bounded event ring buffer. */
+  /** Append a mission event. When the log is full, old keystrokes go before anything else. */
   public addEvent(
     missionTimeSec: number,
     kind: MissionEvent["kind"],
@@ -70,7 +70,8 @@ export class FlightRecorder {
       detail,
     });
     if (this.events.length > this.maxEvents) {
-      this.events.shift();
+      const oldKey = this.events.slice(0, -1).findIndex((e) => e.kind === "DSKY");
+      this.events.splice(Math.max(0, oldKey), 1);
     }
   }
 

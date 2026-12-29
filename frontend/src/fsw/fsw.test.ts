@@ -1,6 +1,7 @@
+import { maneuverPadKeys, SELECT_P40_KEYS } from "../crew";
 import { describe, expect, it } from "vitest";
 import { AgcAddr, AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac } from "../agc";
-import { AGC_FIXED_WORDS, AgcChannelIds } from "../contracts";
+import { AGC_FIXED_WORDS, AgcChannelIds, type DskyKey, type ManeuverPad } from "../contracts";
 import {
   buildColossusCislunarRom,
   buildColossusLaunchRom,
@@ -918,5 +919,105 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     expect(dskyN67.r3).toEqual({ sign: "+", digits: "09842" });
     expect(dskyN67.lamps.oprErr).toBe(false);
     expect(fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])).toBe(0);
+  });
+});
+
+describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
+  const E = CISLUNAR_ERASABLE;
+  const TIG_SEC = 96_298;
+  const pad: ManeuverPad = {
+    kind: "MANEUVER_PAD",
+    burn: "MCC2",
+    tIgnSec: TIG_SEC,
+    deltaVMps: 98.94,
+    directionEci: [1, 0, 0],
+    burnSec: 50,
+    gimbalDeg: [0, 217.35, 359.2],
+    onTarget: true,
+  };
+
+  /** A CMC coasting in P00 with its clock at `nowSec`. */
+  function coasting(nowSec: number) {
+    const cpu = new AgcCpu();
+    cpu.loadRom(buildColossusCislunarRom());
+    const e = cpu.memory.erasable;
+    e[E.SUBPHASE] = toAgc15(CISLUNAR_SUBPHASE.COAST);
+    e[E.DISP_VERB] = toAgc15(16);
+    e[E.DISP_NOUN] = toAgc15(62);
+    cpu.runClockOnly(nowSec);
+    const seconds = (s: number) => cpu.advanceMcts(Math.round((s * 256_000) / 3));
+    const key = (keys: readonly DskyKey[]) => {
+      for (const k of keys) {
+        cpu.pressDskyKey(k);
+        seconds(0.2);
+      }
+    };
+    /** Point the platform where the program wants it. */
+    const point = () => {
+      cpu.setInputCounter(AgcAddr.CDUX, e[E.CDUX_CMD]);
+      cpu.setInputCounter(AgcAddr.CDUY, e[E.CDUY_CMD]);
+      cpu.setInputCounter(AgcAddr.CDUZ, e[E.CDUZ_CMD]);
+    };
+    const word = (a: number) => fromAgc15(e[a]);
+    const burning = () => (cpu.getChannel(0o12) & 0o01000) !== 0;
+    return { cpu, e, seconds, key, point, word, burning };
+  }
+
+  it("turns the keyed PAD into ignition time, attitude and velocity to be gained", () => {
+    const c = coasting(TIG_SEC - 200);
+    c.key(maneuverPadKeys(pad));
+    expect(c.word(E.DSKY_OPRERR)).toBe(0);
+    expect(c.word(E.EXT_TIG_HI) * 16_384 + c.word(E.EXT_TIG_LO)).toBe(TIG_SEC * 100);
+    const degrees = (a: number) => ((cduWordToRad(c.e[a]) * 180) / Math.PI + 360) % 360;
+    expect(degrees(E.EXT_CDUY)).toBeCloseTo(217.35, 1);
+    expect(degrees(E.EXT_CDUX)).toBeCloseTo(359.2, 1);
+    expect(degrees(E.EXT_CDUZ) % 359.98).toBeCloseTo(0, 1);
+    const pulses = c.word(E.EXT_VG_HI) * 16_384 + c.word(E.EXT_VG_LO);
+    expect(Math.abs(pulses * 0.0585 - pad.deltaVMps)).toBeLessThan(0.1);
+    expect(c.word(E.PROG_ID)).toBe(40);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.EXT_SLEW);
+  });
+
+  it("ignites on its own clock and cuts off on its own accelerometer count", () => {
+    const c = coasting(TIG_SEC - 40);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 5 }));
+    c.point();
+    const clock = () => (c.e[AgcAddr.TIME2] * 16_384 + c.e[AgcAddr.TIME1]) / 100;
+    while (!c.burning() && clock() < TIG_SEC + 5) c.seconds(0.02);
+    expect(clock()).toBeGreaterThanOrEqual(TIG_SEC);
+    expect(clock()).toBeLessThan(TIG_SEC + 0.3);
+    let pulses = 0;
+    while (c.burning() && pulses < 500) {
+      c.cpu.pulseInputCounter(AgcAddr.PIPAZ, 2);
+      pulses += 2;
+      c.seconds(0.1);
+    }
+    expect(Math.abs(pulses * 0.0585 - 5)).toBeLessThan(0.5);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
+  });
+
+  it("does not ignite without all three loads", () => {
+    const c = coasting(TIG_SEC - 40);
+    const keys = maneuverPadKeys(pad);
+    const attitude = keys.findIndex((k, i) => k === "NOUN" && keys[i + 1] === "2");
+    c.key([...keys.slice(0, attitude - 3), ...SELECT_P40_KEYS]);
+    c.point();
+    c.seconds(45);
+    expect(c.burning()).toBe(false);
+    expect(c.e[E.LAST_ALARM]).toBe(0o1703);
+  });
+
+  it("refuses an ignition time that has passed", () => {
+    const c = coasting(TIG_SEC + 60);
+    c.key(maneuverPadKeys(pad));
+    c.seconds(1);
+    expect(c.burning()).toBe(false);
+    expect(c.e[E.LAST_ALARM]).toBe(0o1703);
+  });
+
+  it("lights OPR ERR for a digit keyed before its sign", () => {
+    const c = coasting(1_000);
+    c.key(["VERB", "2", "5", "NOUN", "3", "3", "ENTR", "7"]);
+    expect(c.word(E.DSKY_OPRERR)).toBe(1);
   });
 });

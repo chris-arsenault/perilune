@@ -42,7 +42,9 @@ import {
 } from "../fsw";
 import {
   cduAnglesToQuat,
+  CISLUNAR_CMC_REFSMMAT,
   clamp,
+  computeCislunarCmcGimbalAngles,
   NOMINAL_LOI_DV_MPS,
   quatRotateVec,
   vecScale,
@@ -55,9 +57,7 @@ import {
   type AgcWaitlistTimerSpec,
 } from "./agcDownlinkBase";
 import {
-  CISLUNAR_CMC_REFSMMAT,
   CislunarVehicleInterface,
-  computeCislunarCmcGimbalAngles,
   computeCislunarTargetPitchRad,
   computeTimeToLoiIgnitionSec,
 } from "./cislunarInterface";
@@ -100,7 +100,7 @@ const CISLUNAR_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
   },
 ];
 
-/** Map onboard `COLOSSUS-249-CISLUNAR` subphase code (`0..15`) to universal `GuidancePhase`. */
+/** Map onboard `COLOSSUS-249-CISLUNAR` subphase code to universal `GuidancePhase`. */
 export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
   switch (subphase) {
     case CISLUNAR_SUBPHASE.TLI_PRE:
@@ -129,7 +129,9 @@ export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
     case CISLUNAR_SUBPHASE.ENTRY_FINAL:
       return "MAIN_CHUTES";
     case CISLUNAR_SUBPHASE.EXT_DV:
-      return "TRANSEARTH_COAST";
+    case CISLUNAR_SUBPHASE.EXT_SLEW:
+    case CISLUNAR_SUBPHASE.EXT_BURN:
+      return "MCC_BURN";
     default:
       return "TRANSLUNAR_COAST";
   }
@@ -426,6 +428,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
       cislunar,
       options
     );
+    this.cpu.runClockOnly(vehicle.missionTimeSec); // Set the mission clock
     this.io.pushSensors(
       vehicle,
       initialDeltaPulses,
@@ -437,6 +440,20 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     this.cpu.advanceMcts(2_000); // Execute GOJAM + full initial DSKYMON + RELINT into EXEC_START
     this.resetTelemetryMonitors();
     return this.readProgramState();
+  }
+
+  /** Velocity change the CMC has counted in the current or latest burn (m/s). */
+  public readAccumulatedDeltaVMps(): number {
+    const e = this.cpu.memory.erasable;
+    return cislunarPipaPulsesDPToMps(
+      fromAgc15(e[CISLUNAR_ERASABLE.DV_HI]),
+      fromAgc15(e[CISLUNAR_ERASABLE.DV_LO])
+    );
+  }
+
+  /** Keep the mission clock counting through a coast too long to run instructions for. */
+  public runClockOnly(seconds: number): void {
+    this.cpu.runClockOnly(seconds);
   }
 
   public readActuators(): CislunarActuatorCommand {
@@ -474,7 +491,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
   public readProgramState(): ComputerProgramState {
     const e = this.cpu.memory.erasable;
     const progId = fromAgc15(e[CISLUNAR_ERASABLE.PROG_ID]);
-    const subphase = clamp(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE]), 0, 15);
+    const subphase = clamp(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE]), 0, CISLUNAR_SUBPHASE.EXT_BURN);
     const alarm = e[CISLUNAR_ERASABLE.LAST_ALARM] & 0o77777;
     return {
       progId,

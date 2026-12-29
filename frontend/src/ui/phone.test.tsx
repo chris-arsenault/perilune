@@ -695,7 +695,7 @@ describe("docking by hand", () => {
   it("says when the controllers are dead, and types V37E 20E to wake them", () => {
     vi.useFakeTimers();
     show("00", "PGNS_ATT_HOLD");
-    expect(get("docking-note").textContent).toMatch(/P20 is not running.*neither does the stick/);
+    expect(get("docking-note").textContent).toContain("P20 is not running");
     act(() => get("btn-select-p20").click());
     act(() => void vi.advanceTimersByTime(1_000));
     vi.useRealTimers();

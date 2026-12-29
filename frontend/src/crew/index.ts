@@ -5,6 +5,7 @@ export * from "./crewTape";
 export * from "./dockingPilot";
 export * from "./launchCrewTape";
 export * from "./padBook";
+export * from "./platformTurn";
 export * from "./procedures";
 export * from "./reentryCrewTape";
 export * from "./stickEquivalent";

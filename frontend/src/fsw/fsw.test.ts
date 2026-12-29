@@ -1021,6 +1021,55 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     expect(c.e[E.LAST_ALARM]).toBe(0o1703);
   });
 
+  /** Wait for ignition, then count pulses at the accelerometer until cutoff (m/s). */
+  function flyToCutoff(c: ReturnType<typeof coasting>): number {
+    for (let i = 0; !c.burning() && i < 5_000; i++) c.seconds(0.02);
+    expect(c.burning()).toBe(true);
+    let pulses = 0;
+    while (c.burning() && pulses < 500) {
+      c.cpu.pulseInputCounter(AgcAddr.PIPAZ, 2);
+      pulses += 2;
+      c.seconds(0.1);
+    }
+    return pulses * PULSE_MPS;
+  }
+
+  it("goes back to the coast after a burn whose PAD was keyed again during P40", () => {
+    const c = coasting(TIG_SEC - 90);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 9 }));
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.EXT_SLEW);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 5 }));
+    c.point();
+    expect(Math.abs(flyToCutoff(c) - 5)).toBeLessThan(0.5);
+    c.seconds(1);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
+    expect(c.word(E.PROG_ID)).toBe(0);
+    expect(c.e[E.LAST_ALARM]).toBe(0);
+
+    // And it is ready for another
+    const now = (c.e[AgcAddr.TIME2] * 16_384 + c.e[AgcAddr.TIME1]) / 100;
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 3, tIgnSec: Math.ceil(now) + 60 }));
+    c.point();
+    expect(Math.abs(flyToCutoff(c) - 3)).toBeLessThan(0.5);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
+  });
+
+  it("stops the engine when P30 is opened in the middle of a burn, and can burn again", () => {
+    const c = coasting(TIG_SEC - 60);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 5 }));
+    c.point();
+    for (let i = 0; !c.burning() && i < 5_000; i++) c.seconds(0.02);
+    expect(c.burning()).toBe(true);
+    c.key(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"]);
+    c.seconds(0.2);
+    expect(c.burning()).toBe(false);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 3, tIgnSec: TIG_SEC + 90 }));
+    c.point();
+    expect(Math.abs(flyToCutoff(c) - 3)).toBeLessThan(0.5);
+    c.seconds(1);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
+  });
+
   it("refuses an ignition time that has passed", () => {
     const c = coasting(TIG_SEC + 60);
     c.key(maneuverPadKeys(pad));
@@ -1134,6 +1183,29 @@ describe("LUMINARY keyed burn (V25 loads, P30, P40)", () => {
     }
     expect(Math.abs(pulses * AGC_PIPA_PULSE_MPS - pad.deltaVMps)).toBeLessThan(0.6);
     expect(c.word(E.PROG_ID)).toBe(0);
+  });
+
+  it("goes back to P00 after a burn whose PAD was keyed again during P40", () => {
+    const c = orbiting(TIG_SEC - 90);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 30 }));
+    expect(c.word(E.PROG_ID)).toBe(40);
+    c.key(maneuverPadKeys(pad));
+    c.point();
+    for (let i = 0; !c.burning() && i < 1_000; i++) c.seconds(0.1);
+    expect(c.burning()).toBe(true);
+    c.key(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"]);
+    expect(c.word(E.DSKY_OPRERR)).toBe(1);
+    let pulses = 0;
+    while (c.burning() && pulses < 1_000) {
+      c.cpu.setInputCounter(AgcAddr.PIPAZ, toAgc15(4));
+      pulses += 4;
+      c.seconds(0.2);
+    }
+    expect(Math.abs(pulses * AGC_PIPA_PULSE_MPS - pad.deltaVMps)).toBeLessThan(0.6);
+    expect(c.word(E.PROG_ID)).toBe(0);
+    c.key(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"]);
+    expect(c.word(E.DSKY_OPRERR)).toBe(0);
+    expect(c.word(E.PROG_ID)).toBe(30);
   });
 
   it("never mistakes the low clock word turning over for the ignition time", () => {

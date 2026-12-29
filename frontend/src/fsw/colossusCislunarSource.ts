@@ -2695,6 +2695,12 @@ KP_SET_P30:
         AD      YM_EXTDV
         BZF     KP_P30_SEL
         CA      SUBPHASE
+        AD      YM_EXTSLEW
+        BZF     KP_P30_SEL              # Back from P40 to key again: it is not a place to resume
+        CA      SUBPHASE
+        AD      YM_EXTBURN
+        BZF     KP_P30_SEL
+        CA      SUBPHASE
         TS      EXT_RET                 # Resume here once the burn is over
 KP_P30_SEL:
         CA      Y_P30
@@ -2854,6 +2860,8 @@ YM_V79:         DEC     -79
 YM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 Y_FOUR:         DEC     4
 YM_EXTDV:       DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
+YM_EXTSLEW:     DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
+YM_EXTBURN:     DEC     ${-CISLUNAR_SUBPHASE.EXT_BURN}
 Y_SP_EXTSLEW:   DEC     ${CISLUNAR_SUBPHASE.EXT_SLEW}
 Y_P15:          DEC     15
 YM_P15:         DEC     -15

@@ -46,7 +46,7 @@ export interface StageComputerHandle {
 /** Stage-specific commands delegated to subclasses via `handleStageCommand`. */
 export type StageSpecificCommand = Extract<
   SimCommand,
-  { type: "INJECT_RR_OVERLOAD" | "REDESIGNATE_LPD" | "ROD_CLICK" | "ENGAGE_P66" }
+  { type: "INJECT_RR_OVERLOAD" | "REDESIGNATE_LPD" | "ROD_CLICK" | "ENGAGE_P66" | "SEPARATE_SM" }
 >;
 
 export abstract class BaseStageSimulation implements MissionStageController {
@@ -179,6 +179,7 @@ export abstract class BaseStageSimulation implements MissionStageController {
       case "REDESIGNATE_LPD":
       case "ROD_CLICK":
       case "ENGAGE_P66":
+      case "SEPARATE_SM":
         this.handleStageCommand(cmd, by);
         return;
     }

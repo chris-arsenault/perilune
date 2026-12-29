@@ -9,6 +9,8 @@ export * from "./ascentPhysics";
 export * from "./atmosphere";
 export * from "./cislunarPhysics";
 export * from "./cmcPlatform";
+export * from "./earthLandingSystem";
+export * from "./entryReference";
 export * from "./ephemeris";
 export * from "./gravity";
 export * from "./integrator";

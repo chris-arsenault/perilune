@@ -27,6 +27,7 @@ import {
   vecNorm,
   vecNormalize,
 } from "../physics";
+import { planEntry } from "./entryPlan";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
 import { DOI_ENGINE, referenceMission } from "./referenceMission";
@@ -38,6 +39,7 @@ import {
   targetLunarOrbitInsertion,
   targetTransearthInjection,
   targetTranslunarInjection,
+  predictEntry,
   type TargetedManeuver,
 } from "./targeting";
 
@@ -48,10 +50,13 @@ export type TrackedPhase =
   | "LUNAR_CAPTURE_ORBIT"
   | "LUNAR_PARKING_ORBIT"
   | "RENDEZVOUS_COMPLETE"
-  | "TRANSEARTH_COAST";
+  | "TRANSEARTH_COAST"
+  | "ENTRY_APPROACH";
 
 /** How long before a scheduled midcourse correction its PAD is worked out (s). */
 const MIDCOURSE_PAD_LEAD_SEC = 1_800;
+/** How long before entry the entry PAD and state vector go up (s). */
+const ENTRY_PAD_LEAD_SEC = 2.5 * 3600;
 /** Earliest translunar injection, ahead of the flight-plan time (s). */
 const TLI_SEARCH_LEAD_SEC = 3_000;
 
@@ -129,6 +134,8 @@ export class MissionControl {
   readonly #answered = new Set<BurnId>();
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
+  /** Predicted entry; undefined until worked out, null once there is nothing left to send. */
+  #entrySec: number | null | undefined = undefined;
 
   constructor(transmit: (message: GroundMessage, sentSec: number) => void) {
     this.#transmit = transmit;
@@ -179,6 +186,8 @@ export class MissionControl {
         return this.#sendMidcourse("MCC5", now, FLIGHT_PLAN.mcc5Sec, () =>
           targetEntryCorridor(state, FLIGHT_PLAN.mcc5Sec, massKg)
         );
+      case "ENTRY_APPROACH":
+        return this.#sendEntry(state);
     }
   }
 
@@ -191,6 +200,17 @@ export class MissionControl {
       { kind: "INJECTION_REPORT", speedErrorMps: speedAt(state) - speedAt(target) },
       state.tSec
     );
+  }
+
+  /** Entry PAD for the crew and state vector for the CMC, from one tracking solution. */
+  #sendEntry(state: TrajectoryState): void {
+    if (this.#entrySec === undefined) this.#entrySec = predictEntry(state)?.entry.tSec ?? null;
+    if (this.#entrySec === null || state.tSec < this.#entrySec - ENTRY_PAD_LEAD_SEC) return;
+    this.#entrySec = null;
+    const plan = planEntry(state, this.#platform);
+    if (!plan) return;
+    this.#transmit(plan.pad, state.tSec);
+    this.#transmit(plan.uplink, state.tSec);
   }
 
   #sendMidcourse(burn: BurnId, now: number, tIgnSec: number, solve: () => Solution | null): void {

@@ -202,7 +202,7 @@ const PROG_MEANINGS: Record<string, string> = {
   "40": "P40 SPS / DPS Thrusting — Block II AGC primary main-engine burn guidance for MCC-2, far-side LOI-1 lunar capture, Descent Orbit Insertion (DOI), and far-side Trans-Earth Injection (TEI).",
   "41": "P41 RCS Thrusting — executes precision 16-jet LM RCS translational burns for CSI, CDH, TPI, and TPF.",
   "61": "P61 Entry Preparation — Block II CMC Colossus entry readiness check, CM-RCS pressurization, and Service Module separation preparation.",
-  "62": "P62 CM/SM Separation & Pre-Entry Maneuver — commands Service Module jettison and rolls CM-107 blunt AVCOAT heat-shield forward on 12-jet CM-RCS.",
+  "62": "P62 CM/SM Separation & Pre-Entry Maneuver — holds the separation attitude while the crew throw the CM/SM SEP switches, then turns CM-107 blunt AVCOAT heat-shield forward on its 12 CM-RCS jets.",
   "63": "P63 Powered Descent Braking — Block II LGC Luminary full-throttle orbital deceleration down to High Gate.",
   "64": "P64 Approach Phase — pitched upright for LPD visual target inspection toward Tranquility Base.",
   "65": "P65 Automatic Landing — fully automated LGC vertical descent and drift nulling.",
@@ -219,11 +219,11 @@ const REENTRY_PROG_MEANINGS: Record<string, string> = {
   "30": "P30 External Delta-V — targets far-side Trans-Earth Injection (TEI) or MCC-5 return midcourse correction.",
   "40": "P40 SPS Thrusting — Block II CMC Colossus primary AJ10-137 SPS burn guidance for far-side Trans-Earth Injection (TEI) and MCC-5 return trim.",
   "61": "P61 Entry Preparation — CMC Colossus pre-entry checklist, 12-jet CM-RCS activation, and entry corridor verification.",
-  "62": "P62 CM/SM Separation — jettisons the Service Module 15 minutes before Entry Interface and pitches CM-107 blunt AVCOAT heat shield forward.",
+  "62": "P62 CM/SM Separation — holds the separation attitude from the PAD. The crew throw the CM/SM SEP switches about 14 minutes before Entry Interface, then the CMC turns CM-107 blunt AVCOAT heat shield forward.",
   "63": "P63 Entry Initialization — acquires 400,000 ft Entry Interface (121.92 km), senses 0.05 G atmospheric drag onset, and commands initial lifting bank attitude.",
   "64": "P64 Post-0.05 G Entry Guidance — active hypersonic lifting bank-angle guidance capping peak deceleration near ~6.5 G through ~2,700 K AVCOAT plasma heating.",
   "65": "P65 Entry Upcontrol Phase — damps skip-out lofting to keep CM-107 cleanly inside Earth's capture corridor.",
-  "66": "P66 Entry Ballistic — Block II CMC Colossus ballistic spin/roll fallback mode when lifting entry bank guidance is bypassed.",
+  "66": "P66 Entry Ballistic — the coasting phase of a long skip entry. This CMC does not carry it, because the planned entry never leaves the atmosphere.",
   "67": "P67 Entry Final Phase — terminal bank-angle range steering toward USS Hornet (CV-12) ahead of 24,000 ft drogue and 10,000 ft main Ringsail deployment.",
 };
 
@@ -860,7 +860,7 @@ export function buildLpdOffsetPopup(offsetE: number, offsetN: number): PopupCont
 }
 
 export function buildManualActionPopup(
-  kind: "ROD_MINUS" | "ROD_PLUS" | "ENGAGE_P66" | "ENGINE_STOP" | ControlMode,
+  kind: "ROD_MINUS" | "ROD_PLUS" | "ENGAGE_P66" | "ENGINE_STOP" | "SEPARATE_SM" | ControlMode,
   currentMode: ControlMode,
   stageId: MissionStageId = "POWERED_DESCENT",
   smJettisoned = false
@@ -893,6 +893,20 @@ export function buildManualActionPopup(
       now: `CURRENT MODE: ${formatControlMode(currentMode)}`,
       means: "Click to engage P66 Rate-of-Descent semi-manual landing control.",
       tone: "amber",
+    };
+  }
+  if (kind === "SEPARATE_SM") {
+    return {
+      category: "CONTROL",
+      title: "CM/SM SEPARATION SWITCHES",
+      badge: { label: "PYRO", tone: "crimson" },
+      what: "Fires the pyrotechnics that cut the Service Module loose. No computer can do this: it is a crew switch.",
+      howToRead:
+        "Select P62 on the DSKY and let the ship turn to the separation attitude, then throw the switches about 14 minutes before Entry Interface.",
+      now: "ARMED",
+      means:
+        "Leaves CM-107 on its own batteries and 12 CM-RCS jets. The SPS main engine goes with the Service Module.",
+      tone: "crimson",
     };
   }
   if (kind === "ENGINE_STOP") {

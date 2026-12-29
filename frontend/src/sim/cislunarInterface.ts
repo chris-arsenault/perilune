@@ -16,11 +16,12 @@ import {
   AgcChannelIds,
   CSM_SPEC,
   SIVB_TLI_SPEC,
+  type AgcWord,
   type CislunarEngineId,
   type CislunarStackConfig,
   type CislunarTelemetry,
+  type ImuState,
   type Mat3,
-  type ReentryTelemetry,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
@@ -43,6 +44,7 @@ import {
   vecDot,
   vecSub,
   type CislunarActuatorCommand,
+  type CmReentryCommand,
   LUNAR_EQUATOR_FRAME,
 } from "../physics";
 import { BaseAgcHardwareInterface, decodeSigned7 } from "./agcInterfaceBase";
@@ -88,12 +90,14 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
   private lastGimbalLockWarning = false;
   private lvdcSeco2Discrete = false;
   private epoCoastHoldDiscrete = false;
+  private modulesSeparated = false;
   /** How the stable platform is really aligned (REF -> ECI). Only gyro pulses turn it. */
   private platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
 
   /** Start from the alignment the platform is given before the CMC takes over. */
-  public resetPlatform(): void {
-    this.platform = CISLUNAR_CMC_REFSMMAT;
+  public resetPlatform(platform: Mat3 = CISLUNAR_CMC_REFSMMAT): void {
+    this.platform = platform;
+    this.modulesSeparated = false;
   }
 
   /** Platform alignment, as downlinked telemetry. */
@@ -278,7 +282,11 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       ch30 &= ~CISLUNAR_MODE_BITS.GIMBAL_LOCK;
     }
 
-    const c = this.lastCislunar;
+    if (this.modulesSeparated) {
+      ch30 &= ~CISLUNAR_MODE_BITS.CM_SM_SEPARATED;
+    }
+
+    const c = this.modulesSeparated ? null : this.lastCislunar;
     if (c) {
       if (c.dominantBody === "MOON") {
         ch30 &= ~CISLUNAR_MODE_BITS.MOON_DOMINANT;
@@ -321,90 +329,45 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     this.pushRhcCounters();
   }
 
+  /** The command module's umbilical to the service module is cut, or whole again on a new flight. */
+  public setModulesSeparated(separated: boolean): void {
+    this.modulesSeparated = separated;
+  }
+
   /**
-   * Push Stage 5 Return & Atmospheric Entry sensor values strictly through Block II AGC
-   * hardware counters (`PIPAX/Y/Z`, `CDUX/Y/Z`, `OPTX`, `OPTY`, `RNRAD`, `RADARVEL`,
-   * `INLINK`, `ALTM`) and discrete input channels (`0o30`, `0o33`). ZERO erasable writes!
-   *
-   * Hardware counter mapping for `V16 N64` / `V16 N67`:
-   * - `OPTY`     -> `G-Load x 10` (`N64 R1`)
-   * - `RNRAD`    -> `Alt in 0.1 km` during atmospheric entry (`N67 R2`), or `Alt in km` during ECI return (`N62 R2`)
-   * - `RADARVEL` -> `Earth Speed m/s` (`N64 R2`, `N67 R3`, `N62 R1`)
-   * - `INLINK`   -> `Range-to-Hornet km` (`N64 R3`, `N67 R1`)
-   * - `ALTM`     -> `Countdown / TGO s` (`N40 R1`)
+   * After separation the CMC gets its accelerometers, its gimbal angles and cockpit discretes.
+   * No altitude, speed, range or load factor: it has to work those out.
    */
-  public pushReentrySensors(
-    vehicle: VehicleState6Dof,
-    pipaDeltaPulses: Vec3,
-    reentry: ReentryTelemetry,
-    options?: {
-      readonly cislunar?: CislunarTelemetry;
-      readonly countdownSec?: number | null;
-      readonly isAtmosphericEntry?: boolean;
+  public pushEntrySensors(imu: ImuState, pipaDeltaPulses: Vec3): void {
+    this.driveGyros();
+    this.lastGimbalLockWarning = imu.gimbalLockWarning;
+    this.pushImuCounters(imu, pipaDeltaPulses);
+    this.pushDiscretes();
+  }
+
+  /** Jet commands of the entry autopilot: channel `0o06` rolls, channel `0o05` pitches and yaws. */
+  public readEntryJets(): Pick<CmReentryCommand, "rollJets" | "pitchYawJets" | "platform"> {
+    return {
+      rollJets: this.cpu.getChannel(AgcChannelIds.CHAN_ROLLJETS),
+      pitchYawJets: this.cpu.getChannel(AgcChannelIds.CHAN_PYJETS),
+      platform: this.platform,
+    };
+  }
+
+  /**
+   * Feed the uplink receiver: one character into `INLINK` and one `UPRUPT` at a time.
+   * Returns the MCTs that took.
+   */
+  public uplink(characters: readonly AgcWord[]): number {
+    const before = this.cpu.getCycles();
+    const range = this.cpu.memory.erasable[AgcAddr.INLINK];
+    for (const character of characters) {
+      this.cpu.setInputCounter(AgcAddr.INLINK, character);
+      this.cpu.requestInterrupt("UPRUPT");
+      // Long enough to outlast any other interrupt: a character not yet read would be overwritten
+      this.runUntilServiced("UPRUPT", 5_000);
     }
-  ): void {
-    const isEntry = options?.isAtmosphericEntry === true;
-
-    // 1. Cycle-stealing PIPA pulses & IMU CDU gimbal counters
-    if (isEntry) {
-      this.lastGimbalLockWarning = vehicle.imu.gimbalLockWarning;
-      this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
-    } else {
-      const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude, this.platform);
-      this.lastGimbalLockWarning = cmcCdu.gimbalLockWarning;
-      this.pushImuCounters(
-        {
-          ...vehicle.imu,
-          gimbalAnglesRad: cmcCdu.gimbalAnglesRad,
-          gimbalLockWarning: cmcCdu.gimbalLockWarning,
-        },
-        pipaDeltaPulses
-      );
-    }
-
-    // 2. Hardware input counters (strictly hardware counter interface, zero erasable writes)
-    const gLoadTenths = Math.round(clamp(reentry.gLoad * 10, 0, 16_383));
-    this.cpu.setInputCounter(AgcAddr.OPTY, toAgc15(gLoadTenths));
-
-    const altWord = isEntry
-      ? Math.round(clamp(Math.max(0, reentry.earthAltitudeM) / 100, 0, 16_383))
-      : Math.round(clamp(Math.max(0, reentry.earthAltitudeM) / 1_000, 0, 16_383));
-    this.cpu.setInputCounter(AgcAddr.RNRAD, toAgc15(altWord));
-
-    const speedWord = Math.round(clamp(Math.max(0, reentry.earthSpeedMps), 0, 16_383));
-    this.cpu.setInputCounter(AgcAddr.RADARVEL, toAgc15(speedWord));
-
-    const rangeKmWord = Math.round(clamp(Math.max(0, reentry.rangeToHornetM) / 1_000, 0, 16_383));
-    this.cpu.setInputCounter(AgcAddr.INLINK, toAgc15(rangeKmWord));
-
-    const countdownWord = Math.round(clamp(options?.countdownSec ?? 0, 0, 16_383));
-    this.cpu.setInputCounter(AgcAddr.ALTM, toAgc15(countdownWord));
-
-    // 3. Discrete input channels CH30, CH33 & RHC counters
-    let ch30 = 0o77777;
-    let ch33 = 0o77777;
-
-    if (this.switches.input.engineStop) {
-      ch30 &= ~CISLUNAR_MODE_BITS.ENG_STOP;
-    }
-    if (this.lastGimbalLockWarning) {
-      ch30 &= ~CISLUNAR_MODE_BITS.GIMBAL_LOCK;
-    }
-    if (options?.cislunar?.losBehindMoon) {
-      ch30 &= ~CISLUNAR_MODE_BITS.LOS_BEHIND_MOON;
-    }
-    if (reentry.spsIgnited && reentry.spsThrustN > 1_000) {
-      ch33 &= ~CISLUNAR_STATUS_BITS.ENG_BURNING;
-    }
-    if (reentry.spsPropellantKg < 10) {
-      ch33 &= ~CISLUNAR_STATUS_BITS.SPS_PROP_LOW;
-    }
-
-    const modeCode = this.encodeControlModeBits();
-    ch30 = (ch30 & ~CISLUNAR_MODE_BITS.MODE_MASK) | (modeCode << CISLUNAR_MODE_BITS.MODE_SHIFT);
-
-    this.cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, ch30);
-    this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, ch33);
-    this.pushRhcCounters();
+    this.cpu.setInputCounter(AgcAddr.INLINK, range);
+    return this.cpu.getCycles() - before;
   }
 }

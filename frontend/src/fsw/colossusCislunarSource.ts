@@ -31,6 +31,8 @@
  * - Switched Fixed Bank `0o07`: `DSKYMON` (5 Hz `T4RUPT` Channel `0o10` relay word &
  *   Channel `0o11` lamp driver) & `KEYPROC` (`KEYRUPT1` keypad state machine supporting
  *   `V06/V16 N40/N62/N81`, `V37E 15/20/40/00`, `PRO`, `KEY REL`, `CLR`, `RSET`).
+ * - Switched Fixed Banks `0o30`..`0o36`: entry programs `P61`..`P67`, their autopilot and the
+ *   state-vector uplink (`entrySource.ts`), with erasable `0o1000` and up.
  *
  * Strict Hardware Boundary:
  * - Learns about the vehicle ONLY through hardware counters (`PIPAX/Y/Z`, `CDUX/Y/Z`,
@@ -42,6 +44,8 @@
 
 import { assembleAgc, toAgcDP } from "../agc";
 import { AGC_PIPA_PULSE_MPS, type AgcRomImage } from "../contracts";
+import { EQUATION_ROUTINES_SOURCE } from "./dpEquations";
+import { ENTRY_BANKS_SOURCE, ENTRY_DISPATCH_SOURCE, ENTRY_EQUATES } from "./entrySource";
 import {
   IGNITION_COUNTDOWN_SOURCE,
   KEYED_BURN_ABS_SOURCE,
@@ -119,6 +123,8 @@ export const CISLUNAR_CH14_BITS = {
 
 /** Channel `0o30` (`CHAN_MODE_FLAGS`) active-low discrete input bitmasks (`0 = asserted`, `1 = off`). */
 export const CISLUNAR_MODE_BITS = {
+  /** Bit 0: Command module separated from the service module (`0 = separated`). */
+  CM_SM_SEPARATED: 0o00001,
   /** Bit 1: Crew ENGINE STOP discrete (`0 = stop`). */
   ENG_STOP: 0o00002,
   /** Bits 3..2: 2-bit control mode (`0=PGNS_AUTO, 1=ATT_HOLD, 2=P66_ROD, 3=MANUAL_DIRECT`). */
@@ -173,6 +179,8 @@ export const CISLUNAR_SUBPHASE = {
   EXT_SLEW: 16,
   /** P40 for a keyed burn: SPS thrusting until the keyed velocity is gained. */
   EXT_BURN: 17,
+  /** P65: the loft after the first pull-out. */
+  ENTRY_LOFT: 18,
 } as const;
 
 /** Executive resource pools for Colossus 249 Cislunar. */
@@ -448,6 +456,7 @@ export const COLOSSUS_CISLUNAR_SOURCE: string = `
 # ERASABLE CORE SYMBOL MAP (Unswitched E0)
 # ==============================================================================
 ${generateCislunarErasableEquates()}
+${ENTRY_EQUATES}
 
 # ==============================================================================
 # BANK 02 (FIXED-FIXED 0o4000..0o5777): GOJAM, VECTORS, EXEC, BAILOUT, ISRs
@@ -489,7 +498,7 @@ VEC_K2: RESUME                          # 0o4030: KEYRUPT2
         NOOP
         NOOP
         NOOP
-VEC_UP: RESUME                          # 0o4034: UPRUPT
+VEC_UP: TCF     ISR_UP                  # 0o4034: UPRUPT (state-vector uplink)
         NOOP
         NOOP
         NOOP
@@ -603,6 +612,8 @@ EXEC_RUN_SERV:
         CA      BB_BANK10
         TS      FB
         TC      P40X_ENTRY
+        # Dispatch the entry programs (Banks 30-34)
+        TC      ENTRYJOB_ENTRY
         # Dispatch SERVICER Part 2: P15/P20/P00/P40 Cislunar Flight Sequencer (Bank 05)
         CA      BB_BANK05
         TS      FB
@@ -842,6 +853,8 @@ F180_ZERO:
 M_958:          DEC     958
 M_LO14:         OCT     37777
 M_BIT15:        OCT     40000
+${ENTRY_DISPATCH_SOURCE}
+${EQUATION_ROUTINES_SOURCE}
 
 # ==============================================================================
 # BANK 04 (SWITCHED 0o2000..0o3777): CNAVINT (10 Hz PIPA VG & SENSOR READER)
@@ -1017,6 +1030,10 @@ CG_DISPATCH:
         BZF     SP_P67_FINAL            # 14: P67 Final Phase / Chutes & Splashdown
         AD      GM_ONE
         BZF     SP_P30_EXTDV            # 15: P30 External Delta-V Prep
+        AD      GM_ONE
+        AD      GM_ONE
+        AD      GM_ONE
+        BZF     SP_P65_LOFT             # 18: P65 Up-Control
         TCF     CG_UPDATE_DSKY          # 16, 17: P40 for a keyed burn runs in Bank 10
 
 # ------------------------------------------------------------------------------
@@ -1486,6 +1503,9 @@ SP_P63_INIT:
 SP_P64_GUID:
         CA      G_P64
         TCF     SP_ENTRY_PASSIVE
+SP_P65_LOFT:
+        CA      G_P65
+        TCF     SP_ENTRY_PASSIVE
 SP_P67_FINAL:
         CA      G_P67
         TCF     SP_ENTRY_PASSIVE
@@ -1551,23 +1571,23 @@ CG_FMT_N62:
         RETURN
 
 CG_FMT_N64:
-        # NOUN 64 (Entry Monitor: R1=G-Load x10 [OPTY], R2=Earth Speed m/s [RADARVEL], R3=Range-to-Hornet km [INLINK])
-        CA      SENS_OPTY
+        # NOUN 64 (Entry Monitor from the CMC's navigation: R1=drag G x10, R2=speed m/s, R3=range to go km)
+        CA      EN_SHOWG
         TS      DSKY_R1
-        CA      SENS_VEL_MPS
+        CA      EN_SHOWV
         TS      DSKY_R2
-        CA      SENS_MOON_100K
+        CA      EN_SHOWR
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
 
 CG_FMT_N67:
-        # NOUN 67 (Final Phase Monitor: R1=Range-to-Hornet km [INLINK], R2=Alt 0.1 km [RNRAD], R3=Speed m/s [RADARVEL])
-        CA      SENS_MOON_100K
+        # NOUN 67 (Final Phase Monitor from the CMC's navigation: R1=range to go km, R2=altitude 0.1 km, R3=speed m/s)
+        CA      EN_SHOWR
         TS      DSKY_R1
-        CA      SENS_ALT_KM
+        CA      EN_SHOWH
         TS      DSKY_R2
-        CA      SENS_VEL_MPS
+        CA      EN_SHOWV
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
@@ -1625,6 +1645,7 @@ G_P62:          DEC     62
 G_P63:          DEC     63
 G_P64:          DEC     64
 G_P67:          DEC     67
+G_P65:          DEC     65
 G_N40:          DEC     40
 GM_N62:         DEC     -62
 GM_N64:         DEC     -64
@@ -1748,6 +1769,9 @@ CD_EZ_OK:
 
         # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6 or >= 9) -> zero SM/TVC actuators
         CA      SUBPHASE
+        AD      DM_SP_P62
+        BZF     CD_P62
+        CA      SUBPHASE
         AD      DM_SP_COAST
         BZF     CD_ZERO_ACT
         CA      SUBPHASE
@@ -1757,6 +1781,10 @@ CD_EZ_OK:
         AD      DM_EXT_OFS
         BZF     CD_NOT_ENTRY            # 16, 17: P40 for a keyed burn
         BZMF    CD_ZERO_ACT
+        TCF     CD_NOT_ENTRY
+CD_P62:
+        CA      HAVE_ATT                # P62: hold the keyed separation attitude, if there is one
+        BZF     CD_ZERO_ACT
 CD_NOT_ENTRY:
 
         # 4. Powered Flight (ENG_IGN_FLG != 0) -> TVC Pitch/Yaw + Roll Hold
@@ -1944,6 +1972,10 @@ CD_ZERO_ACT:
 
 # ---- Pack All Hardware Output Channels (CH05, CH06, CH12, CH13) ----
 CD_PACK_OUT:
+        CA      EN_SEP                  # The entry autopilot owns CH05 and CH06 once separated
+        BZF     CD_PACK_SM
+        TCF     CD_PACK_SPS
+CD_PACK_SM:
         # 1. CH05 (CHAN_PYJETS): Pitch RCS (bits 6..0) | Yaw RCS (bits 13..7)
         CA      RCS_P_INT
         TC      CD_TO_7BIT
@@ -1968,6 +2000,7 @@ CD_PACK_OUT:
         AD      I_TMP0
         WRITE   CHAN_ROLLJETS
 
+CD_PACK_SPS:
         # 3. CH12 (CHAN_GIMBAL_CMD): Pitch TVC (bits 6..0) | ENG_ID (8..7) | IGN (9) | PTC (10)
         CA      GIMB_P_INT
         TC      CD_TO_7BIT
@@ -2258,6 +2291,7 @@ D_IGN_BIT:      OCT     01000
 D_PTC_BIT:      OCT     02000
 DM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 DM_SP_ORBIT:    DEC     ${-CISLUNAR_SUBPHASE.LUNAR_ORBIT}
+DM_SP_P62:      DEC     ${-CISLUNAR_SUBPHASE.SM_SEP}
 DM_EXT_OFS:     DEC     ${CISLUNAR_SUBPHASE.LUNAR_ORBIT - CISLUNAR_SUBPHASE.EXT_SLEW}
 
 # ==============================================================================
@@ -3306,6 +3340,8 @@ P_BIT_STOP:     OCT     00002
 P_BIT_SPSLOW:   OCT     00004
 P_NOT_PTC:      OCT     77767
 P_ALM_1703:     OCT     01703
+
+${ENTRY_BANKS_SOURCE}
 `;
 
 let cachedColossusCislunarRom: AgcRomImage | null = null;

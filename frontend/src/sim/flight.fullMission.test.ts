@@ -229,6 +229,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.phase).toBe("SPLASHDOWN");
     expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11);
     expect(snap.reentry!.peakGLoad).toBeLessThan(10);
+    expect(snap.reentry!.rangeToHornetM).toBeLessThan(5_000);
   }, 600_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {

@@ -19,7 +19,15 @@ export interface CrewObservation {
 /** The crew's hands: the subset of commands that are physical cockpit inputs. */
 export type CrewAction = Extract<
   SimCommand,
-  { type: "DSKY_KEY" | "SET_MANUAL_INPUT" | "SET_CONTROL_MODE" | "ROD_CLICK" | "REDESIGNATE_LPD" }
+  {
+    type:
+      | "DSKY_KEY"
+      | "SET_MANUAL_INPUT"
+      | "SET_CONTROL_MODE"
+      | "ROD_CLICK"
+      | "REDESIGNATE_LPD"
+      | "SEPARATE_SM";
+  }
 >;
 
 /** Time from the `PROG` lamp lighting to the crew pressing `KEY REL`. */
@@ -88,10 +96,12 @@ export class AutomatedCrew {
   /** Observe one tick and return the inputs made during it. */
   public step(seen: CrewObservation): CrewAction[] {
     const now = seen.missionTimeSec;
+    const actions: CrewAction[] = [];
 
     while (this.pendingProcedures.length > 0 && this.pendingProcedures[0].missionTimeSec <= now) {
-      this.keyQueue.push(...this.pendingProcedures[0].keys);
-      this.pendingProcedures.shift();
+      const { keys, action } = this.pendingProcedures.shift()!;
+      this.keyQueue.push(...keys);
+      if (action) actions.push({ type: action });
     }
 
     if (!seen.progLampLit) {
@@ -104,8 +114,8 @@ export class AutomatedCrew {
       this.keyQueue = ["KEY_REL"];
     }
 
-    if (this.keyQueue.length === 0 || now < this.nextKeySec) return [];
+    if (this.keyQueue.length === 0 || now < this.nextKeySec) return actions;
     this.nextKeySec = now + KEY_INTERVAL_SEC;
-    return [{ type: "DSKY_KEY", key: this.keyQueue.shift()! }];
+    return [...actions, { type: "DSKY_KEY", key: this.keyQueue.shift()! }];
   }
 }

@@ -41,4 +41,37 @@ export interface InjectionReport {
   readonly speedErrorMps: number;
 }
 
-export type GroundMessage = ManeuverPad | NoBurnMessage | InjectionReport;
+/** What the crew is told about the entry. */
+export interface EntryPad {
+  readonly kind: "ENTRY_PAD";
+  /** When to separate the command module, seconds after liftoff. */
+  readonly tSeparationSec: number;
+  /** Platform torquing angles about X, Y, Z (deg) to key in first. */
+  readonly gyroTorqueDeg: Vec3;
+  /** Gimbal angles to separate at, on the torqued platform: roll, pitch, yaw, 0 to 360 (deg). */
+  readonly gimbalDeg: readonly [roll: number, pitch: number, yaw: number];
+  /** Predicted crossing of 400,000 ft: time, speed (m/s) and flight-path angle (deg). */
+  readonly tEntryInterfaceSec: number;
+  readonly speedMps: number;
+  readonly flightPathDeg: number;
+  /** Distance from there to the ship (m). */
+  readonly rangeToGoM: number;
+}
+
+/**
+ * A state vector sent straight into the CMC over the uplink. Vectors are on the axes of the
+ * platform as the entry PAD has the crew torque it.
+ */
+export interface CmcStateUplink {
+  readonly kind: "CMC_STATE_UPLINK";
+  /** When the state holds, seconds after liftoff. */
+  readonly timeSec: number;
+  readonly positionM: Vec3;
+  readonly velocityMps: Vec3;
+  /** Directions from the Earth's centre to the ship at that time, and of the Earth's pole. */
+  readonly landingPointUnit: Vec3;
+  readonly poleUnit: Vec3;
+}
+
+export type GroundMessage =
+  ManeuverPad | NoBurnMessage | InjectionReport | EntryPad | CmcStateUplink;

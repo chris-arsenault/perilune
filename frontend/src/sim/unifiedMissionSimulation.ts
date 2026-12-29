@@ -3982,11 +3982,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private observeDescent(): void {
     const program = this.descentComputer.syncDisplayAlarms();
-    const prevCount = this.descentLog.getEvents().length;
+    // By identity, not by count: a full log drops an old event for each new one
+    const before = new Set(this.descentLog.getEvents());
     this.descentLog.observe(program, this.lmVehicle);
-    const allDescentEvents = this.descentLog.getEvents();
-    for (let i = prevCount; i < allDescentEvents.length; i++) {
-      const evt = allDescentEvents[i];
+    for (const evt of this.descentLog.getEvents()) {
+      if (before.has(evt)) continue;
       this.eventRecorder.addEvent(
         this.lmVehicle.missionTimeSec,
         evt.kind,

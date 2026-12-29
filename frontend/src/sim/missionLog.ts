@@ -12,6 +12,9 @@ import { getAltitudeAboveDatum } from "../physics";
 import type { readProgramState } from "./agcDownlink";
 import { FlightRecorder } from "./flightRecorder";
 
+/** The landing radar has to be without a good return this long before a new lock is logged (s). */
+const RADAR_RELOCK_SEC = 10;
+
 type ProgramState = ReturnType<typeof readProgramState>;
 
 export class MissionLog {
@@ -29,7 +32,7 @@ export class MissionLog {
   private prevPhase: GuidancePhase = "P63_BRAKING";
   private prevAlarmCode: number | null = null;
   private prevRestartCount = 0;
-  private prevRadarDataGood = false;
+  private radarGoodSec = -Infinity;
   private prevLowFuel = false;
   private prevContactLight = false;
   private prevTouchdownStatus: VehicleState6Dof["touchdownStatus"] = "IN_FLIGHT";
@@ -40,7 +43,7 @@ export class MissionLog {
     this.prevPhase = phase;
     this.prevAlarmCode = null;
     this.prevRestartCount = 0;
-    this.prevRadarDataGood = vehicle.radar.dataGood;
+    this.radarGoodSec = vehicle.radar.dataGood ? vehicle.missionTimeSec : -Infinity;
     this.prevLowFuel = vehicle.propellant.lowLevelLight;
     this.prevContactLight = vehicle.contactLight;
     this.prevTouchdownStatus = vehicle.touchdownStatus;
@@ -93,7 +96,10 @@ export class MissionLog {
       this.prevPhase = phase;
     }
 
-    if (v.radar.dataGood && !this.prevRadarDataGood) {
+    // Near the edge of its range the radar drops in and out many times a second
+    const newLock = v.missionTimeSec - this.radarGoodSec > RADAR_RELOCK_SEC;
+    if (v.radar.dataGood) this.radarGoodSec = v.missionTimeSec;
+    if (v.radar.dataGood && newLock) {
       this.add(
         "RADAR",
         "success",
@@ -101,7 +107,6 @@ export class MissionLog {
         `4-beam LR converged at alt ${Math.round(v.altitudeM)} m (Pos ${v.radar.antennaPosition}).`
       );
     }
-    this.prevRadarDataGood = v.radar.dataGood;
 
     if (v.propellant.lowLevelLight && !this.prevLowFuel) {
       this.add(

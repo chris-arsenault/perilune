@@ -41,4 +41,36 @@ export interface InjectionReport {
   readonly speedErrorMps: number;
 }
 
-export type GroundMessage = ManeuverPad | NoBurnMessage | InjectionReport;
+/** What the crew is told about powered descent. */
+export interface DescentPad {
+  readonly kind: "DESCENT_PAD";
+  /** Powered descent ignition, seconds after liftoff. */
+  readonly tIgnSec: number;
+  /** When to select P63. */
+  readonly selectP63Sec: number;
+  /** Height above the mean surface at ignition (m). */
+  readonly altitudeM: number;
+}
+
+/** Eagle's orbit does not lead to a place powered descent can start from. */
+export interface NoDescentMessage {
+  readonly kind: "NO_DESCENT";
+  /** Height where descent would have to start (m), or `null` if the orbit never gets there. */
+  readonly altitudeM: number | null;
+}
+
+/** Data for the lunar module's computer, on the axes of its platform. */
+export interface LgcUplink {
+  readonly kind: "LGC_UPLINK";
+  /** Position and velocity from the Moon's centre at `tSec`. */
+  readonly stateVector: { readonly tSec: number; readonly posM: Vec3; readonly velMps: Vec3 };
+  /** Landing site from the Moon's centre at `alignSec`, when the platform's axes match it. */
+  readonly landingSite: {
+    readonly alignSec: number;
+    readonly posM: Vec3;
+    readonly lmMassKg: number;
+  };
+}
+
+export type GroundMessage =
+  ManeuverPad | NoBurnMessage | InjectionReport | DescentPad | NoDescentMessage | LgcUplink;

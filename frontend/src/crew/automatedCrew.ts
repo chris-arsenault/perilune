@@ -7,13 +7,15 @@
  */
 
 import type { DskyKey, SimCommand } from "../contracts";
-import { APOLLO11_PROCEDURES, type CrewProcedure } from "./procedures";
+import { APOLLO11_PROCEDURES, SELECT_P68_KEYS, type CrewProcedure } from "./procedures";
 
 /** What the crew can see. */
 export interface CrewObservation {
   missionTimeSec: number;
   /** DSKY `PROG` caution lamp. */
   progLampLit: boolean;
+  /** Out of the window and through the floor: the ship stands still on the surface. */
+  onSurface?: boolean;
 }
 
 /** The crew's hands: the subset of commands that are physical cockpit inputs. */
@@ -25,6 +27,9 @@ export type CrewAction = Extract<
 /** Time from the `PROG` lamp lighting to the crew pressing `KEY REL`. */
 export const ALARM_REACTION_SEC = 1.6;
 
+/** Time from coming to rest on the surface to telling the LGC so. */
+export const LANDING_CONFIRM_SEC = 2.0;
+
 /** Time between keys in a typed sequence. */
 export const KEY_INTERVAL_SEC = 0.2;
 
@@ -34,12 +39,14 @@ export class AutomatedCrew {
   private nextKeySec = 0;
   private lampSeenSec: number | null = null;
   private alarmAnswered = false;
+  private landingConfirmed = false;
 
   constructor(private readonly procedures: readonly CrewProcedure[] = APOLLO11_PROCEDURES) {}
 
   /** Take the controls at `missionTimeSec`. Procedures already past are not replayed. */
   public takeOver(missionTimeSec: number): void {
     this.pendingProcedures = this.procedures.filter((p) => p.missionTimeSec >= missionTimeSec);
+    this.landingConfirmed = false;
     this.keyQueue = [];
     this.nextKeySec = missionTimeSec;
     this.lampSeenSec = null;
@@ -85,9 +92,23 @@ export class AutomatedCrew {
     this.pendingProcedures.sort((a, b) => a.missionTimeSec - b.missionTimeSec);
   }
 
+  /** Take a procedure off the list, if its first key has not been pressed. */
+  public cancelProcedure(id: string): void {
+    this.pendingProcedures = this.pendingProcedures.filter((p) => p.id !== id);
+  }
+
   /** Observe one tick and return the inputs made during it. */
   public step(seen: CrewObservation): CrewAction[] {
     const now = seen.missionTimeSec;
+
+    if (seen.onSurface && !this.landingConfirmed) {
+      this.landingConfirmed = true;
+      this.scheduleProcedure({
+        id: "confirm-landing",
+        missionTimeSec: now + LANDING_CONFIRM_SEC,
+        keys: SELECT_P68_KEYS,
+      });
+    }
 
     while (this.pendingProcedures.length > 0 && this.pendingProcedures[0].missionTimeSec <= now) {
       this.keyQueue.push(...this.pendingProcedures[0].keys);

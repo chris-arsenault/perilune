@@ -17,6 +17,8 @@ import {
   buildCislunarAttitude,
   CISLUNAR_CMC_REFSMMAT,
   computeCislunarCmcGimbalAngles,
+  getMoonStateEci,
+  isOccultedByMoon,
   landingSitePlatform,
   lmBurnAttitude,
   lmGimbalAngles,
@@ -27,6 +29,7 @@ import {
   vecNorm,
   vecNormalize,
 } from "../physics";
+import { descentPad, lgcUplink } from "./descentTargeting";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
 import { DOI_ENGINE, referenceMission } from "./referenceMission";
@@ -47,6 +50,7 @@ export type TrackedPhase =
   | "TRANSLUNAR_COAST"
   | "LUNAR_CAPTURE_ORBIT"
   | "LUNAR_PARKING_ORBIT"
+  | "DESCENT_ORBIT"
   | "RENDEZVOUS_COMPLETE"
   | "TRANSEARTH_COAST";
 
@@ -127,6 +131,7 @@ export function flightPlanPad(burn: "TLI" | "LOI1" | "LOI2" | "DOI" | "TEI"): Ma
 export class MissionControl {
   readonly #transmit: (message: GroundMessage, sentSec: number) => void;
   readonly #answered = new Set<BurnId>();
+  #descentAnswered = false;
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
 
@@ -173,6 +178,8 @@ export class MissionControl {
         return this.#send("LOI2", now, () => targetCircularization(state, massKg));
       case "LUNAR_PARKING_ORBIT":
         return this.#send("DOI", now, () => targetDescentOrbit(state, DOI_ENGINE, massKg));
+      case "DESCENT_ORBIT":
+        return this.#sendDescentData(state, massKg);
       case "RENDEZVOUS_COMPLETE":
         return this.#send("TEI", now, () => targetTransearthInjection(state, massKg));
       case "TRANSEARTH_COAST":
@@ -191,6 +198,16 @@ export class MissionControl {
       { kind: "INJECTION_REPORT", speedErrorMps: speedAt(state) - speedAt(target) },
       state.tSec
     );
+  }
+
+  /** Once Eagle comes round the Moon on the descent orbit: a fresh state vector and the PAD. */
+  #sendDescentData(state: TrajectoryState, lmMassKg: number): void {
+    if (this.#descentAnswered) return;
+    if (isOccultedByMoon(state.posEciM, getMoonStateEci(state.tSec).positionEciM)) return;
+    this.#descentAnswered = true;
+    const pad = descentPad(state);
+    if (pad.kind === "DESCENT_PAD") this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
+    this.#transmit(pad, state.tSec);
   }
 
   #sendMidcourse(burn: BurnId, now: number, tIgnSec: number, solve: () => Solution | null): void {

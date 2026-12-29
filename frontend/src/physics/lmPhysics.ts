@@ -23,6 +23,7 @@ import {
   type LandingLegState,
   type LandingRadarState,
   type MassProperties,
+  type Mat3,
   type PerturbationConfig,
   type Quat,
   type RcsJetState,
@@ -30,6 +31,7 @@ import {
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
+import { getTranquilityBasisMci } from "./ephemeris";
 import {
   computeLunarGravityEnu,
   decomposeSurfaceVelocity,
@@ -80,6 +82,7 @@ import { getAltitudeAboveTerrain, getSurfaceEnuZ, sampleTerrainElevation } from 
 import {
   clamp,
   eulerAngularAccel,
+  mat3Mul,
   quatFromBasisEnu,
   quatNormalize,
   quatRotateVec,
@@ -142,6 +145,22 @@ export interface LmInitialCondition {
   dpsIgnited: boolean;
   dpsThrottle: number;
   radarAntennaPos: 1 | 2;
+  /**
+   * Platform alignment, inertial axes to platform axes. Without it the platform turns with the
+   * Moon, as the mid-descent checkpoints assume.
+   */
+  platform?: Mat3;
+  /** What carries over from flight in orbit, so that changing axes disturbs nothing. */
+  carried?: LmCarriedState;
+}
+
+/** Internal state of the lunar module's machinery. */
+export interface LmCarriedState {
+  readonly slosh: SloshState;
+  readonly dps: DpsState;
+  readonly rcsJets: RcsJetState[];
+  readonly rcsMinImpulseCreditSec: Float64Array;
+  readonly imu: ImuState;
 }
 
 /** Sensor & telemetry output returned from `LmPhysicsEngine.step()`. */
@@ -417,6 +436,7 @@ export class LmPhysicsEngine {
   private rcsMinImpulseCreditSec = new Float64Array(16);
   private legs!: LandingLegState[];
   private imu!: ImuState;
+  private platform: Mat3 | null = null;
   private radar!: LandingRadarState;
   private touchdown!: TouchdownTracker;
   private perturbations: PerturbationConfig;
@@ -481,7 +501,7 @@ export class LmPhysicsEngine {
     this.dpsFuelKg = Math.max(0, init.dpsFuelKg);
     this.dpsOxidizerKg = Math.max(0, init.dpsOxidizerKg);
     this.rcsPropellantKg = Math.max(0, init.rcsPropellantKg);
-    this.slosh = { angleRad: [0, 0], rateRadPerSec: [0, 0] };
+    this.slosh = init.carried?.slosh ?? { angleRad: [0, 0], rateRadPerSec: [0, 0] };
 
     this.mass = computeLmMassProperties(
       this.dpsFuelKg,
@@ -489,9 +509,11 @@ export class LmPhysicsEngine {
       this.rcsPropellantKg,
       this.perturbations.cgShiftWithBurn
     );
-    this.dps = createInitialDpsState(init.dpsIgnited, init.dpsThrottle);
-    this.rcsJets = createInitialRcsJets();
-    this.rcsMinImpulseCreditSec = new Float64Array(16);
+    this.dps = init.carried?.dps ?? createInitialDpsState(init.dpsIgnited, init.dpsThrottle);
+    this.rcsJets = init.carried?.rcsJets ?? createInitialRcsJets();
+    this.rcsMinImpulseCreditSec = Float64Array.from(
+      init.carried?.rcsMinImpulseCreditSec ?? new Float64Array(16)
+    );
     this.touchdown = createInitialTouchdownTracker();
     this.rng = new DeterministicNoiseRng(this.rngSeed);
 
@@ -506,7 +528,10 @@ export class LmPhysicsEngine {
       false
     );
     this.legs = gearEval.legs;
-    this.imu = createInitialImuState(this.attitude, this.omegaBody);
+    this.platform = init.platform ?? null;
+    this.imu =
+      init.carried?.imu ??
+      createInitialImuState(this.attitude, this.omegaBody, this.enuToPlatform());
     this.radar = evaluateLandingRadar(
       this.posEnu,
       this.velEnu,
@@ -581,6 +606,12 @@ export class LmPhysicsEngine {
       cduAnglesRad: this.imu.gimbalAnglesRad,
       radar: this.radar,
     };
+  }
+
+  /** Landing-site axes to platform axes now, or `undefined` for a platform that follows the site. */
+  private enuToPlatform(): Mat3 | undefined {
+    if (!this.platform) return undefined;
+    return mat3Mul(this.platform, getTranquilityBasisMci(this.missionTimeSec).rotMatEnuToMci);
   }
 
   /** Execute one RK4 substep of duration `h` (s) and return PIPA pulse deltas. */
@@ -754,7 +785,14 @@ export class LmPhysicsEngine {
     );
 
     // 6. Advance IMU PIPA accumulators & CDU gimbal angles
-    const imuStep = stepImu(this.imu, avgSpecForceBody, this.attitude, this.omegaBody, h);
+    const imuStep = stepImu(
+      this.imu,
+      avgSpecForceBody,
+      this.attitude,
+      this.omegaBody,
+      h,
+      this.enuToPlatform()
+    );
     this.imu = imuStep.imu;
 
     // 7. Advance mission clocks

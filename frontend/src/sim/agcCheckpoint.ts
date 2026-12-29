@@ -1,4 +1,8 @@
-/** Pre-flight erasable load: the state vector and program Mission Control would have uplinked. */
+/**
+ * Checkpoints only: sets up the LGC's memory for a preset that starts in the middle of powered
+ * descent or ascent, where there was no flight in which the computer could have found out for
+ * itself. A flight that reaches descent from orbit never comes through here.
+ */
 
 import { toAgc15, type AgcCpu } from "../agc";
 import {
@@ -17,8 +21,8 @@ import {
 } from "../fsw";
 import { clamp, getLocalUpUnitEnu, vecDot } from "../physics";
 
-/** Initialize AGC erasable state vector & major mode once at preset load (authentic ground uplink). */
-export function uplinkInitialState(
+/** Write the vehicle's state and the running program into erasable memory. */
+export function writeCheckpointMemory(
   cpu: AgcCpu,
   preset: SimScenarioPreset,
   vehicle: VehicleState6Dof

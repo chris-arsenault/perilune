@@ -29,6 +29,7 @@ import type { LmActuatorCommand } from "../physics";
 import {
   DapRecorder,
   ExecutiveMonitor,
+  readDescentPreparation,
   readGuidance,
   readNavigation,
   readOrbitBurn,
@@ -39,7 +40,7 @@ import {
 import type { AgcDapRecorder, AgcExecutiveMonitor } from "./agcDownlinkBase";
 import { AgcVehicleInterface, type AscentAgcSensorInputs } from "./agcInterface";
 import type { BaseAgcHardwareInterface, CockpitSwitches } from "./agcInterfaceBase";
-import { uplinkInitialState } from "./agcUplink";
+import { writeCheckpointMemory } from "./agcCheckpoint";
 
 export interface ComputerProgramState {
   readonly progId: number;
@@ -58,12 +59,6 @@ export interface FlightComputerHarness<
 > {
   readonly computerId: FlightComputerId;
   readonly rom: AgcRomImage;
-  resetWithUplink(
-    preset: SimScenarioPreset,
-    vehicle: TVehicle,
-    initialDeltaPulses: Vec3,
-    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
-  ): ComputerProgramState;
   readActuators(): TActuator;
   pushSensors(
     vehicle: TVehicle,
@@ -194,12 +189,6 @@ export abstract class BaseAgcHarness<
     this.executive.reset(this.cpu);
   }
 
-  public abstract resetWithUplink(
-    preset: SimScenarioPreset,
-    vehicle: TVehicle,
-    initialDeltaPulses: Vec3,
-    ...ctx: TSensorCtx extends void ? [] : [sensorCtx: TSensorCtx]
-  ): ComputerProgramState;
   public abstract readActuators(): TActuator;
   public abstract pushSensors(
     vehicle: TVehicle,
@@ -235,14 +224,18 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
     );
   }
 
-  public resetWithUplink(
+  /**
+   * Start the computer part-way through descent or ascent for a jump-in preset, by writing its
+   * memory. Nothing else does that: from orbit it learns its state by uplink and keyboard.
+   */
+  public loadCheckpoint(
     preset: SimScenarioPreset,
     vehicle: VehicleState6Dof,
     initialDeltaPulses: Vec3 = [0, 0, 0]
   ): ComputerProgramState {
     this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
-    uplinkInitialState(this.cpu, preset, vehicle);
+    writeCheckpointMemory(this.cpu, preset, vehicle);
     this.io.pushSensors(vehicle, initialDeltaPulses);
     this.cpu.advanceMcts(250); // GOJAM
     this.resetTelemetryMonitors();
@@ -265,6 +258,15 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
   /** Keep the mission clock counting through a coast too long to run instructions for. */
   public runClockOnly(seconds: number): void {
     this.cpu.runClockOnly(seconds);
+  }
+
+  /** One word of the digital uplink. */
+  public receiveUplinkWord(word: number): void {
+    this.io.receiveUplinkWord(word);
+  }
+
+  public readDescentPreparation(): ReturnType<typeof readDescentPreparation> {
+    return readDescentPreparation(this.cpu);
   }
 
   public readOrbitBurn(): ReturnType<typeof readOrbitBurn> {

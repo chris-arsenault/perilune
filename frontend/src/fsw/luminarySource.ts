@@ -26,6 +26,8 @@
  *   `V37E 66E`, `V06N68E`, `V16N64E`, `KEY_REL`, `RSET`, `CLR`).
  * - Switched Fixed Bank `0o11`: `LOADPROC` (`V25` data loads) & `P40DPS` (`P00`, `P30`, `P40` in
  *   lunar orbit: descent orbit insertion on the computer's own clock and accelerometers).
+ * - Switched Fixed Banks `0o12`, `0o13` (`orbitNavSource.ts`): `ORBNAV` (orbital navigation from the
+ *   uplinked state vector), `P63PRE` (P63 up to ignition) & `UPPROC` (digital uplink).
  *
  * Fixed-Point Scaling Table:
  * - Position `NAV_RX/RY/RZ`, `NAV_DOWNR` (DP 28-bit): `±524,288 m` (`2^19 m`).
@@ -52,6 +54,7 @@ import {
   KEYED_BURN_CONSTANTS_SOURCE,
   loadProcSource,
 } from "./keyedBurnSource";
+import { ORBIT_NAV_SOURCE, orbitNavErasableEquates } from "./orbitNavSource";
 
 /** Exact fixed-point scaling constants shared between `.agc` FSW and telemetry bridge. */
 export const FSW_SCALES = {
@@ -99,7 +102,6 @@ export const MODE_FLAG_BITS = {
   MODE_SHIFT: 2,
   GIMBAL_LOCK: 0o00020, // 0 = middle gimbal > 70 deg warning
   WIDE_DEADBAND: 0o00040, // 0 = wide 5 deg deadband requested
-  LANDED: 0o00200, // 0 = vehicle settled on surface
 } as const;
 
 /** Channel `0o31` (`CHAN_HAND_CTRL`) active-low discrete bitmasks (0 = pulsed, 1 = idle). */
@@ -467,6 +469,7 @@ export const LUMINARY_SOURCE: string = `
 # ERASABLE CORE SYMBOL MAP (Unswitched E0: 0o0061..0o0331)
 # ==============================================================================
 ${generateErasableEquates()}
+${orbitNavErasableEquates()}
 
 # Hardware & channel constants
 # Note: TIME3/4/5 trigger positiveOverflow on 0o37777 -> 0o40000 (1 tick after 0o37777),
@@ -516,7 +519,7 @@ VEC_K2: RESUME                          # 0o4030: KEYRUPT2
         NOOP
         NOOP
         NOOP
-VEC_UP: RESUME                          # 0o4034: UPRUPT
+VEC_UP: TCF     ISR_UP                  # 0o4034: UPRUPT (digital uplink word)
         NOOP
         NOOP
         NOOP
@@ -627,6 +630,27 @@ EXEC_NO_JOB:
         RELINT
         TCF     DUMMYJOB
 EXEC_RUN_SERV:
+        # The crew gave up P63. Doing it here, between passes, keeps a pass that is already
+        # under way from finishing with half of its program changed.
+        CA      QUIT_RQ
+        BZF     EXEC_CHK_STOP
+        INHINT
+        CA      ZERO
+        TS      QUIT_RQ
+        TS      P63_PH
+        TS      TGO_WORD
+        TS      PROG_ID
+        RELINT
+        TC      ENGINE_OFF
+EXEC_CHK_STOP:
+        # ENGINE STOP shuts the engine down whatever program is running
+        READ    CHAN_MODE_FLAGS
+        MASK    K_BIT_STOP
+        BZF     EXEC_STOP
+        TCF     EXEC_DISPATCH
+EXEC_STOP:
+        TC      ENGINE_OFF
+EXEC_DISPATCH:
         # P00, P30 and P40 fly in orbit, without the landing navigation and guidance
         CA      PROG_ID
         BZF     EXEC_ORBIT
@@ -634,6 +658,26 @@ EXEC_RUN_SERV:
         BZF     EXEC_ORBIT
         AD      KM_TEN
         BZF     EXEC_ORBIT
+        # So does P63 until average-G navigation starts
+        CA      P63_PH
+        BZF     EXEC_SITE
+        AD      KM_FOUR
+        BZF     EXEC_SITE
+        TCF     EXEC_ORBNAV
+EXEC_SITE:
+        CA      HAVE_LS
+        BZF     EXEC_NAV
+        CA      BB_BANK12
+        TS      FB
+        TC      PREGUID_ENTRY
+EXEC_NAV:
+        # Once the crew has confirmed the landing (V37E68E), the position is held
+        CA      LANDED_OK
+        BZF     EXEC_NAV1
+        CA      PROG_ID
+        AD      KM_68
+        BZF     EXEC_HOLD
+EXEC_NAV1:
         # Dispatch SERVICER Phase 1: Navigation & Radar Blending (Bank 04)
         CA      BB_BANK04
         TS      FB
@@ -641,12 +685,18 @@ EXEC_RUN_SERV:
         # Repeat for navigation cycles owed after a restart: each integrates a fixed 200 ms
         CA      NAV_CATCHUP
         BZMF    EXEC_GUID
+        # A pending restart waits for this job to end, so leave the rest for after it. Under a
+        # heavy load cycles fall due as fast as they are caught up, and the job would never end.
+        CA      OVF_CODE
+        BZF     EXEC_CATCHUP
+        TCF     EXEC_GUID
+EXEC_CATCHUP:
         INHINT
         CA      NAV_CATCHUP
         AD      KM_ONE
         TS      NAV_CATCHUP
         RELINT
-        TCF     EXEC_RUN_SERV
+        TCF     EXEC_NAV
 EXEC_GUID:
         # Dispatch SERVICER Phase 2: Klumpp Guidance Laws (Bank 05)
         CA      BB_BANK05
@@ -661,6 +711,36 @@ EXEC_ORBIT:
         CA      BB_BANK11
         TS      FB
         TC      P40D_ENTRY
+EXEC_ORBNAV:
+        CA      BB_BANK12
+        TS      FB
+        TC      ORBNAV_ENTRY
+        CA      ORB_GUID
+        BZF     EXEC_END_SERV
+        TCF     EXEC_NAV1               # P63 wants its ignition attitude worked out
+EXEC_HOLD:
+        CA      ZERO
+        TS      NAV_CATCHUP
+        TS      PIPAX
+        TS      PIPAY
+        TS      PIPAZ
+        TS      NAV_VX
+        TS      NAV_VX + 1
+        TS      NAV_VY
+        TS      NAV_VY + 1
+        TS      NAV_VZ
+        TS      NAV_VZ + 1
+        TS      NAV_VR
+        TS      NAV_VS
+        TS      NAV_VY_SP
+        TCF     EXEC_GUID
+ENGINE_OFF:
+        CA      ZERO
+        TS      THROT_CMD
+        TS      DPS_IGN_FLG
+        TS      THRUST
+        WRITE   CHAN_DPS_THROTTLE
+        RETURN
 EXEC_END_SERV:
         INCR    SERV_CNT
         # ENDOFJOB: return this job's core set and VAC area
@@ -840,6 +920,19 @@ KEY1_DONE:
         XCH     ARUPT
         RESUME
 
+        ROUTINE UPRUPT
+ISR_UP:
+        XCH     ARUPT
+        LXCH    LRUPT
+        QXCH    QRUPT
+        CA      BB_BANK13
+        TS      FB
+        TC      UPPROC_ENTRY
+        QXCH    QRUPT
+        LXCH    LRUPT
+        XCH     ARUPT
+        RESUME
+
         ROUTINE HANDRUPT
 ISR_HAND:
         XCH     ARUPT
@@ -860,6 +953,8 @@ BB_BANK06:      BBCON   06
 BB_BANK07:      BBCON   07
 BB_BANK10:      BBCON   10
 BB_BANK11:      BBCON   11
+BB_BANK12:      BBCON   12
+BB_BANK13:      BBCON   13
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
 K_FIVE:         DEC     5
@@ -870,6 +965,8 @@ K_HUND:         DEC     100
 KM_FOUR:        DEC     -4
 KM_TEN:         DEC     -10
 KM_30:          DEC     -30
+KM_68:          DEC     -68
+K_BIT_STOP:     OCT     00002
 KM_VAC_LIM:     DEC     ${1 - EXEC_LIMITS.VAC_AREAS}
 KM_CORE_LIM:    DEC     ${1 - EXEC_LIMITS.CORE_SETS}
 KM_V16:         DEC     -16
@@ -1241,6 +1338,15 @@ NAVINT_ENTRY:
         CA      CDUZ
         TS      M_DP1 + 1               # z = middleZ
         RELINT
+        # The Moon has turned the landing-site axes about north, which is the inner gimbal's axis
+        CA      PLAT_DRIFT
+        BZF     NAV_ALIGNED
+        CA      M_DP1
+        MSU     ZERO
+        AD      PLAT_DRIFT
+        TC      TO_CDU2S
+        TS      M_DP1
+NAV_ALIGNED:
 
         # 2. Compute sin/cos of CDUX, CDUY, CDUZ using MATHLIB SINCOS
         CA      M_TMP9
@@ -1895,6 +2001,10 @@ RADARBLD_SUB:
         QXCH    M_RET1
         CA      ZERO
         TS      RADAR_LOCKF
+        CA      P63_PH
+        BZF     RAD_IN_USE
+        TCF     RAD_DONE                # Not before ignition
+RAD_IN_USE:
         READ    CHAN_RADAR_DATA
         TS      M_TMP8                  # Save active-low radar status flags
 
@@ -2182,7 +2292,7 @@ KLUMPP_ENTRY:
         # 1. Check safety & touchdown cutoff discretes on Channel 0o30 (active-low!)
         READ    CHAN_MODE_FLAGS
         TS      M_TMP9                  # Cache Channel 0o30
-        MASK    G_CUTOFF_MASK           # Bit 0 (CONTACT) | Bit 1 (ENG_STOP) | Bit 7 (LANDED)
+        MASK    G_CUTOFF_MASK           # Bit 0 (CONTACT) | Bit 1 (ENG_STOP)
         AD      GM_CUTOFF_MASK          # If ANY bit is 0, result < 0 -> CUTOFF!
         BZF     KL_NO_CUTOFF
         # Immediate DPS Engine Cutoff -> transition to P68_LANDED!
@@ -2209,6 +2319,10 @@ KL_NO_CUTOFF:
         BZF     KL_CHK_P66_EDGE
         TCF     KL_SAVE_MODE
 KL_CHK_P66_EDGE:
+        CA      P63_PH                  # Not before powered descent ignition
+        BZF     KL_P66_NOW
+        TCF     KL_SAVE_MODE
+KL_P66_NOW:
         CA      PREV_MODE
         AD      GM_MODE_P66
         BZF     KL_SAVE_MODE            # Already in P66_ROD -> keep crew ROD_VR_CMD!
@@ -3171,8 +3285,8 @@ G_VR_MAX65:     DEC     128             # 8.0 m/s max P65 high-altitude descent 
 G_THROT_MIN:    DEC     410             # 10% minimum deep throttle
 G_THROT_MAX:    DEC     4095            # 100% FTP
 G_CH14_ON:      OCT     30000           # ARMED (0o20000) | IGNITED (0o10000)
-G_CUTOFF_MASK:  OCT     00203           # CONTACT (0o1) | ENG_STOP (0o2) | LANDED (0o200)
-GM_CUTOFF_MASK: DEC     -131            # -0o203
+G_CUTOFF_MASK:  OCT     00003           # CONTACT (0o1) | ENG_STOP (0o2)
+GM_CUTOFF_MASK: DEC     -3
 G_MODE_MASK:    OCT     00014           # Control mode bits 3..2
 G_POS_CLR:      OCT     77775           # Clear bit 1 (POS2)
 GM_PROG62:      DEC     -62
@@ -4237,6 +4351,11 @@ DM_CA_OFF:
         CA      Y_C11_KREL
         ADS     I_TMP0
 DM_FL_OFF:
+        CA      UP_ST
+        BZF     DM_UP_OFF
+        CA      Y_C11_UPLK
+        ADS     I_TMP0
+DM_UP_OFF:
         CA      DSKY_OPRERR
         BZF     DM_OE_OFF
         CA      Y_C11_OPR
@@ -4548,6 +4667,17 @@ KP_START_V37:
         TCF     KP_REFRESH
 
 KP_COMMIT_PROG:
+        # P63 can be given up for P00 until the engine lights
+        CA      P63_PH
+        BZF     KP_NOT_P63
+        CA      KEY_BUF
+        BZF     KP_P63_QUIT
+        TCF     KP_ERROR
+KP_P63_QUIT:
+        CA      Y_ONE
+        TS      QUIT_RQ                 # The guidance job makes the change
+        TCF     KP_PROG_DONE
+KP_NOT_P63:
         CA      PROG_ID
         BZF     KP_ORBIT_PROG
         AD      YM_P30
@@ -4584,10 +4714,16 @@ KP_COMMIT_PROG:
         BZF     KP_SET_PROG
         CA      KEY_BUF
         AD      YM_P68
+        BZF     KP_CHK_CONTACT
+        TCF     KP_ERROR
+KP_CHK_CONTACT:
+        # P68 confirms a landing, so a probe must have touched the ground (active-low)
+        READ    CHAN_MODE_FLAGS
+        MASK    Y_BIT0
         BZF     KP_SET_PROG
         TCF     KP_ERROR
 KP_ORBIT_PROG:
-        # Orbital programs {00, 30, 40}, but not while the engine burns
+        # Orbital programs {00, 30, 40} and P63, but not while the engine burns
         CA      DPS_IGN_FLG
         BZF     KP_ORBIT_SEL
         TCF     KP_ERROR
@@ -4598,7 +4734,20 @@ KP_ORBIT_SEL:
         BZF     KP_SET_PROG
         AD      YM_TEN
         BZF     KP_ORBIT_P40
+        AD      YM_23
+        BZF     KP_ORBIT_P63
         TCF     KP_ERROR
+KP_ORBIT_P63:
+        # P63 needs the uplinked state vector and landing site, and an ignition time
+        CA      HAVE_SV
+        BZF     KP_ERROR
+        CA      HAVE_LS
+        BZF     KP_ERROR
+        CA      HAVE_TIG
+        BZF     KP_ERROR
+        CA      Y_ONE
+        TS      P63_PH
+        TCF     KP_SET_PROG
 KP_ORBIT_P40:
         CA      PROG_ID
         AD      YM_P30
@@ -4615,6 +4764,15 @@ KP_ERROR:
 KP_SET_PROG:
         CA      KEY_BUF
         TS      PROG_ID                 # Switch active Luminary program!
+        AD      YM_P68
+        BZF     KP_LANDED
+        CA      ZERO
+        TCF     KP_SET_LANDED
+KP_LANDED:
+        CA      Y_ONE                   # Only the crew can tell the LGC that it has landed
+KP_SET_LANDED:
+        TS      LANDED_OK
+KP_PROG_DONE:
         CA      ZERO
         TS      KEY_MODE
         TS      DSKY_FLASH
@@ -4732,6 +4890,7 @@ YM_V37:         DEC     -37
 YM_V49:         DEC     -49
 YM_P12:         DEC     -12
 YM_P30:         DEC     -30
+YM_23:          DEC     -23             # 63 - 40
 YM_P32:         DEC     -32
 YM_P33:         DEC     -33
 YM_P34:         DEC     -34
@@ -4767,6 +4926,7 @@ Y_R12_GLOCK:    OCT     00200
 Y_R12_PROG:     OCT     00400
 Y_R12_RST:      OCT     01000
 # Channel 0o11 DSALMOUT bitmasks
+Y_C11_UPLK:     OCT     00004           # UPLINK ACTY
 Y_C11_COMP:     OCT     00002
 Y_C11_KREL:     OCT     00020
 Y_C11_FLASH:    OCT     00040
@@ -4845,10 +5005,19 @@ KL_TH_OK:
         CA      M_TMP1
 KL_TH_WR:
         TS      THROT_CMD
+        CA      P63_PH
+        BZF     KL_TH_ON
+        CA      ZERO                    # P63 before ignition: attitude only
+        TS      THROT_CMD
+        TS      DPS_IGN_FLG
+        TCF     KL_ATT_CMD
+KL_TH_ON:
+        CA      THROT_CMD
         TS      THRUST                  # Mirror to Block II THRUST counter (0o55)
         # Pack Channel 0o14: THROT_CMD (bits 11..0) | IGN (0o10000) | ARM (0o20000)
         AD      O_CH14_ON
         WRITE   CHAN_DPS_THROTTLE       # Hardware DPS Throttle + Ignition Command!
+KL_ATT_CMD:
 
         # 3. Compute Desired Attitude (CDUX_CMD, CDUY_CMD, CDUZ_CMD)
         #    Mode 00 (PGNS_AUTO): Guidance commands attitude directly
@@ -4902,6 +5071,7 @@ KL_AUTO_ATT:
         MSU     ZERO
         AD      M_TMP2
         COM
+        SU      PLAT_DRIFT              # From landing-site axes back to the platform
         TC      TO_CDU2S
         TS      CDUY_CMD
         NOOP
@@ -5069,8 +5239,16 @@ PD_SLEW:
         TS      BURN_DV
 
 ${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
+        INHINT                          # The crew may have just left P40
+        CA      PROG_ID
+        AD      PM_40
+        BZF     PX_LIGHT
+        RELINT
+        TCF     PX_EXIT
+PX_LIGHT:
         CA      P_ONE
         TS      DPS_IGN_FLG
+        RELINT
         CA      P_THROT_DOI
         TCF     PD_THROT
 
@@ -5158,7 +5336,7 @@ P_K_TGO:        DEC     812             # 0.0585 m/s per pulse / 1.18 m/s^2, x 1
 P_K_MPS:        DEC     958             # 0.0585 m/s per pulse, x 16384
 P_BIT_STOP:     OCT     00002
 P_ALM_1703:     OCT     01703
-`;
+${ORBIT_NAV_SOURCE}`;
 
 let cachedRom: AgcRomImage | null = null;
 

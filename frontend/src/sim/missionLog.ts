@@ -1,6 +1,13 @@
 /** Mission event log and flight path history. Observes the flight; never influences it. */
 
-import type { GuidancePhase, MissionEvent, Vec3, VehicleState6Dof } from "../contracts";
+import {
+  formatAlarmCode,
+  programAlarmMeaning,
+  type GuidancePhase,
+  type MissionEvent,
+  type Vec3,
+  type VehicleState6Dof,
+} from "../contracts";
 import { getAltitudeAboveDatum } from "../physics";
 import type { readProgramState } from "./agcDownlink";
 import { FlightRecorder } from "./flightRecorder";
@@ -65,13 +72,12 @@ export class MissionLog {
       alarmCode !== null &&
       (alarmCode !== this.prevAlarmCode || restartCount > this.prevRestartCount)
     ) {
+      const { name, detail } = programAlarmMeaning(alarmCode);
       this.add(
         "ALARM",
         "critical",
-        `PROGRAM ALARM ${alarmCode.toString(8).padStart(4, "0")}`,
-        alarmCode === 0o1202
-          ? "Executive Overflow (No Core Sets) — BAILOUT restart preserved state vector."
-          : "Executive Overflow (No VAC Areas) — BAILOUT restart preserved state vector."
+        `PROGRAM ALARM ${formatAlarmCode(alarmCode)}`,
+        `${name}. ${detail}`
       );
     }
     this.prevAlarmCode = alarmCode;

@@ -344,8 +344,8 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     e[FSW_ERASABLE.PROG_ID] = toAgc15(68);
     e[FSW_ERASABLE.DISP_VERB] = e[FSW_ERASABLE.DSKY_VERB] = toAgc15(6);
     e[FSW_ERASABLE.DISP_NOUN] = e[FSW_ERASABLE.DSKY_NOUN] = toAgc15(68);
-    // Keep active-low LANDED bit asserted on Channel 0o30 to prove P12/P32..P35 are NOT stomped back to P68!
-    cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~MODE_FLAG_BITS.LANDED);
+    // Keep the active-low CONTACT LIGHT bit asserted on Channel 0o30 to prove P12/P32..P35 are NOT stomped back to P68!
+    cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~MODE_FLAG_BITS.CONTACT_LIGHT);
     cpu.advanceMcts(22_000);
 
     // 1. Switch to P12 via authentic DSKY V37E 12E and V16 N76 E

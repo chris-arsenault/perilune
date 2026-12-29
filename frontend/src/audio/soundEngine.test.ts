@@ -1911,6 +1911,30 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
       expect(listed.bench.drums).toEqual(["liftoff_pulse", "terminal_pulse"]);
       expect(listed.transitions).toEqual(["smooth", "staged_burn", "staged_coast", "layer_glide"]);
 
+      // Verify zero cross-boundary Map lines targeting console strips.*/summer.* so Voltaflora's
+      // canSplitConsole(g) stays true and Send A/B reverb & delay tails never cut off on Inst 1 swaps.
+      const crossBoundaryMaps = APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/).filter((line) =>
+        /^\s*Map\s+.+\s+to\s+(?:strips|summer)\./i.test(line)
+      );
+      expect(crossBoundaryMaps).toEqual([]);
+
+      // Verify Tier-1 computeAdaptiveRigMacros keys are STRICTLY disjoint from every Layer & Cue
+      // `set` target in apollo11-mission.vf.txt so rig.set(...) never clobbers layers or restoration.
+      const tier1Keys = new Set(
+        Object.keys(computeAdaptiveRigMacros("launch-ascent", intenseLaunch))
+      );
+      const layerAndCueLines = APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/).filter((line) =>
+        /^(?:Layer|Cue)\s+"[^"]+"\s+\{/.test(line.trim())
+      );
+      expect(layerAndCueLines.length).toBe(RIG_LAYER_IDS.length + 1);
+      for (const line of layerAndCueLines) {
+        const jsonStart = line.indexOf("{");
+        const parsed = JSON.parse(line.slice(jsonStart)) as { set?: Record<string, number> };
+        for (const key of Object.keys(parsed.set ?? {})) {
+          expect(tier1Keys.has(key)).toBe(false);
+        }
+      }
+
       // Exercise every single one of the 13 states + Tier-1 macros on the REAL createRig
       for (const trackId of trackIds) {
         expect(() => rig.state(trackId)).not.toThrow();
@@ -1936,15 +1960,29 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
           expect(() => rig.set(macros, { fade: 0.45 })).not.toThrow();
         }
 
-        // Verify blackout noticeably darkens rig.A vs clear reentry plasma
-        const clearMacros = computeAdaptiveRigMacros(trackId, reentryClear);
-        const blackoutMacros = computeAdaptiveRigMacros(trackId, reentryBlackout);
-        expect(blackoutMacros["rig.A"]).toBeLessThan(clearMacros["rig.A"] - 0.15);
-
-        // Verify coast opens rig.B (space/shimmer) relative to intense launch burn
+        // Verify intense launch raises rig.A relative to calm coast, and coast opens rig.B (space)
         const coastMacros = computeAdaptiveRigMacros(trackId, calmCoast);
         const launchMacros = computeAdaptiveRigMacros(trackId, intenseLaunch);
+        expect(launchMacros["rig.A"]).toBeGreaterThan(coastMacros["rig.A"]);
         expect(coastMacros["rig.B"]).toBeGreaterThan(launchMacros["rig.B"]);
+      }
+
+      // Verify TRACK_RIG_BASELINES[trackId].staggerBars matches each State's declared transition
+      const transitionMaxBar = new Map<string, number>();
+      for (const line of APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/)) {
+        const tm = /^Transition\s+"([^"]+)"\s+(\{.+\})$/.exec(line.trim());
+        if (!tm) continue;
+        const prof = JSON.parse(tm[2]) as { steps?: Array<{ atBar: number }> };
+        const maxBar = prof.steps?.reduce((acc, s) => Math.max(acc, s.atBar), 0) ?? 0;
+        transitionMaxBar.set(tm[1], maxBar);
+      }
+      for (const line of APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/)) {
+        const sm = /^State\s+"([^"]+)"\s+(\{.+\})$/.exec(line.trim());
+        if (!sm) continue;
+        const stateId = sm[1] as SoundtrackTrackId;
+        const parsed = JSON.parse(sm[2]) as { transition?: string };
+        const expectedBars = parsed.transition ? (transitionMaxBar.get(parsed.transition) ?? 0) : 0;
+        expect(TRACK_RIG_BASELINES[stateId].staggerBars).toBe(expectedBars);
       }
 
       // Exercise every reversible layer ON and OFF on the REAL createRig
@@ -1952,6 +1990,10 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
       for (const layerId of RIG_LAYER_IDS) {
         expect(() => rig.layer(layerId, true)).not.toThrow();
         expect(rig.snapshot().activeLayers).toContain(layerId);
+        // Tier-1 macros remain valid alongside every active layer (disjoint keys)
+        expect(() =>
+          rig.set(computeAdaptiveRigMacros("return-reentry", reentryBlackout), { fade: 0.45 })
+        ).not.toThrow();
       }
       for (const layerId of [...RIG_LAYER_IDS].reverse()) {
         expect(() => rig.layer(layerId, false)).not.toThrow();
@@ -2006,9 +2048,19 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     return mock;
   }
 
-  it("shares AudioContext + musicGain, boots pending state via rig.play(state), switches via rig.state(next, { keepLayers: true }), toggles reversible layers, fires milestone_bloom once, throttles Tier-1 rig.set, and disposes rig before closing context", () => {
+  it("shares AudioContext + musicGain, boots pending state via rig.play(state), syncs layers BEFORE staggered rig.state, defers mid-transition layers/cues/macros until 2 onBar ticks, fires milestone_bloom once, throttles Tier-1 rig.set, and disposes rig before closing context", () => {
     const audioMock = installMockWindowAudioContext();
     const rigMock = makeMockRig();
+    const callSequence: string[] = [];
+    rigMock.layer.mockImplementation((id: string, active: boolean) => {
+      callSequence.push(`layer:${id}:${active}`);
+    });
+    rigMock.state.mockImplementation((name: string) => {
+      callSequence.push(`state:${name}`);
+    });
+    rigMock.cue.mockImplementation((name: string) => {
+      callSequence.push(`cue:${name}`);
+    });
     const factoryOpts: RigOptions[] = [];
     const rigFactory = vi.fn((opts: RigOptions) => {
       factoryOpts.push(opts);
@@ -2038,13 +2090,17 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     expect(rigFactory).toHaveBeenCalledTimes(1);
     expect(factoryOpts[0].document).toBe(APOLLO11_MISSION_RIG_DOCUMENT);
     expect(factoryOpts[0].context).toBe(audioMock.ctx);
+    expect(typeof factoryOpts[0].onBar).toBe("function");
     // createdGains: [0]=master, [1]=musicGain, [2]=sfxGain, ...
     expect(factoryOpts[0].destination).toBe(audioMock.createdGains[1]);
     expect(rigMock.play).toHaveBeenCalledTimes(1);
     expect(rigMock.play).toHaveBeenCalledWith("cislunar-coast", { fade: 0.45 });
     expect(rigMock.layer).not.toHaveBeenCalled();
 
-    // Switch stage state + enter high_thrust & comm_blackout layers -> calls rig.state(..., { keepLayers: true }) and rig.layer(..., true)
+    // Switch to staggered state (`return-reentry`, staged_burn -> 2 bars) + enter high_thrust & comm_blackout layers:
+    // syncRigLayers MUST run BEFORE rig.state(..., { keepLayers: true }) so staggered steps schedule LAST!
+    callSequence.length = 0;
+    rigMock.set.mockClear();
     fakeNowMs = 2000;
     const reentryBlackoutSnap = makeAudioTestSnapshot(
       702_300,
@@ -2066,28 +2122,18 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     engine.updateFromSnapshot(reentryBlackoutSnap);
     expect(rigMock.state).toHaveBeenCalledTimes(1);
     expect(rigMock.state).toHaveBeenCalledWith("return-reentry", { keepLayers: true });
-    expect(rigMock.layer).toHaveBeenCalledWith("high_thrust", true);
-    expect(rigMock.layer).toHaveBeenCalledWith("comm_blackout", true);
+    expect(callSequence).toEqual([
+      "layer:high_thrust:true",
+      "layer:comm_blackout:true",
+      "state:return-reentry",
+    ]);
     expect(engine.getState().activeRigLayers).toEqual(["high_thrust", "comm_blackout"]);
-
-    // Tier-1 adaptive macros were applied with { fade: 0.45 }
-    expect(rigMock.set).toHaveBeenCalled();
-    const [blackoutMacros, blackoutOpts] = rigMock.set.mock.calls.at(-1) as [
-      Record<string, number>,
-      { fade?: number },
-    ];
-    expect(blackoutOpts).toEqual({ fade: 0.45 });
-    expect(blackoutMacros["rig.A"]).toBeLessThan(TRACK_RIG_BASELINES["return-reentry"].rigA - 0.15);
-
-    // Repeating same layers does NOT re-call rig.layer, and < 250ms throttle skips rig.set
-    rigMock.layer.mockClear();
-    rigMock.set.mockClear();
-    fakeNowMs = 2100;
-    engine.updateFromSnapshot(reentryBlackoutSnap);
-    expect(rigMock.layer).not.toHaveBeenCalled();
+    // Adaptive Tier-1 macros are paused during the 2-bar staggered transition (`atBar: 0..2`)
     expect(rigMock.set).not.toHaveBeenCalled();
 
-    // Exiting comm_blackout flips ONLY comm_blackout OFF (high_thrust stays ON)
+    // Mid-transition (bar 0 -> bar 1): exiting comm_blackout updates UI state but DEFERS rig.layer/rig.set
+    rigMock.layer.mockClear();
+    rigMock.set.mockClear();
     fakeNowMs = 2400;
     const reentryClearSnap = makeAudioTestSnapshot(
       702_301,
@@ -2107,20 +2153,45 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
       })
     );
     engine.updateFromSnapshot(reentryClearSnap);
+    expect(engine.getState().activeRigLayers).toEqual(["high_thrust"]);
+    expect(rigMock.layer).not.toHaveBeenCalled();
+    expect(rigMock.set).not.toHaveBeenCalled();
+
+    // Bar 1 arrives: still 1 bar remaining in 2-bar stagger -> still deferred
+    factoryOpts[0].onBar?.(1);
+    expect(rigMock.layer).not.toHaveBeenCalled();
+    expect(rigMock.set).not.toHaveBeenCalled();
+
+    // Bar 2 arrives: staggered atBar: 2 complete -> flushes deferred comm_blackout OFF + glides Tier-1 macros!
+    fakeNowMs = 2800;
+    factoryOpts[0].onBar?.(2);
     expect(rigMock.layer).toHaveBeenCalledTimes(1);
     expect(rigMock.layer).toHaveBeenCalledWith("comm_blackout", false);
-    expect(engine.getState().activeRigLayers).toEqual(["high_thrust"]);
+    expect(rigMock.set).toHaveBeenCalledTimes(1);
+    const [postStaggerMacros, postStaggerOpts] = rigMock.set.mock.calls[0] as [
+      Record<string, number>,
+      { fade?: number },
+    ];
+    expect(postStaggerOpts).toEqual({ fade: 0.45 });
+    expect(postStaggerMacros["rig.A"]).toBeGreaterThan(TRACK_RIG_BASELINES["return-reentry"].rigA);
 
-    // After >= 250ms with identical snapshot (delta < 0.015), skips rig.set
+    // Within < 250ms throttle window, another snapshot does NOT call rig.set
     rigMock.set.mockClear();
-    fakeNowMs = 2700;
+    fakeNowMs = 2900;
     engine.updateFromSnapshot(reentryClearSnap);
     expect(rigMock.set).not.toHaveBeenCalled();
 
-    // Continuous milestone transition into SPLASHDOWN triggers state("return-splashdown") + cue("milestone_bloom") ONCE
+    // After >= 250ms with identical snapshot (delta < 0.015), skips rig.set
+    fakeNowMs = 3200;
+    engine.updateFromSnapshot(reentryClearSnap);
+    expect(rigMock.set).not.toHaveBeenCalled();
+
+    // Continuous milestone transition into SPLASHDOWN (`staged_coast` -> 2 bars):
+    // calls layer(high_thrust, false) BEFORE state("return-splashdown") and DEFERS milestone_bloom until 2 bars finish!
+    callSequence.length = 0;
     rigMock.cue.mockClear();
     rigMock.state.mockClear();
-    fakeNowMs = 3100;
+    fakeNowMs = 3600;
     const splashSnap = makeAudioTestSnapshot(
       702_302,
       "SPLASHDOWN",
@@ -2136,13 +2207,20 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
       })
     );
     engine.updateFromSnapshot(splashSnap);
-    expect(rigMock.state).toHaveBeenCalledWith("return-splashdown", { keepLayers: true });
-    expect(rigMock.cue).toHaveBeenCalledTimes(1);
-    expect(rigMock.cue).toHaveBeenCalledWith("milestone_bloom");
+    expect(callSequence).toEqual(["layer:high_thrust:false", "state:return-splashdown"]);
+    expect(rigMock.cue).not.toHaveBeenCalled();
     expect(engine.getState().activeRigLayers).toEqual([]);
 
+    // After 2 bars, deferred milestone_bloom fires ONCE cleanly without cancelling staged_coast!
+    factoryOpts[0].onBar?.(3);
+    expect(rigMock.cue).not.toHaveBeenCalled();
+    fakeNowMs = 4000;
+    factoryOpts[0].onBar?.(4);
+    expect(rigMock.cue).toHaveBeenCalledTimes(1);
+    expect(rigMock.cue).toHaveBeenCalledWith("milestone_bloom");
+
     // Staying in SPLASHDOWN does NOT re-trigger milestone_bloom
-    fakeNowMs = 3400;
+    fakeNowMs = 4400;
     engine.updateFromSnapshot(
       makeAudioTestSnapshot(
         702_303,
@@ -2161,17 +2239,90 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     );
     expect(rigMock.cue).toHaveBeenCalledTimes(1);
 
+    // Verify wall-clock fallback flushes deferred layers/cues/macros if onBar never fires (> 8 s)
+    rigMock.layer.mockClear();
+    rigMock.cue.mockClear();
+    rigMock.set.mockClear();
+    fakeNowMs = 4500;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_304,
+        "ENTRY_PLASMA",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          plasmaIntensity: 0.9,
+          gLoad: 6.2,
+          dynamicPressurePa: 22_000,
+          commBlackout: false,
+        })
+      )
+    );
+    expect(rigMock.state).toHaveBeenLastCalledWith("return-reentry", { keepLayers: true });
+    // Mid-transition (t + 500ms): comm_blackout turns ON -> deferred while stagger active
+    rigMock.layer.mockClear();
+    fakeNowMs = 5000;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_305,
+        "ENTRY_PLASMA",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          plasmaIntensity: 0.9,
+          gLoad: 6.2,
+          dynamicPressurePa: 22_000,
+          commBlackout: true,
+        })
+      )
+    );
+    expect(rigMock.layer).not.toHaveBeenCalled();
+    // Advance past 8000 ms wall-clock fallback without any onBar() tick -> flushes deferred layer + macros
+    fakeNowMs = 13_000;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_306,
+        "ENTRY_PLASMA",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          plasmaIntensity: 0.9,
+          gLoad: 6.2,
+          dynamicPressurePa: 22_000,
+          commBlackout: true,
+        })
+      )
+    );
+    expect(rigMock.layer).toHaveBeenCalledWith("comm_blackout", true);
+    expect(rigMock.set).toHaveBeenCalled();
+
     // Preset jump / reset into EARTH_ORBIT must NOT fire spurious milestone_bloom
-    fakeNowMs = 3800;
+    rigMock.cue.mockClear();
+    fakeNowMs = 14_000;
     engine.updateFromSnapshot(
       makeAudioTestSnapshot(700, "EARTH_ORBIT", makeLaunchAudioState(4), LAUNCH_TLI_STAGE)
     );
-    expect(rigMock.cue).toHaveBeenCalledTimes(1);
+    expect(rigMock.cue).not.toHaveBeenCalled();
 
     // setMusicEnabled(false) stops rig; switching states while stopped resumes cleanly in new state via rig.play(nextState)
     engine.setMusicEnabled(false);
     expect(rigMock.stop).toHaveBeenCalledWith({ fade: 0.35 });
-    fakeNowMs = 4200;
+    fakeNowMs = 5200;
     engine.updateFromSnapshot(
       makeAudioTestSnapshot(10, "S1C_BOOST", makeLaunchAudioState(1), LAUNCH_TLI_STAGE)
     );

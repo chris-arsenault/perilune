@@ -366,31 +366,22 @@ export function computeAdaptiveRigMacros(
   const gLoadDrive = clamp01((gLoadRaw - 1.2) / 6.0);
   const reentryDrive = Math.max(plasmaDrive, gLoadDrive * 0.85);
 
-  // Terminal descent & active AGC alarm tension (0..1)
+  // Terminal descent tension (0..1); discrete alarm/LOS/blackout states are owned by
+  // disjoint reversible Layers (`program_alarm`, `lunar_los`, `comm_blackout`) so Tier-1
+  // `rig.set(...)` never fights active layer composition or restoration.
   const terminalDrive =
     snapshot.phase === "ABORT"
       ? 0.75
       : snapshot.phase === "P65_AUTO_LAND" || snapshot.phase === "P66_TERMINAL"
         ? 0.55
         : 0;
-  const alarmDrive =
-    snapshot.agc?.dsky?.alarmCode !== null && snapshot.agc?.dsky?.alarmCode !== undefined
-      ? 0.65
-      : 0;
 
   const intensity = clamp01(
-    Math.max(
-      propulsionDrive * 0.85,
-      maxQDrive * 0.78,
-      reentryDrive * 0.92,
-      terminalDrive,
-      alarmDrive
-    ) +
-      0.12 * maxQDrive * propulsionDrive +
-      0.15 * alarmDrive
+    Math.max(propulsionDrive * 0.85, maxQDrive * 0.78, reentryDrive * 0.92, terminalDrive) +
+      0.12 * maxQDrive * propulsionDrive
   );
 
-  // Spaciousness (0..1) opens release & shimmer space in orbital/cislunar coasts & serene phases
+  // Spaciousness (0..1) opens release & space in orbital/cislunar coasts & serene phases
   let baseSpace: number;
   switch (snapshot.phase) {
     case "TRANSLUNAR_COAST":
@@ -428,29 +419,10 @@ export function computeAdaptiveRigMacros(
   }
   const spaciousness = clamp01(baseSpace * (1 - 0.45 * propulsionDrive));
 
-  // Radio veil: 1.0 during S-band plasma blackout, 0.58 behind the Moon (LOS)
-  const radioVeil = snapshot.reentry?.commBlackout
-    ? 1.0
-    : snapshot.cislunar?.losBehindMoon
-      ? 0.58
-      : 0.0;
-
-  const rigA = clampMacro(
-    baseline.rigA + 0.18 * (intensity - 0.35) - 0.08 * spaciousness - 0.42 * radioVeil
-  );
-  const rigB = clampMacro(
-    baseline.rigB + 0.14 * (spaciousness - 0.45) - 0.09 * intensity + 0.24 * radioVeil
-  );
-  const bassRigA = clampMacro(
-    baseline.bassRigA + 0.16 * (intensity - 0.35) - 0.07 * spaciousness - 0.26 * radioVeil
-  );
-  const arpRigA = clampMacro(
-    baseline.arpRigA +
-      0.16 * (intensity - 0.35) +
-      0.1 * alarmDrive -
-      0.06 * spaciousness -
-      0.34 * radioVeil
-  );
+  const rigA = clampMacro(baseline.rigA + 0.18 * (intensity - 0.35) - 0.08 * spaciousness);
+  const rigB = clampMacro(baseline.rigB + 0.14 * (spaciousness - 0.45) - 0.09 * intensity);
+  const bassRigA = clampMacro(baseline.bassRigA + 0.16 * (intensity - 0.35) - 0.07 * spaciousness);
+  const arpRigA = clampMacro(baseline.arpRigA + 0.16 * (intensity - 0.35) - 0.06 * spaciousness);
 
   return {
     "rig.A": rigA,
@@ -482,6 +454,7 @@ const MUSIC_FADE_OUT_SEC = 0.35;
 const ADAPTIVE_MACRO_FADE_SEC = 0.45;
 const ADAPTIVE_MOD_INTERVAL_MS = 250;
 const MACRO_CHANGE_THRESHOLD = 0.015;
+const STAGGER_FALLBACK_MS = 8000;
 const MUSIC_BASE_GAIN = 0.44;
 const SFX_BASE_GAIN = 0.56;
 
@@ -552,6 +525,9 @@ export class PeriluneSoundEngine {
   private activeRigState: SoundtrackTrackId | null = null;
   private activeRigLayers: RigLayerId[] = [];
   private appliedRigLayers = new Set<RigLayerId>();
+  private pendingStaggerBars = 0;
+  private staggerGuardUntilMs = 0;
+  private pendingMilestoneCue = false;
   private musicPlaying = false;
   private playSeq = 0;
   private lastAdaptiveModMs = 0;
@@ -780,6 +756,7 @@ export class PeriluneSoundEngine {
         document: APOLLO11_MISSION_RIG_DOCUMENT,
         context: this.ctx,
         destination: this.musicGain,
+        onBar: () => this.handleRigBar(),
         onStatusChange: (_running, error) => {
           if (error) {
             this.musicPlaying = false;
@@ -789,6 +766,9 @@ export class PeriluneSoundEngine {
       this.rig = rig;
       this.activeRigState = null;
       this.appliedRigLayers.clear();
+      this.pendingStaggerBars = 0;
+      this.staggerGuardUntilMs = 0;
+      this.pendingMilestoneCue = false;
       this.lastAppliedMacros = null;
       this.lastAdaptiveModMs = 0;
       return rig;
@@ -796,6 +776,44 @@ export class PeriluneSoundEngine {
       this.rigFailed = true;
       this.rig = null;
       return null;
+    }
+  }
+
+  private flushStaggerCompletion(): void {
+    this.pendingStaggerBars = 0;
+    this.staggerGuardUntilMs = 0;
+    this.syncRigLayers();
+    if (this.pendingMilestoneCue && this.rig && this.musicPlaying && !this.disposed) {
+      this.pendingMilestoneCue = false;
+      try {
+        this.rig.cue("milestone_bloom");
+      } catch {
+        // Never allow rig cue errors to interrupt the simulation loop
+      }
+    }
+    this.lastAppliedMacros = null;
+    this.lastAdaptiveModMs = 0;
+  }
+
+  private isStaggerTransitionActive(nowMs = performance.now()): boolean {
+    if (this.pendingStaggerBars <= 0) return false;
+    if (nowMs >= this.staggerGuardUntilMs) {
+      this.flushStaggerCompletion();
+      return false;
+    }
+    return true;
+  }
+
+  private handleRigBar(): void {
+    if (this.disposed || !this.rig || !this.musicPlaying) return;
+    if (this.pendingStaggerBars <= 0) return;
+
+    this.pendingStaggerBars -= 1;
+    if (this.pendingStaggerBars > 0) return;
+
+    this.flushStaggerCompletion();
+    if (this.latestSnapshot) {
+      this.applyAdaptiveModulation(this.latestSnapshot);
     }
   }
 
@@ -827,6 +845,10 @@ export class PeriluneSoundEngine {
 
   private triggerMilestoneBloom(): void {
     if (this.disposed || !this.rig || !this.musicPlaying) return;
+    if (this.isStaggerTransitionActive()) {
+      this.pendingMilestoneCue = true;
+      return;
+    }
     try {
       this.rig.cue("milestone_bloom");
     } catch {
@@ -850,6 +872,9 @@ export class PeriluneSoundEngine {
         const handlePlayFailure = () => {
           if (this.disposed || seq !== this.playSeq) return;
           this.musicPlaying = false;
+          this.pendingStaggerBars = 0;
+          this.staggerGuardUntilMs = 0;
+          this.pendingMilestoneCue = false;
           if (this.ctx?.state === "running" || !this.ctx?.audioWorklet) {
             this.rigFailed = true;
             if (this.rig) {
@@ -868,6 +893,9 @@ export class PeriluneSoundEngine {
           const playResult = rig.play(targetState, { fade: MUSIC_FADE_IN_SEC });
           this.activeRigState = targetState;
           this.appliedRigLayers.clear();
+          this.pendingStaggerBars = 0;
+          this.staggerGuardUntilMs = 0;
+          this.pendingMilestoneCue = false;
           this.lastAppliedMacros = null;
           this.lastAdaptiveModMs = 0;
           this.syncRigLayers();
@@ -876,18 +904,29 @@ export class PeriluneSoundEngine {
           handlePlayFailure();
           return;
         }
-      } else {
-        if (this.activeRigState !== this.activeStage) {
-          const nextTrack = this.activeStage;
-          try {
-            rig.state(nextTrack, { keepLayers: true });
-            this.activeRigState = nextTrack;
-            this.lastAppliedMacros = null;
-            this.lastAdaptiveModMs = 0;
-          } catch {
-            // Never allow rig state errors to interrupt the simulation loop
+      } else if (this.activeRigState !== this.activeStage) {
+        const nextTrack = this.activeStage;
+        // Sync layer changes BEFORE rig.state(..., { keepLayers: true }) so the staggered
+        // multi-bar state transition schedules LAST with updated activeLayers composed.
+        this.syncRigLayers();
+        this.pendingMilestoneCue = false;
+        try {
+          rig.state(nextTrack, { keepLayers: true });
+          this.activeRigState = nextTrack;
+          this.lastAppliedMacros = null;
+          this.lastAdaptiveModMs = 0;
+          const staggerBars = TRACK_RIG_BASELINES[nextTrack].staggerBars;
+          if (staggerBars > 0) {
+            this.pendingStaggerBars = staggerBars;
+            this.staggerGuardUntilMs = performance.now() + STAGGER_FALLBACK_MS;
+          } else {
+            this.pendingStaggerBars = 0;
+            this.staggerGuardUntilMs = 0;
           }
+        } catch {
+          // Never allow rig state errors to interrupt the simulation loop
         }
+      } else if (!this.isStaggerTransitionActive()) {
         this.syncRigLayers();
       }
 
@@ -900,6 +939,9 @@ export class PeriluneSoundEngine {
     if (this.rig && this.musicPlaying) {
       ++this.playSeq;
       this.musicPlaying = false;
+      this.pendingStaggerBars = 0;
+      this.staggerGuardUntilMs = 0;
+      this.pendingMilestoneCue = false;
       try {
         this.rig.stop({ fade: MUSIC_FADE_OUT_SEC });
       } catch {
@@ -913,6 +955,9 @@ export class PeriluneSoundEngine {
     if (this.activeRigState !== this.activeStage) return;
 
     const nowMs = performance.now();
+    if (this.isStaggerTransitionActive(nowMs)) {
+      return;
+    }
     if (this.lastAdaptiveModMs > 0 && nowMs - this.lastAdaptiveModMs < ADAPTIVE_MOD_INTERVAL_MS) {
       return;
     }
@@ -2214,6 +2259,9 @@ export class PeriluneSoundEngine {
     this.activeRigState = null;
     this.activeRigLayers = [];
     this.appliedRigLayers.clear();
+    this.pendingStaggerBars = 0;
+    this.staggerGuardUntilMs = 0;
+    this.pendingMilestoneCue = false;
     this.lastAppliedMacros = null;
     this.latestSnapshot = null;
 

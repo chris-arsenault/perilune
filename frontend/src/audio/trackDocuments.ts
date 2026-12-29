@@ -34,6 +34,8 @@ export const RIG_LAYER_LABELS: Readonly<Record<RigLayerId, string>> = {
 export interface TrackRigBaseline {
   /** Authored state tempo (BPM) declared in `apollo11-mission.vf.txt`. */
   readonly bpm: number;
+  /** Number of bars required for the state's staggered Transition (`atBar` max; 0 for `smooth`). */
+  readonly staggerBars: number;
   /** Baseline normalized `rig.A` (Pad Intensity, 0..1). */
   readonly rigA: number;
   /** Baseline normalized `rig.B` (Pad Space, 0..1). */
@@ -59,6 +61,7 @@ export const APOLLO11_MISSION_RIG_DOCUMENT: string = apollo11MissionRigDoc;
 export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBaseline>> = {
   "launch-ascent": {
     bpm: 96,
+    staggerBars: 2,
     rigA: 0.56,
     rigB: 0.34,
     bassRigA: 0.56,
@@ -66,6 +69,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "launch-climb": {
     bpm: 86,
+    staggerBars: 0,
     rigA: 0.48,
     rigB: 0.46,
     bassRigA: 0.48,
@@ -73,6 +77,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "launch-orbit": {
     bpm: 68,
+    staggerBars: 2,
     rigA: 0.26,
     rigB: 0.72,
     bassRigA: 0.26,
@@ -80,6 +85,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "cislunar-coast": {
     bpm: 66,
+    staggerBars: 2,
     rigA: 0.22,
     rigB: 0.76,
     bassRigA: 0.22,
@@ -87,6 +93,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "cislunar-loi": {
     bpm: 82,
+    staggerBars: 2,
     rigA: 0.5,
     rigB: 0.44,
     bassRigA: 0.52,
@@ -94,6 +101,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "descent-braking": {
     bpm: 72,
+    staggerBars: 0,
     rigA: 0.38,
     rigB: 0.56,
     bassRigA: 0.38,
@@ -101,6 +109,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "descent-approach": {
     bpm: 82,
+    staggerBars: 2,
     rigA: 0.48,
     rigB: 0.44,
     bassRigA: 0.48,
@@ -108,6 +117,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "descent-terminal": {
     bpm: 92,
+    staggerBars: 2,
     rigA: 0.6,
     rigB: 0.36,
     bassRigA: 0.58,
@@ -115,6 +125,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "descent-tranquility": {
     bpm: 64,
+    staggerBars: 2,
     rigA: 0.2,
     rigB: 0.82,
     bassRigA: 0.2,
@@ -122,6 +133,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "ascent-liftoff": {
     bpm: 88,
+    staggerBars: 2,
     rigA: 0.58,
     rigB: 0.38,
     bassRigA: 0.56,
@@ -129,6 +141,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "ascent-rendezvous": {
     bpm: 70,
+    staggerBars: 2,
     rigA: 0.28,
     rigB: 0.7,
     bassRigA: 0.28,
@@ -136,6 +149,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "return-reentry": {
     bpm: 84,
+    staggerBars: 2,
     rigA: 0.56,
     rigB: 0.4,
     bassRigA: 0.56,
@@ -143,6 +157,7 @@ export const TRACK_RIG_BASELINES: Readonly<Record<SoundtrackTrackId, TrackRigBas
   },
   "return-splashdown": {
     bpm: 66,
+    staggerBars: 2,
     rigA: 0.24,
     rigB: 0.8,
     bassRigA: 0.24,

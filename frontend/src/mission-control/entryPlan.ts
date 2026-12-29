@@ -100,6 +100,7 @@ export function planEntry(tracked: TrajectoryState, platform: Mat3): EntryPlan |
       kind: "ENTRY_PAD",
       tSeparationSec,
       gyroTorqueDeg,
+      alignment: atEntry,
       gimbalDeg: [degrees(roll), degrees(pitch), degrees(yaw)],
       tEntryInterfaceSec: entry.tSec,
       speedMps: vecNorm(entry.velEciMps),

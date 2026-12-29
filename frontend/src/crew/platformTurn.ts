@@ -1,64 +1,62 @@
-import type { DskyState, Vec3 } from "../contracts";
+/** How long the ship has to be steady before the first mark, and between the marks (s). */
+const STEADY_SEC = 5;
+const BETWEEN_MARKS_SEC = 15;
+/** How long the crew waits for the ship to steady before they ask the CMC to hold it again (s). */
+const RESTEADY_SEC = 60;
 
-/** Time for a display just called up to settle, and between two looks at it (s). */
-const LOOK_SEC = 2;
-/** Closest that `N93` (0.01 deg) and a PAD (0.001 deg) can be told apart (deg). */
-const SAME_DEG = 0.03;
-
-/** The angles on `V16 N93`: what the last `V42` has torqued the platform through so far (deg). */
-function readTorquedDeg({ verb, noun, r1, r2, r3 }: DskyState): Vec3 | null {
-  if (verb !== "16" || noun !== "93") return null;
-  const [x, y, z] = [r1, r2, r3].map(
-    ({ sign, digits }) => (Number.parseInt(digits, 10) / 100) * (sign === "-" ? -1 : 1)
-  );
-  return [x, y, z].some(Number.isNaN) ? null : [x, y, z];
-}
-
-const same = (a: Vec3, b: Vec3): boolean => a.every((deg, i) => Math.abs(deg - b[i]) <= SAME_DEG);
+/** What the crew does next: have the CMC hold the ship still, or mark a star. */
+export type PlatformTurnStep = "HOLD" | "FIRST_MARK" | "SECOND_MARK";
 
 /**
- * What the crew does next: call up `V16 N93`, key the turn, or nothing more, because the platform
- * has turned.
- */
-export type PlatformTurnStep = "LOOK" | "TURN" | "TURNED";
-
-/**
- * The crew turning the platform to a PAD, by what the DSKY shows them. They look at `N93` first,
- * so an alignment somebody has already made is not made twice, and again after each `V42`.
+ * The crew aligning the platform, as in P52: two star sightings from a steady ship tell them where
+ * it points, whoever turned it last. They key the difference to the wanted alignment and sight
+ * again. This class keeps the time; the sextant and the working are elsewhere.
  */
 export class PlatformTurn {
-  private calledUp = false;
-  private settledSec: number | null = null;
-  private last: { readonly sec: number; readonly angles: Vec3 } | null = null;
+  private held = false;
+  private waitUntilSec = -Infinity;
+  private markSec: number | null = null;
+  private marked = false;
 
-  constructor(private readonly wantedDeg: Vec3) {}
-
-  /** Look again from the start: somebody else may have had the keyboard, or the turn was keyed. */
-  public lookAgain(): void {
-    this.calledUp = false;
-    this.settledSec = null;
-    this.last = null;
+  /** The turn has been keyed and takes `turnSec`. Sight again after it. */
+  public turnKeyed(nowSec: number, turnSec: number): void {
+    this.waitUntilSec = nowSec + turnSec;
+    this.startMarks();
   }
 
-  /** `null` while the crew types, waits for the display or watches the platform move. */
-  public step(nowSec: number, dsky: DskyState, typing: boolean): PlatformTurnStep | null {
-    if (typing) return null;
-    if (!this.calledUp) {
-      this.lookAgain();
-      this.calledUp = true;
-      return "LOOK";
+  /** Start with a new sighting now: somebody else has had the ship. */
+  public lookAgain(): void {
+    this.held = false;
+    this.waitUntilSec = -Infinity;
+    this.startMarks();
+  }
+
+  /** `null` while the crew types or waits. */
+  public step(nowSec: number, steady: boolean, typing: boolean): PlatformTurnStep | null {
+    if (typing || nowSec < this.waitUntilSec) return null;
+    if (!this.held) {
+      this.held = true;
+      this.waitUntilSec = nowSec;
+      return "HOLD";
     }
-    this.settledSec ??= nowSec;
-    if (nowSec < this.settledSec + LOOK_SEC) return null;
-    const angles = readTorquedDeg(dsky);
-    if (!angles) {
-      this.calledUp = false;
+    if (!steady) {
+      this.startMarks();
+      if (nowSec > this.waitUntilSec + RESTEADY_SEC) this.held = false;
       return null;
     }
-    if (this.last && nowSec < this.last.sec + LOOK_SEC) return null;
-    const still = this.last !== null && same(angles, this.last.angles);
-    this.last = { sec: nowSec, angles };
-    if (!still) return null;
-    return same(angles, this.wantedDeg) ? "TURNED" : "TURN";
+    this.markSec ??= nowSec + STEADY_SEC;
+    if (nowSec < this.markSec) return null;
+    if (this.marked) {
+      this.startMarks();
+      return "SECOND_MARK";
+    }
+    this.marked = true;
+    this.markSec = nowSec + BETWEEN_MARKS_SEC;
+    return "FIRST_MARK";
+  }
+
+  private startMarks(): void {
+    this.markSec = null;
+    this.marked = false;
   }
 }

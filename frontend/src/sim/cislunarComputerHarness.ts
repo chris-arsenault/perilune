@@ -51,9 +51,11 @@ import {
   clamp,
   cmcGimbalAnglesToAttitude,
   computeCislunarCmcGimbalAngles,
+  markStar,
   quatRotateVec,
   vecScale,
   type CislunarActuatorCommand,
+  type Star,
 } from "../physics";
 import {
   AgcDapRecorder,
@@ -320,6 +322,11 @@ export class CislunarComputerHarness extends BaseAgcHarness<
   /** Alignment of the CMC's platform (REF -> ECI), as downlinked telemetry. */
   public readPlatform(): Mat3 {
     return this.io.readPlatform();
+  }
+
+  /** The crew marks a star in the sextant: its direction on the platform's axes. */
+  public markStar(star: Star): Vec3 {
+    return markStar(star, this.io.readPlatform());
   }
 
   /** The CMC is torquing its platform to a new alignment. */

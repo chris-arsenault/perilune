@@ -214,6 +214,7 @@ describe("AutomatedCrew", () => {
       kind: "ENTRY_PAD",
       tSeparationSec: 130,
       gyroTorqueDeg: [0, 0, 0],
+      alignment: [1, 0, 0, 0, 1, 0, 0, 0, 1],
       gimbalDeg: [0, 263.3, 315],
       tEntryInterfaceSec: 957,
       speedMps: 11_036,

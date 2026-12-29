@@ -173,7 +173,7 @@ describe.each(COMPUTERS)("$name: a PAD entry broken off", (which) => {
   });
 });
 
-it("V16 N93 shows how far V42 has turned the platform", () => {
+it("V16 N93 shows the platform angles loaded, then how far V42 has turned it", () => {
   const E = CISLUNAR_ERASABLE;
   const c = computer(buildColossusCislunarRom);
   const drained = (s: number) => {
@@ -188,9 +188,13 @@ it("V16 N93 shows how far V42 has turned the platform", () => {
   const load = platformTorqueKeys([-52.347, 1.1, 3.006]);
   c.key(load.slice(0, -4));
   drained(1);
-  expect(shown().map(Math.abs)).toEqual([0, 0, 0]);
+  [-52.35, 1.1, 3.01].forEach((deg, i) =>
+    expect(Math.abs(shown()[i] - deg)).toBeLessThanOrEqual(0.02)
+  );
   c.key(load.slice(-4));
-  drained(20);
+  drained(5);
+  expect(Math.abs(shown()[0])).toBe(0); // X comes last
+  drained(15);
   const [x, y, z] = shown();
   expect(x).toBeLessThan(-3);
   expect(x).toBeGreaterThan(-9);
@@ -198,6 +202,16 @@ it("V16 N93 shows how far V42 has turned the platform", () => {
   expect(Math.abs(z - 3.006)).toBeLessThanOrEqual(0.02);
   drained(90);
   expect(Math.abs(shown()[0] + 52.347)).toBeLessThanOrEqual(0.02);
+  // The next load has its own signs, and shows in place of the last turn
+  c.key(platformTorqueKeys([1, -1, 0]).slice(0, -4));
+  drained(1);
+  expect(Math.abs(shown()[0] - 1)).toBeLessThanOrEqual(0.02);
+  expect(Math.abs(shown()[1] + 1)).toBeLessThanOrEqual(0.02);
+  expect(Math.abs(shown()[2])).toBe(0);
+  c.key(keysOf("VERB 4 2 ENTR"));
+  drained(10);
+  expect(Math.abs(shown()[0] - 1)).toBeLessThanOrEqual(0.02);
+  expect(Math.abs(shown()[1] + 1)).toBeLessThanOrEqual(0.02);
   // A V42 with nothing loaded turns nothing
   c.key(keysOf("VERB 4 2 ENTR"));
   drained(1);

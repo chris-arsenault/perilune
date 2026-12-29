@@ -112,7 +112,12 @@ import {
   type SaturnVActuatorCommand,
   type SaturnVStepResult,
   type TpiBurnPlanMci,
+  alignmentErrorDeg,
+  alignmentFromMarks,
+  chooseStars,
   LUNAR_EQUATOR_FRAME,
+  torqueToAlignment,
+  type Star,
 } from "../physics";
 import {
   formatAlarmCode,
@@ -186,6 +191,7 @@ import {
   type EntryPad,
   type GroundMessage,
   type ManeuverPad,
+  type Mat3,
   type CrewSwitchId,
 } from "../contracts";
 import {
@@ -194,8 +200,6 @@ import {
   AutomatedCrew,
   entryPadKeys,
   maneuverPadKeys,
-  MONITOR_N62_KEYS,
-  MONITOR_N93_KEYS,
   PlatformTurn,
   platformTorqueKeys,
   PadBook,
@@ -210,6 +214,7 @@ import {
   PARKING_ORBIT_KEYS,
   REENTRY_MILESTONE_KEYS,
   SELECT_P66_KEYS,
+  SELECT_P00_KEYS,
   START_PTC_KEYS,
   type AscentMilestoneCalloutId,
   type ContinuousMilestoneCalloutId,
@@ -322,9 +327,18 @@ const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
 /** Eagle against Columbia while docked: turned half round about the shared X axis. */
 const LM_DOCKED_ATTITUDE: Quat = [0, 1, 0, 0];
 
-/** How long the gyros take to torque the platform to an entry PAD (s). */
-const platformTurnSec = ({ gyroTorqueDeg }: EntryPad): number =>
-  gyroTorqueDeg.reduce((sum, deg) => sum + Math.abs(deg), 0) / GYRO_TORQUE_RATE_DPS;
+/** Keying a turn of the platform, and the ship catching up with it (s). */
+const PLATFORM_KEYING_SEC = 15;
+/** Steadying the ship and sighting on two stars, before a turn and after it (s). */
+const PLATFORM_SIGHTINGS_SEC = 90;
+/** The ship is steady enough to sight on a star. Holding an attitude keeps it below this (deg/s). */
+const SIGHTING_RATE_LIMIT_DPS = 0.25;
+/** An alignment this close needs no more turning (deg). */
+const ALIGNED_DEG = 0.02;
+
+/** How long the gyros take to torque the platform by these angles (s). */
+const platformTurnSec = (torqueDeg: Vec3): number =>
+  torqueDeg.reduce((sum, deg) => sum + Math.abs(deg), 0) / GYRO_TORQUE_RATE_DPS;
 
 /** What the crew does next to prepare the entry. */
 type EntryCrewStep = "PLATFORM" | "P61" | "P62" | "SEPARATE" | "DONE";
@@ -1033,9 +1047,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private returnSpsThrustN = 0;
   private returnMccCompleted = false;
   private returnEntryStep: EntryCrewStep = "PLATFORM";
-  /** The crew at work on the entry PAD's platform angles, until they see that it has turned. */
+  /** The crew aligning the platform for entry, until a sighting shows it is right. */
   private entryPlatformTurn: PlatformTurn | null = null;
-  private entryPlatformKeyed = false;
+  private entryPlatformTurns = 0;
+  private entryFirstMark: { readonly stars: readonly [Star, Star]; readonly mark: Vec3 } | null =
+    null;
   private returnMccDeltaVMps: number | null = null;
   private returnPredEi: EntryInterfacePrediction | null = null;
   private returnCmRcsPropKg = CM_REENTRY_SPEC.cmRcsPropellantKg;
@@ -6027,7 +6043,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnMccDeltaVMps = null;
     this.returnEntryStep = "PLATFORM";
     this.entryPlatformTurn = null;
-    this.entryPlatformKeyed = false;
+    this.entryPlatformTurns = 0;
+    this.entryFirstMark = null;
     this.returnPredEi = null;
     this.returnCmRcsPropKg = CM_REENTRY_SPEC.cmRcsPropellantKg;
     this.returnCoastElapsedSec = 0;
@@ -6326,8 +6343,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.returnCoastElapsedSec < 8.0) return null;
 
     if (this.isReturnCrewTyping() || this.isCmcSettling()) return null;
-    // The CMC must see every key, and turn the ship before it lights the engine.
-    if (this.isHandWorkRecent()) return null;
     const beforeBurnSec = this.coastBeforeKeyedBurnSec();
     if (beforeBurnSec === null) return null;
     remaining = Math.min(remaining, beforeBurnSec);
@@ -6747,7 +6762,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       pad?.tSeparationSec ?? FLIGHT_PLAN.entryInterfaceSec - SEPARATION_BEFORE_ENTRY_SEC;
     switch (this.returnEntryStep) {
       case "PLATFORM": {
-        const turnSec = pad ? platformTurnSec(pad) : 0;
+        const turnSec = pad ? platformTurnSec(pad.gyroTorqueDeg) + PLATFORM_SIGHTINGS_SEC : 0;
         return separationSec - P61_LEAD_SEC - turnSec - PLATFORM_TORQUE_MARGIN_SEC;
       }
       case "P61":
@@ -6842,44 +6857,88 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.operationMode === "AUTO") this.workEntryPreparation();
   }
 
-  /** Turn the platform to the entry PAD, watch on the DSKY that it turns, and key it again if not. */
+  /** Sight on stars, turn the platform to the alignment in the entry PAD, and sight again. */
   private workEntryPlatformTurn(turn: PlatformTurn, pad: EntryPad): void {
     const now = this.returnTimeSec;
-    const schedule = (id: string, keys: readonly DskyKey[]) =>
-      this.returnCrew.scheduleProcedure({ id, missionTimeSec: now, keys });
-    const typing = this.returnCrew.isTyping(now);
-    switch (turn.step(now, this.cislunarComputer.readDsky(), typing)) {
-      case "LOOK":
-        schedule("return-entry-n93", MONITOR_N93_KEYS);
-        return;
-      case "TURNED":
-        this.entryPlatformTurn = null;
-        schedule("return-entry-n62", MONITOR_N62_KEYS);
-        return;
-      case "TURN": {
-        const again = this.entryPlatformKeyed;
-        if (now + platformTurnSec(pad) + PLATFORM_TORQUE_MARGIN_SEC > pad.tSeparationSec) {
-          this.entryPlatformTurn = null;
-          this.recordEvent(
-            "ALARM",
-            "warn",
-            "PLATFORM NOT TURNED FOR ENTRY",
-            "V16 N93 does not show the PAD's angles, and there is no time to turn the platform before separation. The CMC's attitude will be wrong in the entry."
-          );
-          return;
-        }
-        this.entryPlatformKeyed = true;
-        schedule("return-entry-platform", platformTorqueKeys(pad.gyroTorqueDeg));
-        turn.lookAgain();
-        this.recordEvent(
-          again ? "ALARM" : "PHASE",
-          again ? "warn" : "info",
-          again ? "THE PLATFORM DID NOT TURN" : "TURNING THE PLATFORM FOR ENTRY",
-          again
-            ? "V16 N93 does not show the PAD's angles. The crew keys them again."
-            : "Its Y axis goes square to the trajectory, clear of gimbal lock at every bank angle."
-        );
+    const { posEci, omegaBody } = this.returnCsm!;
+    const isSteady = vecNorm(omegaBody) * RAD_TO_DEG < SIGHTING_RATE_LIMIT_DPS;
+    const step = turn.step(now, isSteady, this.returnCrew.isTyping(now));
+    if (step === "HOLD") {
+      // From P61 on the CMC holds an attitude anyway
+      if (this.returnEntryStep === "P61") {
+        this.returnCrew.scheduleProcedure({
+          id: "return-entry-hold",
+          missionTimeSec: now,
+          keys: SELECT_P00_KEYS,
+        });
       }
+    } else if (step === "FIRST_MARK") {
+      const stars = chooseStars(posEci);
+      this.entryFirstMark = { stars, mark: this.cislunarComputer.markStar(stars[0]) };
+    } else if (step === "SECOND_MARK" && this.entryFirstMark) {
+      const { stars, mark } = this.entryFirstMark;
+      const alignment = alignmentFromMarks(stars, [mark, this.cislunarComputer.markStar(stars[1])]);
+      if (alignment) this.useEntrySighting(turn, pad, stars, alignment);
+    }
+  }
+
+  /** The sighting shows where the platform points: key the turn that is left, if any. */
+  private useEntrySighting(
+    turn: PlatformTurn,
+    pad: EntryPad,
+    stars: readonly [Star, Star],
+    alignment: Mat3
+  ): void {
+    const now = this.returnTimeSec;
+    const offDeg = alignmentErrorDeg(alignment, pad.alignment);
+    const aligned = offDeg < ALIGNED_DEG;
+    const inTrouble = this.entryPlatformTurns > 1;
+    // A turn that never takes is sighted again and again: twice in the log is enough
+    if (aligned || !inTrouble) {
+      this.recordEvent(
+        "PHASE",
+        "info",
+        "STAR SIGHTING",
+        `${stars[0].name} and ${stars[1].name} in the sextant: the platform is ${offDeg.toFixed(2)}° from the alignment Mission Control wants for entry. The simulator makes the sighting and its working free of error.`
+      );
+    }
+    if (aligned) {
+      this.entryPlatformTurn = null;
+      return;
+    }
+    const torqueDeg = torqueToAlignment(alignment, pad.alignment);
+    const turnSec = platformTurnSec(torqueDeg) + PLATFORM_KEYING_SEC;
+    if (now + turnSec > pad.tSeparationSec) {
+      this.entryPlatformTurn = null;
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "PLATFORM NOT ALIGNED FOR ENTRY",
+        `It is ${offDeg.toFixed(1)}° off, and there is no time to turn it before separation. The CMC will have the capsule's attitude wrong by that much.`
+      );
+      return;
+    }
+    this.returnCrew.scheduleProcedure({
+      id: "return-entry-platform",
+      missionTimeSec: now,
+      keys: platformTorqueKeys(torqueDeg),
+    });
+    turn.turnKeyed(now, turnSec);
+    this.entryPlatformTurns += 1;
+    if (this.entryPlatformTurns === 1) {
+      this.recordEvent(
+        "PHASE",
+        "info",
+        "TURNING THE PLATFORM FOR ENTRY",
+        "Its Y axis goes square to the trajectory, clear of gimbal lock at every bank angle."
+      );
+    } else if (this.entryPlatformTurns === 2) {
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "PLATFORM STILL NOT ALIGNED",
+        `It is ${offDeg.toFixed(2)}° off after the turn. The crew keys what is left, as often as there is time for.`
+      );
     }
   }
 
@@ -6912,7 +6971,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           );
           return;
         }
-        this.entryPlatformTurn = new PlatformTurn(pad.gyroTorqueDeg);
+        this.entryPlatformTurn = new PlatformTurn();
         return;
       case "P61":
         this.returnEntryStep = "P62";
@@ -6940,8 +6999,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           this.recordEvent(
             "ALARM",
             "warn",
-            "PLATFORM TURN NOT SEEN TO FINISH",
-            "At separation V16 N93 does not yet show the PAD's angles."
+            "PLATFORM NOT SEEN TO BE ALIGNED",
+            "The crew had no steady star sighting in time to know where the platform points."
           );
         }
         schedule("return-cm-sm-sep", [], "SEPARATE_SM");

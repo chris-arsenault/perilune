@@ -32,3 +32,4 @@ export * from "./teiTargeting";
 export * from "./terrain";
 export * from "./unifiedMissionPhysics";
 export * from "./vecMath";
+export * from "./sextant";

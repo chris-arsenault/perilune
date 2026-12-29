@@ -2974,6 +2974,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "LM-5 EAGLE UNDOCKING — COLUMBIA & EAGLE SEPARATE",
       `LM-5 Eagle undocked from CSM-107 Columbia at alt ${(this.cislunarStep.cislunar.moonAltitudeM / 1000).toFixed(1)} km; unfolding landing gear. Eagle's own computer is in control, idling in P00.`
     );
+    const { gimbalAnglesRad, gimbalLockWarning } = this.lmOrbit.state.imu;
+    if (gimbalLockWarning) {
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "EAGLE UNDOCKED NEAR GIMBAL LOCK",
+        `Eagle's platform has its middle gimbal at ${(gimbalAnglesRad[2] * RAD_TO_DEG).toFixed(0)}°, beyond the 70° warning. At 90° it cannot hold its alignment.`
+      );
+    }
   }
 
   /** Eagle under its own computer, from undocking to powered descent. */

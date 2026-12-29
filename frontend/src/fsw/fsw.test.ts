@@ -27,6 +27,9 @@ import {
   radToCduWord,
 } from "./index";
 
+/** Time between keys (60 ms). A key pressed during an autopilot pass (15 ms) waits for its end. */
+const KEY_GAP_MCT = 5_000;
+
 describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
   it("assembles cleanly with zero errors and populates AgcSourceMap across all routines", () => {
     const rom = buildLuminaryRom();
@@ -171,14 +174,14 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     // 3rd digit entry must trigger OPR ERR and keep VERB safely at 2 digits ("12")
     for (const k of ["VERB", "1", "2", "3"] as const) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(KEY_GAP_MCT);
     }
     expect(cpu.dsky.getState().verb).toBe("12");
     expect(cpu.dsky.getState().lamps.oprErr).toBe(true);
 
     // PRO key on Channel 0o32 clears flashing / OPR ERR cleanly
     cpu.pressDskyKey("PRO");
-    cpu.advanceMcts(800);
+    cpu.advanceMcts(KEY_GAP_MCT);
     cpu.releaseDskyProceed();
     expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
 
@@ -186,7 +189,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     const keys = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"] as const;
     for (const k of keys) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(KEY_GAP_MCT);
     }
 
     expect(fromAgc15(cpu.memory.erasable[FSW_ERASABLE.PROG_ID])).toBe(66);
@@ -274,6 +277,24 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(Math.min(...passes)).toBe(IDLE_LOOP_MCT);
   });
 
+  it("keeps 200 ms between navigation passes when one starts late", () => {
+    const cpu = new AgcCpu();
+    cpu.loadRom(buildLuminaryRom());
+    cpu.advanceMcts(22_000);
+    const e = cpu.memory.erasable;
+    for (const [timer, interrupt, reload] of [
+      [AgcAddr.TIME3, "T3RUPT", 16_364],
+      [AgcAddr.TIME5, "T5RUPT", 16_374],
+    ] as const) {
+      const ranOut = 0o40000;
+      const lateCounts = 2; // 20 ms
+      e[timer] = ranOut + lateCounts;
+      cpu.requestInterrupt(interrupt);
+      for (let i = 0; i < 200 && e[timer] >= ranOut; i++) cpu.stepInstruction();
+      expect(e[timer]).toBe(reload + lateCounts);
+    }
+  });
+
   it("gates DAPEXEC TIME6 fine pulsing strictly to the tight attitude-hold zone (|e|<=1.8 deg, |w|<=1.5 deg/s)", () => {
     const rom = buildLuminaryRom();
     const cpu = new AgcCpu();
@@ -298,7 +319,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
       cpu.memory.fb = (entry >>> 10) << 10;
       cpu.memory.z = 0o2000 | (entry & 0o1777);
       cpu.memory.q = 0o7770;
-      for (let i = 0; i < 600; i++) {
+      for (let i = 0; i < 2_000; i++) {
         if (cpu.memory.z === 0o7770) break;
         cpu.stepInstruction();
       }
@@ -365,7 +386,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
       "ENTR",
     ] as const) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(KEY_GAP_MCT);
     }
 
     // Drive N76 strictly via Block II hardware input counters (OPTY, INLINK, ALTM) — ZERO erasable writes!
@@ -394,7 +415,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     ] as const) {
       for (const k of ["VERB", "3", "7", "ENTR", d1, d2, "ENTR"] as const) {
         cpu.pressDskyKey(k);
-        cpu.advanceMcts(1_500);
+        cpu.advanceMcts(KEY_GAP_MCT);
       }
       expect(cpu.dsky.getState().prog).toBe(expected);
       expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
@@ -402,7 +423,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
 
     for (const k of ["VERB", "1", "6", "NOUN", "8", "1", "ENTR"] as const) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(KEY_GAP_MCT);
     }
     cpu.setInputCounter(AgcAddr.RNRAD, toAgc15(615)); // R1: Range = 61.5 km (100 m LSB)
     cpu.setInputCounter(AgcAddr.RADARVEL, toAgc15(-142)); // R2: Range rate = -14.2 m/s (0.1 m/s LSB)

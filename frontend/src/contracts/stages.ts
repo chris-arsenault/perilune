@@ -121,7 +121,8 @@ export const CISLUNAR_LOI_STAGE: MissionStageDescriptor = {
   maxTimeScale: 4096,
   defaultControlMode: {
     AUTO: "PGNS_AUTO",
-    MANUAL: "MANUAL_DIRECT",
+    // The CMC holds the attitude wherever the stick lets go: docking needs that
+    MANUAL: "PGNS_ATT_HOLD",
   },
 };
 

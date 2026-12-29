@@ -266,10 +266,15 @@ export abstract class BaseStageSimulation implements MissionStageController {
     });
     this.getComputer().switches.translation = CENTRED;
     this.onOperationModeChanged(mode);
-    this.setControlMode(this.stage.defaultControlMode[mode]);
+    this.setControlMode(this.defaultControlMode(mode));
   }
 
   /** Set the active control authority mode and push updated hardware discretes. */
+  /** Where the control mode switch goes when AUTO or MANUAL is chosen. */
+  protected defaultControlMode(mode: OperationMode): ControlMode {
+    return this.stage.defaultControlMode[mode];
+  }
+
   protected setControlMode(mode: ControlMode): void {
     const computer = this.getComputer();
     computer.switches.controlMode = mode;

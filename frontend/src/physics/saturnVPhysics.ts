@@ -666,22 +666,26 @@ export function createSaturnVPresetInitialCondition(
       });
 
     case "ORBIT_INSERT":
-      return buildCurvedLaunchCondition({
+      // As a flight from the pad arrives here. The injection leaves the S-IVB almost dry, so a
+      // rough state would cost the propellant that the flight to the Moon needs.
+      return {
         missionTimeSec: 610.0,
-        downrangeM: 1_950_000,
-        altitudeM: 182_000,
-        speedMps: 6_520,
-        flightPathAngleDeg: 2.2,
-        pitchFromVerticalDeg: 87.8,
+        getSec: 610.0,
+        positionEnuM: [1_791_272.35, 576_091.32, -90_532.63],
+        velocityEnuMps: [6_086.13, 1_757.76, -1_894.753],
+        attitude: quatNormalize([0.6936034, -0.0590651, 0.7163252, 0.0479988]),
+        angularVelocityBodyRadPerSec: [-0.001564, 0.003308, -0.000262],
         activeStage: 3,
         s1cPropKg: 0,
         s2PropKg: 0,
-        s4bPropKg: 93_500,
+        s4bPropKg: 93_222,
         interstageAttached: false,
         lesAttached: false,
+        holdDownReleased: true,
+        towerCleared: true,
         enginesIgnited: true,
         centerEngineCutoff: false,
-      });
+      };
   }
 }
 

@@ -557,6 +557,12 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     return readAgcWaitlist(this.cpu, this.rom, CISLUNAR_WAITLIST_TIMERS);
   }
 
+  /** Whether P15 has an ignition time and a velocity to gain. */
+  public hasInjectionLoaded(): boolean {
+    const e = this.cpu.memory.erasable;
+    return e[CISLUNAR_ERASABLE.HAVE_TIG] !== 0 && e[CISLUNAR_ERASABLE.HAVE_VG] !== 0;
+  }
+
   /** Read-only diagnostic view of the AGC's onboard cislunar burn & sequencer state. */
   public readCislunarGuidanceDebug(): {
     readonly progId: number;

@@ -14,7 +14,6 @@ import {
   quatMul,
   quatRotateVec,
   vecAdd,
-  vecAddScaled,
   vecCross,
   vecDot,
   vecNorm,
@@ -133,19 +132,4 @@ export function lookThroughDockingSight(csm: DockingBody, lm: DockingBody): Dock
     lineOfSightRad: [Math.atan2(x, z), Math.atan2(y, z)],
     attitudeErrorRad: dockingGeometry(csm, lm).attitudeErrorRad,
   };
-}
-
-/** Velocities of two bodies parted at `speedMps` along `axis`, the first one backwards. */
-export function springApart(
-  velocityMps: Vec3,
-  axis: Vec3,
-  speedMps: number,
-  firstKg: number,
-  secondKg: number
-): readonly [first: Vec3, second: Vec3] {
-  const total = firstKg + secondKg;
-  return [
-    vecAddScaled(velocityMps, axis, (-speedMps * secondKg) / total),
-    vecAddScaled(velocityMps, axis, (speedMps * firstKg) / total),
-  ];
 }

@@ -68,16 +68,17 @@ import {
   type VehicleState6Dof,
 } from "../contracts";
 import {
+  CSM_COLLAR_BODY_M,
   dockingGeometry,
   EXTRACTION_SPRING_MPS,
   meetDrogue,
   PROBE_RESTITUTION,
-  springApart,
   STACK_CSM_ORIGIN_Z_M,
-  STACK_LM_ORIGIN_Z_M,
   STACK_S4B_ORIGIN_Z_M,
   type DockingBody,
 } from "./docking";
+import { carriedBy, join, pushApart, velocityAt, type RigidBody } from "./rigidBody";
+import { reframe, SaturnTarget } from "./saturnTarget";
 import { getMoonStateEci, LUNAR_EQUATOR_FRAME } from "./ephemeris";
 import { computeGravity, EARTH_INERTIAL_GRAVITY_FRAME } from "./gravity";
 import {
@@ -93,9 +94,11 @@ import {
   clamp,
   eulerAngularAccel,
   invertMat3,
+  quatConj,
   quatDerivative,
   quatFromAxisAngle,
   quatFromBasisEnu,
+  quatInvRotateVec,
   quatMul,
   quatNormalize,
   quatRotateVec,
@@ -207,6 +210,11 @@ export interface CislunarCoastOptions {
   readonly ptcRollActive?: boolean;
   /** PTC roll angular rate about body `+Z` (rad / s; default `0.3 deg/s`). */
   readonly ptcRollRateRadPerSec?: number;
+  /**
+   * Attitude control torque held over the step, on body axes (N*m). With it the attitude is
+   * integrated as the turning body it is. Without it the body is taken to hold still or roll.
+   */
+  readonly holdTorqueBodyNm?: Vec3;
 }
 
 /** Explicit initial condition for cislunar presets or deterministic tests. */
@@ -1217,8 +1225,10 @@ export class CislunarPhysicsEngine {
 
   private slaPanelsDeployed = false;
   private lmDocked = false;
-  /** Docked to an Eagle still fast in the S-IVB: where the companions sit from here. */
-  private heldAt: ReadonlyMap<string, Vec3> | null = null;
+  /** The S-IVB with Eagle aboard, from separation to extraction. */
+  private target: SaturnTarget | null = null;
+  /** Docked to an Eagle still fast in the S-IVB: one body. */
+  private latched = false;
   private lastGapM: number | null = null;
   private dockingContact: DockingContact | null = null;
   private vgoMps = 0;
@@ -1299,7 +1309,7 @@ export class CislunarPhysicsEngine {
 
     this.slaPanelsDeployed = init.slaPanelsDeployed;
     this.lmDocked = init.lmDocked;
-    this.heldAt = null;
+    this.latched = false;
     this.lastGapM = null;
     this.dockingContact = null;
     this.vgoMps = 0;
@@ -1318,6 +1328,16 @@ export class CislunarPhysicsEngine {
     }));
 
     this.recomputeMass();
+    const s4b = this.companions.find((c) => c.id === SPENT_S4B_ID);
+    const awaitsDocking =
+      this.stackConfig === "CSM_FREE_TDE" && this.companions.some((c) => c.id === STOWED_LM_ID);
+    this.target =
+      s4b && awaitsDocking
+        ? SaturnTarget.at(s4b.posEci, s4b.attitude, this.massOf, () => ({
+            velMps: s4b.velEci,
+            omegaBody: s4b.omegaBody,
+          }))
+        : null;
     this.rcsJets = createInitialSmRcsJets(this.stackConfig);
     this.evaluateMainPropulsion(this.activeEngine, this.engineIgnited, this.throttleCmd);
     this.imu = createInitialImuState(this.attitude, this.omegaBody, CISLUNAR_REFSMMAT_TRANSPOSE);
@@ -1394,11 +1414,12 @@ export class CislunarPhysicsEngine {
     this.gimbalPitchRad = 0;
     this.gimbalYawRad = 0;
     this.vgoMps = 0;
-    this.ptcRollActive = !this.heldAt && (opts?.ptcRollActive ?? true);
+    const holdTorque = opts?.holdTorqueBodyNm;
+    this.ptcRollActive = !holdTorque && !this.latched && (opts?.ptcRollActive ?? true);
     const ptcRate = this.ptcRollActive
       ? finiteOrZero(opts?.ptcRollRateRadPerSec ?? DEFAULT_PTC_ROLL_RATE_RAD_S)
       : 0;
-    this.omegaBody = [0, 0, ptcRate];
+    if (!holdTorque) this.omegaBody = [0, 0, ptcRate];
 
     // Turn off any active RCS plume flags cleanly
     for (let i = 0; i < this.rcsJets.length; i++) {
@@ -1418,6 +1439,7 @@ export class CislunarPhysicsEngine {
       const rM = vecDistance(this.posEci, getMoonStateEci(this.missionTimeSec).positionEciM);
       const maxH = rM < 12_000_000 ? 1.0 : rM < 40_000_000 ? 5.0 : rE < 25_000_000 ? 2.0 : 10.0;
       const h = Math.min(remaining, maxH);
+      const toTarget = this.target ? vecSub(this.target.body.posM, this.posEci) : ZERO_VEC3;
 
       const next = rk4PointMass3BodyStep(
         this.posEci,
@@ -1428,6 +1450,7 @@ export class CislunarPhysicsEngine {
       );
       this.posEci = next.pos;
       this.velEci = next.vel;
+      if (holdTorque) this.turnUnderTorque(h, holdTorque);
 
       // Analytic unit-norm PTC roll about body +Z (zero quaternion drift over 75h coast)
       if (Math.abs(ptcRate) > 1e-12) {
@@ -1438,7 +1461,15 @@ export class CislunarPhysicsEngine {
 
       // Propagate ballistic companions under identical 3-body RK4 gravity
       this.stepCompanions3Body(h, this.missionTimeSec);
-      this.carryHeldBodies();
+      if (this.target && this.latched) {
+        this.target.body = {
+          ...this.target.body,
+          posM: vecAdd(this.posEci, toTarget),
+          velMps: this.velEci,
+          omegaBody: ZERO_VEC3,
+        };
+        this.placeTarget(this.target);
+      }
 
       this.missionTimeSec += h;
       this.getSec += h;
@@ -1460,6 +1491,35 @@ export class CislunarPhysicsEngine {
     this.advanceCachedPeriluneClock(dtSec);
 
     return this.getSnapshot(false);
+  }
+
+  /** Rotation alone over a coast step, under the attitude jets. */
+  private turnUnderTorque(h: number, torqueCmdBodyNm: Vec3): void {
+    const { jets, appliedTorqueBodyNm } = evaluateSmRcs(
+      this.rcsJets,
+      this.stackConfig,
+      torqueCmdBodyNm,
+      ZERO_VEC3,
+      this.smRcsPropKg,
+      h
+    );
+    this.rcsJets = jets;
+    const inertia = buildInertiaMatrix(this.mass.inertiaDiagKgM2, this.mass.inertiaProductsKgM2);
+    const invInertia = invertMat3(inertia);
+    const { state } = rk4StepRigid6Dof(
+      { pos: ZERO_VEC3, vel: ZERO_VEC3, quat: this.attitude, omegaBody: this.omegaBody },
+      h,
+      (y) => ({
+        posDot: ZERO_VEC3,
+        velDot: ZERO_VEC3,
+        quatDot: quatDerivative(quatNormalize(y.quat), y.omegaBody),
+        omegaDot: eulerAngularAccel(inertia, invInertia, y.omegaBody, appliedTorqueBodyNm),
+        specificForceBody: ZERO_VEC3,
+        totalAccel: ZERO_VEC3,
+      })
+    );
+    this.attitude = state.quat;
+    this.omegaBody = state.omegaBody;
   }
 
   private advanceCachedPeriluneClock(dtSec: number): void {
@@ -1656,36 +1716,38 @@ export class CislunarPhysicsEngine {
   // Internal Physics Substep, Staging/Docking & Propulsion Helpers
   // -------------------------------------------------------------------------
 
-  private recomputeMass(): void {
-    this.mass = computeCislunarMassProperties(
-      this.stackConfig,
+  private readonly massOf = (config: CislunarStackConfig): MassProperties =>
+    computeCislunarMassProperties(
+      config,
       this.s4bPropKg,
       this.spsPropKg,
       this.smRcsPropKg,
       this.perturbations.cgShiftWithBurn,
       this.s4bDryMassKg
     );
+
+  private recomputeMass(): void {
+    this.mass = this.massOf(this.stackConfig);
   }
 
   /** Columbia loose, and the Eagle it is to dock with, or `null` when there is no such pair. */
   public dockingBodies(): readonly [csm: DockingBody, lm: DockingBody] | null {
-    const lm = this.companions.find((c) => c.id === STOWED_LM_ID);
-    if (this.stackConfig !== "CSM_FREE_TDE" || !lm) return null;
-    const { cgBodyM } = this.mass;
+    if (this.stackConfig !== "CSM_FREE_TDE" || !this.target) return null;
+    const { body, lmOriginM, cgFromLmM } = this.target;
     return [
       {
         originM: this.pointEci(ZERO_VEC3),
         velocityMps: this.velEci,
         attitude: this.attitude,
         omegaBody: this.omegaBody,
-        cgBodyM,
+        cgBodyM: this.mass.cgBodyM,
       },
       {
-        originM: lm.posEci,
-        velocityMps: lm.velEci,
-        attitude: lm.attitude,
-        omegaBody: lm.omegaBody,
-        cgBodyM: ZERO_VEC3,
+        originM: lmOriginM,
+        velocityMps: body.velMps,
+        attitude: body.attitude,
+        omegaBody: body.omegaBody,
+        cgBodyM: cgFromLmM,
       },
     ];
   }
@@ -1696,66 +1758,81 @@ export class CislunarPhysicsEngine {
     return vecAdd(this.posEci, quatRotateVec(this.attitude, arm));
   }
 
-  /** The S-IVB with Eagle aboard (kg). */
-  private targetMassKg(): number {
-    return this.s4bDryMassKg + this.s4bPropKg + LM_STACK_MASS_KG;
+  /** This spacecraft and what it is docking with, as the rigid bodies they are. */
+  public dockingPair(): readonly RigidBody[] {
+    return this.target ? [this.ownBody, this.target.body] : [this.ownBody];
+  }
+
+  /** This spacecraft as a rigid body. */
+  private get ownBody(): RigidBody {
+    const { totalMassKg, inertiaDiagKgM2, inertiaProductsKgM2 } = this.mass;
+    return {
+      massKg: totalMassKg,
+      inertia: buildInertiaMatrix(inertiaDiagKgM2, inertiaProductsKgM2),
+      posM: this.posEci,
+      velMps: this.velEci,
+      attitude: this.attitude,
+      omegaBody: this.omegaBody,
+    };
+  }
+
+  private setOwnMotion(body: RigidBody): void {
+    this.velEci = body.velMps;
+    this.omegaBody = body.omegaBody;
   }
 
   private handleStackTransitions(cmd: CislunarActuatorCommand): void {
     if (cmd.separateLv && this.stackConfig === "SIVB_STACK") this.separateFromLaunchVehicle();
-    if (cmd.extractLm && this.heldAt) this.extractLunarModule();
+    if (cmd.extractLm && this.latched && this.target) this.extractLunarModule(this.target);
   }
 
-  /** The adapter lets go. Nothing pushes: the parts carry on as they were moving. */
+  /** The adapter lets go. Nothing pushes: the parts carry on as they were moving and turning. */
   private separateFromLaunchVehicle(): void {
-    const before = this.mass;
-    const lmEci = this.pointEci([0, 0, STACK_LM_ORIGIN_Z_M]);
-    const s4bEci = this.pointEci([0, 0, STACK_S4B_ORIGIN_Z_M]);
+    const stack = this.ownBody;
+    const { attitude, omegaBody } = stack;
+    const target = SaturnTarget.at(
+      this.pointEci([0, 0, STACK_S4B_ORIGIN_Z_M]),
+      attitude,
+      this.massOf,
+      (cgM) => ({ velMps: velocityAt(stack, cgM), omegaBody })
+    );
     const csmOriginEci = this.pointEci([0, 0, STACK_CSM_ORIGIN_Z_M]);
     this.stackConfig = "CSM_FREE_TDE";
     this.slaPanelsDeployed = true;
     this.recomputeMass();
+    this.posEci = vecAdd(csmOriginEci, quatRotateVec(attitude, this.mass.cgBodyM));
+    this.velEci = velocityAt(stack, this.posEci);
 
-    // Each part takes the velocity its own center of mass had in the turning stack.
-    const csmArm: Vec3 = vecSub(
-      vecAdd([0, 0, STACK_CSM_ORIGIN_Z_M], this.mass.cgBodyM),
-      before.cgBodyM
-    );
-    const spinVelocity = (arm: Vec3): Vec3 =>
-      vecAdd(this.velEci, quatRotateVec(this.attitude, vecCross(this.omegaBody, arm)));
-    const targetVel = spinVelocity(
-      vecScale(csmArm, -this.mass.totalMassKg / (before.totalMassKg - this.mass.totalMassKg))
-    );
-    const csmVel = spinVelocity(csmArm);
-    this.posEci = vecAdd(csmOriginEci, quatRotateVec(this.attitude, this.mass.cgBodyM));
-    this.velEci = csmVel;
-
-    // The S-IVB's own thrusters go on holding this attitude, with Eagle in its adapter.
-    const { attitude } = this;
-    const held = { velEci: targetVel, attitude, omegaBody: ZERO_VEC3 };
+    const part = { posEci: ZERO_VEC3, velEci: ZERO_VEC3, attitude, omegaBody };
     this.companions.push(
-      {
-        id: SPENT_S4B_ID,
-        label: "S-IVB Third Stage",
-        vehicleModel: "SATURN_V",
-        posEci: s4bEci,
-        ...held,
-      },
+      { id: SPENT_S4B_ID, label: "S-IVB Third Stage", vehicleModel: "SATURN_V", ...part },
       {
         id: STOWED_LM_ID,
         label: "LM-5 Eagle (SLA Stowed)",
         vehicleModel: "LM_EAGLE_DESCENT",
-        posEci: lmEci,
-        ...held,
+        ...part,
       }
     );
+    this.target = target;
+    this.placeTarget(target);
+  }
+
+  /** Put the S-IVB and Eagle where the target body has them. */
+  private placeTarget({ body, s4bOriginM, lmOriginM }: SaturnTarget): void {
+    for (const c of this.companions) {
+      if (c.id !== SPENT_S4B_ID && c.id !== STOWED_LM_ID) continue;
+      c.posEci = c.id === SPENT_S4B_ID ? s4bOriginM : lmOriginM;
+      c.velEci = velocityAt(body, c.posEci);
+      c.attitude = body.attitude;
+      c.omegaBody = body.omegaBody;
+    }
   }
 
   /** Look for the probe reaching the drogue, and capture or bounce. */
   private watchForContact(): void {
-    if (this.heldAt) return;
+    if (this.latched) return;
     const bodies = this.dockingBodies();
-    if (!bodies) {
+    if (!bodies || !this.target) {
       this.lastGapM = null;
       return;
     }
@@ -1770,62 +1847,50 @@ export class CislunarPhysicsEngine {
 
     const contact = meetDrogue(geometry, this.missionTimeSec);
     this.dockingContact = contact;
-    const csmKg = this.mass.totalMassKg;
-    const targetKg = this.targetMassKg();
-    if (!contact.captured) {
-      // Thrown back along Eagle's axis, momentum shared by mass.
-      const axis = quatRotateVec(bodies[1].attitude, [0, 0, 1]);
-      const impulse =
-        ((1 + PROBE_RESTITUTION) * Math.max(0, contact.closingMps) * csmKg * targetKg) /
-        (csmKg + targetKg);
-      this.velEci = vecAddScaled(this.velEci, axis, impulse / csmKg);
-      for (const c of this.companions) c.velEci = vecAddScaled(c.velEci, axis, -impulse / targetKg);
-      return;
+    let own = this.ownBody;
+    let other = this.target.body;
+    if (contact.captured) {
+      // One body from here, moving and turning with the momentum the two brought
+      const both = join(own, other);
+      own = carriedBy(both, own);
+      other = carriedBy(both, other);
+      this.lmDocked = true;
+      this.latched = true;
+    } else {
+      // Thrown back along Eagle's axis from where the probe struck
+      const outOfHatch = quatRotateVec(other.attitude, [0, 0, 1]);
+      const speed = (1 + PROBE_RESTITUTION) * Math.max(0, contact.closingMps);
+      [own, other] = pushApart(own, other, this.pointEci(CSM_COLLAR_BODY_M), outOfHatch, speed);
     }
-
-    // One body from here, at their common velocity, its attitude held by the S-IVB.
-    const momentum = vecAdd(
-      vecScale(this.velEci, csmKg),
-      vecScale(bodies[1].velocityMps, targetKg)
-    );
-    this.velEci = vecScale(momentum, 1 / (csmKg + targetKg));
-    this.omegaBody = ZERO_VEC3;
-    this.lmDocked = true;
-    this.heldAt = new Map(this.companions.map((c) => [c.id, vecSub(c.posEci, this.posEci)]));
-    this.carryHeldBodies();
-  }
-
-  /** Keep the S-IVB and Eagle where the latches hold them. */
-  private carryHeldBodies(): void {
-    if (!this.heldAt) return;
-    for (const c of this.companions) {
-      const offset = this.heldAt.get(c.id);
-      if (!offset) continue;
-      c.posEci = vecAdd(this.posEci, offset);
-      c.velEci = this.velEci;
-    }
+    this.setOwnMotion(own);
+    this.target.body = other;
+    this.placeTarget(this.target);
   }
 
   /** The S-IVB lets go of Eagle, and its springs push the two apart. */
-  private extractLunarModule(): void {
-    const s4bKg = this.s4bDryMassKg + this.s4bPropKg;
+  private extractLunarModule(target: SaturnTarget): void {
+    const whole = join(this.ownBody, target.body);
     const originEci = this.pointEci(ZERO_VEC3);
-    this.heldAt = null;
+    this.latched = false;
+    this.target = null;
     this.stackConfig = "CSM_LM_DOCKED";
     this.companions = this.companions.filter((c) => c.id !== STOWED_LM_ID);
     // The docking ring has drawn Eagle into line with Columbia, which stays where it was.
     this.recomputeMass();
     this.posEci = vecAdd(originEci, quatRotateVec(this.attitude, this.mass.cgBodyM));
-    const nose = quatRotateVec(this.attitude, [0, 0, 1]);
-    const [docked, s4b] = springApart(
-      this.velEci,
-      nose,
-      EXTRACTION_SPRING_MPS,
-      this.mass.totalMassKg,
-      s4bKg
+    const [docked, s4b] = pushApart(
+      carriedBy(whole, this.ownBody),
+      carriedBy(whole, target.withoutLm()),
+      target.lmOriginM,
+      quatRotateVec(target.body.attitude, [0, 0, 1]),
+      EXTRACTION_SPRING_MPS
     );
-    this.velEci = docked;
-    for (const c of this.companions) if (c.id === SPENT_S4B_ID) c.velEci = s4b;
+    this.setOwnMotion(docked);
+    for (const c of this.companions) {
+      if (c.id !== SPENT_S4B_ID) continue;
+      c.velEci = velocityAt(s4b, c.posEci);
+      c.omegaBody = s4b.omegaBody;
+    }
   }
 
   private evaluateMainPropulsion(
@@ -1954,16 +2019,22 @@ export class CislunarPhysicsEngine {
     this.rcsJets = rcs.jets;
 
     const totalForceBody = vecAdd(mainForceBody, rcs.appliedForceBodyN);
-    // Held fast to the S-IVB, whose attitude control outweighs Columbia's jets
-    const totalTorqueBody = this.heldAt
-      ? ZERO_VEC3
-      : vecAdd(tvcTorqueBody, rcs.appliedTorqueBodyNm);
+    const ownTorqueBody = vecAdd(tvcTorqueBody, rcs.appliedTorqueBodyNm);
 
     // 6. Full 6-DOF RK4 rigid-body step with exact moving-Moon gravity at each RK4 stage
-    const inertia = buildInertiaMatrix(this.mass.inertiaDiagKgM2, this.mass.inertiaProductsKgM2);
+    //    Latched to the S-IVB, the whole of it moves, and the S-IVB's own thrusters hold it.
+    const own = this.ownBody;
+    const latchedTo = this.latched ? this.target : null;
+    const moved = latchedTo ? join(own, latchedTo.body) : own;
+    const totalTorqueBody = latchedTo
+      ? vecAdd(
+          vecAdd(ownTorqueBody, reframe(latchedTo.holdTorque(), latchedTo.body, own)),
+          vecCross(quatInvRotateVec(own.attitude, vecSub(own.posM, moved.posM)), totalForceBody)
+        )
+      : ownTorqueBody;
+    const { inertia } = moved;
     const invInertia = invertMat3(inertia);
-    const movedMassKg = this.mass.totalMassKg + (this.heldAt ? this.targetMassKg() : 0);
-    const invMass = 1 / Math.max(movedMassKg, 1);
+    const invMass = 1 / Math.max(moved.massKg, 1);
     const specificForceBody = vecScale(totalForceBody, invMass);
 
     const t0 = this.missionTimeSec;
@@ -2007,19 +2078,36 @@ export class CislunarPhysicsEngine {
 
     const rk4 = rk4StepRigid6Dof(
       {
-        pos: this.posEci,
-        vel: this.velEci,
-        quat: this.attitude,
-        omegaBody: this.omegaBody,
+        pos: moved.posM,
+        vel: moved.velMps,
+        quat: moved.attitude,
+        omegaBody: moved.omegaBody,
       },
       h,
       evaluate
     );
 
-    this.posEci = rk4.state.pos;
-    this.velEci = rk4.state.vel;
-    this.attitude = rk4.state.quat;
-    this.omegaBody = rk4.state.omegaBody;
+    const { pos, vel, quat, omegaBody } = rk4.state;
+    if (latchedTo) {
+      const after = { ...moved, posM: pos, velMps: vel, attitude: quat, omegaBody };
+      const turned = quatMul(quat, quatConj(moved.attitude));
+      const carry = (body: RigidBody): RigidBody =>
+        carriedBy(after, {
+          ...body,
+          posM: vecAdd(pos, quatRotateVec(turned, vecSub(body.posM, moved.posM))),
+          attitude: quatNormalize(quatMul(turned, body.attitude)),
+        });
+      const ownAfter = carry(own);
+      this.posEci = ownAfter.posM;
+      this.attitude = quat;
+      this.setOwnMotion(ownAfter);
+      latchedTo.body = carry(latchedTo.body);
+    } else {
+      this.posEci = pos;
+      this.velEci = vel;
+      this.attitude = quat;
+      this.omegaBody = omegaBody;
+    }
     this.accelEci = rk4.avgAccel;
 
     // 7. Consume exact main-engine & SM RCS propellants
@@ -2040,7 +2128,7 @@ export class CislunarPhysicsEngine {
 
     // 8. Propagate ballistic companions under 3-body gravity
     this.stepCompanions3Body(h, t0);
-    this.carryHeldBodies();
+    if (latchedTo) this.placeTarget(latchedTo);
     this.watchForContact();
 
     // 9. Advance IMU PIPA pulses & CDU gimbal angles
@@ -2065,21 +2153,58 @@ export class CislunarPhysicsEngine {
     if (this.companions.length === 0) return;
 
     const stageOffsets = [0, 0.5 * h, 0.5 * h, h] as const;
-    for (const c of this.companions) {
+    const gravity = () => {
       let stageIdx = 0;
-      const evalAccel = (pos: Vec3): Vec3 => {
+      return (pos: Vec3): Vec3 => {
         const tStage = tStart + stageOffsets[Math.min(stageIdx, 3)];
         stageIdx++;
         return computeCislunarGravityEci(pos, tStage, this.perturbations);
       };
+    };
+    const { target } = this;
+    if (target && !this.latched) {
+      this.stepLooseTarget(target, h, gravity());
+      this.placeTarget(target);
+    }
+    for (const c of this.companions) {
+      if (target && (c.id === SPENT_S4B_ID || c.id === STOWED_LM_ID)) continue;
       const next = rk4StepBallisticBody(
         { pos: c.posEci, vel: c.velEci, attitude: c.attitude, omegaBody: c.omegaBody },
         h,
-        evalAccel
+        gravity()
       );
       c.posEci = next.pos;
       c.velEci = next.vel;
       c.attitude = next.attitude;
     }
+  }
+
+  private stepLooseTarget(target: SaturnTarget, h: number, gravity: (pos: Vec3) => Vec3): void {
+    const { body } = target;
+    const { inertia } = body;
+    const invInertia = invertMat3(inertia);
+    const torque = target.holdTorque();
+    const { state } = rk4StepRigid6Dof(
+      { pos: body.posM, vel: body.velMps, quat: body.attitude, omegaBody: body.omegaBody },
+      h,
+      (y) => {
+        const accel = gravity(y.pos);
+        return {
+          posDot: y.vel,
+          velDot: accel,
+          quatDot: quatDerivative(quatNormalize(y.quat), y.omegaBody),
+          omegaDot: eulerAngularAccel(inertia, invInertia, y.omegaBody, torque),
+          specificForceBody: ZERO_VEC3,
+          totalAccel: accel,
+        };
+      }
+    );
+    target.body = {
+      ...body,
+      posM: state.pos,
+      velMps: state.vel,
+      attitude: state.quat,
+      omegaBody: state.omegaBody,
+    };
   }
 }

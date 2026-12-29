@@ -161,6 +161,7 @@ import {
   type MissionStageDescriptor,
   type MutableFullVehiclePropellantTree,
   type ObservatorySnapshot,
+  type ControlMode,
   type OperationMode,
   type PerturbationConfig,
   type PoweredDescentPreset,
@@ -882,6 +883,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private injectionKeyed = false;
   private injectionFlown = false;
   private injectionMissed = false;
+  /** The LVDC was counting down to an ignition of its own. */
+  private lvdcCountedDown = false;
   /** Guarded switches thrown since the last tick. */
   private readonly thrownSwitches = new Set<CrewSwitchId>();
   private lastDockingContactSec: number | null = null;
@@ -1162,6 +1165,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.injectionKeyed = false;
     this.injectionFlown = false;
     this.injectionMissed = false;
+    this.lvdcCountedDown = false;
     this.lastDockingContactSec = null;
     this.coastBurns = [];
     this.keyedBurn = null;
@@ -1470,6 +1474,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   ): void {
     const t = this.getActiveVehicle().missionTimeSec;
     this.eventRecorder.addEvent(t, kind, severity, title, detail);
+  }
+
+  protected override defaultControlMode(mode: OperationMode): ControlMode {
+    // In lunar orbit Eagle's computer has no attitude hold to fly on, so the stick works the jets
+    if (this.lmOrbit && mode === "MANUAL") return "MANUAL_DIRECT";
+    return super.defaultControlMode(mode);
   }
 
   protected override onOperationModeChanged(mode: OperationMode): void {
@@ -2053,6 +2063,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.handoffCount += 1;
     this.activeLeg = "CISLUNAR";
     this.cislunarMode = "EPO_COAST";
+    // The stick that could steer the Saturn in ascent now belongs to a ship in orbit
+    if (this.operationMode === "MANUAL") {
+      this.setControlMode(CISLUNAR_LOI_STAGE.defaultControlMode.MANUAL);
+    }
     this.epoCoastElapsedSec = 0;
     this.isDynamicContinuousCislunar = true;
     this.coastBurns = ["MCC2", "LOI1"];
@@ -2184,6 +2198,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     if (this.cislunarMode === "EPO_COAST") {
       if (this.isCrewBusy() || this.cislunarComputer.readProgramState().progId === 15) return null;
+      // Only the LVDC's attitude loop is carried through long steps, not the CMC's
+      if (this.getCislunarLvdcAuthority() !== "LVDC_PRIMARY") return null;
       const nextSec = this.nextParkingOrbitEventSec();
       const dist =
         nextSec === null
@@ -2261,26 +2277,26 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const isEpo = this.cislunarMode === "EPO_COAST";
     const isLunarOrb = this.cislunarMode === "LOI2_COAST" || this.cislunarMode === "CIRCULAR_ORBIT";
     const ptcActive = this.cislunarComputer.isRollingForPtc();
+    // In parking orbit the LVDC goes on holding the attitude, with the same loop as at 40 Hz
+    const holding = isEpo
+      ? this.instrumentUnit.stepOrbit(
+          hSec,
+          this.cislunarStep,
+          this.cislunarComputer.switches.input.engineStop,
+          this.getCislunarLvdcAuthority()
+        )
+      : null;
 
     const result = this.cislunarPhysics.stepCoast(hSec, {
       ptcRollActive: ptcActive,
       ptcRollRateRadPerSec: this.cislunarStep.state.angularVelocityBodyRadPerSec[2],
+      holdTorqueBodyNm: holding?.rcsTorqueCmdBodyNm,
     });
     this.cislunarStep = result;
 
     if (isEpo) {
       this.epoCoastElapsedSec += hSec;
-      // Steps this long cannot carry the attitude loop, so the stack takes the attitude the LVDC
-      // is holding from its own navigation.
-      this.cislunarPhysics.setAttitude(this.instrumentUnit.orbitAttitudeCommand(), ZERO_VEC3);
-      this.cislunarStep = this.cislunarPhysics.getSnapshot(false);
-      this.instrumentUnit.senseOrbit(hSec, this.cislunarStep.state);
-      this.instrumentUnit.stepOrbit(
-        hSec,
-        this.cislunarStep,
-        this.cislunarComputer.switches.input.engineStop,
-        this.getCislunarLvdcAuthority()
-      );
+      this.instrumentUnit.senseOrbit(hSec, result.state);
       this.watchForMissedInjection();
     }
 
@@ -2346,6 +2362,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.epoCoastElapsedSec += dtSec;
     }
     if (isEpoCoast) this.watchParkingOrbit();
+    else if (this.lvdcCountedDown) this.watchForMissedInjection();
 
     const authority = this.getCislunarLvdcAuthority();
     const lvdcCmd = this.instrumentUnit.stepOrbit(
@@ -2454,30 +2471,64 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.cislunarMode = "AGC_TLI_TDE_COAST";
     } else if (tIgnSec !== null && tIgnSec - missionTimeSec <= 10) {
       this.cislunarMode = "AGC_TLI_TDE_COAST";
+      this.lvdcCountedDown = true;
       this.triggerContinuousCallout("TLI_GO");
+      const onCmc = this.getCislunarLvdcAuthority() === "CMC_BACKUP";
+      const cmcReady = this.cislunarComputer.hasInjectionLoaded();
+      const who = onCmc
+        ? cmcReady
+          ? "The CMC has the S-IVB, and P15 will relight it at the time keyed in."
+          : "The CMC has the S-IVB, but its P15 has no injection keyed in and will not relight it."
+        : `The LVDC will relight the S-IVB at T+${tIgnSec.toFixed(1)} s for ${this.instrumentUnit.getSnapshot().velocityToGoMps.toFixed(1)} m/s`;
       this.recordEvent(
-        "PHASE",
-        "info",
+        onCmc && !cmcReady ? "ALARM" : "PHASE",
+        onCmc && !cmcReady ? "warn" : "info",
         "GO FOR TLI — 10-SECOND COUNTDOWN",
-        `The LVDC will relight the S-IVB at T+${tIgnSec.toFixed(1)} s for ${this.instrumentUnit.getSnapshot().velocityToGoMps.toFixed(1)} m/s (${Math.round(this.propTree.s4bPropKg)} kg S-IVB propellant).`
+        `${who}${onCmc ? "" : ` (${Math.round(this.propTree.s4bPropKg)} kg S-IVB propellant).`}`
       );
     }
     this.watchForMissedInjection();
   }
 
-  /** With no target aboard the LVDC, the S-IVB stays cold and the flight stays in orbit. */
+  /** Say so when the injection time goes by and the S-IVB is still cold. The flight stays in orbit. */
   private watchForMissedInjection(): void {
-    if (this.injectionMissed || this.injectionTimeSec !== null) return;
-    const { missionTimeSec } = this.cislunarStep.state;
-    if (missionTimeSec < this.expectedInjectionSec() + TLI_OVERDUE_SEC) return;
-    if (this.cislunarMode !== "EPO_COAST") return;
+    if (this.injectionMissed || this.injectionFlown || this.injectionTimeSec !== null) return;
+    const { state, cislunar } = this.cislunarStep;
+    if (cislunar.engineIgnited || cislunar.stackConfig !== "SIVB_STACK") return;
+    const countedDown = this.lvdcCountedDown;
+    if (!countedDown && state.missionTimeSec < this.expectedInjectionSec() + TLI_OVERDUE_SEC)
+      return;
     this.injectionMissed = true;
+    this.lvdcCountedDown = false;
+    this.cislunarMode = "EPO_COAST";
+    const [cause, detail] = this.whyInjectionWasMissed(countedDown);
     this.recordEvent(
       "ALARM",
       "warn",
-      "TLI NOT FLOWN — NO TARGET IN THE LVDC",
-      "The planned ignition time passed. No usable injection command reached the LVDC from Mission Control, so it did not relight the S-IVB. The stack stays in parking orbit."
+      `TLI NOT FLOWN — ${cause}`,
+      `The planned ignition time passed. ${detail} The stack stays in parking orbit.`
     );
+  }
+
+  private whyInjectionWasMissed(
+    lvdcCountedDown: boolean
+  ): readonly [cause: string, detail: string] {
+    if (!lvdcCountedDown) {
+      return [
+        "NO TARGET IN THE LVDC",
+        "No usable injection command reached the LVDC from Mission Control, so it did not relight the S-IVB.",
+      ];
+    }
+    if (this.cislunarComputer.switches.input.engineStop) {
+      return [
+        "ENGINE STOP",
+        "The crew held the engine stop, and the LVDC's ignition window closed.",
+      ];
+    }
+    return [
+      "CMC HAD THE S-IVB",
+      "The crew had taken the S-IVB from the LVDC and given it to the CMC, whose P15 did not light it. By now it is too late for the LVDC to.",
+    ];
   }
 
   /** The crew takes the hand controllers for transposition and docking, if there is any left. */
@@ -2777,7 +2828,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       omegaBody: ZERO_VEC3,
     };
     this.keyedBurn = null;
-    this.descentComputer.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
+    this.descentComputer.resetSwitches(this.defaultControlMode(this.operationMode));
     this.descentComputer.powerUpInOrbit(this.buildLmOrbitalVehicleState());
     this.cislunarMode = "LM_UNDOCKING";
     this.hasLiveCsmCompanion = true;

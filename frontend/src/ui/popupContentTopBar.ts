@@ -1465,7 +1465,7 @@ export function buildPresetPopup(
       title: "S-IVB EARTH ORBIT INSERTION (SECO-1)",
       what: "Starts during S-IVB Burn 1 closing on 7,793 m/s orbital velocity at 185.2 km altitude.",
       read: "Watch periapsis rise above the atmosphere and S-IVB engine cutoff (SECO-1) establish the 100 nmi Apollo 11 parking orbit.",
-      start: "T+09:30 · ~184 km ALT · 1× J-2",
+      start: "T+10:10 · ~185 km ALT · 1× J-2",
     },
     TLI_FULL: {
       title: "FULL CISLUNAR FLIGHT (TLI → COAST → LOI)",

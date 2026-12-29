@@ -137,6 +137,20 @@ const EARTH_SPIN: Vec3 = [0, 0, EARTH_OMEGA];
 
 /** Average J-2 acceleration through the injection burn (m/s^2), for the time-to-cutoff estimate. */
 const INJECTION_MEAN_ACCEL_MPS2 = 11.25;
+/** How late the J-2 may come up and still fly the injection it was given (s). */
+export const INJECTION_LATE_LIMIT_SEC = 5;
+/** Time without thrust after which the burn counts as over (s). */
+const ENGINE_OUT_SEC = 1;
+/**
+ * Attitude hold gains about X, Y, Z: torque per radian off, per radian a second, and the most the
+ * thrusters give. The loaded stack has 1.3e7 kg*m^2 in pitch and yaw and 5.8e5 in roll, which
+ * makes the damping ratio 0.8, and the loop keeps its damping at the 2 s steps of a fast coast.
+ */
+const APS_HOLD = {
+  attitude: [20_000, 20_000, 6_000],
+  rate: [810_000, 810_000, 94_000],
+  limit: [10_000, 10_000, 12_000],
+} as const;
 /** Smoothing time of the sensed-acceleration estimate (s). */
 const ACCEL_FILTER_SEC = 0.4;
 /** Largest yaw taken out of the pitch plane to reach the target orbit plane (rad). */
@@ -399,6 +413,7 @@ export class SaturnVLvdc {
   // Injection
   private injection: LvdcInjectionTarget | null = null;
   private seco2Complete = false;
+  private lastThrustSec: number | null = null;
   /** Attitude held after SECO-2. */
   private holdAttitude: Quat | null = null;
 
@@ -475,6 +490,7 @@ export class SaturnVLvdc {
       target.tIgnSec >= this.navTimeSec;
     if (!usable) return false;
     this.injection = target;
+    this.lastThrustSec = null;
     this.velocityToGoMps = target.deltaVMps;
     return true;
   }
@@ -488,6 +504,15 @@ export class SaturnVLvdc {
         vecCross(this.navPosM, this.navVelMps)
       )
     );
+  }
+
+  /** How fast that attitude turns, on inertial axes (rad/s). */
+  private orbitTurnRate(): Vec3 {
+    if (this.holdAttitude) return ZERO_VEC3;
+    const r2 = vecDot(this.navPosM, this.navPosM);
+    return r2 > 0
+      ? vecAddScaled(ZERO_VEC3, vecCross(this.navPosM, this.navVelMps), 1 / r2)
+      : ZERO_VEC3;
   }
 
   private loadTargets(targets: LaunchTargets): void {
@@ -532,6 +557,7 @@ export class SaturnVLvdc {
     this.timeToCutoffSec = 0;
     this.injection = null;
     this.seco2Complete = false;
+    this.lastThrustSec = null;
     this.holdAttitude = null;
     this.discreteFlags = {
       holdDownRelease: false,
@@ -1126,6 +1152,7 @@ export class SaturnVLvdc {
     this.navigate(elapsed, gain);
     this.filterThrust(elapsed, alongNoseMps);
     this.updateDerivedNavigation();
+    this.watchIgnition(t);
 
     if (sensors.engineStopDiscrete) {
       this.discreteFlags.engineCutoff = true;
@@ -1139,11 +1166,13 @@ export class SaturnVLvdc {
     const errRaw = computeBodyAttitudeErrorRad(qAtt, this.orbitAttitudeCommand());
     const maxErrRad = 20 * DEG_TO_RAD;
     const [errX, errY, errZ] = errRaw.map((e) => clamp(e, -maxErrRad, maxErrRad));
-    // Auxiliary propulsion system attitude hold
+    // Auxiliary propulsion system attitude hold, turning with the orbit
+    const [turnX, turnY, turnZ] = quatRotateVec(quatConj(qAtt), this.orbitTurnRate());
+    const { attitude: k, rate, limit } = APS_HOLD;
     const holdTorque: Vec3 = [
-      clamp(6_000 * errX - 18_000 * omega[0], -10_000, 10_000),
-      clamp(6_000 * errY - 18_000 * omega[1], -10_000, 10_000),
-      clamp(6_000 * errZ - 18_000 * omega[2], -12_000, 12_000),
+      clamp(k[0] * errX - rate[0] * (omega[0] - turnX), -limit[0], limit[0]),
+      clamp(k[1] * errY - rate[1] * (omega[1] - turnY), -limit[1], limit[1]),
+      clamp(k[2] * errZ - rate[2] * (omega[2] - turnZ), -limit[2], limit[2]),
     ];
 
     const [pitchDeg] = sensors.inertial.gimbalAnglesRad.map((a) => a * RAD_TO_DEG);
@@ -1228,6 +1257,24 @@ export class SaturnVLvdc {
       rcsTorqueCmdBodyNm: [0, 0, rollTorqueNm],
       seco2Complete: false,
     };
+  }
+
+  /**
+   * The restart has one short window. An engine that has not come up by its end, or has gone out,
+   * stays off: from here on the target no longer fits the orbit.
+   */
+  private watchIgnition(t: number): void {
+    if (!this.injection || this.seco2Complete) return;
+    const late = t - this.injection.tIgnSec;
+    if (this.thrustAccelMps2 > 0.5 && late > 0) this.lastThrustSec = t;
+    if (this.lastThrustSec === null) {
+      if (late <= INJECTION_LATE_LIMIT_SEC) return;
+      this.injection = null;
+      this.velocityToGoMps = 0;
+    } else if (t - this.lastThrustSec > ENGINE_OUT_SEC) {
+      this.seco2Complete = true;
+      this.velocityToGoMps = 0;
+    }
   }
 
   private enginesOff(rcsTorqueCmdBodyNm: Vec3): LvdcOrbitCommand {

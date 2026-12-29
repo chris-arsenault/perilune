@@ -144,11 +144,6 @@ export class InstrumentUnit {
     return this.#lvdc.commandInjection(target);
   }
 
-  /** Attitude (body to inertial) the LVDC is holding in orbit. */
-  public orbitAttitudeCommand(): Quat {
-    return this.#lvdc.orbitAttitudeCommand();
-  }
-
   public getSnapshot(authority?: LvdcAuthority): LvdcSnapshot {
     return this.#lvdc.getSnapshot(authority);
   }

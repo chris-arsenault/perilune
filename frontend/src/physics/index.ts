@@ -21,6 +21,8 @@ export * from "./massProperties";
 export * from "./propulsion";
 export * from "./reentryPhysics";
 export * from "./rendezvousTargeting";
+export * from "./rigidBody";
+export * from "./saturnTarget";
 export * from "./saturnVPhysics";
 export * from "./sensors";
 export * from "./st124m";

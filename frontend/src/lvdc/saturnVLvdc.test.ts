@@ -17,6 +17,8 @@ import {
   SaturnVPhysicsEngine,
   clamp,
   kscEnuToEci,
+  quatMul,
+  quatRotateVec,
   st124mAxes,
   vecCross,
   vecDot,
@@ -543,6 +545,23 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     windUpAndResume((authority) =>
       lvdc.stepLaunch(FIXED_TICK_SEC, { ...s2, inertial: offset }, authority)
     );
+
+    // The injection burn, three degrees off the velocity vector
+    lvdc.loadCheckpoint(launchTargets(), parkingOrbit(1_200));
+    expect(lvdc.commandInjection({ tIgnSec: 1_200, deltaVMps: 3_000 })).toBe(true);
+    const held = lvdc.orbitAttitudeCommand();
+    const [up, , down] = st124mAxes(launchTargets());
+    const nose = quatRotateVec(held, [0, 0, 1]);
+    const alongVelocity = Math.atan2(vecDot(nose, down), vecDot(nose, up));
+    const tli = {
+      ...ORBIT_SENSORS,
+      inertial: offsetPitch({ ...LEVEL, gimbalAnglesRad: [alongVelocity, 0, 0] }),
+    };
+    windUpAndResume((authority) => {
+      const command = lvdc.stepOrbit(FIXED_TICK_SEC, tli, authority);
+      expect(command.ignited).toBe(true);
+      return command;
+    });
   });
 
   it("obeys the engine stop at once, in ascent and in the injection burn", () => {
@@ -641,4 +660,66 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("TLI_IGM");
     expect(lvdc.commandInjection({ tIgnSec: 9_000, deltaVMps: 100 })).toBe(false);
   });
+
+  it("does not light more than a few seconds late, whoever had the engine meanwhile", () => {
+    const targeted = () => {
+      const lvdc = new SaturnVLvdc(launchTargets());
+      lvdc.loadCheckpoint(launchTargets(), parkingOrbit(1_200));
+      expect(lvdc.commandInjection({ tIgnSec: 5_500, deltaVMps: 3_145 })).toBe(true);
+      return (missionTimeSec: number, authority: "LVDC_PRIMARY" | "CMC_BACKUP") =>
+        lvdc.stepOrbit(FIXED_TICK_SEC, { ...ORBIT_SENSORS, missionTimeSec }, authority);
+    };
+    const late = targeted();
+    late(5_499, "CMC_BACKUP");
+    late(5_504, "CMC_BACKUP");
+    expect(late(5_504.9, "LVDC_PRIMARY").ignited).toBe(true);
+
+    const tooLate = targeted();
+    tooLate(5_499, "CMC_BACKUP");
+    tooLate(5_505.1, "CMC_BACKUP");
+    for (const t of [5_505.2, 5_520, 5_703]) {
+      expect(tooLate(t, "LVDC_PRIMARY").ignited, `${t} s`).toBe(false);
+    }
+  });
+
+  it.each([FIXED_TICK_SEC, 2])(
+    "swings the nose back to the velocity vector and stops it there, in steps of %d s",
+    (dtSec) => {
+      const init = cislunarCheckpoint("TLI_FULL");
+      const half = (4 * Math.PI) / 180;
+      const physics = new CislunarPhysicsEngine({
+        ...init,
+        attitude: quatMul(init.attitude, [Math.cos(half), 0, Math.sin(half), 0]),
+      });
+      let step = physics.getSnapshot();
+      const unit = new InstrumentUnit();
+      unit.loadOrbitCheckpoint(step.state.attitude, {
+        missionTimeSec: step.state.missionTimeSec,
+        stage: 4,
+        positionEciM: step.state.positionEnuM,
+        velocityEciMps: step.state.velocityEnuMps,
+      });
+      const offDeg = () => {
+        const nose = quatRotateVec(step.state.attitude, [0, 0, 1]);
+        const along = vecDot(nose, step.state.velocityEnuMps) / vecNorm(step.state.velocityEnuMps);
+        return (Math.acos(Math.min(1, along)) * 180) / Math.PI;
+      };
+      expect(offDeg()).toBeGreaterThan(5);
+      const start = step.state.missionTimeSec;
+      let lowest = Infinity;
+      let rebound = 0;
+      while (step.state.missionTimeSec < start + 900) {
+        const cmd = unit.stepOrbit(dtSec, step, false, "LVDC_PRIMARY");
+        step = physics.stepCoast(dtSec, {
+          ptcRollActive: false,
+          holdTorqueBodyNm: cmd.rcsTorqueCmdBodyNm,
+        });
+        unit.senseOrbit(dtSec, step.state);
+        lowest = Math.min(lowest, offDeg());
+        rebound = Math.max(rebound, offDeg() - lowest);
+      }
+      expect(offDeg()).toBeLessThan(0.3);
+      expect(rebound).toBeLessThan(1);
+    }
+  );
 });

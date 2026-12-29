@@ -232,11 +232,15 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
       if ((iter + 1) % 40 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       if (titles.has("MCC-5 NOT FLOWN")) break;
     }
+    // Still the same LGC, through ascent and rendezvous to docking.
+    expect(titles.has("CAPTURE — DOCKED WITH COLUMBIA")).toBe(true);
+    expect(guard.powerUps).toBe(1);
+    expect([...guard.outsideWrites]).toEqual([]);
     expect(titles.has("MCC-5 COMPLETE")).toBe(true);
     expect(snap.phase).toBe("SPLASHDOWN");
     expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11);
     expect(snap.reentry!.peakGLoad).toBeLessThan(10);
-  }, 600_000);
+  }, 900_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");

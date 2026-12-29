@@ -2121,7 +2121,7 @@ export function buildAscentRadarTrackPopup(
       "In the lower coelliptic orbit, Eagle catches up to Columbia from behind and below. When Columbia rises to 26.6° elevation above local horizontal, the LGC's P34 aims the TPI intercept burn.",
     now: `RNG ${formatDistance(ascent.csmRangeM)} · RATE ${formatSpeed(ascent.csmRangeRateMps, true)} · EL ${safeElevDeg.toFixed(1)}° · Δh ${formatDistance(ascent.deltaAltitudeM)}`,
     means: ascent.docked
-      ? "CSM-107 Columbia hard-docked — zero range, zero relative velocity."
+      ? "Docked with CSM-107 Columbia. The range is from one ship's centre of mass to the other's."
       : nearTpi
         ? `Columbia is near the classic 26.6° TPI elevation window (${safeElevDeg.toFixed(1)}°) — Terminal Phase Initiation corridor!`
         : ascent.radarLocked

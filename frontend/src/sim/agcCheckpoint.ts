@@ -127,7 +127,11 @@ export function writeCheckpointMemory(
   cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, ch14);
 }
 
-/** The landing-site block that Mission Control sends up before powered descent. */
+/**
+ * The landing-site block that Mission Control sends up before powered descent. `HAVE_LS` stays off:
+ * it would have the descent programs allow for the site's turn since the platform was aligned, and
+ * a descent checkpoint's platform turns with the site.
+ */
 function writeLandingSite(cpu: AgcCpu, lmMassKg: number): void {
   const alignSec = FLIGHT_PLAN.landingSec;
   const siteM = mat3MulVec(
@@ -137,7 +141,6 @@ function writeLandingSite(cpu: AgcCpu, lmMassKg: number): void {
   encodeLandingSite(alignSec, siteM, lmMassKg).forEach((word, i) => {
     cpu.memory.erasable[ORBIT_NAV_ERASABLE.LS_T + i] = word;
   });
-  cpu.memory.erasable[ORBIT_NAV_ERASABLE.HAVE_LS] = 1;
 }
 
 /** What the LGC would know by the start of an ascent checkpoint. */

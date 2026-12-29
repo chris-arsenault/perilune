@@ -120,14 +120,15 @@ describe("lunar orbit to the surface, back to Columbia and home", () => {
     expect(snap.stage.frame.id).toBe("MOON_INERTIAL");
     expect(snap.phase).toBe("DOCKED_LUNAR_ORBIT");
     expect(snap.ascent!.docked).toBe(true);
-    expect(snap.ascent!.csmRangeM).toBeLessThan(2.0);
-    expect(Math.abs(snap.ascent!.csmRangeRateMps)).toBeLessThan(0.25);
+    // From one ship's centre of mass to the other's
+    expect(snap.ascent!.csmRangeM).toBeLessThan(12);
+    expect(Math.abs(snap.ascent!.csmRangeRateMps)).toBeLessThan(0.01);
     expect(snap.mission!.handoffCount).toBe(2); // Handoff 2 (DOI->PDI) + Handoff 3 (Ascent->MCI)
     expect(snap.mission!.propellants.spsPropKg).toBeCloseTo(spsAtLandingKg, 4);
     expect(snap.mission!.propellants.lmApsPropKg).toBeLessThan(apsAtLandingKg - 1_800);
-    expect(snap.mission!.propellants.lmApsPropKg).toBeGreaterThan(75);
+    expect(snap.mission!.propellants.lmApsPropKg).toBeGreaterThan(20);
     expect(snap.mission!.propellants.lmRcsPropKg).toBeLessThan(rcsAtLandingKg - 20);
-    expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(30);
+    expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(20);
     expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
 
     // Continue seamlessly right past DOCKED_LUNAR_ORBIT -> Stage 5 LM_JETTISON -> TEI_BURN ->

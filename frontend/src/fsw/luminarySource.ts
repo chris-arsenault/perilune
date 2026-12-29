@@ -3393,9 +3393,9 @@ DAPEXEC_ENTRY:
         BZF     DAP_OFF
         TCF     DAP_LIVE
 DAP_P00:
-        READ    CHAN_MODE_FLAGS         # Idling on the Moon
-        MASK    D_BIT_LAND
-        BZF     DAP_OFF
+        CA      LANDED_OK               # Idling on the Moon
+        BZF     DAP_LIVE
+        TCF     DAP_OFF
 DAP_LIVE:
 
         # Initialize previous CDU angles on very first 10 Hz pass
@@ -4123,7 +4123,6 @@ DM_LPD_N_LIM:   DEC     -1000
 #   0: P-,R- (Q2_D|Q4_U=0o110)   1: P-,R0 (Q1_U|Q2_D=0o011)   2: P-,R+ (Q1_U|Q3_D=0o041)
 #   3: P0,R- (Q1_D|Q4_U=0o102)   4: P0,R0 (0o000)             5: P0,R+ (Q1_U|Q4_D=0o201)
 #   6: P+,R- (Q1_D|Q3_U=0o022)   7: P+,R0 (Q1_D|Q2_U=0o006)   8: P+,R+ (Q2_U|Q4_D=0o204)
-D_BIT_LAND:     OCT     00200
 CH5_2JET_TBL:
         OCT     00110
         OCT     00011

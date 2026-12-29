@@ -862,6 +862,21 @@ AD_AUTO:
 AD_E_N: COM
 AD_E_P: SU      DBAND
         BZMF    AD_QUIET
+        TC      AD_LIM550
+        AD      A_RETURN
+        TS      I_TMP2
+        CA      DBAND
+        AD      AM_FINE
+        BZMF    AD_FINE
+        # Coasting: drift back inside, for as little propellant as that takes
+        CA      I_TMP4
+        BZMF    AD_BACK_N
+        CA      I_TMP2
+        TCF     AD_WANT
+AD_BACK_N:
+        CS      I_TMP2
+        TCF     AD_WANT
+AD_FINE:
         CA      I_TMP5
         TCF     AD_WANT
 AD_QUIET:
@@ -1055,6 +1070,8 @@ A_1000:         DEC     1000
 A_550:          DEC     550
 A_320:          DEC     310
 AM_DETENT:      DEC     -150
+AM_FINE:        DEC     -100            # Deadbands above this are for coasting
+A_RETURN:       DEC     16              # 0.05 deg/s
 A_STICK_RATE:   DEC     9324            # 4 deg/s at full deflection
 AM_MIN_ON:      DEC     -21             # 14 ms
 A_ERR_GAIN:     DEC     9830            # 1.6 sixteenths per unit of error, less the 1

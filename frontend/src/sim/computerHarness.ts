@@ -243,6 +243,7 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
   ): ComputerProgramState {
     this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
+    this.cpu.runClockOnly(vehicle.missionTimeSec);
     writeCheckpointMemory(this.cpu, preset, vehicle);
     this.io.pushSensors(vehicle, initialDeltaPulses);
     this.cpu.advanceMcts(250); // GOJAM

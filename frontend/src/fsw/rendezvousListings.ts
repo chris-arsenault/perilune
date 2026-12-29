@@ -137,7 +137,8 @@ P12RUN:
   # Wait for Columbia's state, the landing site, the liftoff time and the insertion target
   TGO = 0
   if HAVC is 0 goto P12OUT
-  if HAVE_LS is 0 goto P12OUT
+  X = float(LS_Z, 21)
+  if X < 1 goto P12OUT
   if HAVT is 0 goto P12OUT
   if HAVE_76 is 0 goto P12OUT
   X = TIG - NOW
@@ -1054,7 +1055,6 @@ export function rendezvousCells(luminary: Readonly<Record<string, number>>): Int
       ...from(`PROG_ID KEY_MODE LAST_ALARM DISP_NOUN DSKY_VERB DSKY_FLASH DSKY_R1 DSKY_R2 DSKY_R3
         CDUX_CMD CDUY_CMD CDUZ_CMD`),
       CDUX: 0o32,
-      HAVE_LS: N.HAVE_LS,
       PNEW: A.PNEW,
       AVGON: A.AVGON,
       PRO_KEY: A.PRO_KEY,

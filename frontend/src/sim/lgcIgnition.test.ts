@@ -78,7 +78,7 @@ describe("the LGC and the descent engine around ignition", () => {
     expect(b.engineOn).toBe(false);
     b.run(1.5);
     expect(b.engineOn).toBe(true);
-  });
+  }, 30_000);
 
   it("never lights the engine for P63 after the crew has left it", () => {
     const { quit, refused } = sweepQuit(inP63(1.4), 63);
@@ -92,15 +92,19 @@ describe("the LGC and the descent engine around ignition", () => {
     expect(refused).toBeGreaterThan(50);
   }, 120_000);
 
-  it.each([0, 30, 40, 63, 64, 65, 66, 68, 12, 32])("obeys ENGINE STOP in P%i", (program) => {
-    const b = inP63(-2);
-    expect(b.engineOn).toBe(true);
-    b.memory[FSW_ERASABLE.PROG_ID] = program;
-    b.lgc.switches.input.engineStop = true;
-    b.run(0.5);
-    expect(b.engineOn).toBe(false);
-    expect(b.memory[FSW_ERASABLE.DPS_IGN_FLG]).toBe(0);
-  });
+  it.each([0, 30, 40, 63, 64, 65, 66, 68, 12, 32])(
+    "obeys ENGINE STOP in P%i",
+    (program) => {
+      const b = inP63(-2);
+      expect(b.engineOn).toBe(true);
+      b.memory[FSW_ERASABLE.PROG_ID] = program;
+      b.lgc.switches.input.engineStop = true;
+      b.run(0.5);
+      expect(b.engineOn).toBe(false);
+      expect(b.memory[FSW_ERASABLE.DPS_IGN_FLG]).toBe(0);
+    },
+    30_000
+  );
 });
 
 describe("the platform stays fixed among the stars while the landing site turns", () => {

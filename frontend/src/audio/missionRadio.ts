@@ -75,6 +75,8 @@ export class MissionRadio {
   // context at unlock on browsers without an offline decoder.
   private loading = false;
 
+  public constructor(private readonly onPlaybackChange?: (playing: boolean) => void) {}
+
   public async load(ctx?: AudioContext): Promise<void> {
     if (this.buffer || this.loading || (!ctx && typeof OfflineAudioContext === "undefined")) return;
     this.loading = true;
@@ -91,9 +93,12 @@ export class MissionRadio {
   }
 
   private stop(): void {
-    this.source?.stop();
-    this.source?.disconnect();
+    if (!this.source) return;
+    this.source.onended = null;
+    this.source.stop();
+    this.source.disconnect();
     this.source = null;
+    this.onPlaybackChange?.(false);
   }
 
   public reset(): void {
@@ -185,6 +190,12 @@ export class MissionRadio {
           source.start(0, clip.start + this.elapsed, clip.duration - this.elapsed);
           this.sourceEpoch = now - this.elapsed;
           this.source = source;
+          // Release even if the worker stops sending snapshots. Keep the
+          // playhead until the next update so the last syllable can't restart.
+          source.onended = () => {
+            if (this.source === source) this.onPlaybackChange?.(false);
+          };
+          this.onPlaybackChange?.(true);
         }
         const line = clip.lines.findLast(([at]) => at <= this.elapsed);
         if (!line) return null;

@@ -1720,6 +1720,7 @@ function makeMockAudioContext() {
     }),
     createGain: vi.fn(() => {
       const node = {
+        context: ctx,
         gain: makeMockAudioParam(1),
         connect: vi.fn(),
         disconnect: vi.fn(),
@@ -1730,10 +1731,13 @@ function makeMockAudioContext() {
     createBuffer: vi.fn((_ch: number, len: number) => ({
       getChannelData: () => new Float32Array(len),
     })),
+    decodeAudioData: vi.fn(async () => ({})),
     createBufferSource: vi.fn(() => ({
       buffer: null,
       loop: false,
       connect: vi.fn(),
+      disconnect: vi.fn(),
+      onended: null as (() => void) | null,
       start: vi.fn(),
       stop: vi.fn(),
     })),
@@ -2057,6 +2061,46 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     });
     return mock;
   }
+
+  it("ducks only for audible radio and restores music on interruption or natural end", async () => {
+    const { raw, createdGains } = installMockWindowAudioContext();
+    const rig = makeMockRig();
+    vi.stubGlobal("fetch", async () => new Response(new Uint8Array()));
+    const engine = new PeriluneSoundEngine({ rigFactory: () => rig.rig });
+    try {
+      engine.unlock();
+      await vi.waitFor(() => expect(raw.decodeAudioData).toHaveBeenCalledOnce());
+      const [master, music, sfx] = createdGains;
+      const target = music.gain.setTargetAtTime;
+      const normal = music.gain.value;
+      const pad = makeAudioTestSnapshot(-10, "PRE_LAUNCH", makeLaunchAudioState(1));
+      pad.vehicle.missionTimeSec = -10;
+      engine.updateFromSnapshot(pad);
+      expect(engine.updateFromSnapshot({ ...pad, timeScale: 8 })?.text).toBe("10…");
+      expect(target).not.toHaveBeenCalled();
+
+      engine.updateFromSnapshot(pad);
+      const ducked = target.mock.lastCall![0];
+      expect(ducked).toBeCloseTo(normal * 0.35);
+      const firstEnd = raw.createBufferSource.mock.results.at(-1)!.value.onended;
+      engine.updateFromSnapshot({ ...pad, paused: true });
+      expect(target.mock.lastCall![0]).toBe(normal);
+      engine.updateFromSnapshot(pad);
+      firstEnd(); // Late end from the old source cannot lift the new call.
+      expect(target.mock.lastCall![0]).toBe(ducked);
+      engine.setMusicEnabled(false);
+      expect(target.mock.lastCall![0]).toBe(0);
+      engine.setMusicEnabled(true);
+      expect(target.mock.lastCall![0]).toBe(ducked);
+      raw.createBufferSource.mock.results.at(-1)!.value.onended();
+      expect(target.mock.lastCall![0]).toBe(normal);
+      expect(master.gain.setTargetAtTime).not.toHaveBeenCalled();
+      expect(sfx.gain.setTargetAtTime).not.toHaveBeenCalled();
+    } finally {
+      engine.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("shares AudioContext + musicGain, boots pending state via rig.play(state), syncs layers BEFORE staggered rig.state, defers mid-transition layers/cues/macros until 2 onBar ticks, fires milestone_bloom once, throttles Tier-1 rig.set, and disposes rig before closing context", () => {
     const audioMock = installMockWindowAudioContext();

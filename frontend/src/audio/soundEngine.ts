@@ -456,7 +456,8 @@ const ADAPTIVE_MACRO_FADE_SEC = 0.45;
 const ADAPTIVE_MOD_INTERVAL_MS = 250;
 const MACRO_CHANGE_THRESHOLD = 0.015;
 const STAGGER_FALLBACK_MS = 8000;
-const MUSIC_BASE_GAIN = 0.15;
+const MUSIC_BASE_GAIN = 0.32;
+const RADIO_DUCK_GAIN = 0.35; // ~9 dB below the normal music level
 const SFX_BASE_GAIN = 0.56;
 
 /** Pitch map for crisp retro-telemetry DSKY keypad boops (Hz). */
@@ -500,7 +501,13 @@ function createNoiseBuffer(ctx: AudioContext, durationSec: number, brown: boolea
 }
 
 export class PeriluneSoundEngine {
-  private readonly radio = new MissionRadio();
+  private radioPlaying = false;
+  private readonly radio = new MissionRadio((playing) => {
+    if (playing === this.radioPlaying) return;
+    this.radioPlaying = playing;
+    // Catch the first syllable quickly and ease back up between calls.
+    this.updateMusicGain(playing ? 0.02 : 0.28);
+  });
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
@@ -1012,6 +1019,16 @@ export class PeriluneSoundEngine {
     this.setMuted(!this.muted);
   }
 
+  private updateMusicGain(timeConstant: number): void {
+    if (!this.musicGain || !this.ctx || this.disposed) return;
+    const level = MUSIC_BASE_GAIN * (this.radioPlaying ? RADIO_DUCK_GAIN : 1);
+    this.musicGain.gain.setTargetAtTime(
+      this.musicEnabled ? level : 0,
+      this.ctx.currentTime,
+      timeConstant
+    );
+  }
+
   public setMusicEnabled(enabled: boolean): void {
     if (enabled && !this.musicEnabled) {
       this.rigFailed = false;
@@ -1021,13 +1038,7 @@ export class PeriluneSoundEngine {
     if (enabled) {
       this.unlock();
     }
-    if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(
-        enabled ? MUSIC_BASE_GAIN : 0,
-        this.ctx.currentTime,
-        0.15
-      );
-    }
+    this.updateMusicGain(0.15);
     this.syncSoundtrackPlayback();
     this.emitState();
   }

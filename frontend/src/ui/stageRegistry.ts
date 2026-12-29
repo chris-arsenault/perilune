@@ -1016,7 +1016,7 @@ const LAUNCH_META: StageUiMeta = {
     getRead:
       "Matches Apollo 11 Launch milestones: 000:01:20 Max-Q, 000:02:42 S-IC Sep, 000:09:08 S-II Sep, 000:11:39 SECO-1 Orbit.",
     metWhat:
-      "Launch elapsed time measured from T+00:00.0 liftoff (hold-down arm release at LC-39A).",
+      "The clock counts down to T+0 on Pad 39A. The hold-down arms release as the F-1 engines build thrust.",
     metRead:
       "Compare MET against the ~11 min 40 s (~700 s) Saturn V ascent timeline to Earth Parking Orbit.",
     metZeroMeans: "At T+0 liftoff — five F-1 engines building full thrust on Pad 39A.",

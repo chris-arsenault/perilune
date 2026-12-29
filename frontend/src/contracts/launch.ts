@@ -8,6 +8,9 @@
 
 import { DEG_TO_RAD, type Vec3 } from "./math";
 
+/** Full Mission starts on the pad. The launch checkpoint starts at T+0. */
+export const LAUNCH_COUNTDOWN_SEC = 16;
+
 /** Active Saturn V propulsion stage index (1=S-IC, 2=S-II, 3=S-IVB, 4=Earth Orbit / SECO-1). */
 export type SaturnVStageIndex = 1 | 2 | 3 | 4;
 

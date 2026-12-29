@@ -4,17 +4,47 @@ import { MissionRadio, radioCue } from "./missionRadio";
 import { radioClips } from "./radioClips";
 
 describe("Apollo 11 event-driven radio", () => {
-  it("waits for physical tower clearance, including with a displaced clock", () => {
+  it("holds on the pad, then waits for physical release and tower clearance", () => {
     const sim = new UnifiedMissionSimulation("FULL_MISSION");
     const pad = sim.getSnapshot();
+    const radio = new MissionRadio();
+    expect(pad.phase).toBe("PRE_LAUNCH");
+    expect(pad.simTimeSec).toBe(-16);
+    expect(radio.update(null, pad, 0, null)?.text).toContain("T-minus 15");
+    const ten = sim.step(6);
+    expect(ten.vehicle.getSec).toBeCloseTo(-10);
+    expect(ten.vehicle.positionEnuM).toEqual(pad.vehicle.positionEnuM);
+    expect(ten.launch?.enginesActive).toBe(0);
+    expect(ten.mission?.propellants).toEqual(pad.mission?.propellants);
+    expect(radio.update(pad, ten, 6, null)?.text).toBe("10…");
+    const zero = sim.step(10);
+    expect(zero.simTimeSec).toBeCloseTo(0);
+    expect(zero.launch?.holdDownReleased).toBe(false);
+    expect(radio.update(ten, zero, 16, null)?.text).toBe("Zero.");
     const late = { ...pad, simTimeSec: 162, vehicle: { ...pad.vehicle, getSec: 162 } };
     expect(radioCue(pad, late)).toBeNull();
-    let release = pad;
+    let release = zero;
     for (let i = 0; i < 30 && !release.launch?.holdDownReleased; i++) release = sim.step(0.25);
-    expect(radioCue(pad, release)).toBe("clock");
+    expect(radioCue(zero, release)).toBe("liftoff");
+    expect(radio.update(zero, release, 18, null)?.text).toBe("All engines running.");
+    expect(radio.update(release, release, 20, null)?.text).toContain("We have a liftoff");
+    expect(radio.update(release, release, 26.3, null)?.text).toBe("Roger. Clock.");
     let clear = release;
     for (let i = 0; i < 40 && !clear.launch?.towerCleared; i++) clear = sim.step(0.5);
     expect(radioCue(release, clear)).toBe("tower");
+  });
+
+  it("never announces liftoff on a stopped pad and restarts the count only on full reset", () => {
+    const sim = new UnifiedMissionSimulation("FULL_MISSION");
+    const radio = new MissionRadio();
+    const start = sim.getSnapshot();
+    radio.update(null, start, 0, null);
+    sim.handleCommand({ type: "ENGINE_STOP" });
+    const stopped = sim.step(21);
+    expect(stopped.launch?.holdDownReleased).toBe(false);
+    expect(radio.update(start, stopped, 21, null)).toBeNull();
+    expect(radio.update(null, sim.loadPreset("LAUNCH_FULL"), 22, null)).toBeNull();
+    expect(radio.update(null, sim.loadPreset("FULL_MISSION"), 23, null)?.speaker).toBe("PAO");
   });
 
   it("speaks only for a real alarm, even when the old tape says 1202", () => {
@@ -85,7 +115,7 @@ describe("Apollo 11 event-driven radio", () => {
     ).toBeNull();
   });
 
-  it("uses one playhead for audio and text through pause, warp and the surface handoff", async () => {
+  async function loadRadio() {
     const radio = new MissionRadio();
     const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() };
     const ctx = {
@@ -99,6 +129,42 @@ describe("Apollo 11 event-driven radio", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+    return { radio, source, gain };
+  }
+
+  it("follows the pad during warp and seeks to the spoken count on return to 1×", async () => {
+    const { radio, source, gain } = await loadRadio();
+    const sim = new UnifiedMissionSimulation("FULL_MISSION");
+    const pad = sim.getSnapshot();
+    radio.update(null, pad, 0, gain);
+    expect(source.start).not.toHaveBeenCalled();
+    radio.update(pad, pad, 0, gain);
+    expect(source.start).toHaveBeenCalledOnce();
+    const fast = { ...sim.step(6), timeScale: 8 };
+    expect(radio.update(pad, fast, 0.75, gain)?.text).toBe("10…");
+    expect(source.stop).toHaveBeenCalledOnce();
+    const normal = sim.step(1);
+    expect(radio.update(fast, normal, 0.875, gain)?.text).toBe("9…");
+    expect(source.start.mock.lastCall?.[1]).toBeCloseTo(radioClips.countdown.start + 7);
+    expect(source.start.mock.lastCall?.[2]).toBeCloseTo(radioClips.countdown.duration - 7);
+  });
+
+  it("does not replay spoken numbers if the pad clock stalls", async () => {
+    const { radio, source, gain } = await loadRadio();
+    const sim = new UnifiedMissionSimulation();
+    const pad = sim.getSnapshot();
+    radio.update(null, pad, 0, gain);
+    radio.update(pad, pad, 0, gain);
+    const stalled = sim.step(5);
+    radio.update(pad, stalled, 6, gain);
+    expect(source.stop).toHaveBeenCalledOnce();
+    expect(source.start).toHaveBeenCalledOnce();
+    radio.update(stalled, sim.step(1.1), 7.1, gain);
+    expect(source.start.mock.lastCall?.[1]).toBeCloseTo(radioClips.countdown.start + 6.1);
+  });
+
+  it("uses one playhead for audio and text through pause, warp and the surface handoff", async () => {
+    const { radio, source, gain } = await loadRadio();
     const s = new UnifiedMissionSimulation("FINAL_HOVER").getSnapshot();
     const landed = {
       ...s,

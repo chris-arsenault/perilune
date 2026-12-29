@@ -52,7 +52,11 @@ export function CrewBanner({ callout, stageId, commBlackout = false }: CrewBanne
   return (
     <aside
       className={`obs-crew-banner ${callout.highlight ? "obs-crew-banner--highlight" : ""}`}
-      aria-label="Apollo 11 Air-to-Ground Callout"
+      aria-label={
+        callout.speaker === "PAO"
+          ? "Apollo 11 Launch Commentary"
+          : "Apollo 11 Air-to-Ground Callout"
+      }
       aria-live="polite"
       {...explain("crew-banner", () => buildCrewBannerPopup(callout, stageId, commBlackout), "top")}
     >

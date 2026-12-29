@@ -37,15 +37,16 @@ export interface CrewTelemetry {
  * (e.g., `369185` -> `"102:33:05"`).
  */
 export function formatGet(getSec: number): string {
-  if (!Number.isFinite(getSec) || getSec < 0) {
+  if (!Number.isFinite(getSec)) {
     return "---:--:--";
   }
-  const totalSec = Math.floor(getSec);
+  // Count down the remaining whole or fractional seconds until launch.
+  const totalSec = Math.abs(Math.floor(getSec));
   const hours = Math.floor(totalSec / 3600);
   const minutes = Math.floor((totalSec % 3600) / 60);
   const seconds = totalSec % 60;
   const hStr = String(hours).padStart(3, "0");
   const mStr = String(minutes).padStart(2, "0");
   const sStr = String(seconds).padStart(2, "0");
-  return `${hStr}:${mStr}:${sStr}`;
+  return `${getSec < 0 ? "-" : ""}${hStr}:${mStr}:${sStr}`;
 }

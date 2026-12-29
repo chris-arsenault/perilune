@@ -1091,11 +1091,13 @@ export function buildClockPopup(
     howToRead: isGet ? popupCopy.getRead : popupCopy.metRead,
     now: val,
     means: snapshot
-      ? metSec < 1
-        ? popupCopy.metZeroMeans
-        : snapshot.phase === popupCopy.metCompletePhase
-          ? `${popupCopy.metCompletePrefix} ${formatMet(metSec)}.`
-          : `${Math.round(metSec)} ${popupCopy.metRunningSuffix}`
+      ? snapshot.launch && metSec < 0
+        ? "Counting down on Pad 39A. The hold-down arms keep the Saturn V on the pad until thrust exceeds its weight."
+        : metSec < 1
+          ? popupCopy.metZeroMeans
+          : snapshot.phase === popupCopy.metCompletePhase
+            ? `${popupCopy.metCompletePrefix} ${formatMet(metSec)}.`
+            : `${Math.round(metSec)} ${popupCopy.metRunningSuffix}`
       : "Waiting for simulation worker clock.",
     tone: "cyan",
   };
@@ -1494,7 +1496,7 @@ export function buildPresetPopup(
       title: "FULL MISSION (LC-39A → MOON → PACIFIC)",
       what: "Primary continuous 195-hour zero-reset Apollo 11 mission from Saturn V liftoff on LC-39A through EPO, TLI, TD&E, Translunar Coast, MCC-2, LOI-1, LM-5 undocking & gear deploy, DOI, Powered Descent touchdown, lunar liftoff, lunar-orbit hard dock with CSM-107 Columbia, far-side TEI, Transearth Coast, SM jettison, lifting plasma reentry, parachutes, and Pacific Ocean splashdown near USS Hornet (CV-12).",
       read: "Every leg transition across all 5 stages is an exact mathematical frame handoff preserving 6-DOF state, GET, and all propellant tanks carried from Pad 39A with zero checkpoint resets.",
-      start: "GET 00:00:00 · KSC LC-39A · Primary 195h Full Mission",
+      start: "T-00:16 · KSC LC-39A · Primary 195h Full Mission",
     },
     LUNAR_ORBIT_DOI: {
       title: "LUNAR ORBIT → UNDOCK & DOI",
@@ -1585,7 +1587,7 @@ export function buildPresetPopup(
         ? "Primary 195-hour continuous LC-39A → Moon → Pacific Splashdown mission is loaded."
         : "This jump-in exploration/debug checkpoint is loaded and continues seamlessly forward."
       : isPrimaryFullMission
-        ? "Click to restart the primary 195-hour continuous Apollo 11 full mission from Pad 39A T+0."
+        ? "Click to restart the primary 195-hour continuous Apollo 11 full mission from Pad 39A at T−16 seconds."
         : "Click to jump directly to this exploration/debug checkpoint (the mission continues seamlessly forward from here).",
     tone: isActive ? "cyan" : isPrimaryFullMission ? "emerald" : "muted",
   };
@@ -2743,14 +2745,21 @@ export function buildCrewBannerPopup(
   const isBlackout = !callout && stageId === "TEI_REENTRY_SPLASHDOWN" && commBlackout;
   return {
     category: "MISSION",
-    title: "APOLLO 11 AIR-TO-GROUND VOICE LOOP",
+    title:
+      callout?.speaker === "PAO"
+        ? "APOLLO 11 LAUNCH COUNTDOWN"
+        : "APOLLO 11 AIR-TO-GROUND VOICE LOOP",
     badge: {
       label: callout ? callout.speaker : isBlackout ? "BLACKOUT" : "STANDBY",
       tone: isBlackout ? "crimson" : callout?.highlight ? "amber" : "cyan",
     },
-    what: "NASA Apollo 11 radio from the crew, CAPCOM and Mission Control (FLIGHT), restored by Apollo in Real Time. SIM marks written dialogue for other flight events.",
-    howToRead:
-      "Live flight events start each recording. The time shows when the line began in this flight. Voices play at normal speed during time warp. Captions remain visible when muted.",
+    what:
+      callout?.speaker === "PAO"
+        ? "Jack King, NASA’s public affairs officer at Kennedy Space Center, calls the Apollo 11 countdown and liftoff."
+        : "NASA Apollo 11 radio from the crew, CAPCOM and Mission Control (FLIGHT), restored by Apollo in Real Time. SIM marks written dialogue for other flight events.",
+    howToRead: callout?.id.startsWith("radio-countdown-")
+      ? "The countdown follows the pad clock. At speeds other than 1×, the count continues in captions only."
+      : "Live flight events start each recording. The time shows when the line began in this flight. Voices play at normal speed during time warp. Captions remain visible when muted.",
     now: callout
       ? `${callout.getLabel} · ${callout.speaker}`
       : isBlackout

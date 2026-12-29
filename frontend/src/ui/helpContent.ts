@@ -225,7 +225,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Radio calls",
         paragraphs: [
-          "The strip at the bottom shows what the crew and Mission Control were saying at that point in the real mission, as text.",
+          "FULL MISSION opens at T−16 seconds on Pad 39A. NASA public affairs officer Jack King (PAO) calls the countdown and liftoff. Keep the speed at 1× to hear the count. At other speeds, the numbers follow the pad clock in captions.",
+          "Flight events trigger the crew and Mission Control recordings. The strip shows subtitles even when muted. SIM marks written dialogue.",
         ],
       },
     ],

@@ -667,7 +667,9 @@ describe("format.ts helpers", () => {
 
   it("formats Apollo 11 GET, MET, and SI distances cleanly", () => {
     expect(formatGet(369185)).toBe("102:33:05");
-    expect(formatGet(-5)).toBe("---:--:--");
+    expect(formatGet(-5)).toBe("-000:00:05");
+    expect(formatGet(-0.1)).toBe("-000:00:01");
+    expect(formatGet(NaN)).toBe("---:--:--");
     expect(formatMet(125.4)).toBe("T+02:05.4");
     expect(formatMet(-12.5)).toBe("T-00:12.5");
     expect(formatDistance(15240)).toBe("15.24 km");

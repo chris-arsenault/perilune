@@ -68,6 +68,7 @@ import {
   createInitialRcsJets,
   createInitialSmRcsJets,
   createReturnRecoverySiteFromEntryEci,
+  createSaturnVPresetInitialCondition,
   createTeiPresetInitialCondition,
   DPS_ISP_MAX_SEC,
   DPS_MAX_THRUST_N,
@@ -145,6 +146,7 @@ import {
   EARTH_INERTIAL_FRAME_DESCRIPTOR,
   EARTH_RADIUS,
   EARTH_RECOVERY_FRAME_DESCRIPTOR,
+  LAUNCH_COUNTDOWN_SEC,
   LAUNCH_TLI_STAGE,
   LM_ASCENT_SPEC,
   LUNAR_ASCENT_RENDEZVOUS_STAGE,
@@ -1675,7 +1677,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.propTree = { ...createInitialFullPropellantTree() };
 
     this.launchComputer.resetSwitches(LAUNCH_TLI_STAGE.defaultControlMode[this.operationMode]);
-    const stepRes = this.launchPhysics.loadPreset(launchPreset);
+    const stepRes =
+      this.currentPreset === "FULL_MISSION"
+        ? this.launchPhysics.resetFromInitialCondition({
+            ...createSaturnVPresetInitialCondition(launchPreset),
+            missionTimeSec: -LAUNCH_COUNTDOWN_SEC,
+            getSec: -LAUNCH_COUNTDOWN_SEC,
+          })
+        : this.launchPhysics.loadPreset(launchPreset);
     this.launchStep = stepRes;
     this.epoSettleElapsedSec = 0;
 
@@ -1719,7 +1728,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "PHASE",
       "info",
       `Mission Loaded: ${this.currentPreset}`,
-      `CMC ${this.launchComputer.rom.name} initialized in P${progId} (${stepRes.launch.stageName}) at T+${stepRes.state.missionTimeSec.toFixed(1)} s.`
+      `CMC ${this.launchComputer.rom.name} initialized in P${progId} (${stepRes.launch.stageName}) at T${stepRes.state.missionTimeSec < 0 ? "" : "+"}${stepRes.state.missionTimeSec.toFixed(1)} s.`
     );
   }
 
@@ -1898,6 +1907,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   // -------------------------------------------------------------------------
 
   private stepLaunchTick(dtSec: number): number {
+    // The ground sequencer holds the launch programs at their initial tick.
+    // Advance the same clamped vehicle and IMU all the way to the T+0 start.
+    if (this.launchStep.state.missionTimeSec < -1e-9) {
+      this.launchStep = this.launchPhysics.step(dtSec);
+      return 0;
+    }
+
     if (this.operationMode === "AUTO") {
       const seen = {
         missionTimeSec: this.launchStep.state.missionTimeSec,
@@ -3755,7 +3771,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       paused: this.paused,
       timeScale: this.timeScale,
       autoTimeScale: this.autoTimeScale,
-      phase,
+      phase: launch.holdDownReleased ? phase : "PRE_LAUNCH",
       controlMode,
       perturbations: this.perturbations,
       vehicle,

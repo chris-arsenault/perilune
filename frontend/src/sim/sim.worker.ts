@@ -30,8 +30,12 @@ let lastReadyRomName: string | null = null;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 let lastTickWallMs = 0;
 let lastEmitWallMs = 0;
+let countingDown = false;
 
 function postMsg(msg: WorkerToUiMessage): void {
+  if (msg.type === "SNAPSHOT") {
+    countingDown = msg.snapshot.phase === "PRE_LAUNCH" && msg.snapshot.simTimeSec < 0;
+  }
   self.postMessage(msg);
 }
 
@@ -93,7 +97,10 @@ function runTick(): void {
     return;
   }
 
-  const rawDt = Math.min(MAX_WALL_DT_SEC, Math.max(0, (tickStart - lastTickWallMs) / 1000));
+  // The clamped vehicle can catch up after a delayed frame without running
+  // flight guidance. Dropping that time would desync the spoken count.
+  const maxDt = countingDown && sim.getTimeScale() === 1 ? 0.25 : MAX_WALL_DT_SEC;
+  const rawDt = Math.min(maxDt, Math.max(0, (tickStart - lastTickWallMs) / 1000));
   lastTickWallMs = tickStart;
 
   if (rawDt > 0) {
@@ -164,6 +171,7 @@ self.onmessage = (event: MessageEvent<SimCommand>): void => {
     const activeSim = sim ?? activateStage(DEFAULT_STAGE_ID, undefined, undefined, false);
 
     const snapshot = activeSim.handleCommand(cmd);
+    if (cmd.type === "SET_PAUSED") lastTickWallMs = performance.now();
     syncReadyIfStageChanged(activeSim);
     lastEmitWallMs = performance.now();
     postMsg({ type: "SNAPSHOT", snapshot, loaded: cmd.type === "LOAD_PRESET" });

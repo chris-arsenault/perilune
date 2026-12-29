@@ -119,5 +119,32 @@ export const radioClips = {
     [3.25, "FLIGHT", "Okay. Give us a stable position, please."],
     [6.8, "RECOVERY", "Splashdown confirmed."]
   ),
+  // Jack King on NASA's launch feed. The second cut waits for clamp release.
+  countdown: clip(
+    123.66,
+    16.68,
+    [0, "PAO", "T-minus 15 seconds."],
+    [1.85, "PAO", "Guidance is internal."],
+    [3.85, "PAO", "12…"],
+    [4.75, "PAO", "11…"],
+    [5.65, "PAO", "10…"],
+    [6.6, "PAO", "9…"],
+    [7.65, "PAO", "Ignition sequence start."],
+    [10, "PAO", "6…"],
+    [11, "PAO", "5…"],
+    [12, "PAO", "4…"],
+    [12.85, "PAO", "3…"],
+    [13.9, "PAO", "2…"],
+    [14.95, "PAO", "1…"],
+    [15.95, "PAO", "Zero."]
+  ),
+  liftoff: clip(
+    140.34,
+    8.24,
+    [0, "PAO", "All engines running."],
+    [1.95, "PAO", "Liftoff! We have a liftoff."],
+    [4.3, "PAO", "32 minutes past the hour."],
+    [6.45, "PAO", "Liftoff on Apollo 11."]
+  ),
 };
 export type RadioCue = keyof typeof radioClips;

@@ -336,7 +336,7 @@ export interface CrewTapeEvent {
   missionTimeSec: number;
   /** Formatted Ground Elapsed Time string (e.g., `"102:38:22"`). */
   getLabel: string;
-  speaker: "CAPCOM" | "CDR" | "CMP" | "LMP" | "GUIDO" | "FLIGHT" | "RECOVERY";
+  speaker: "PAO" | "CAPCOM" | "CDR" | "CMP" | "LMP" | "GUIDO" | "FLIGHT" | "RECOVERY";
   text: string;
   /** True for landmark historical callouts (1202 alarm, Contact Light, Eagle Has Landed). */
   highlight: boolean;

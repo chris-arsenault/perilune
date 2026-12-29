@@ -1,4 +1,4 @@
-import type { CrewTapeEvent, ObservatorySnapshot } from "../contracts";
+import { LAUNCH_COUNTDOWN_SEC, type CrewTapeEvent, type ObservatorySnapshot } from "../contracts";
 import { formatGet } from "../contracts/crew";
 import { radioClips, type RadioCue } from "./radioClips";
 
@@ -22,7 +22,7 @@ export function radioCue(prev: ObservatorySnapshot, s: ObservatorySnapshot): Rad
       if (b.activeStage === 2) return "secondInboard";
     }
     if (!a.towerCleared && b.towerCleared) return "tower";
-    if (!a.holdDownReleased && b.holdDownReleased) return "clock";
+    if (!a.holdDownReleased && b.holdDownReleased) return "liftoff";
   }
   if (s.activeCrewCallout?.id !== prev.activeCrewCallout?.id) {
     if (s.activeCrewCallout?.id === "cont-tli_go") return "tli";
@@ -62,6 +62,8 @@ export function radioCue(prev: ObservatorySnapshot, s: ObservatorySnapshot): Rad
 export class MissionRadio {
   private buffer: AudioBuffer | null = null;
   private source: AudioBufferSourceNode | null = null;
+  private sourceEpoch = 0;
+  private countdownResumeAt = 0;
   private active: RadioCue | null = null;
   private elapsed = 0;
   private lastTime = 0;
@@ -97,6 +99,7 @@ export class MissionRadio {
   public reset(): void {
     this.stop();
     this.heard.clear();
+    this.countdownResumeAt = 0;
     this.active = null;
     this.caption = null;
   }
@@ -125,11 +128,25 @@ export class MissionRadio {
     // At high warp, the feet can settle before Aldrin finishes "Contact light".
     // Let him finish, then check that the vehicle really did land.
     const finishingContact = this.active === "contact" && (landed(s) || s.phase === "SURFACE_STAY");
-    const cue = finishingContact
+    let cue = finishingContact
       ? this.elapsed >= radioClips.contact.duration
         ? "landed"
         : null
       : prev && radioCue(prev, s);
+    if (s.phase === "PRE_LAUNCH" && s.launch && s.vehicle.missionTimeSec < 0) {
+      cue = "countdown";
+    }
+    // King's call and Armstrong's clock acknowledgement overlap on separate
+    // tapes. Keep both intelligible unless tower clearance has already won.
+    if (
+      !cue &&
+      this.active === "liftoff" &&
+      this.elapsed >= radioClips.liftoff.duration &&
+      s.launch?.holdDownReleased &&
+      !s.launch.towerCleared
+    ) {
+      cue = "clock";
+    }
     if (cue && !this.heard.has(cue)) {
       this.stop();
       this.heard.add(cue);
@@ -137,15 +154,36 @@ export class MissionRadio {
       this.elapsed = 0;
       this.caption = null;
     }
-    if (s.paused) this.stop();
+    // Unlike a normal transmission, a spoken countdown has to agree with
+    // the pad clock. Seek on resume or drift and use captions alone in warp.
+    const counting = this.active === "countdown";
+    if (counting) {
+      const offset = Math.max(0, LAUNCH_COUNTDOWN_SEC + s.vehicle.missionTimeSec);
+      const played = now - this.sourceEpoch;
+      // Busy browsers can report audio time in bursts. Keep the continuous
+      // recording through transient jitter up to half a countdown beat.
+      if (this.source && Math.abs(offset - played) > 0.5) {
+        // A stalled worker can leave the voice ahead. Wait for the pad to
+        // catch up instead of rewinding into an already spoken number.
+        this.countdownResumeAt = played;
+        this.stop();
+      }
+      this.elapsed = offset;
+    }
+    // The initial worker snapshot can arrive just before the intro pauses it.
+    const audible =
+      !s.paused &&
+      (!counting || (prev !== null && s.timeScale === 1 && this.elapsed >= this.countdownResumeAt));
+    if (!audible) this.stop();
     if (this.active) {
       const clip = radioClips[this.active];
       if (this.elapsed < clip.duration) {
-        if (!this.source && !s.paused && this.buffer && output) {
+        if (!this.source && audible && this.buffer && output) {
           const source = output.context.createBufferSource();
           source.buffer = this.buffer;
           source.connect(output);
           source.start(0, clip.start + this.elapsed, clip.duration - this.elapsed);
+          this.sourceEpoch = now - this.elapsed;
           this.source = source;
         }
         const line = clip.lines.findLast(([at]) => at <= this.elapsed);

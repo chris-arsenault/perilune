@@ -34,6 +34,15 @@ describe("Colossus entry programs", () => {
     }
   });
 
+  it("keeps its shared routines in the free end of bank 02", () => {
+    // Launch programs have bank 03 from 0o6200 and banks 0o20 to 0o23.
+    const { sourceMap } = buildColossusCislunarRom();
+    for (const label of ["ENTRYJOB_ENTRY", "ISR_UP", "EQ_MUL", "EQ_SQR", "EQ_PWR"]) {
+      expect(sourceMap.byLabel[label], label).toBeGreaterThanOrEqual(0o5000);
+      expect(sourceMap.byLabel[label], label).toBeLessThan(0o6000);
+    }
+  });
+
   it("sends a state vector as triply coded characters", () => {
     const unit = [0, 0, 1] as const;
     const words = encodeStateUplink({

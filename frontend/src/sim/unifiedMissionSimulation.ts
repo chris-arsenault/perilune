@@ -5504,7 +5504,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         torqueToYAxis(CISLUNAR_CMC_REFSMMAT, across)
       );
       this.followCapsule(this.reentryPhysics.step(0, { platform }));
-      this.cislunarComputer.loadEntryCheckpoint({
+      this.cislunarComputer.loadCheckpoint({
         vehicle: this.buildReturnEciVehicleState(),
         cislunar: this.buildReturnEciCislunarTelemetry(),
         platform,
@@ -5606,7 +5606,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.returnCsm = { ...this.returnCsm, attitude: plan.separationAttitude };
       this.flyReturnCsmFrom(this.returnCsm);
       this.crewPads.copy(plan.pad);
-      this.cislunarComputer.loadEntryCheckpoint({
+      this.cislunarComputer.loadCheckpoint({
         vehicle: this.buildReturnEciVehicleState(),
         cislunar: cis,
         platform: plan.platform,

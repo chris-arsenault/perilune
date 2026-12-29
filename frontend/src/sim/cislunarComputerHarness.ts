@@ -555,7 +555,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
    * erasable memory the CMC would have by now had it flown here. The full mission never comes this
    * way. Navigation is not written: that arrives by `uplinkState`, as in flight.
    */
-  public loadEntryCheckpoint(checkpoint: {
+  public loadCheckpoint(checkpoint: {
     readonly vehicle: VehicleState6Dof;
     readonly cislunar: CislunarTelemetry;
     readonly platform: Mat3;

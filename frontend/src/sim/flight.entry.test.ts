@@ -54,7 +54,7 @@ describe("the way home from the last midcourse correction", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("flies one CMC, by radio, crew and jets alone, from transearth coast to the ship", async () => {
-    const checkpoint = vi.spyOn(CislunarComputerHarness.prototype, "loadEntryCheckpoint");
+    const checkpoint = vi.spyOn(CislunarComputerHarness.prototype, "loadCheckpoint");
     const sim = new UnifiedMissionSimulation("TRANSEARTH_COAST");
     const guard = guardErasable(cmcOf(sim).cpu);
     const { snap, titles, programs, alarms, separation, worstRangeKm } = await flyHome(sim);

@@ -853,6 +853,12 @@ F180_ZERO:
 M_958:          DEC     958
 M_LO14:         OCT     37777
 M_BIT15:        OCT     40000
+
+# ==============================================================================
+# BANK 02 again, from 0o5000: entry dispatch, UPRUPT and arithmetic any bank can call
+# ==============================================================================
+        BANK    02
+        SETLOC  5000
 ${ENTRY_DISPATCH_SOURCE}
 ${EQUATION_ROUTINES_SOURCE}
 

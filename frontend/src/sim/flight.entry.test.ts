@@ -2,7 +2,15 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { EntryPad, ObservatorySnapshot, Vec3 } from "../contracts";
 import { PadBook } from "../crew";
 import { cduWordToRad } from "../fsw";
-import { platformAxes, vecCross, vecDot, vecNorm, vecNormalize, vecSub } from "../physics";
+import {
+  CmReentryPhysicsEngine,
+  platformAxes,
+  vecCross,
+  vecDot,
+  vecNorm,
+  vecNormalize,
+  vecSub,
+} from "../physics";
 import { AgcAddr } from "../agc";
 import { RadioLink } from "../radio";
 import { CislunarComputerHarness } from "./cislunarComputerHarness";
@@ -96,8 +104,12 @@ describe("the way home from the last midcourse correction", () => {
     const checkpoint = vi.spyOn(CislunarComputerHarness.prototype, "loadReturnCheckpoint");
     const guard = guardCmcMemory();
     onTestFinished(guard.remove);
+    // The capsule as it comes off the service module, before its own jets have fired
+    const capsule = vi.spyOn(CmReentryPhysicsEngine.prototype, "step");
+    onTestFinished(() => capsule.mockRestore());
     const sim = new UnifiedMissionSimulation("TRANSEARTH_COAST");
     guard.startOver();
+    capsule.mockClear();
     let gimbals: number[] = [];
     let platformY: Vec3 = [0, 0, 0];
     const flight = await flyHome(sim, undefined, () => {
@@ -129,11 +141,13 @@ describe("the way home from the last midcourse correction", () => {
 
     // The capsule leaves the service module with the attitude and rates the ship had.
     const { before, snap: after } = separation!;
+    expect(capsule.mock.calls[0][0]).toBe(0);
+    const { angularVelocityBodyRadPerSec } = capsule.mock.results[0].value.state;
     const dot = before.vehicle.attitude.reduce((s, q, i) => s + q * after.vehicle.attitude[i], 0);
     expect(Math.abs(dot)).toBeGreaterThan(1 - 1e-6);
     const rates = before.vehicle.angularVelocityBodyRadPerSec;
     expect(vecNorm(rates)).toBeGreaterThan(4e-4); // Enough that losing them would show
-    const jump = vecSub(after.vehicle.angularVelocityBodyRadPerSec, rates);
+    const jump = vecSub(angularVelocityBodyRadPerSec, rates);
     expect(vecNorm(jump)).toBeLessThan(2e-4);
 
     // That is the attitude on the PAD, on a platform turned square to the trajectory.

@@ -3602,6 +3602,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { stackConfig } = this.cislunarStep.cislunar;
     if (stackConfig === "SIVB_STACK") return this.injectionFlown ? "TDE_DOCKING" : "TLI_BURN";
     if (stackConfig === "CSM_FREE_TDE") return "TDE_DOCKING";
+    // P30 or P40 left running with nobody working on a burn is a coast like any other.
+    const idle = !this.keyedBurn && !this.cislunarStep.cislunar.engineIgnited;
+    if (phase === "MCC_BURN" && idle && !this.isBurnInHand()) return "TRANSLUNAR_COAST";
     // P20 left running after the job is done is only holding attitude.
     return phase === "TDE_DOCKING" && !this.dockingPilot.flying ? "TRANSLUNAR_COAST" : phase;
   }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DskyKey, ManeuverPad } from "../contracts";
 import { maneuverPadKeys, platformTorqueKeys } from "../crew";
 import type { PadBook } from "../crew";
@@ -83,6 +83,40 @@ describe("a burn on the way to the Moon, keyed for later than the PAD says", () 
     expect([...seen.keys()]).toContain("LOI-2 CUTOFF");
     expect(sim.getSnapshot().phase).toBe("LUNAR_ORBIT");
     expect(seen.has("LUNAR ORBIT NOT CIRCULARIZED")).toBe(true);
+  }, 180_000);
+
+  it("ends when the keying is abandoned, and the flight goes on to the LOI-1 PAD", () => {
+    // Nobody has been at the DSKY for five minutes
+    const proto = UnifiedMissionSimulation.prototype as unknown as { isBurnInHand(): boolean };
+    const inHand = proto.isBurnInHand;
+    const spy = vi.spyOn(proto, "isBurnInHand").mockImplementation(function (this: unknown) {
+      const { lastKeypress, cislunarStep } = this as {
+        lastKeypress: { missionTimeSec: number } | null;
+        cislunarStep: { state: { missionTimeSec: number } };
+      };
+      const idleSec = cislunarStep.state.missionTimeSec - (lastKeypress?.missionTimeSec ?? 0);
+      return idleSec < 300 && inHand.call(this);
+    });
+    const { sim, pad } = takeOverFor("MCC2");
+    flyWhile(sim, (t) => t < pad.tIgnSec - 200);
+    press(sim, maneuverPadKeys(pad).slice(0, 25)); // P30, and half of the ignition time
+
+    const missed = new Set<number>();
+    let fastest = 0;
+    let snap = sim.getSnapshot();
+    while (snap.vehicle.missionTimeSec < 74 * 3600 && !insides(sim).crewPads.pad("LOI1")) {
+      snap = sim.step(snap.timeScale > 16 ? snap.timeScale * 0.05 : 1);
+      fastest = Math.max(fastest, snap.timeScale);
+      for (const e of snap.events) {
+        if (e.title === "MCC-2 NOT FLOWN") missed.add(e.missionTimeSec);
+      }
+    }
+    spy.mockRestore();
+    expect(insides(sim).cislunarComputer.readPendingBurn()).toEqual({ tIgnSec: null });
+    expect([...missed]).toHaveLength(1);
+    expect([...missed][0] - pad.tIgnSec).toBeLessThan(400);
+    expect(fastest).toBe(4_096);
+    expect(insides(sim).crewPads.pad("LOI1")).not.toBeNull();
   }, 180_000);
 });
 

@@ -6,8 +6,8 @@
  *   `voltaflora/rig` (`createRig`), featuring:
  *   - 3-tier modular hierarchy: continuous Tier-1 macro glides (`rig.A`, `rig.B`,
  *     `2/bassRig.A`, `3/arpRig.A`), Tier-2 musical/pattern/tempo/mixer shifts, and
- *     Tier-3 Bench hot-swaps (`crystal_pad`, `ignition_brass`, `tranquil_hall`,
- *     `liftoff_pulse`, `terminal_pulse`) with unbroken shared reverb/delay send tails.
+ *     Tier-3 Bench swaps of full 16-bar sketches, instruments and cue-specific
+ *     echoes, with a shared shimmer reverb across transitions.
  *   - 13 continuous named states across all 5 Apollo 11 stages (`launch-ascent` through
  *     `return-splashdown`), orchestrated by multi-bar staggered Transition profiles.
  *   - 4 reversible stackable telemetry Layers (`high_thrust`, `program_alarm`,

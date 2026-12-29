@@ -1906,9 +1906,8 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
       expect(listed.states).toEqual(trackIds);
       expect(listed.layers).toEqual([...RIG_LAYER_IDS]);
       expect(listed.cues).toContain("milestone_bloom");
-      expect(listed.bench.patch).toEqual(["crystal_pad", "ignition_brass"]);
-      expect(listed.bench.fx).toEqual(["tranquil_hall"]);
-      expect(listed.bench.drums).toEqual(["liftoff_pulse", "terminal_pulse"]);
+      expect(listed.bench.sketch).toEqual(trackIds.slice(1));
+      expect(listed.bench.fx).toEqual(["tranquil_hall", "orbit_echo", "radar_echo"]);
       expect(listed.transitions).toEqual(["smooth", "staged_burn", "staged_coast", "layer_glide"]);
 
       // Verify zero cross-boundary Map lines targeting console strips.*/summer.* so Voltaflora's
@@ -1935,12 +1934,21 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
         }
       }
 
-      // Exercise every single one of the 13 states + Tier-1 macros on the REAL createRig
+      // Each state owns a complete score and a distinct voicing for each role.
+      const patches = [new Set<string>(), new Set<string>(), new Set<string>()];
       for (const trackId of trackIds) {
         expect(() => rig.state(trackId)).not.toThrow();
         const snapState = rig.snapshot();
         expect(snapState.activeState).toBe(trackId);
         expect(snapState.tempo).toBe(SOUNDTRACK_TRACKS[trackId].bpm);
+        expect(snapState.loop).toEqual([1, 16]);
+        const sequence = trackId === "launch-ascent" ? "$base" : trackId;
+        expect(snapState.slots.sequence).toBe(sequence);
+        for (const slot of [1, 2, 3] as const) {
+          const voice = snapState.slots.inst[slot]!;
+          expect(voice.notes).toBe(sequence);
+          patches[slot - 1].add(voice.patch);
+        }
 
         for (const snap of testSnapshots) {
           const macros = computeAdaptiveRigMacros(trackId, snap);
@@ -1966,6 +1974,8 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
         expect(launchMacros["rig.A"]).toBeGreaterThan(coastMacros["rig.A"]);
         expect(coastMacros["rig.B"]).toBeGreaterThan(launchMacros["rig.B"]);
       }
+
+      for (const voices of patches) expect(voices.size).toBe(trackIds.length);
 
       // Verify TRACK_RIG_BASELINES[trackId].staggerBars matches each State's declared transition
       const transitionMaxBar = new Map<string, number>();
@@ -2014,7 +2024,7 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
     } finally {
       rig.dispose();
     }
-  });
+  }, 30000);
 });
 
 describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation", () => {

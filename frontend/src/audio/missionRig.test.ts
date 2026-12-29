@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { Session } from "../../node_modules/voltaflora/src/engine/model";
 import { createRig } from "voltaflora/rig";
 import { expect, it, vi } from "vitest";
 import { APOLLO11_MISSION_RIG_DOCUMENT } from "./trackDocuments";
@@ -62,18 +63,30 @@ it("renders through the Cape Ignition to Upper Atmosphere swap", async () => {
   }
   try {
     await rig.play("launch-ascent");
+    const { engine } = processor as AudioWorkletProcessor & { engine: { g: Session } };
+    function firstBarRhythm() {
+      return engine.g.layers.map((voice) =>
+        voice.notes[0].filter(([start]) => start < 16).map(([start]) => start)
+      );
+    }
     rig.layer("high_thrust", true);
     expect(rig.snapshot().loop).toEqual([1, 16]);
     expect(render(1)).toBeGreaterThan(0.001);
+    const eighths = [0, 2, 4, 6, 8, 10, 12, 14];
+    expect(firstBarRhythm()).toEqual([eighths, eighths]);
     rig.state("launch-climb", { keepLayers: true });
     render(2); // Pass the quantized instrument and drum swap at 2.5 s.
     expect(render(1)).toBeGreaterThan(0.001);
+    expect(firstBarRhythm()).toEqual([
+      [0, 8, 14],
+      [0, 3, 6, 8, 12],
+    ]);
     // A missing melodic pattern bank leaves the old score playing.
-    const { engine } = processor as AudioWorkletProcessor & {
-      engine: { g: { patterns: { order: number[] }; drumPatterns: { order: number[] } } };
-    };
     expect(engine.g.patterns.order).toEqual(rig.snapshot().slots.inst[1]?.pattern);
     expect(engine.g.drumPatterns.order).toEqual(rig.snapshot().slots.drums.pattern);
+    rig.state("launch-orbit", { quantize: "immediate", fade: 0, steps: [] });
+    expect(render(0.5)).toBeGreaterThan(0.001);
+    expect(firstBarRhythm()).toEqual([[0], [4, 12]]);
   } finally {
     rig.dispose();
     vi.unstubAllGlobals();

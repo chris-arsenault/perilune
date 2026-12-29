@@ -365,6 +365,12 @@ export const FSW_ERASABLE = {
   TGO_SEC: 0o0375, // Time to ignition, then to cutoff (s)
   BURN_DV: 0o0376, // Velocity gained this burn (PIPA pulses)
 
+  // Sines and cosines of the middle (Z) and outer (X) gimbal angles, and which to refresh next
+  BA_NEXT: 0o0573, // 0: all of them
+  BA_SZ: 0o0574,
+  BA_CZ: 0o0575,
+  BA_SX: 0o0576,
+  BA_CX: 0o0577,
   ATT_OFF: 0o1123, // Largest gimbal angle still to turn through (CDU LSB)
 } as const;
 

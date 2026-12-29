@@ -11,6 +11,7 @@ import {
   mat3Transpose,
   quatConj,
   quatMul,
+  quatNormalize,
 } from "../physics";
 
 const DEG = Math.PI / 180;
@@ -20,6 +21,20 @@ const DOI_GIMBALS: Vec3 = [356.52 * DEG, 71.92 * DEG, 0];
 const START_SEC = 365_000;
 /** The crew turns Eagle about ten minutes before ignition. */
 const AVAILABLE_SEC = 600;
+
+/** Another, from which 10 in 12 starts close by failed, at up to 300 deg/s. */
+export const ALSO_TUMBLED: Quat = [-0.213787, 0.210187, 0.519123, 0.800393];
+
+/** Attitudes a few degrees around this one, itself first. */
+export function attitudesAround(q: Quat, count: number, seed: number): Quat[] {
+  let s = seed;
+  const spread = () => 0.03 * (((s = (s * 16_807) % 2_147_483_647) / 2_147_483_647) * 2 - 1);
+  return Array.from({ length: count }, (_, i) =>
+    i === 0
+      ? q
+      : quatNormalize([q[0] + spread(), q[1] + spread(), q[2] + spread(), q[3] + spread()])
+  );
+}
 
 /** Attitudes spread evenly over all there are; each seed gives its own. */
 export function randomAttitudes(count: number, seed: number): Quat[] {

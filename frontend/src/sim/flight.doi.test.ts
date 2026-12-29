@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManeuverPad, Quat, VehicleState6Dof } from "../contracts";
 import { PadBook } from "../crew";
 import { quatConj, quatMul } from "../physics";
-import { ONCE_TUMBLED } from "./lgcAttitude.test-helper";
+import { ALSO_TUMBLED, ONCE_TUMBLED } from "./lgcAttitude.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 /** Fly from undocking until powered descent starts or `endSec` after undocking. */
@@ -64,15 +64,22 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
     expect(snap.vehicle.altitudeM).toBeLessThan(16_000);
   }, 120_000);
 
-  it("lights the engine from the attitude that once made Eagle tumble", () => {
-    undockAt(ONCE_TUMBLED);
-    const { seen, lit, peakRateDegPerSec } = flyDoi(700);
-    expect(peakRateDegPerSec).toBeLessThan(6);
-    expect(lit).toBe(true);
-    expect(seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT")).toMatch(
-      /LGC P40 cut off after 2\d\.\d/
-    );
-  }, 120_000);
+  it.each([
+    ["one", ONCE_TUMBLED],
+    ["another", ALSO_TUMBLED],
+  ])(
+    "lights the engine from %s attitude that once made Eagle tumble",
+    (_, attitude) => {
+      undockAt(attitude);
+      const { seen, lit, peakRateDegPerSec } = flyDoi(700);
+      expect(peakRateDegPerSec).toBeLessThan(6);
+      expect(lit).toBe(true);
+      expect(seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT")).toMatch(
+        /LGC P40 cut off after 2\d\.\d/
+      );
+    },
+    120_000
+  );
 
   it("does not start down after a burn that is too small", () => {
     alterDoiPad({ deltaVMps: 5 });

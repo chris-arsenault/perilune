@@ -8,7 +8,8 @@ export type KeyedAttitudeCells = readonly [string, string, string];
 
 /**
  * `LOADPROC_ENTRY`: takes the keys while `V25` is up. `extraTests` branch to further nouns that
- * `extraCommits` handle.
+ * `extraCommits` handle. Needs `LOAD_BREAK_SOURCE` in the same bank, and `KEY1_KEYS` in fixed-fixed
+ * memory, which hands the key to `KEYPROC`.
  */
 export const loadProcSource = (
   [roll, pitch, yaw]: KeyedAttitudeCells,
@@ -38,7 +39,7 @@ LOADPROC_ENTRY:
         CA      I_TMP0
         AD      PM_NINE
         BZMF    LD_DIGIT
-        TCF     LD_ABANDON              # VERB, NOUN, KEY REL and RSET give up the load
+        TCF     LD_BREAK
 
 LD_PLUS:
         CA      P_ONE
@@ -415,6 +416,36 @@ PX_ABS_NEG:
 
 `;
 
+/**
+ * The keys that are no part of the data. `VERB`, `NOUN` and `KEY REL` end the load, whose noun is
+ * then not taken, and act as they always do. `RSET` puts out `OPR ERR` and the load stays open.
+ */
+export const LOAD_BREAK_SOURCE = `LD_BREAK:
+        CA      I_TMP0
+        AD      PM_KEY_RSET
+        BZF     LD_RSET
+LD_BREAK_OFF:
+        CA      ZERO
+        TS      KEY_MODE
+        TS      DSKY_FLASH
+        TS      DSKY_OPRERR
+        TS      DSKY_R1H
+        TS      DSKY_R2H
+        TS      DSKY_R3H
+        CA      P_KEY1_KEYS             # Go back by way of KEYPROC
+        TS      I_RET0
+        TCF     LD_DONE
+LD_RSET:
+        CA      LAST_ALARM
+        BZF     LD_RSET_ERR
+        TCF     LD_BREAK_OFF            # An alarm has taken the load's display
+LD_RSET_ERR:
+        CA      ZERO
+        TS      DSKY_OPRERR
+        TCF     LD_DONE
+P_KEY1_KEYS:    GENADR  KEY1_KEYS
+`;
+
 /** Constants for everything above. */
 export const KEYED_BURN_CONSTANTS_SOURCE = `P_ONE:          DEC     1
 PM_ONE:         DEC     -1
@@ -452,4 +483,5 @@ PM_KEY_PLUS:    DEC     -26
 PM_KEY_MINUS:   DEC     -27
 PM_KEY_ENTR:    DEC     -28
 PM_KEY_CLR:     DEC     -30
+PM_KEY_RSET:    DEC     -18
 `;

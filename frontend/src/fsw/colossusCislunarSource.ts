@@ -12,7 +12,7 @@
  *   `0o30`..`0o36`, erasable from `0o1000`).
  *
  * Bank map:
- * - Unswitched erasable `0o0061`..`0o0315`, plus `P11`'s own cells from `0o0600`.
+ * - Unswitched erasable `0o0061`..`0o0323`, plus `P11`'s own cells from `0o0600`.
  * - Fixed-fixed bank `0o02`: `GOJAM`, interrupt vectors, `EXEC`, `DUMMYJOB`, `BAILOUT`, ISRs.
  * - Fixed-fixed bank `0o03`: `MATHLIB`; from `0o6200`, `P11`'s trigonometry.
  * - Bank `0o04`: `CNAVINT`, 10 Hz PIPA read, velocity-to-be-gained and input channels.
@@ -39,6 +39,7 @@ import {
   IGNITION_COUNTDOWN_SOURCE,
   KEYED_BURN_ABS_SOURCE,
   KEYED_BURN_CONSTANTS_SOURCE,
+  LOAD_BREAK_SOURCE,
   loadProcSource,
 } from "./keyedBurnSource";
 
@@ -362,6 +363,12 @@ export const CISLUNAR_ERASABLE = {
   GYX_SGN: 0o0313,
   GYY_SGN: 0o0314,
   GYZ_SGN: 0o0315,
+  GTX_HI: 0o0316, // Angle each axis was last torqued through (DP pulses), for N93
+  GTX_LO: 0o0317,
+  GTY_HI: 0o0320,
+  GTY_LO: 0o0321,
+  GTZ_HI: 0o0322,
+  GTZ_LO: 0o0323,
 
   // Sticks steering a burn: attitude offset built up from each axis (CDU counts)
   STK_X: 0o0330,
@@ -850,6 +857,7 @@ ISR_KEY1:
         CA      KEY_MODE
         AD      KM_FOUR
         BZF     KEY1_LOAD               # A V25 data load is taking the keys
+KEY1_KEYS:
         CA      BB_BANK07
         TS      FB
         TC      KEYPROC_ENTRY
@@ -1215,14 +1223,15 @@ CG_DSKY_NORM:
         CA      DISP_NOUN
         AD      GM_N81
         BZF     CG_FMT_N81
+        BZMF    CG_FMT_N40
+        TCF     CG_CHK_N93
 
         # Default: NOUN 40 (Burn Monitor: R1=TIG/TGO s, R2=VG m/s, R3=dV m/s)
+CG_FMT_N40:
         CA      TGO_SEC
         TS      DSKY_R1
-        CA      VG_MPS
-        TS      DSKY_R2
-        CA      DV_MPS
-        TS      DSKY_R3
+        DCA     VG_MPS
+        DXCH    DSKY_R2
         QXCH    M_RET1
         RETURN
 
@@ -1320,6 +1329,78 @@ GM_N67:         DEC     -67
 GM_N81:         DEC     -81
 G_BIT_STOP:     OCT     00002
 G_CH14_PTC:     OCT     00010           # PTC_ROLL
+
+CG_CHK_N93:
+        CA      DISP_NOUN
+        AD      GM_N93
+        BZF     CG_FMT_N93
+        TCF     CG_FMT_N40
+CG_FMT_N93:
+        # NOUN 93 (Angles the last V42 has torqued the platform through about X, Y, Z, 0.01 deg)
+        DCA     GTX_HI
+        DXCH    M_TMP0
+        CA      GYX_SGN
+        TS      M_TMP2
+        CA      GM_THREE                # GY_STEP is 3 while X is being torqued
+        TC      CG_TORQUED
+        TS      DSKY_R1
+        DCA     GTY_HI
+        DXCH    M_TMP0
+        CA      GYY_SGN
+        TS      M_TMP2
+        CA      GM_ONE
+        TC      CG_TORQUED
+        TS      DSKY_R2
+        DCA     GTZ_HI
+        DXCH    M_TMP0
+        CA      GYZ_SGN
+        TS      M_TMP2
+        CA      GM_TWO
+        TC      CG_TORQUED
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+
+# ---- M_TMP0/1 = pulses for this axis, M_TMP2 = its sign bit, A = -its step -> A = 0.01 deg ----
+CG_TORQUED:
+        AD      GY_STEP
+        BZF     CT_LEFT
+        TCF     CT_SCALE
+CT_LEFT:
+        DCS     GY_HI                   # Take off what is still to come
+        DAS     M_TMP0
+CT_SCALE:
+        # 0.0171661 per pulse: 281.25 for the high word, and 4500 / 16 / 16384 for the low
+        CA      M_TMP1
+        MP      G_4500
+        TS      M_TMP1
+        CA      M_TMP0
+        MP      G_FOUR
+        CA      M_TMP1
+        AD      L
+        AD      G_EIGHT
+        MP      G_1024
+        TS      M_TMP1
+        CA      M_TMP0
+        MP      G_281
+        CA      M_TMP1
+        AD      L
+        TS      M_TMP1
+        CA      M_TMP2
+        BZF     CT_PLUS
+        CS      M_TMP1
+        RETURN
+CT_PLUS:
+        CA      M_TMP1
+        RETURN
+GM_TWO:         DEC     -2
+GM_THREE:       DEC     -3
+GM_N93:         DEC     -93
+G_FOUR:         DEC     4
+G_EIGHT:        DEC     8
+G_281:          DEC     281
+G_1024:         DEC     1024
+G_4500:         DEC     4500
 
 # ==============================================================================
 # BANK 06 (SWITCHED 0o2000..0o3777): CDAP (10 Hz T5RUPT TVC + 16-JET SM RCS DAP)
@@ -2320,6 +2401,10 @@ DSKY_LAMPS_ENTRY:
         CA      Y_REL09
         TC      EMIT_2CODE
         TC      DSKY_LAMPS_SUB
+        CA      ZERO                    # PRO has ended any V25 load
+        TS      DSKY_R1H
+        TS      DSKY_R2H
+        TS      DSKY_R3H
         QXCH    I_RET0
         RETURN
 
@@ -3002,18 +3087,17 @@ GYRO_ENTRY:
         QXCH    M_RET1
         CA      GY_REQ
         BZF     GY_RUN
+        TS      GY_STEP                 # Also 1
         CA      ZERO
         TS      GY_REQ
-        CA      P_ONE
-        TS      GY_STEP
-        DCA     GYY_HI
+        ZL
+        DXCH    GYY_HI                  # A second V42 finds nothing to torque
+        DXCH    GTY_HI
+        DCA     GTY_HI
         DXCH    GY_HI
         CA      GYY_SGN
         AD      P_GY_Y
         TS      GY_SEL
-        CA      ZERO
-        TS      GYY_HI
-        TS      GYY_LO
 GY_RUN:
         CA      GY_STEP
         BZF     GY_OUT
@@ -3073,26 +3157,27 @@ GY_NEXT:
         TCF     GY_OUT
 GY_LOAD_Z:
         DCA     GYZ_HI
-        DXCH    GY_HI
+        DXCH    GY_HI                   # Leaves zero: the axis before is done
+        DXCH    GYZ_HI
+        DXCH    GTZ_HI
         CA      GYZ_SGN
         AD      P_GY_Z
         TS      GY_SEL
-        CA      ZERO
-        TS      GYZ_HI
-        TS      GYZ_LO
         TCF     GY_OUT
 GY_LOAD_X:
         DCA     GYX_HI
-        DXCH    GY_HI
+        DXCH    GY_HI                   # Leaves zero: the axis before is done
+        DXCH    GYX_HI
+        DXCH    GTX_HI
         CA      GYX_SGN
         AD      P_GY_X
         TS      GY_SEL
-        CA      ZERO
-        TS      GYX_HI
-        TS      GYX_LO
 GY_OUT:
         QXCH    M_RET1
         RETURN
+
+P_GY_X:         OCT     01100
+P_GY_Y:         OCT     01200
 
 # ---- P40 for a keyed burn: 10 Hz, main thread ----
         ROUTINE P40EXTDV
@@ -3283,15 +3368,13 @@ P_582:          DEC     582
 P_K542:         DEC     8883            # 0.542 x 16384
 P_K825:         DEC     13524           # 0.82542 x 16384
 P_GY_MINUS:     OCT     00400
-P_GY_X:         OCT     01100
-P_GY_Y:         OCT     01200
 P_GY_Z:         OCT     01300
 P_INV23:        DEC     7123            # (1/2.3) x 16384
 P_BIT_STOP:     OCT     00002
 P_BIT_SPSLOW:   OCT     00004
 P_NOT_PTC:      OCT     77767
 P_ALM_1703:     OCT     01703
-
+${LOAD_BREAK_SOURCE}
 ${ENTRY_BANKS_SOURCE}
 `;
 

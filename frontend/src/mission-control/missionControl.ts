@@ -30,6 +30,7 @@ import {
   vecNormalize,
 } from "../physics";
 import { descentPad, lgcUplink } from "./descentTargeting";
+import { planEntry } from "./entryPlan";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
 import { DOI_ENGINE, referenceMission } from "./referenceMission";
@@ -41,6 +42,7 @@ import {
   targetLunarOrbitInsertion,
   targetTransearthInjection,
   targetTranslunarInjection,
+  predictEntry,
   type TargetedManeuver,
 } from "./targeting";
 
@@ -56,6 +58,12 @@ export type TrackedPhase =
 
 /** How long before a scheduled midcourse correction its PAD is worked out (s). */
 const MIDCOURSE_PAD_LEAD_SEC = 1_800;
+/** How long after the time for MCC-5 the way to entry is worked out, flown or not (s). */
+const AFTER_MIDCOURSE_SEC = 1_800;
+/** How often the predicted entry time is worked out again from tracking (s). */
+const ENTRY_LOOK_INTERVAL_SEC = 3_600;
+/** How long before entry the entry PAD and state vector go up (s). */
+const ENTRY_PAD_LEAD_SEC = 2.5 * 3600;
 /** Earliest translunar injection, ahead of the flight-plan time (s). */
 const TLI_SEARCH_LEAD_SEC = 3_000;
 
@@ -134,6 +142,10 @@ export class MissionControl {
   #descentAnswered = false;
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
+  /** Entry as last predicted from tracking, when that was, and whether the PAD has gone up. */
+  #entrySec: number | null = null;
+  #entryLookSec = -Infinity;
+  #entrySent = false;
 
   constructor(transmit: (message: GroundMessage, sentSec: number) => void) {
     this.#transmit = transmit;
@@ -183,9 +195,11 @@ export class MissionControl {
       case "RENDEZVOUS_COMPLETE":
         return this.#send("TEI", now, () => targetTransearthInjection(state, massKg));
       case "TRANSEARTH_COAST":
-        return this.#sendMidcourse("MCC5", now, FLIGHT_PLAN.mcc5Sec, () =>
+        this.#sendMidcourse("MCC5", now, FLIGHT_PLAN.mcc5Sec, () =>
           targetEntryCorridor(state, FLIGHT_PLAN.mcc5Sec, massKg)
         );
+        if (now >= FLIGHT_PLAN.mcc5Sec + AFTER_MIDCOURSE_SEC) this.#sendEntry(state);
+        return;
     }
   }
 
@@ -208,6 +222,22 @@ export class MissionControl {
     const pad = descentPad(state);
     if (pad.kind === "DESCENT_PAD") this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
     this.#transmit(pad, state.tSec);
+  }
+
+  /** Entry PAD for the crew and state vector for the CMC, from one tracking solution. */
+  #sendEntry(state: TrajectoryState): void {
+    if (this.#entrySent) return;
+    const now = state.tSec;
+    if (now >= this.#entryLookSec + ENTRY_LOOK_INTERVAL_SEC) {
+      this.#entryLookSec = now;
+      this.#entrySec = predictEntry(state)?.entry.tSec ?? null;
+    }
+    if (this.#entrySec === null || now < this.#entrySec - ENTRY_PAD_LEAD_SEC) return;
+    const plan = planEntry(state, this.#platform);
+    if (!plan) return;
+    this.#entrySent = true;
+    this.#transmit(plan.pad, state.tSec);
+    this.#transmit(plan.uplink, state.tSec);
   }
 
   #sendMidcourse(burn: BurnId, now: number, tIgnSec: number, solve: () => Solution | null): void {

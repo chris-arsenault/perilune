@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { LM5_DPS_FUEL_INITIAL_KG, LM5_DPS_OXIDIZER_INITIAL_KG } from "../physics";
-import { guardErasable } from "./cmcMemoryGuard.test-helper";
+import { guardCmcMemory } from "./cmcMemoryGuard.test-helper";
 import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
@@ -8,9 +8,9 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
   it("flies FULL_MISSION completely hands-off in AUTO from LC-39A T+0 through Launch, EPO, LVDC TLI, TD&E, Translunar Coast, MCC-2, LOI-1/2, LM Undocking, DOI, and LGC Powered Descent to LANDED_NOMINAL with ZERO resets", async () => {
     const lgcGuard = guardLgcMemory();
     onTestFinished(() => lgcGuard.remove());
-    const guard = guardErasable();
+    const cmc = guardCmcMemory();
+    onTestFinished(cmc.remove);
     const sim = new UnifiedMissionSimulation("FULL_MISSION");
-    guard.start();
     let snap = sim.getSnapshot();
 
     // 1. Initial pad state on LC-39A T+0
@@ -118,7 +118,8 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
         ) {
           sawLoi2 = true;
           // One computer from the pad to here, and nothing but its own program wrote its memory
-          expect(guard.stop()).toEqual({ writes: [], loads: 0 });
+          expect([...cmc.outsideWrites]).toEqual([]);
+          expect(cmc.powerUps).toBe(1);
         }
         if (snap.phase === "LM_UNDOCKING") {
           if (!sawLmUndocking) {
@@ -232,9 +233,14 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
 
     // Then home, on the trajectory this flight made for itself.
     const titles = new Set<string>();
+    let homeward = false;
     for (let iter = 0; iter < 60_000 && !snap.reentry?.splashedDown; iter++) {
       snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1.0);
       for (const e of snap.events) titles.add(e.title);
+      if (!homeward && snap.mission!.activeLeg === "RETURN") {
+        homeward = true;
+        cmc.startOver(); // Columbia's computer is still set up afresh after the rendezvous
+      }
       if ((iter + 1) % 40 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       if (titles.has("MCC-5 NOT FLOWN")) break;
     }
@@ -242,6 +248,10 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.phase).toBe("SPLASHDOWN");
     expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11);
     expect(snap.reentry!.peakGLoad).toBeLessThan(10);
+    expect(snap.reentry!.rangeToHornetM).toBeLessThan(5_000);
+    expect(homeward).toBe(true);
+    expect([...cmc.outsideWrites]).toEqual([]);
+    expect(cmc.powerUps).toBe(0);
   }, 600_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {

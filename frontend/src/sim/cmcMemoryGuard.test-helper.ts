@@ -1,95 +1,155 @@
-import { onTestFinished } from "vitest";
-import { AgcCpu } from "../agc";
+/**
+ * Catches anything that changes the CMC's memory other than the CMC's own program. Built like
+ * `lgcMemoryGuard.test-helper.ts`, which does the same for the LGC.
+ */
 
-/** Ways the hardware outside a computer moves it on, or feeds its counters. */
-const DOORS = [
-  "stepInstruction",
-  "advanceMcts",
-  "pressDskyKey",
-  "releaseDskyProceed",
-  "runClockOnly",
-  "setInputCounter",
-  "pulseInputCounter",
-];
+import { AgcAddr, AgcCpu } from "../agc";
+
+export interface CmcMemoryGuard {
+  /** Octal addresses of memory changed from outside, or of counters driven in a way no sensor does. */
+  readonly outsideWrites: Set<string>;
+  /** Counters given the simulator's own altitude, speed, range or countdown, for displays. */
+  readonly displayFeeds: Set<string>;
+  /** Times a CMC was switched on or restarted with cleared memory. */
+  powerUps: number;
+  /** Forget everything seen so far, and take each CMC's memory as it is now. */
+  startOver(): void;
+  remove(): void;
+}
+
+/** Counters that hardware sets to a value: gimbal angles, uplink, hand controller, drained gyros. */
+const SET_BY_HARDWARE: ReadonlySet<number> = new Set([
+  AgcAddr.CDUX,
+  AgcAddr.CDUY,
+  AgcAddr.CDUZ,
+  AgcAddr.INLINK,
+  AgcAddr.P_RHC,
+  AgcAddr.Q_RHC,
+  AgcAddr.R_RHC,
+  AgcAddr.GYROCMD,
+]);
+/** Counters that only take pulses: the accelerometers. */
+const PULSED_BY_HARDWARE: ReadonlySet<number> = new Set([
+  AgcAddr.PIPAX,
+  AgcAddr.PIPAY,
+  AgcAddr.PIPAZ,
+]);
+/** What the simulator still tells the CMC while the service module is on. */
+const DISPLAY_FEEDS: ReadonlySet<number> = new Set([
+  AgcAddr.OPTX,
+  AgcAddr.OPTY,
+  AgcAddr.RNRAD,
+  AgcAddr.RADARVEL,
+  AgcAddr.ALTM,
+]);
 
 /**
- * Watch every flight computer made from here on: its memory may change only through the calls
- * above. Anything else that writes to it is caught at the next call or by `result`, and a write
- * by the hardware that answers an output channel, while the computer runs, is caught as it ends.
+ * Watch every CMC that is switched on from now until `remove()`. Put it in place before the
+ * simulation is built, so that it also sees what listeners on the output channels do.
+ *
+ * A write that leaves the old value in place cannot be seen.
  */
-export function guardErasable() {
-  const writes = new Set<string>();
-  const lastSeen = new Map<AgcCpu, Uint16Array>(); // Eagle's computer is a second one
-  let watching = false;
-  let running = 0;
-  let loads = 0;
+export function guardCmcMemory(): CmcMemoryGuard {
+  const proto = AgcCpu.prototype;
 
-  const compare = (before: Uint16Array, now: Uint16Array): void => {
-    for (let a = 0; a < now.length; a++) {
-      if (now[a] !== before[a]) writes.add(`0o${a.toString(8)}`);
+  const {
+    loadRom,
+    advanceMcts,
+    stepInstruction,
+    runClockOnly,
+    setInputCounter,
+    pulseInputCounter,
+    onChannelWrite,
+  } = proto;
+  /** Memory as the computer or a permitted input last left it. */
+  const expected = new Map<AgcCpu, Uint16Array>();
+  let running = false;
+
+  const check = (cpu: AgcCpu, before: Uint16Array): void => {
+    const now = cpu.memory.erasable;
+    for (let i = 0; i < now.length; i++) {
+      if (now[i] !== before[i]) guard.outsideWrites.add(i.toString(8));
     }
   };
-  const remember = (cpu: AgcCpu): void => {
-    const copy = lastSeen.get(cpu);
-    if (copy) copy.set(cpu.memory.erasable);
-    else lastSeen.set(cpu, Uint16Array.from(cpu.memory.erasable));
+
+  /** Let the computer run, after checking that its memory is as it left it. */
+  const watch = <T>(cpu: AgcCpu, run: () => T): T => {
+    const before = expected.get(cpu);
+    if (running || !before) return run();
+    check(cpu, before);
+    running = true;
+    try {
+      return run();
+    } finally {
+      running = false;
+      before.set(cpu.memory.erasable);
+    }
   };
 
-  // Patched directly: a spy would keep a record of every instruction.
-  const proto = AgcCpu.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
-  const patch = (
-    name: string,
-    wrap: (cpu: AgcCpu, run: (...args: unknown[]) => unknown, args: unknown[]) => unknown
-  ): void => {
-    const real = proto[name];
-    proto[name] = function (this: AgcCpu, ...args: unknown[]) {
-      return wrap(this, (...given) => real.apply(this, given), args);
-    };
-    onTestFinished(() => {
-      proto[name] = real;
-    });
+  /** An input to a counter: expected if hardware can do it to that counter. */
+  const input = (cpu: AgcCpu, addr: number, allowed: ReadonlySet<number>, write: () => void) => {
+    const before = expected.get(cpu);
+    // Before the input hides it: has the cell been changed since it was last seen?
+    if (before && cpu.memory.erasable[addr] !== before[addr]) {
+      guard.outsideWrites.add(addr.toString(8));
+    }
+    write();
+    if (!before) return;
+    if (DISPLAY_FEEDS.has(addr)) guard.displayFeeds.add(addr.toString(8));
+    else if (!allowed.has(addr)) guard.outsideWrites.add(addr.toString(8));
+    before[addr] = cpu.memory.erasable[addr];
   };
-  for (const name of DOORS) {
-    patch(name, (cpu, run, args) => {
-      if (!watching || running > 0) return run(...args);
-      const seen = lastSeen.get(cpu);
-      if (seen) compare(seen, cpu.memory.erasable);
-      running += 1;
-      const result = run(...args);
-      running -= 1;
-      remember(cpu);
-      return result;
-    });
-  }
-  patch("onChannelWrite", (cpu, run, [listener]) => {
-    const answer = listener as (...args: unknown[]) => void;
-    return run((...args: unknown[]) => {
-      if (!watching) return answer(...args);
-      const before = Uint16Array.from(cpu.memory.erasable);
-      answer(...args);
-      compare(before, cpu.memory.erasable);
-    });
-  });
-  for (const name of ["loadRom", "reset"]) {
-    patch(name, (_cpu, run, args) => {
-      if (watching) loads += 1;
-      return run(...args);
-    });
-  }
-  const result = () => {
-    for (const [cpu, seen] of lastSeen) compare(seen, cpu.memory.erasable);
-    return { writes: [...writes], loads };
-  };
-  return {
-    start: () => {
-      watching = true;
+
+  const guard: CmcMemoryGuard = {
+    outsideWrites: new Set(),
+    displayFeeds: new Set(),
+    powerUps: 0,
+    startOver: () => {
+      guard.outsideWrites.clear();
+      guard.displayFeeds.clear();
+      guard.powerUps = 0;
+      for (const [cpu, before] of expected) before.set(cpu.memory.erasable);
     },
-    result,
-    /** The result, and an end to watching. */
-    stop: () => {
-      const found = result();
-      watching = false;
-      return found;
-    },
+    remove: () =>
+      Object.assign(proto, {
+        loadRom,
+        advanceMcts,
+        stepInstruction,
+        runClockOnly,
+        setInputCounter,
+        pulseInputCounter,
+        onChannelWrite,
+      }),
   };
+  proto.loadRom = function (rom) {
+    loadRom.call(this, rom);
+    if (!rom.name.includes("COLOSSUS")) return;
+    guard.powerUps++;
+    expected.set(this, this.memory.erasable.slice());
+  };
+  proto.advanceMcts = function (mcts) {
+    return watch(this, () => advanceMcts.call(this, mcts));
+  };
+  proto.runClockOnly = function (seconds) {
+    watch(this, () => runClockOnly.call(this, seconds));
+  };
+  proto.stepInstruction = function () {
+    return running ? stepInstruction.call(this) : watch(this, () => stepInstruction.call(this));
+  };
+  proto.setInputCounter = function (addr, value) {
+    input(this, addr, SET_BY_HARDWARE, () => setInputCounter.call(this, addr, value));
+  };
+  proto.pulseInputCounter = function (addr, pulses) {
+    input(this, addr, PULSED_BY_HARDWARE, () => pulseInputCounter.call(this, addr, pulses));
+  };
+  // Listeners run in the middle of an instruction, so what they change is checked on the spot.
+  proto.onChannelWrite = function (listener) {
+    return onChannelWrite.call(this, (event) => {
+      const before = expected.get(this);
+      before?.set(this.memory.erasable);
+      listener(event);
+      if (before) check(this, before);
+    });
+  };
+  return guard;
 }

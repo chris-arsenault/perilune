@@ -1,6 +1,6 @@
 /** DSKY key sequences and the timeline on which the scripted crew uses them. */
 
-import type { DskyKey, ManeuverPad, Vec3 } from "../contracts";
+import type { DskyKey, EntryPad, ManeuverPad, Vec3 } from "../contracts";
 
 /** `V37E 66E`: select P66 rate-of-descent. */
 export const SELECT_P66_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"];
@@ -65,12 +65,6 @@ export const SELECT_P62_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6
 /** `V37E 63E`: select P63 (Entry Initialization in the CMC, Braking Phase in the LGC). */
 export const SELECT_P63_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "3", "ENTR"];
 
-/** `V37E 64E`: select CMC Program P64 (Post-0.05G Entry Guidance). */
-export const SELECT_P64_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "4", "ENTR"];
-
-/** `V37E 67E`: select CMC Program P67 (Final Phase / Parachutes & Splashdown). */
-export const SELECT_P67_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "7", "ENTR"];
-
 /** `V37E 68E`: tell the LGC that the ship has landed. */
 export const SELECT_P68_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "8", "ENTR"];
 
@@ -91,6 +85,8 @@ export interface CrewProcedure {
   /** Mission time at which the first key is pressed (s). */
   missionTimeSec: number;
   keys: readonly DskyKey[];
+  /** A switch thrown at that time, besides any keys. */
+  action?: "SEPARATE_SM";
 }
 
 /**
@@ -142,14 +138,12 @@ export const ASCENT_PROCEDURES: readonly CrewProcedure[] = [
 /**
  * Dynamic Stage 5 TEI, Reentry & Splashdown DSKY procedure templates keyed by milestone.
  * Typed through real Block II CH15 / CH32 DSKY keystrokes by `AutomatedCrew` in `AUTO`.
+ * After separation the CMC steps from `P63` to `P67` on its own; the crew only calls up displays.
  */
 export const REENTRY_MILESTONE_KEYS = {
   P00_COAST_MONITOR: [...SELECT_P00_KEYS, ...MONITOR_N62_KEYS] as readonly DskyKey[],
   P61_ENTRY_PREP: SELECT_P61_KEYS,
   P62_SM_SEP: SELECT_P62_KEYS,
-  P63_ENTRY_INIT: [...SELECT_P63_KEYS, ...MONITOR_N64_KEYS] as readonly DskyKey[],
-  P64_ENTRY_GUID: [...SELECT_P64_KEYS, ...MONITOR_N64_KEYS] as readonly DskyKey[],
-  P67_FINAL_CHUTES: [...SELECT_P67_KEYS, ...MONITOR_N67_KEYS] as readonly DskyKey[],
   ENTRY_N64_MONITOR: MONITOR_N64_KEYS,
   FINAL_N67_MONITOR: MONITOR_N67_KEYS,
   PROCEED: PROCEED_KEYS,
@@ -173,6 +167,12 @@ function loadKeys(noun: string, values: readonly number[]): DskyKey[] {
 export function platformTorqueKeys(anglesDeg: Vec3): readonly DskyKey[] {
   const values = anglesDeg.map((deg) => Math.min(99_999, Math.max(-99_999, deg * 1_000)));
   return [...loadKeys("93", values), "VERB", "4", "2", "ENTR"];
+}
+
+/** Load the entry PAD's separation gimbal angles (`N22`) and start entry preparation (`P61`). */
+export function entryPadKeys(pad: EntryPad): readonly DskyKey[] {
+  const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
+  return [...loadKeys("22", angles), ...SELECT_P61_KEYS];
 }
 
 const FEET_PER_METRE = 1 / 0.3048;

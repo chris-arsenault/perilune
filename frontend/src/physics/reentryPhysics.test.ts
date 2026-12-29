@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  AgcChannelIds,
   CM_REENTRY_SPEC,
   DEG_TO_RAD,
   EARTH_OMEGA,
-  EARTH_RADIUS,
-  IDENTITY_QUAT,
   ZERO_VEC3,
   type Quat,
   type ReentryScenarioPreset,
@@ -13,16 +12,14 @@ import {
 import {
   buildCmEntryAttitudeEnu,
   CmReentryPhysicsEngine,
-  computeCmcEntryBankAngle,
+  createInitialCmRcsJets,
   evaluateCmAerodynamics,
   evaluateStagnationHeating,
   extractCmBankAngleRad,
-  predictRemainingEntryRangeM,
 } from "./reentryPhysics";
 import { flightPlanPad, returnCheckpoint } from "../mission-control";
 import {
   eciToRecoveryEnu,
-  getRecoveryEnuBasisEci,
   predictEntryInterfaceEci,
   RECOVERY_GRAVITY_FRAME,
   recoveryEnuToEci,
@@ -30,13 +27,11 @@ import {
 } from "./teiTargeting";
 import {
   eulerZYXToQuat,
-  mat3MulVec,
   quatInvRotateVec,
   vecAdd,
   vecDistance,
   vecDot,
   vecNormalize,
-  vecScale,
 } from "./vecMath";
 
 function quatDotAbs(a: Quat, b: Quat): number {
@@ -120,82 +115,33 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
     expect(Math.abs(burn.achievedDvMps - 0.05)).toBeLessThan(1e-4);
   });
 
-  it("captures and splashes down safely across the entire Apollo 11 entry corridor (-5.5 deg shallow, -6.48 deg nominal, -7.2 deg steep) with active bank reversals", () => {
-    const tEi = CM_REENTRY_SPEC.apollo11EiGetOffsetSec;
-    const gf = RECOVERY_GRAVITY_FRAME;
-    const basis = getRecoveryEnuBasisEci(tEi);
-    // 2,400 km is within reach of this guidance; the flight plan's 2,778 km is not yet.
-    const arcAngle = 2_400_000 / EARTH_RADIUS;
-    const rEi = EARTH_RADIUS + CM_REENTRY_SPEC.entryInterfaceAltM;
-    const posEnuM: Vec3 = [-rEi * Math.sin(arcAngle), 0, rEi * Math.cos(arcAngle) - EARTH_RADIUS];
-    const uLocal: Vec3 = [-Math.sin(arcAngle), 0, Math.cos(arcAngle)];
-    const tLocal: Vec3 = [Math.cos(arcAngle), 0, Math.sin(arcAngle)];
-    const posEciM = vecAdd(basis.originEciM, mat3MulVec(basis.rotMatEnuToEci, posEnuM));
-    const uEci = mat3MulVec(basis.rotMatEnuToEci, uLocal);
-    const tEci = mat3MulVec(basis.rotMatEnuToEci, tLocal);
+  it("rolls only while the CMC holds a jet valve open, and burns propellant for it", () => {
+    const entry = returnCheckpoint("ENTRY_INTERFACE");
+    const cm = new CmReentryPhysicsEngine({
+      missionTimeSec: entry.missionTimeSec,
+      getSec: entry.missionTimeSec,
+      positionEnuM: entry.positionM,
+      velocityEnuMps: entry.velocityMps,
+      attitude: entry.attitude,
+      angularVelocityBodyRadPerSec: ZERO_VEC3,
+      cmRcsPropellantKg: entry.cmRcsPropellantKg,
+    });
+    const roll = (step: ReturnType<typeof cm.step>) => step.state.angularVelocityBodyRadPerSec[2];
+    const still = cm.step(1);
+    expect(Math.abs(roll(still))).toBeLessThan(1e-3);
+    expect(still.reentry.cmRcsPropellantKg).toBe(entry.cmRcsPropellantKg);
 
-    for (const gammaDeg of [-5.5, -6.48, -7.2]) {
-      const gammaRad = gammaDeg * DEG_TO_RAD;
-      const vInertial = 11_030;
-      const velEciMps = vecAdd(
-        vecScale(tEci, vInertial * Math.cos(gammaRad)),
-        vecScale(uEci, vInertial * Math.sin(gammaRad))
-      );
-      const enu = eciToRecoveryEnu(posEciM, velEciMps, IDENTITY_QUAT, tEi);
-      // Offset crossrange slightly (+35 km North) on nominal to verify active lateral bank reversal
-      const startPos: Vec3 =
-        gammaDeg === -6.48 ? [enu.positionEnuM[0], 35_000, enu.positionEnuM[2]] : enu.positionEnuM;
-      const initAtt = buildCmEntryAttitudeEnu(
-        startPos,
-        enu.velocityEnuMps,
-        0,
-        CM_REENTRY_SPEC.trimAngleOfAttackDeg * DEG_TO_RAD,
-        gf
-      );
+    const jets = createInitialCmRcsJets().filter((j) => j.channel === AgcChannelIds.CHAN_ROLLJETS);
+    const rates = jets.map((jet) => {
+      const before = roll(cm.step(0));
+      return roll(cm.step(0.5, { rollJets: jet.bitMask })) - before;
+    });
+    expect(rates.some((rate) => rate > 0.01)).toBe(true);
+    expect(rates.some((rate) => rate < -0.01)).toBe(true);
+    expect(cm.step(0).reentry.cmRcsPropellantKg).toBeLessThan(entry.cmRcsPropellantKg);
+  });
 
-      const eng = new CmReentryPhysicsEngine({
-        missionTimeSec: 0,
-        getSec: tEi,
-        positionEnuM: startPos,
-        velocityEnuMps: enu.velocityEnuMps,
-        attitude: initAtt,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        cmRcsPropellantKg: CM_REENTRY_SPEC.cmRcsPropellantKg,
-      });
-
-      let res = eng.step(0.1);
-      let maxAltAfterDive = 0;
-      let passedPeakG = false;
-      let bankReversals = 0;
-      let lastSign = 0;
-      for (let i = 0; i < 4_000 && !res.reentry.splashedDown; i++) {
-        res = eng.step(0.4);
-        if (res.reentry.gLoad > 1.5) passedPeakG = true;
-        if (passedPeakG && res.reentry.earthAltitudeM > maxAltAfterDive) {
-          maxAltAfterDive = res.reentry.earthAltitudeM;
-        }
-        if (!res.reentry.drogueDeployed && Math.abs(res.reentry.commandedBankAngleDeg) > 15) {
-          const s = Math.sign(res.reentry.commandedBankAngleDeg);
-          if (lastSign !== 0 && s !== lastSign) bankReversals++;
-          lastSign = s;
-        }
-      }
-
-      expect(res.reentry.splashedDown).toBe(true);
-      // Must never skip back out of the atmosphere above Entry Interface
-      expect(maxAltAfterDive).toBeLessThan(CM_REENTRY_SPEC.entryInterfaceAltM);
-      expect(res.reentry.splashdownSpeedMps!).toBeGreaterThanOrEqual(8.5);
-      expect(res.reentry.splashdownSpeedMps!).toBeLessThanOrEqual(10.0);
-      expect(res.reentry.peakGLoad).toBeGreaterThan(2.5);
-      expect(res.reentry.peakGLoad).toBeLessThan(11.0);
-      if (gammaDeg === -6.48) {
-        expect(bankReversals).toBeGreaterThanOrEqual(1);
-        expect(res.reentry.rangeToHornetM).toBeLessThan(30_000);
-      }
-    }
-  }, 30_000);
-
-  it("enforces zero RCS thrust when propellant is depleted, monotonic drogueDeployFrac on early deployMains, and exact non-zero omega round-trip in resetFromExactEntryState", () => {
+  it("enforces zero RCS thrust when propellant is depleted and exact non-zero omega round-trip in resetFromExactEntryState", () => {
     const eiPreset = returnCheckpoint("ENTRY_INTERFACE");
 
     // 1. Depleted CM-RCS propellant -> zero firing jets & zero phantom torque
@@ -209,28 +155,13 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
       cmRcsPropellantKg: 0,
     });
     const dryRes = dryEng.step(0.2, {
-      commandedBankAngleRad: Math.PI * 0.5,
-      manualRcsTorqueBodyNm: [500, 500, 500],
+      rollJets: 0o77777,
+      pitchYawJets: 0o77777,
     });
     expect(dryRes.reentry.cmRcsPropellantKg).toBe(0);
     expect(dryRes.state.rcsJets.every((j) => !j.firing && j.thrustN === 0)).toBe(true);
 
-    // 2. Early deployMains before drogues inflate must NEVER jump drogueDeployFrac upward
-    const chutePreset = returnCheckpoint("CHUTES_SPLASHDOWN");
-    const earlyMainEng = new CmReentryPhysicsEngine({
-      missionTimeSec: chutePreset.missionTimeSec,
-      getSec: chutePreset.missionTimeSec,
-      positionEnuM: chutePreset.positionM,
-      velocityEnuMps: chutePreset.velocityMps,
-      attitude: chutePreset.attitude,
-      angularVelocityBodyRadPerSec: ZERO_VEC3,
-      cmRcsPropellantKg: chutePreset.cmRcsPropellantKg,
-    });
-    const rEarly = earlyMainEng.step(0.2, { deployMains: true });
-    expect(rEarly.reentry.mainChutesDeployed).toBe(true);
-    expect(rEarly.reentry.drogueDeployFrac).toBe(0);
-
-    // 3. Non-zero angularVelocityBodyEciRadPerSec round-trip in resetFromExactEntryState
+    // 2. Non-zero angularVelocityBodyEciRadPerSec round-trip in resetFromExactEntryState
     const tEi = CM_REENTRY_SPEC.apollo11EiGetOffsetSec;
     const eciState = recoveryEnuToEci(
       eiPreset.positionM,
@@ -267,7 +198,7 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
     expect(Math.abs(offTrackEng.getSnapshot().state.crossrangeToTargetM)).toBeGreaterThan(20_000);
   });
 
-  it("flies each return checkpoint, and ENTRY_INTERFACE & CHUTES_SPLASHDOWN to splashdown", () => {
+  it("starts each return checkpoint where it should, and drops CHUTES_SPLASHDOWN into the sea", () => {
     const presets: readonly ReentryScenarioPreset[] = [
       "TEI_FULL",
       "TRANSEARTH_COAST",
@@ -321,6 +252,8 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
           cmRcsPropellantKg: init.cmRcsPropellantKg,
         });
 
+        // Without a computer to steer it the entry goes nowhere useful: `entryGuidance.test.ts`.
+        if (preset === "ENTRY_INTERFACE") continue;
         let stepRes = eng.step(0.1);
         for (let i = 0; i < 3_000 && !stepRes.reentry.splashedDown; i++) {
           stepRes = eng.step(0.4);
@@ -328,30 +261,9 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
         expect(stepRes.reentry.splashedDown).toBe(true);
         expect(stepRes.reentry.splashdownSpeedMps!).toBeGreaterThanOrEqual(8.5);
         expect(stepRes.reentry.splashdownSpeedMps!).toBeLessThanOrEqual(10.0);
-        if (preset === "ENTRY_INTERFACE") {
-          expect(stepRes.reentry.peakGLoad).toBeGreaterThanOrEqual(4.5);
-          expect(stepRes.reentry.peakGLoad).toBeLessThanOrEqual(8.5);
-        }
       }
     }
   }, 30_000);
-
-  // Entry guidance cannot yet stretch to the flight plan's 2,778 km; it splashes about 155 km away.
-  it.fails("reaches the ship from the planned entry", () => {
-    const entry = returnCheckpoint("ENTRY_INTERFACE");
-    const cm = new CmReentryPhysicsEngine({
-      missionTimeSec: entry.missionTimeSec,
-      getSec: entry.missionTimeSec,
-      positionEnuM: entry.positionM,
-      velocityEnuMps: entry.velocityMps,
-      attitude: entry.attitude,
-      angularVelocityBodyRadPerSec: ZERO_VEC3,
-      cmRcsPropellantKg: entry.cmRcsPropellantKg,
-    });
-    let step = cm.step(0.1);
-    for (let i = 0; i < 3_000 && !step.reentry.splashedDown; i++) step = cm.step(0.4);
-    expect(step.reentry.rangeToHornetM).toBeLessThan(30_000);
-  });
 
   it("guards every public targeting & reentry function cleanly against NaN / Infinity / degenerate inputs", () => {
     const nanVec: Vec3 = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
@@ -373,15 +285,8 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
     const heatBad = evaluateStagnationHeating(Number.NaN, Number.POSITIVE_INFINITY, -1);
     expect(heatBad.totalWcm2).toBe(0);
 
-    const rangeBad = predictRemainingEntryRangeM(Number.NaN, Number.NaN, Number.NaN, Number.NaN);
-    expect(Number.isFinite(rangeBad.rangeM)).toBe(true);
-
-    const gf = RECOVERY_GRAVITY_FRAME;
-    const guidBad = computeCmcEntryBankAngle(nanVec, nanVec, Number.NaN, 1, gf);
-    expect(Number.isFinite(guidBad.commandedBankAngleRad)).toBe(true);
-
     const engine = new CmReentryPhysicsEngine();
-    const stepBad = engine.step(Number.NaN, { commandedBankAngleRad: Number.NaN });
+    const stepBad = engine.step(Number.NaN, { rollJets: Number.NaN });
     assertFiniteVec3(stepBad.state.positionEnuM);
     expect(Number.isFinite(stepBad.reentry.earthAltitudeM)).toBe(true);
 

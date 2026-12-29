@@ -1,11 +1,12 @@
-/** The crew's copy of the burns read up to them. A later PAD for a burn replaces an earlier one. */
+/** The crew's copy of the PADs read up to them. A later PAD replaces an earlier one. */
 
-import type { BurnId, DescentPad, GroundMessage, ManeuverPad } from "../contracts";
+import type { BurnId, DescentPad, EntryPad, GroundMessage, ManeuverPad } from "../contracts";
 
 export class PadBook {
   readonly #pads = new Map<BurnId, ManeuverPad>();
   readonly #ruledOut = new Set<BurnId>();
   #descent: DescentPad | null = null;
+  #entry: EntryPad | null = null;
 
   public copy(message: GroundMessage): void {
     if (message.kind === "MANEUVER_PAD") {
@@ -16,6 +17,8 @@ export class PadBook {
       this.#ruledOut.add(message.burn);
     } else if (message.kind === "DESCENT_PAD") {
       this.#descent = message;
+    } else if (message.kind === "ENTRY_PAD") {
+      this.#entry = message;
     }
   }
 
@@ -25,6 +28,10 @@ export class PadBook {
 
   public pad(burn: BurnId): ManeuverPad | null {
     return this.#pads.get(burn) ?? null;
+  }
+
+  public entryPad(): EntryPad | null {
+    return this.#entry;
   }
 
   /** Whether Mission Control has answered for this burn, with a PAD or without one. */

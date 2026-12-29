@@ -1,12 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgcAddr, AgcCpu } from "../agc";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DskyKey, GroundMessage, ObservatorySnapshot, SimCommand } from "../contracts";
 import { DockingPilot } from "../crew";
-import { buildColossusCislunarRom } from "../fsw";
 import { SaturnVLvdc } from "../lvdc";
 import { quatRotateVec, vecDot, vecNorm, vecNormalize } from "../physics";
 import { RadioLink } from "../radio";
-import { guardErasable } from "./cmcMemoryGuard.test-helper";
+import { guardCmcMemory } from "./cmcMemoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 /** Every event title seen, and its detail. */
@@ -41,12 +39,13 @@ describe("from the pad to translunar coast", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("flies on one computer that nothing outside it writes to", () => {
-    const guard = guardErasable();
+    const guard = guardCmcMemory();
+    onTestFinished(guard.remove);
     const sim = new UnifiedMissionSimulation("FULL_MISSION");
-    guard.start();
     const { snap, log } = fly(sim, (s) => s.phase === "TRANSLUNAR_COAST", 11_500);
 
-    expect(guard.result()).toEqual({ writes: [], loads: 0 });
+    expect([...guard.outsideWrites]).toEqual([]);
+    expect(guard.powerUps).toBe(1);
     expect(snap.phase).toBe("TRANSLUNAR_COAST");
     expect(snap.cislunar?.stackConfig).toBe("CSM_LM_DOCKED");
     expect(snap.agc.restartCount).toBe(0);
@@ -63,42 +62,6 @@ describe("from the pad to translunar coast", () => {
     }
     expect(log.get("MISSION CONTROL — INJECTION TRACKED")).toMatch(/^0\.\d m\/s/);
   }, 240_000);
-});
-
-describe("the guard on the computer's memory", () => {
-  it("notices a write from outside", () => {
-    const guard = guardErasable();
-    const cpu = new AgcCpu();
-    guard.start();
-    cpu.runClockOnly(1);
-    cpu.memory.erasable[0o600] = 5;
-    cpu.runClockOnly(1);
-    expect(guard.result().writes).toEqual(["0o600"]);
-  });
-
-  it("notices one in a counter or register cell, and one with no call after it", () => {
-    const guard = guardErasable();
-    const cpu = new AgcCpu();
-    guard.start();
-    cpu.setInputCounter(AgcAddr.PIPAZ, 7);
-    expect(guard.result().writes).toEqual([]);
-    cpu.memory.erasable[AgcAddr.TIME1] = 9;
-    expect(guard.result().writes).toEqual(["0o25"]);
-  });
-
-  it("notices one made while the computer runs", () => {
-    const guard = guardErasable();
-    const cpu = new AgcCpu();
-    cpu.loadRom(buildColossusCislunarRom());
-    let answered = 0;
-    cpu.onChannelWrite(() => {
-      if (answered++ === 0) cpu.memory.erasable[0o777] = 5;
-    });
-    guard.start();
-    cpu.advanceMcts(20_000);
-    expect(answered).toBeGreaterThan(0);
-    expect(guard.result().writes).toContain("0o777");
-  });
 });
 
 describe("translunar injection is flown from the target the LVDC received", () => {

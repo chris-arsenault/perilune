@@ -184,14 +184,7 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     expect(finalR.splashedDown).toBe(true);
     expect(finalR.splashdownSpeedMps).not.toBeNull();
     expect(finalR.splashdownSpeedMps!).toBeLessThan(11.0);
-    // Entry guidance does not reliably reach the ship yet: the log must tell which it was.
-    const missKm = Math.round(finalR.rangeToHornetM / 1_000);
-    const landing = snap.events.find((e) => e.title.startsWith("SPLASHDOWN"));
-    expect(landing?.title).toBe(
-      finalR.rangeToHornetM <= 25_000
-        ? "SPLASHDOWN — USS HORNET RECOVERY ZONE"
-        : `SPLASHDOWN — ${missKm} KM FROM USS HORNET`
-    );
+    expect(finalR.rangeToHornetM).toBeLessThan(5_000);
     expect(snap.vehicle.dps.ignited).toBe(false);
 
     // Verify MANUAL & ENGINE_STOP safety during TEI_BURN and ENTRY_INTERFACE
@@ -273,7 +266,7 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     expect(snap.phase).toBe("SPLASHDOWN");
     expect(snap.reentry!.splashedDown).toBe(true);
     expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11.0);
-    expect(snap.events.some((e) => /KM FROM USS HORNET/.test(e.title))).toBe(true);
+    expect(snap.reentry!.rangeToHornetM).toBeLessThan(5_000);
     expect(maxTempK).toBeGreaterThan(2_200);
     expect(sawBlackout).toBe(true);
     expect(seenProgs.has("63")).toBe(true);

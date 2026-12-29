@@ -1,13 +1,15 @@
 /**
  * Clean-room Block II flight software of Apollo 11's Command Module Computer: `COLOSSUS-249`,
  * written in real Block II `.agc` assembly. One ROM serves the whole flight. It is assembled
- * from four source modules:
+ * from five source modules:
  *
  * - this file: executive, interrupts, display and keyboard, `P00`, the autopilot, platform
  *   torquing, `P30`/`P40` burns keyed in by the crew, and the entry programs' displays;
  * - `colossusLaunchSource.ts`: `P11` and its navigation, guidance and TVC autopilot;
  * - `colossusInjectionSource.ts`: `P15` translunar injection and `P20` docking;
- * - `keyedBurnSource.ts`: data loads and the ignition countdown, shared with Luminary.
+ * - `keyedBurnSource.ts`: data loads and the ignition countdown, shared with Luminary;
+ * - `entrySource.ts`: `P61`..`P67`, the entry autopilot and the state-vector uplink (banks
+ *   `0o30`..`0o36`, erasable from `0o1000`).
  *
  * Bank map:
  * - Unswitched erasable `0o0061`..`0o0315`, plus `P11`'s own cells from `0o0600`.
@@ -30,6 +32,8 @@ import { AGC_PIPA_PULSE_MPS, type AgcRomImage } from "../contracts";
 import { COLOSSUS_INJECTION_SOURCE } from "./colossusInjectionSource";
 import { COLOSSUS_LAUNCH_SOURCE, LAUNCH_ONLY_ERASABLE } from "./colossusLaunchSource";
 import { CMC_BODY_AXES_SOURCE } from "./bodyAxesSource";
+import { EQUATION_ROUTINES_SOURCE } from "./dpEquations";
+import { ENTRY_BANKS_SOURCE, ENTRY_DISPATCH_SOURCE, ENTRY_EQUATES } from "./entrySource";
 import {
   CMC_POINTING_SOURCE,
   IGNITION_COUNTDOWN_SOURCE,
@@ -111,6 +115,8 @@ export const CISLUNAR_THC_BITS = {
 
 /** Channel `0o30` (`CHAN_MODE_FLAGS`) active-low discrete input bitmasks (`0 = asserted`, `1 = off`). */
 export const CISLUNAR_MODE_BITS = {
+  /** Bit 0: Command module separated from the service module (`0 = separated`). */
+  CM_SM_SEPARATED: 0o00001,
   /** Bit 1: Crew ENGINE STOP discrete (`0 = stop`). */
   ENG_STOP: 0o00002,
   /** Bits 3..2: 2-bit control mode (`0=PGNS_AUTO, 1=ATT_HOLD, 2=P66_ROD, 3=MANUAL_DIRECT`). */
@@ -154,6 +160,8 @@ export const CISLUNAR_SUBPHASE = {
   EXT_SLEW: 16,
   /** P40 for a keyed burn: SPS thrusting until the keyed velocity is gained. */
   EXT_BURN: 17,
+  /** P65: the loft after the first pull-out. */
+  ENTRY_LOFT: 18,
 } as const;
 
 /** Executive resource pools for Colossus 249 Cislunar. */
@@ -478,6 +486,7 @@ export const COLOSSUS_CISLUNAR_SOURCE: string = `
 # ERASABLE CORE SYMBOL MAP (Unswitched E0)
 # ==============================================================================
 ${generateCislunarErasableEquates()}
+${ENTRY_EQUATES}
 
 # ==============================================================================
 # BANK 02 (FIXED-FIXED 0o4000..0o5777): GOJAM, VECTORS, EXEC, BAILOUT, ISRs
@@ -519,7 +528,7 @@ VEC_K2: RESUME                          # 0o4030: KEYRUPT2
         NOOP
         NOOP
         NOOP
-VEC_UP: RESUME                          # 0o4034: UPRUPT
+VEC_UP: TCF     ISR_UP                  # 0o4034: UPRUPT (state-vector uplink)
         NOOP
         NOOP
         NOOP
@@ -641,6 +650,8 @@ EXEC_RUN_SERV:
         CA      BB_BANK23
         TS      FB
         TC      INJ_ENTRY
+        # Dispatch the entry programs (Banks 30-34)
+        TC      ENTRYJOB_ENTRY
         # Dispatch SERVICER Part 2: P00 and entry program states, display registers (Bank 05)
         CA      BB_BANK05
         TS      FB
@@ -920,6 +931,14 @@ M_958:          DEC     958
 M_BIT15:        OCT     40000
 
 # ==============================================================================
+# BANK 02 again, from 0o5000: entry dispatch, UPRUPT and arithmetic any bank can call
+# ==============================================================================
+        BANK    02
+        SETLOC  5000
+${ENTRY_DISPATCH_SOURCE}
+${EQUATION_ROUTINES_SOURCE}
+
+# ==============================================================================
 # BANK 04 (SWITCHED 0o2000..0o3777): CNAVINT (10 Hz PIPA VG & SENSOR READER)
 # ==============================================================================
         BANK    04
@@ -1084,6 +1103,10 @@ CG_DISPATCH:
         BZF     SP_P67_FINAL            # 14: P67 Final Phase / Chutes & Splashdown
         AD      GM_ONE
         BZF     SP_P30_EXTDV            # 15: P30 External Delta-V Prep
+        AD      GM_ONE
+        AD      GM_ONE
+        AD      GM_ONE
+        BZF     SP_P65_LOFT             # 18: P65 Up-Control
         TCF     CG_UPDATE_DSKY          # 16, 17: P40 for a keyed burn runs in Bank 10
 
 # ------------------------------------------------------------------------------
@@ -1135,6 +1158,9 @@ SP_P63_INIT:
         TCF     SP_ENTRY_PASSIVE
 SP_P64_GUID:
         CA      G_P64
+        TCF     SP_ENTRY_PASSIVE
+SP_P65_LOFT:
+        CA      G_P65
         TCF     SP_ENTRY_PASSIVE
 SP_P67_FINAL:
         CA      G_P67
@@ -1194,6 +1220,17 @@ CG_DSKY_NORM:
 
 CG_FMT_N62:
         # NOUN 62 (Velocity/Altitude Monitor: R1=Speed m/s, R2=Alt km, R3=Moon Range 100 km)
+        CA      EN_SEP
+        BZF     CG_N62_SM
+        CA      EN_SHOWV                # On its own the capsule has only the CMC's navigation
+        TS      DSKY_R1
+        CA      EN_SHOWK
+        TS      DSKY_R2
+        CA      ZERO
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+CG_N62_SM:
         CA      SENS_VEL_MPS
         TS      DSKY_R1
         CA      SENS_ALT_KM
@@ -1204,12 +1241,12 @@ CG_FMT_N62:
         RETURN
 
 CG_FMT_N64:
-        # NOUN 64 (Entry Monitor: R1=G-Load x10 [OPTY], R2=Earth Speed m/s [RADARVEL], R3=Range-to-Hornet km [INLINK])
-        CA      SENS_OPTY
+        # NOUN 64 (Entry Monitor from the CMC's navigation: R1=drag G x10, R2=speed m/s, R3=range to go km)
+        CA      EN_SHOWG
         TS      DSKY_R1
-        CA      SENS_VEL_MPS
+        CA      EN_SHOWV
         TS      DSKY_R2
-        CA      SENS_MOON_100K
+        CA      EN_SHOWR
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
@@ -1233,12 +1270,12 @@ CG_FMT_N65:
         RETURN
 
 CG_FMT_N67:
-        # NOUN 67 (Final Phase Monitor: R1=Range-to-Hornet km [INLINK], R2=Alt 0.1 km [RNRAD], R3=Speed m/s [RADARVEL])
-        CA      SENS_MOON_100K
+        # NOUN 67 (Final Phase Monitor from the CMC's navigation: R1=range to go km, R2=altitude 0.1 km, R3=speed m/s)
+        CA      EN_SHOWR
         TS      DSKY_R1
-        CA      SENS_ALT_KM
+        CA      EN_SHOWH
         TS      DSKY_R2
-        CA      SENS_VEL_MPS
+        CA      EN_SHOWV
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
@@ -1267,6 +1304,7 @@ G_P62:          DEC     62
 G_P63:          DEC     63
 G_P64:          DEC     64
 G_P67:          DEC     67
+G_P65:          DEC     65
 GM_N62:         DEC     -62
 GM_N64:         DEC     -64
 GM_N65:         DEC     -65
@@ -1396,6 +1434,9 @@ CD_GUIDED:
 
         # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6 or >= 9) -> zero SM/TVC actuators
         CA      SUBPHASE
+        AD      DM_SP_P62
+        BZF     CD_P62
+        CA      SUBPHASE
         AD      DM_SP_COAST
         BZF     CD_COAST
         CA      SUBPHASE
@@ -1405,6 +1446,10 @@ CD_GUIDED:
         AD      DM_EXT_OFS
         BZF     CD_NOT_ENTRY            # 16, 17: P40 for a keyed burn
         BZMF    CD_ZERO_ACT
+        TCF     CD_NOT_ENTRY
+CD_P62:
+        CA      HAVE_ATT                # P62: hold the keyed separation attitude, if there is one
+        BZF     CD_ZERO_ACT
 CD_NOT_ENTRY:
 
         # 4. Powered Flight (ENG_IGN_FLG != 0) -> TVC Pitch/Yaw + Roll Hold
@@ -1703,6 +1748,10 @@ CD_ZERO_ACT:
 
 # ---- Pack All Hardware Output Channels (CH05, CH06, CH12, CH13) ----
 CD_PACK_OUT:
+        CA      EN_SEP                  # The entry autopilot owns CH05 and CH06 once separated
+        BZF     CD_PACK_SM
+        TCF     CD_PACK_SPS
+CD_PACK_SM:
         # 1. CH05 (CHAN_PYJETS): Pitch RCS (bits 6..0) | Yaw RCS (bits 13..7)
         CA      RCS_P_INT
         TC      CD_TO_7BIT
@@ -1727,6 +1776,7 @@ CD_PACK_OUT:
         AD      I_TMP0
         WRITE   CHAN_ROLLJETS
 
+CD_PACK_SPS:
         # 3. CH12 (CHAN_GIMBAL_CMD): Pitch TVC (bits 6..0) | ENG_ID (8..7) | IGN (9) | PTC (10)
         CA      GIMB_P_INT
         TC      CD_TO_7BIT
@@ -2061,6 +2111,7 @@ DM_SP_TDE:      DEC     ${-CISLUNAR_SUBPHASE.TDE}
 DM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 DM_SP_ORBIT:    DEC     ${-CISLUNAR_SUBPHASE.LUNAR_ORBIT}
 DM_SP_P30:      DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
+DM_SP_P62:      DEC     ${-CISLUNAR_SUBPHASE.SM_SEP}
 DM_EXT_OFS:     DEC     ${CISLUNAR_SUBPHASE.LUNAR_ORBIT - CISLUNAR_SUBPHASE.EXT_SLEW}
 
 # ==============================================================================
@@ -2967,11 +3018,11 @@ GY_LAST:
         CA      ZERO
         TS      GY_LO
 GY_SEND:
-        CA      M_TMP0
-        TS      GYROCMD
-        CA      PYRO_CH14
+        CA      PYRO_CH14               # Axis and enable first: the counter drains at any moment
         AD      GY_SEL
         WRITE   CHAN_DPS_THROTTLE
+        CA      M_TMP0
+        TS      GYROCMD
         TCF     GY_OUT
 
 GY_NEXT:
@@ -3205,6 +3256,8 @@ P_BIT_STOP:     OCT     00002
 P_BIT_SPSLOW:   OCT     00004
 P_NOT_PTC:      OCT     77767
 P_ALM_1703:     OCT     01703
+
+${ENTRY_BANKS_SOURCE}
 `;
 
 let cachedColossusCislunarRom: AgcRomImage | null = null;

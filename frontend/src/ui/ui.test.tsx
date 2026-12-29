@@ -5694,25 +5694,34 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
     );
     expect(buildCrewBannerPopup(null).what).toContain("FLIGHT");
 
-    // 3. ControlPanel disables ENG STOP as NO MAIN ENG after SM Jettison
+    // 3. ControlPanel offers the SEP switches, then disables ENG STOP as NO MAIN ENG after SM Jettison
     const onCmd = vi.fn();
-    act(() => {
-      root.render(
-        <ObservatoryPopupProvider openDelayMs={0}>
-          <ControlPanel
-            operationMode="MANUAL"
-            controlMode="PGNS_ATT_HOLD"
-            perturbations={makeMockSnapshot().perturbations}
-            stick={{ pitch: 0, roll: 0, yaw: 0 }}
-            dps={vehicle.dps}
-            klumpp={makeMockSnapshot().klumpp}
-            stageId="TEI_REENTRY_SPLASHDOWN"
-            smJettisoned={true}
-            onCommand={onCmd}
-          />
-        </ObservatoryPopupProvider>
-      );
-    });
+    const renderReturnControls = (smJettisoned: boolean) =>
+      act(() => {
+        root.render(
+          <ObservatoryPopupProvider openDelayMs={0}>
+            <ControlPanel
+              operationMode="MANUAL"
+              controlMode="PGNS_ATT_HOLD"
+              perturbations={makeMockSnapshot().perturbations}
+              stick={{ pitch: 0, roll: 0, yaw: 0 }}
+              dps={vehicle.dps}
+              klumpp={makeMockSnapshot().klumpp}
+              stageId="TEI_REENTRY_SPLASHDOWN"
+              smJettisoned={smJettisoned}
+              onCommand={onCmd}
+            />
+          </ObservatoryPopupProvider>
+        );
+      });
+    const sepButton = () =>
+      container.querySelector<HTMLButtonElement>('[data-testid="btn-separate-sm"]');
+    renderReturnControls(false);
+    act(() => sepButton()!.click());
+    expect(onCmd).toHaveBeenCalledWith({ type: "SEPARATE_SM" });
+    onCmd.mockClear();
+    renderReturnControls(true);
+    expect(sepButton()).toBeNull();
     const engStopBtn = container.querySelector(
       '[data-testid="btn-engine-stop"]'
     ) as HTMLButtonElement;

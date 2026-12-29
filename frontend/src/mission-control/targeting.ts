@@ -392,7 +392,7 @@ export function targetDescentOrbit(
 }
 
 /** Inertial unit vector to the recovery ship. */
-function recoveryShipDirection(tSec: number): Vec3 {
+export function recoveryShipDirection(tSec: number): Vec3 {
   const lat = PACIFIC_RECOVERY_FRAME.latDeg * DEG_TO_RAD;
   const lon =
     GREENWICH_SIDEREAL_ANGLE_AT_LIFTOFF_RAD +

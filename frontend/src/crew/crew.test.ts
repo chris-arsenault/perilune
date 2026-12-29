@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { DapAxisPhasePlane, DskyKey } from "../contracts";
+import type { DapAxisPhasePlane, DskyKey, EntryPad } from "../contracts";
 import {
   ALARM_REACTION_SEC,
   ASCENT_CREW_TAPE,
   ASCENT_MILESTONE_KEYS,
   ASCENT_PROCEDURES,
   AutomatedCrew,
+  entryPadKeys,
   buildAscentCrewCallout,
   buildContinuousCrewCallout,
   buildReentryCrewCallout,
@@ -24,7 +25,6 @@ import {
   MONITOR_N40_KEYS,
   MONITOR_N62_KEYS,
   MONITOR_N64_KEYS,
-  MONITOR_N67_KEYS,
   MONITOR_N68_KEYS,
   MONITOR_N76_KEYS,
   MONITOR_N81_KEYS,
@@ -35,12 +35,8 @@ import {
   SELECT_P32_KEYS,
   SELECT_P34_KEYS,
   SELECT_P35_KEYS,
-  SELECT_P00_KEYS,
   SELECT_P61_KEYS,
   SELECT_P62_KEYS,
-  SELECT_P63_KEYS,
-  SELECT_P64_KEYS,
-  SELECT_P67_KEYS,
   SELECT_P68_KEYS,
 } from "./index";
 
@@ -213,52 +209,50 @@ describe("AutomatedCrew", () => {
     ]);
   });
 
-  it("executes the dynamic REENTRY_MILESTONE_KEYS (P00/N62 -> P61 -> P62 -> P63/N64 -> P64/N64 -> P67/N67)", () => {
+  it("works the entry PAD: P61 with the separation angles, P62, the SEP switches, then displays", () => {
+    const pad: EntryPad = {
+      kind: "ENTRY_PAD",
+      tSeparationSec: 130,
+      gyroTorqueDeg: [0, 0, 0],
+      gimbalDeg: [0, 263.3, 315],
+      tEntryInterfaceSec: 957,
+      speedMps: 11_036,
+      flightPathDeg: -6.56,
+      rangeToGoM: 2_778_000,
+    };
     const crew = new AutomatedCrew([]);
     crew.resetDynamic(100);
+    crew.scheduleProcedure({ id: "p61", missionTimeSec: 101, keys: entryPadKeys(pad) });
     crew.scheduleProcedure({
-      id: "reentry-coast",
-      missionTimeSec: 101,
-      keys: REENTRY_MILESTONE_KEYS.P00_COAST_MONITOR,
-    });
-    crew.scheduleProcedure({
-      id: "reentry-p61",
-      missionTimeSec: 110,
-      keys: REENTRY_MILESTONE_KEYS.P61_ENTRY_PREP,
-    });
-    crew.scheduleProcedure({
-      id: "reentry-p62",
+      id: "p62",
       missionTimeSec: 115,
       keys: REENTRY_MILESTONE_KEYS.P62_SM_SEP,
     });
+    crew.scheduleProcedure({ id: "sep", missionTimeSec: 130, keys: [], action: "SEPARATE_SM" });
     crew.scheduleProcedure({
-      id: "reentry-p63",
-      missionTimeSec: 120,
-      keys: REENTRY_MILESTONE_KEYS.P63_ENTRY_INIT,
-    });
-    crew.scheduleProcedure({
-      id: "reentry-p64",
-      missionTimeSec: 130,
-      keys: REENTRY_MILESTONE_KEYS.P64_ENTRY_GUID,
-    });
-    crew.scheduleProcedure({
-      id: "reentry-p67",
-      missionTimeSec: 140,
-      keys: REENTRY_MILESTONE_KEYS.P67_FINAL_CHUTES,
+      id: "n64",
+      missionTimeSec: 131,
+      keys: REENTRY_MILESTONE_KEYS.ENTRY_N64_MONITOR,
     });
 
-    const keys = run(crew, 100, 150);
-    expect(keys.map((k) => k.key)).toEqual([
-      ...SELECT_P00_KEYS,
-      ...MONITOR_N62_KEYS,
+    const keys: string[] = [];
+    let separatedSec = 0;
+    for (let t = 100; t < 140; t += 0.025) {
+      for (const action of crew.step({ missionTimeSec: t, progLampLit: false })) {
+        if (action.type === "SEPARATE_SM") separatedSec = t;
+        if (action.type === "DSKY_KEY") keys.push(action.key);
+      }
+    }
+    expect(separatedSec).toBeCloseTo(130, 1);
+    const angle = (digits: string) => ["PLUS", ...digits, "ENTR"];
+    expect(keys).toEqual([
+      ...["VERB", "2", "5", "NOUN", "2", "2", "ENTR"],
+      ...angle("00000"),
+      ...angle("26330"),
+      ...angle("31500"),
       ...SELECT_P61_KEYS,
       ...SELECT_P62_KEYS,
-      ...SELECT_P63_KEYS,
       ...MONITOR_N64_KEYS,
-      ...SELECT_P64_KEYS,
-      ...MONITOR_N64_KEYS,
-      ...SELECT_P67_KEYS,
-      ...MONITOR_N67_KEYS,
     ]);
   });
 });

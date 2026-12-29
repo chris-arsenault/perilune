@@ -503,6 +503,21 @@ export function ControlPanel({
                 P66
               </button>
             )}
+            {stageId === "TEI_REENTRY_SPLASHDOWN" && !smJettisoned && (
+              <button
+                type="button"
+                className="obs-btn obs-btn--xxs obs-btn--crimson"
+                onClick={() => onCommand({ type: "SEPARATE_SM" })}
+                data-testid="btn-separate-sm"
+                {...explain(
+                  "btn-separate-sm",
+                  () => buildManualActionPopup("SEPARATE_SM", controlMode, stageId),
+                  "right"
+                )}
+              >
+                CM/SM SEP
+              </button>
+            )}
             <button
               type="button"
               className={`obs-btn obs-btn--xxs ${smJettisoned ? "obs-btn--disabled" : "obs-btn--crimson"}`}

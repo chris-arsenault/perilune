@@ -9,6 +9,7 @@ import {
   type ManeuverPad,
 } from "../contracts";
 import {
+  ASCENT_ERASABLE,
   buildColossusCislunarRom,
   buildColossusLaunchRom,
   buildLuminaryRom,
@@ -25,9 +26,12 @@ import {
   LAUNCH_MODE_BITS,
   metersToAgcPosDP,
   MODE_FLAG_BITS,
+  ORBIT_NAV_ERASABLE,
   RADAR_CTRL_BITS,
   radToCduWord,
 } from "./index";
+
+import { INTERPRETER_ERASABLE } from "./interpreterSource";
 
 describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
   it("assembles cleanly with zero errors and populates AgcSourceMap across all routines", () => {
@@ -352,7 +356,7 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
 
   it("selects P12 on the surface and keeps the descent engine off", () => {
     const { cpu, key } = onTheMoon();
-    key("V37E12E");
+    key("V37E68EV37E12E");
     cpu.advanceMcts(200_000);
     const { prog, lamps } = cpu.dsky.getState();
     expect(prog).toBe("12");
@@ -362,10 +366,29 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(fromAgc15(cpu.memory.erasable[FSW_ERASABLE.RESTART_CNT])).toBe(0);
   });
 
+  it("gives no two programs the same memory cell", () => {
+    const blocks = [ORBIT_NAV_ERASABLE, ASCENT_ERASABLE, INTERPRETER_ERASABLE];
+    const cells = blocks.flatMap((block) => Object.values(block) as number[]);
+    expect(new Set(cells).size).toBe(cells.length);
+    const own = new Set<number>(cells);
+    expect(Object.values(FSW_ERASABLE).filter((cell) => own.has(cell))).toEqual([]);
+  });
+
+  it("refuses P12 and P00 until the crew has confirmed the landing", () => {
+    for (const program of ["12", "00"]) {
+      const { cpu, key } = onTheMoon();
+      key(`V37E${program}E`);
+      expect(cpu.dsky.getState().prog).toBe("68");
+      expect(cpu.dsky.getState().lamps.oprErr).toBe(true);
+      key(`V37E68EV37E${program}E`);
+      expect(cpu.dsky.getState().prog).toBe(program);
+    }
+  });
+
   it("gives up a rendezvous program when it has never been told where Columbia is", () => {
     for (const program of ["32", "33", "34", "35", "41"]) {
       const { cpu, key } = onTheMoon();
-      key(`V37E12E`);
+      key("V37E68EV37E12E");
       cpu.advanceMcts(100_000);
       key(`V37E${program}E`);
       cpu.advanceMcts(2_000_000);

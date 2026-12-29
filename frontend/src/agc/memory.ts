@@ -135,6 +135,10 @@ export function bankOffsetToCpuAddress(bank: number, offset: number): number {
   return 0o2000 | off;
 }
 
+/** Coupling data units count angles, which wrap around. */
+const isCduCounter = (addr: number): boolean =>
+  (addr >= AgcAddr.CDUX && addr <= AgcAddr.CDUZ) || addr === AgcAddr.OPTX || addr === AgcAddr.OPTY;
+
 /**
  * Block II AGC banked memory & register store.
  * Keeps `EB`, `FB`, and `BB` hardware-synchronized at all times and enforces
@@ -401,7 +405,7 @@ export class AgcMemory {
    * Hardware counter Positive Increment (`PINC`).
    * - `TIME3`..`TIME5`: `0o37777 -> 0o40000` sets `positiveOverflow = true` (triggers T3/T4/T5RUPT).
    * - `TIME1`/`TIME2`: `0o37777 -> 0o00000` sets `positiveOverflow = true` (`TIME1` cascades to `TIME2`).
-   * - `CDUX/Y/Z`: 15-bit two's-complement modular wrap (`0o77777 -> 0o00000`).
+   * - `CDUX/Y/Z`, `OPTX/Y`: 15-bit two's-complement modular wrap (`0o77777 -> 0o00000`).
    * - General 1's-complement counters (`PIPAX/Y/Z`, `RNRAD`, `THRUST`): `0o37777 -> 0o00000` with `positiveOverflow`.
    */
   public pinc(counterAddr: number): CounterStepResult {
@@ -423,7 +427,7 @@ export class AgcMemory {
       } else {
         next = (cur + 1) & AGC_MASK_15;
       }
-    } else if (addr === AgcAddr.CDUX || addr === AgcAddr.CDUY || addr === AgcAddr.CDUZ) {
+    } else if (isCduCounter(addr)) {
       next = (cur + 1) & AGC_MASK_15;
       positiveOverflow = cur === 0o37777;
       zeroCrossing = next === 0;
@@ -448,7 +452,7 @@ export class AgcMemory {
 
   /**
    * Hardware counter Minus Increment (`MINC`).
-   * - `CDUX/Y/Z`: 15-bit two's-complement modular wrap (`0o00000 -> 0o77777`).
+   * - `CDUX/Y/Z`, `OPTX/Y`: 15-bit two's-complement modular wrap (`0o00000 -> 0o77777`).
    * - General 1's-complement counters (`PIPAX/Y/Z`, etc.): `0o40000 -> 0o77777` with `negativeOverflow`.
    */
   public minc(counterAddr: number): CounterStepResult {
@@ -458,7 +462,7 @@ export class AgcMemory {
     let negativeOverflow = false;
     let zeroCrossing = false;
 
-    if (addr === AgcAddr.CDUX || addr === AgcAddr.CDUY || addr === AgcAddr.CDUZ) {
+    if (isCduCounter(addr)) {
       next = (cur - 1) & AGC_MASK_15;
       negativeOverflow = cur === 0o40000;
       zeroCrossing = next === 0;

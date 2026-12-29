@@ -29,7 +29,8 @@ import {
   returnCheckpoint,
 } from "./index";
 import * as publicInterface from "./index";
-import { coastTo, lunarAltitudeM } from "./propagation";
+import { descentPad } from "./descentTargeting";
+import { coastTo, lunarAltitudeM, relativeToMoon } from "./propagation";
 import { DOI_ENGINE, massAfterSpsBurn, referenceMission } from "./referenceMission";
 import {
   lunarOrbit,
@@ -245,6 +246,23 @@ describe("Mission Control", () => {
     for (let t = 60; t < 7_200 && sent.length === 0; t += 60) {
       ground.track("DESCENT_ORBIT", coastTo(start, start.tSec + t), 15_000);
     }
-    expect(sent).toEqual([{ kind: "NO_DESCENT" }]);
+    expect(sent).toHaveLength(1);
+    const [message] = sent;
+    if (message.kind !== "NO_DESCENT") throw new Error(`sent ${message.kind}`);
+    expect(message.altitudeM).toBeGreaterThan(80_000);
+  });
+
+  it("does not blame altitude when the orbit never comes to the landing site", () => {
+    // Turned 60 degrees about the Moon's centre, the ground track stays far from the site.
+    const s = plan.doi.cutoff;
+    const { posMciM, velMciMps } = relativeToMoon(s);
+    const up = vecNormalize(posMciM);
+    const turned = vecAdd(
+      vecScale(velMciMps, Math.cos(Math.PI / 3)),
+      vecScale(vecCross(up, velMciMps), Math.sin(Math.PI / 3))
+    );
+    const velEciMps = vecAdd(s.velEciMps, vecAddScaled(turned, velMciMps, -1));
+    const tilted = { ...s, velEciMps };
+    expect(descentPad(tilted)).toEqual({ kind: "NO_DESCENT", altitudeM: null });
   });
 });

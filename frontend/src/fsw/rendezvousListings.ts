@@ -1035,7 +1035,7 @@ SHOW54:
 `;
 
 /** Where the listings' own cells start and must end. */
-const FIRST_CELL = 0o1100;
+const FIRST_CELL = 0o1130;
 const LAST_CELL = 0o3777;
 
 const at = (type: CellType, cells: Readonly<Record<string, number>>): InterpretiveCells =>

@@ -1,6 +1,12 @@
 /** What Eagle needs before powered descent: ignition time, state vector and landing site. */
 
-import { MOON_RADIUS, type DescentPad, type LgcUplink, type Vec3 } from "../contracts";
+import {
+  MOON_RADIUS,
+  type DescentPad,
+  type LgcUplink,
+  type NoDescentMessage,
+  type Vec3,
+} from "../contracts";
 import {
   getTranquilityBasisMci,
   landingSitePlatform,
@@ -51,12 +57,12 @@ function ignitionPoint(start: TrajectoryState): TrajectoryState | null {
   return null;
 }
 
-/** The PAD for powered descent, or `null` if the orbit does not come low enough near the site. */
-export function descentPad(state: TrajectoryState): DescentPad | null {
+/** The PAD for powered descent, or why this orbit does not lead to one. */
+export function descentPad(state: TrajectoryState): DescentPad | NoDescentMessage {
   const start = ignitionPoint(state);
-  if (!start) return null;
+  if (!start) return { kind: "NO_DESCENT", altitudeM: null };
   const altitudeM = lunarAltitudeM(start);
-  if (altitudeM > PDI_MAX_ALTITUDE_M) return null;
+  if (altitudeM > PDI_MAX_ALTITUDE_M) return { kind: "NO_DESCENT", altitudeM };
   return {
     kind: "DESCENT_PAD",
     tIgnSec: start.tSec,

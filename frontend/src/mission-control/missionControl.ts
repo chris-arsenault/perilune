@@ -215,8 +215,7 @@ export class MissionControl {
     if (isOccultedByMoon(state.posEciM, getMoonStateEci(state.tSec).positionEciM)) return;
     this.#descentAnswered = true;
     const pad = descentPad(state);
-    if (!pad) return this.#transmit({ kind: "NO_DESCENT" }, state.tSec);
-    this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
+    if (pad.kind === "DESCENT_PAD") this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
     this.#transmit(pad, state.tSec);
   }
 

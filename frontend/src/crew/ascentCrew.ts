@@ -17,6 +17,7 @@ import {
   MONITOR_N81_KEYS,
   PROCEED_KEYS,
   SELECT_P00_KEYS,
+  SELECT_P68_KEYS,
   SELECT_P20_KEYS,
   SELECT_P33_KEYS,
   SELECT_P34_KEYS,
@@ -208,7 +209,10 @@ export class AscentCrew {
     switch (this.#task) {
       case "SURFACE": {
         if (elapsed < AFTER_LANDING_SEC) return;
-        if (program !== "00") return this.#type(now, "p00", SELECT_P00_KEYS);
+        // The computer leaves P68 only once it has been told of the landing
+        if (program !== "00") {
+          return this.#type(now, "p00", [...SELECT_P68_KEYS, ...SELECT_P00_KEYS]);
+        }
         const { pad } = cabin;
         if (!pad || cabin.uplinkActive || now < pad.liftoffSec - LOAD_P12_LEAD_SEC) return;
         if (now > pad.liftoffSec - LATEST_LOAD_SEC) {

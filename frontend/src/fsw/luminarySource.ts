@@ -114,7 +114,6 @@ export const MODE_FLAG_BITS = {
   MODE_SHIFT: 2,
   GIMBAL_LOCK: 0o00020, // 0 = middle gimbal > 70 deg warning
   WIDE_DEADBAND: 0o00040, // 0 = wide 5 deg deadband requested
-  LANDED: 0o00200, // 0 = vehicle settled on surface
 } as const;
 
 /** Channel `0o31` (`CHAN_HAND_CTRL`) active-low discrete bitmasks (0 = pulsed, 1 = idle). */
@@ -650,6 +649,27 @@ EXEC_NO_JOB:
         BZF     DUMMYJOB
         TCF     INTERP
 EXEC_RUN_SERV:
+        # The crew gave up P63. Doing it here, between passes, keeps a pass that is already
+        # under way from finishing with half of its program changed.
+        CA      QUIT_RQ
+        BZF     EXEC_CHK_STOP
+        INHINT
+        CA      ZERO
+        TS      QUIT_RQ
+        TS      P63_PH
+        TS      TGO_WORD
+        TS      PROG_ID
+        RELINT
+        TC      ENGINE_OFF
+EXEC_CHK_STOP:
+        # ENGINE STOP shuts the engine down whatever program is running
+        READ    CHAN_MODE_FLAGS
+        MASK    K_BIT_STOP
+        BZF     EXEC_STOP
+        TCF     EXEC_DISPATCH
+EXEC_STOP:
+        TC      ENGINE_OFF
+EXEC_DISPATCH:
         # From the first selection of P12 the ascent stage's own programs run
         CA      ASC_ON
         BZF     EXEC_CHK_P12
@@ -678,10 +698,12 @@ EXEC_SITE:
         TS      FB
         TC      PREGUID_ENTRY
 EXEC_NAV:
-        # On the surface the accelerometers feel the ground, so the position is held
-        READ    CHAN_MODE_FLAGS
-        MASK    K_BIT_LANDED
-        BZF     EXEC_LANDED
+        # Once the crew has confirmed the landing (V37E68E), the position is held
+        CA      LANDED_OK
+        BZF     EXEC_NAV1
+        CA      PROG_ID
+        AD      KM_68
+        BZF     EXEC_HOLD
 EXEC_NAV1:
         # Dispatch SERVICER Phase 1: Navigation & Radar Blending (Bank 04)
         CA      BB_BANK04
@@ -733,11 +755,6 @@ EXEC_ORBNAV:
         CA      ORB_GUID
         BZF     EXEC_END_SERV
         TCF     EXEC_NAV1               # P63 wants its ignition attitude worked out
-EXEC_LANDED:
-        CA      PROG_ID
-        AD      KM_68
-        BZF     EXEC_HOLD
-        TCF     EXEC_NAV1
 EXEC_HOLD:
         CA      ZERO
         TS      NAV_CATCHUP
@@ -754,6 +771,13 @@ EXEC_HOLD:
         TS      NAV_VS
         TS      NAV_VY_SP
         TCF     EXEC_GUID
+ENGINE_OFF:
+        CA      ZERO
+        TS      THROT_CMD
+        TS      DPS_IGN_FLG
+        TS      THRUST
+        WRITE   CHAN_DPS_THROTTLE
+        RETURN
 EXEC_END_SERV:
         INCR    SERV_CNT
         # ENDOFJOB: return this job's core set and VAC area
@@ -1015,7 +1039,7 @@ KM_FOUR:        DEC     -4
 KM_TEN:         DEC     -10
 KM_30:          DEC     -30
 KM_68:          DEC     -68
-K_BIT_LANDED:   OCT     00200
+K_BIT_STOP:     OCT     00002
 KM_VAC_LIM:     DEC     ${1 - EXEC_LIMITS.VAC_AREAS}
 KM_CORE_LIM:    DEC     ${1 - EXEC_LIMITS.CORE_SETS}
 KM_V16:         DEC     -16
@@ -2336,7 +2360,7 @@ KLUMPP_ENTRY:
         # 1. Check safety & touchdown cutoff discretes on Channel 0o30 (active-low!)
         READ    CHAN_MODE_FLAGS
         TS      M_TMP9                  # Cache Channel 0o30
-        MASK    G_CUTOFF_MASK           # Bit 0 (CONTACT) | Bit 1 (ENG_STOP) | Bit 7 (LANDED)
+        MASK    G_CUTOFF_MASK           # Bit 0 (CONTACT) | Bit 1 (ENG_STOP)
         AD      GM_CUTOFF_MASK          # If ANY bit is 0, result < 0 -> CUTOFF!
         BZF     KL_NO_CUTOFF
         # Immediate DPS Engine Cutoff -> transition to P68_LANDED!
@@ -3308,8 +3332,8 @@ G_VR_MAX65:     DEC     128             # 8.0 m/s max P65 high-altitude descent 
 G_THROT_MIN:    DEC     410             # 10% minimum deep throttle
 G_THROT_MAX:    DEC     4095            # 100% FTP
 G_CH14_ON:      OCT     30000           # ARMED (0o20000) | IGNITED (0o10000)
-G_CUTOFF_MASK:  OCT     00203           # CONTACT (0o1) | ENG_STOP (0o2) | LANDED (0o200)
-GM_CUTOFF_MASK: DEC     -131            # -0o203
+G_CUTOFF_MASK:  OCT     00003           # CONTACT (0o1) | ENG_STOP (0o2)
+GM_CUTOFF_MASK: DEC     -3
 G_MODE_MASK:    OCT     00014           # Control mode bits 3..2
 G_POS_CLR:      OCT     77775           # Clear bit 1 (POS2)
 GM_PROG63:      DEC     -63
@@ -4728,9 +4752,9 @@ KP_COMMIT_PROG:
         BZF     KP_P63_QUIT
         TCF     KP_ERROR
 KP_P63_QUIT:
-        CA      ZERO
-        TS      P63_PH
-        TCF     KP_SET_PROG
+        CA      Y_ONE
+        TS      QUIT_RQ                 # The guidance job makes the change
+        TCF     KP_PROG_DONE
 KP_NOT_P63:
         CA      ASC_ON
         BZF     KP_NOT_ASC
@@ -4766,7 +4790,7 @@ KP_NOT_ASC:
         # Validate program in {12, 63, 64, 65, 66, 68}, and P00 once landed
         CA      KEY_BUF
         AD      YM_P12
-        BZF     KP_SET_PROG
+        BZF     KP_P12
         CA      KEY_BUF
         BZF     KP_FROM_P68
         CA      KEY_BUF
@@ -4791,6 +4815,8 @@ KP_FROM_P68:
         BZF     KP_IDLE_SITE
         TCF     KP_ERROR
 KP_IDLE_SITE:
+        CA      LANDED_OK
+        BZF     KP_ERROR
         CA      ZERO
         TS      HAVE_SV                 # The orbit ended here
         TCF     KP_SET_PROG
@@ -4809,15 +4835,14 @@ KP_ORBIT_SEL:
         AD      YM_23
         BZF     KP_ORBIT_P63
         # From the Moon's surface, P12
-        READ    CHAN_MODE_FLAGS
-        MASK    Y_BIT_LAND
-        BZF     KP_ORBIT_P12
-        TCF     KP_ERROR
-KP_ORBIT_P12:
         CA      KEY_BUF
         AD      YM_P12
-        BZF     KP_SET_PROG
+        BZF     KP_P12
         TCF     KP_ERROR
+KP_P12: # P12 starts from the place the crew confirmed with V37E68E
+        CA      LANDED_OK
+        BZF     KP_ERROR
+        TCF     KP_SET_PROG
 KP_ORBIT_P63:
         # P63 needs the uplinked state vector and landing site, and an ignition time
         CA      HAVE_SV
@@ -4845,6 +4870,20 @@ KP_ERROR:
 KP_SET_PROG:
         CA      KEY_BUF
         TS      PROG_ID                 # Switch active Luminary program!
+        AD      YM_P68
+        BZF     KP_LANDED
+        # P00 and P12 keep what the crew said about the landing
+        CA      KEY_BUF
+        BZF     KP_PROG_DONE
+        AD      YM_P12
+        BZF     KP_PROG_DONE
+        CA      ZERO
+        TCF     KP_SET_LANDED
+KP_LANDED:
+        CA      Y_ONE                   # Only the crew can tell the LGC that it has landed
+KP_SET_LANDED:
+        TS      LANDED_OK
+KP_PROG_DONE:
         CA      ZERO
         TS      KEY_MODE
         TS      DSKY_FLASH
@@ -4956,7 +4995,6 @@ KP_DONE:
 
 # ---- Bank 07 DSKY Constants & Authentic 5-Bit Relay Digit Table ----
 Y_ONE:          DEC     1
-Y_BIT_LAND:     OCT     00200
 YM_ONE:         DEC     -1
 Y_TWO:          DEC     2
 YM_TWO:         DEC     -2
@@ -5290,8 +5328,16 @@ PD_SLEW:
         TS      BURN_DV
 
 ${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
+        INHINT                          # The crew may have just left P40
+        CA      PROG_ID
+        AD      PM_40
+        BZF     PX_LIGHT
+        RELINT
+        TCF     PX_EXIT
+PX_LIGHT:
         CA      P_ONE
         TS      DPS_IGN_FLG
+        RELINT
         CA      P_THROT_DOI
         TCF     PD_THROT
 

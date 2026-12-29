@@ -71,6 +71,9 @@ export const SELECT_P64_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6
 /** `V37E 67E`: select CMC Program P67 (Final Phase / Parachutes & Splashdown). */
 export const SELECT_P67_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "7", "ENTR"];
 
+/** `V37E 68E`: tell the LGC that the ship has landed. */
+export const SELECT_P68_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "8", "ENTR"];
+
 /** `V16N64E`: monitor Entry G-load (x10), Earth speed (m/s), and Range-to-Hornet (km) continuously. */
 export const MONITOR_N64_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "6", "4", "ENTR"];
 

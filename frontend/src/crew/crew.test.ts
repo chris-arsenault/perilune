@@ -34,6 +34,7 @@ import {
   SELECT_P63_KEYS,
   SELECT_P64_KEYS,
   SELECT_P67_KEYS,
+  SELECT_P68_KEYS,
 } from "./index";
 
 const TICK = 0.025;
@@ -188,6 +189,18 @@ describe("AutomatedCrew", () => {
     const keys = run(crew, 1_025, 1_060);
     expect(keys.map((k) => k.key)).toEqual(MONITOR_N40_KEYS);
     expect(keys[0].t).toBeCloseTo(1_050, 6);
+  });
+
+  it("tells the LGC once that the ship has landed", () => {
+    const crew = new AutomatedCrew([]);
+    crew.takeOver(0);
+    const keys: string[] = [];
+    for (let t = 0; t < 20; t += 0.1) {
+      for (const a of crew.step({ missionTimeSec: t, progLampLit: false, onSurface: t > 5 })) {
+        if (a.type === "DSKY_KEY") keys.push(a.key);
+      }
+    }
+    expect(keys).toEqual(SELECT_P68_KEYS);
   });
 
   it("executes the dynamic REENTRY_MILESTONE_KEYS (P00/N62 -> P61 -> P62 -> P63/N64 -> P64/N64 -> P67/N67)", () => {

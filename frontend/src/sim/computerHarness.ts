@@ -315,6 +315,7 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
   protected override resetTelemetryMonitors(): void {
     super.resetTelemetryMonitors();
     this.ascentDap.reset();
+    this.io.zeroRadarCdus();
   }
 
   public override recordTelemetry(mctsAdvanced: number): void {

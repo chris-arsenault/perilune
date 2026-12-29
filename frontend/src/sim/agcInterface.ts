@@ -59,6 +59,7 @@ export class AgcVehicleInterface extends BaseAgcHardwareInterface {
   private contactLight = false;
   private rendezvousRadar: RendezvousRadarReading | null = null;
   private radarReadBits = 0;
+  private radarCdu = { shaft: 0, trunnion: 0 };
   private radarRead: { readonly kind: RadarRead; readonly dueMct: number } | null = null;
 
   constructor(cpu: AgcCpu) {
@@ -180,8 +181,8 @@ export class AgcVehicleInterface extends BaseAgcHardwareInterface {
     if (radar) {
       radarWord &= ~RENDEZVOUS_RADAR_BITS.DATA_GOOD;
       if (radar.rangeM > RR_LOW_SCALE_MAX_M) radarWord &= ~RENDEZVOUS_RADAR_BITS.HIGH_SCALE;
-      this.cpu.setInputCounter(AgcAddr.OPTY, radToCduWord(radar.shaftRad));
-      this.cpu.setInputCounter(AgcAddr.OPTX, radToCduWord(radar.trunnionRad));
+      this.turnRadarCdu("shaft", AgcAddr.OPTY, radToCduWord(radar.shaftRad));
+      this.turnRadarCdu("trunnion", AgcAddr.OPTX, radToCduWord(radar.trunnionRad));
     }
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, radarWord);
 
@@ -195,9 +196,21 @@ export class AgcVehicleInterface extends BaseAgcHardwareInterface {
     this.pushModeFlags({
       contactLight: inputs.standingOnMoon,
       gimbalLock: imu.gimbalLockWarning,
-      landed: inputs.standingOnMoon,
     });
     this.answerRadarRead();
+  }
+
+  /** The antenna's coupling data units count its shaft and trunnion angles from zero, in pulses. */
+  private turnRadarCdu(axis: "shaft" | "trunnion", counter: number, word: number): void {
+    const HALF_TURN = 0o40000;
+    const turned = ((word - this.radarCdu[axis] + 3 * HALF_TURN) % (2 * HALF_TURN)) - HALF_TURN;
+    this.radarCdu[axis] = word;
+    this.cpu.pulseInputCounter(counter, turned);
+  }
+
+  /** The computer was switched on: the radar's counters start from zero with it. */
+  public zeroRadarCdus(): void {
+    this.radarCdu = { shaft: 0, trunnion: 0 };
   }
 
   /** The ascent engine's valve command and the RCS jets, from channels `0o11`, `0o5` and `0o6`. */
@@ -243,24 +256,18 @@ export class AgcVehicleInterface extends BaseAgcHardwareInterface {
     this.pushModeFlags({
       contactLight: vehicle.contactLight,
       gimbalLock: vehicle.imu.gimbalLockWarning,
-      landed:
-        vehicle.touchdownStatus === "LANDED_NOMINAL" ||
-        vehicle.touchdownStatus === "LANDED_HARD" ||
-        vehicle.touchdownStatus === "CRASHED",
     });
   }
 
   private pushModeFlags(lit: {
     readonly contactLight: boolean;
     readonly gimbalLock: boolean;
-    readonly landed: boolean;
   }): void {
     this.contactLight = lit.contactLight;
     let modeWord = 0o77777; // active-low flags default to 1 (unasserted)
     if (lit.contactLight) modeWord &= ~MODE_FLAG_BITS.CONTACT_LIGHT;
     if (this.switches.input.engineStop) modeWord &= ~MODE_FLAG_BITS.ENG_STOP;
     if (lit.gimbalLock) modeWord &= ~MODE_FLAG_BITS.GIMBAL_LOCK;
-    if (lit.landed) modeWord &= ~MODE_FLAG_BITS.LANDED;
 
     const modeCode = this.encodeControlModeBits();
     modeWord = (modeWord & ~MODE_FLAG_BITS.MODE_MASK) | (modeCode << MODE_FLAG_BITS.MODE_SHIFT);

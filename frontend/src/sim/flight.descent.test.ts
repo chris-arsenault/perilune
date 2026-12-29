@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { GroundMessage, Vec3 } from "../contracts";
+import { MOON_OMEGA, type DskyKey, type GroundMessage, type Vec3 } from "../contracts";
+import { ignitionTimeKeys } from "../crew";
+import {
+  getMoonStateEci,
+  LUNAR_EQUATOR_FRAME,
+  quatRotateVec,
+  tranquilityEnuToMoonInertial,
+  vecAdd,
+  vecDistance,
+  vecScale,
+  type LmOrbitPhysicsEngine,
+} from "../physics";
 import { RadioLink } from "../radio";
 import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
@@ -19,8 +30,7 @@ function interfere(change: (message: GroundMessage) => GroundMessage | null): vo
  * Fly from undocking to the surface, or until powered descent has been given up. The scripted
  * crew and the autopilot go off after the event titled `manualAfter`.
  */
-function flyDown(manualAfter?: string) {
-  const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+function flyDown(manualAfter?: string, sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI")) {
   const seen = new Map<string, string>();
   let snap = sim.getSnapshot();
   const endSec = snap.vehicle.missionTimeSec + 7_500;
@@ -105,14 +115,124 @@ describe("powered descent is flown by the LGC from Mission Control's uplink and 
   it("stays in orbit when nobody selects P63", () => {
     const { seen, snap } = flyDown("PDI PAD RECEIVED");
     expect(seen.has("LGC UPLINK — STATE VECTOR & LANDING SITE")).toBe(true);
-    expect(seen.get("NO POWERED DESCENT")).toMatch(/without P63 running/);
+    expect(seen.get("NO POWERED DESCENT")).toMatch(/P63 was not running/);
     expect(snap.mission!.activeLeg).toBe("CISLUNAR");
   }, 120_000);
 
   it("does not light the engine with the autopilot off", () => {
     const { seen, snap } = flyDown("HANDOFF 2 — P63 AVERAGE-G");
-    expect(seen.get("NO POWERED DESCENT")).toMatch(/did not light/);
+    expect(seen.get("NO POWERED DESCENT")).toMatch(/alarm 1703/);
     expect(seen.has("PDI — POWERED DESCENT IGNITION")).toBe(false);
     expect(snap.vehicle.dps.thrustN).toBe(0);
   }, 120_000);
+
+  it("changes only the axes when it hands over from orbit to descent", () => {
+    const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+    const handOff = sim["performHandoff2CislunarToDescent"].bind(sim);
+    let compared = false;
+    sim["performHandoff2CislunarToDescent"] = (orbiting: LmOrbitPhysicsEngine) => {
+      const before = structuredClone(orbiting.state);
+      const carried = structuredClone(orbiting.carried);
+      const { cpu } = sim["descentComputer"];
+      const memory = cpu.memory.erasable.slice();
+      handOff(orbiting);
+      const after = sim["lmVehicle"];
+      const back = tranquilityEnuToMoonInertial(
+        after.positionEnuM,
+        after.velocityEnuMps,
+        after.attitude,
+        after.missionTimeSec
+      );
+      const moon = getMoonStateEci(before.missionTimeSec);
+      expect(after.missionTimeSec).toBe(before.missionTimeSec);
+      expect(
+        vecDistance(vecAdd(back.positionMciM, moon.positionEciM), before.positionEciM)
+      ).toBeLessThan(1e-3);
+      expect(
+        vecDistance(vecAdd(back.velocityMciMps, moon.velocityEciMps), before.velocityEciMps)
+      ).toBeLessThan(1e-6);
+      const cosHalfTurn = back.attitudeMci.reduce((sum, q, i) => sum + q * before.attitude[i], 0);
+      expect(Math.abs(cosHalfTurn)).toBeGreaterThan(1 - 1e-12);
+      // The site's axes turn with the Moon, so the same spin differs by the Moon's own.
+      const inertial = (rates: Vec3) => quatRotateVec(before.attitude, rates);
+      const moonSpin = vecScale(LUNAR_EQUATOR_FRAME.basisZ, MOON_OMEGA);
+      const spinBefore = inertial(before.angularVelocityBodyRadPerSec);
+      const spinAfter = vecAdd(inertial(after.angularVelocityBodyRadPerSec), moonSpin);
+      expect(Math.hypot(...spinBefore)).toBeGreaterThan(1e-5);
+      expect(vecDistance(spinAfter, spinBefore)).toBeLessThan(1e-12);
+      expect(after.mass.totalMassKg).toBeCloseTo(before.mass.totalMassKg, 6);
+      expect(after.propellant).toMatchObject({
+        dpsFuelKg: before.dpsFuelKg,
+        dpsOxidizerKg: before.dpsOxidizerKg,
+        rcsPropellantKg: before.rcsPropellantKg,
+      });
+      expect(sim["lmPhysics"]["slosh"]).toEqual(carried.slosh);
+      expect(after.dps).toEqual(carried.dps);
+      expect(after.rcsJets).toEqual(carried.rcsJets);
+      expect(after.imu).toEqual(carried.imu);
+      expect(sim["lmPhysics"]["rcsMinImpulseCreditSec"]).toEqual(carried.rcsMinImpulseCreditSec);
+      expect(cpu.memory.erasable).toEqual(memory);
+      compared = true;
+    };
+    let snap = sim.getSnapshot();
+    const endSec = snap.vehicle.missionTimeSec + 7_500;
+    while (!compared && snap.vehicle.missionTimeSec < endSec) {
+      snap = sim.step(snap.timeScale > 16 ? snap.timeScale * 0.05 : 0.5);
+    }
+    expect(compared).toBe(true);
+  }, 120_000);
+
+  it("follows the LGC, not the PAD, when the ignition time is keyed 40 s late", () => {
+    const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+    const crew = sim["cislunarCrew"];
+    const schedule = crew.scheduleProcedure.bind(crew);
+    let keyedSec = 0;
+    crew.scheduleProcedure = (procedure) => {
+      let keys: readonly DskyKey[] = procedure.keys;
+      if (procedure.id === "cont-PDI-tig") {
+        keyedSec = sim["crewPads"].descent!.tIgnSec + 40;
+        keys = ignitionTimeKeys(keyedSec);
+      }
+      schedule({ ...procedure, keys });
+    };
+    const { seen, snap } = flyDown(undefined, sim);
+    expect(seen.has("NO POWERED DESCENT")).toBe(false);
+    const litSec = Number(/T\+([\d.]+) s/.exec(seen.get("PDI — POWERED DESCENT IGNITION")!)![1]);
+    expect(Math.abs(litSec - keyedSec)).toBeLessThan(2);
+    expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
+  }, 180_000);
+
+  it("logs the alarm and gives it as the reason when the LGC refuses P63", () => {
+    // A state vector on the far side of the Moon
+    interfere((message) => {
+      if (message.kind !== "LGC_UPLINK") return message;
+      const { tSec, posM, velMps } = message.stateVector;
+      const flip = (v: Vec3): Vec3 => [-v[0], -v[1], -v[2]];
+      return { ...message, stateVector: { tSec, posM: flip(posM), velMps: flip(velMps) } };
+    });
+    const { seen, snap } = flyDown();
+    expect(seen.get("PROGRAM ALARM 1410")).toMatch(/did not restart/);
+    expect(seen.get("NO POWERED DESCENT")).toMatch(/alarm 1410/);
+    expect(snap.mission!.activeLeg).toBe("CISLUNAR");
+  }, 120_000);
+
+  it("types the ignition time again when MANUAL interrupted the keys", () => {
+    const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+    let interruptedKeys = 0;
+    const step = sim.step.bind(sim);
+    sim.step = (dtSec: number) => {
+      const crew = sim["cislunarCrew"];
+      if (sim["descentPadKeyedSec"] !== null && crew["keyQueue"].length > 0 && !interruptedKeys) {
+        interruptedKeys = crew["keyQueue"].length;
+        sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+        step(2);
+        sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+      }
+      return step(dtSec);
+    };
+    const { seen, snap } = flyDown(undefined, sim);
+    expect(interruptedKeys).toBeGreaterThan(5);
+    expect(seen.has("PDI — POWERED DESCENT IGNITION")).toBe(true);
+    expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
+  }, 180_000);
 });

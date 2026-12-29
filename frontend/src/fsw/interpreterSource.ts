@@ -13,34 +13,34 @@ import { INTERPRETIVE_OPS } from "./interpretive";
 
 /** Unswitched cells of the interpreter. */
 export const INTERPRETER_ERASABLE = {
-  IP_ON: 0o0571,
-  IP_PC: 0o0572, // Next instruction
-  IP_BB: 0o0573, // and its bank
-  IT_OP: 0o0574,
-  IT_D: 0o0575,
-  IT_A: 0o0576,
-  IT_B: 0o0577,
-  FA_E: 0o0600, // First number, and the result
-  FA_H: 0o0601,
-  FA_L: 0o0602,
-  FB_E: 0o0603, // Second number
-  FB_H: 0o0604,
-  FB_L: 0o0605,
-  IT_P: 0o0606,
-  IT_SH: 0o0607,
-  IT_T1: 0o0610,
-  IT_T2: 0o0611,
-  IT_D0: 0o0612, // 2 words
-  IT_D1: 0o0614, // 2 words
-  IT_N: 0o0616,
-  IT_RET0: 0o0617,
-  IT_RET1: 0o0620,
-  IT_RET2: 0o0621,
-  IT_SP: 0o0622, // Words in use on the return stack
-  IT_STK: 0o0623, // 12 words
-  IT_V: 0o0637, // Vector scratch, 9 words
-  IT_ACC: 0o0650, // Running sum, 3 words
-  IT_NEXT: 0o0653,
+  IP_ON: 0o1040,
+  IP_PC: 0o1041, // Next instruction
+  IP_BB: 0o1042, // and its bank
+  IT_OP: 0o1043,
+  IT_D: 0o1044,
+  IT_A: 0o1045,
+  IT_B: 0o1046,
+  FA_E: 0o1047, // First number, and the result
+  FA_H: 0o1050,
+  FA_L: 0o1051,
+  FB_E: 0o1052, // Second number
+  FB_H: 0o1053,
+  FB_L: 0o1054,
+  IT_P: 0o1055,
+  IT_SH: 0o1056,
+  IT_T1: 0o1057,
+  IT_T2: 0o1060,
+  IT_D0: 0o1061, // 2 words
+  IT_D1: 0o1063, // 2 words
+  IT_N: 0o1065,
+  IT_RET0: 0o1066,
+  IT_RET1: 0o1067,
+  IT_RET2: 0o1070,
+  IT_SP: 0o1071, // Words in use on the return stack
+  IT_STK: 0o1072, // 12 words
+  IT_V: 0o1106, // Vector scratch, 9 words
+  IT_ACC: 0o1117, // Running sum, 3 words
+  IT_NEXT: 0o1122,
 } as const;
 
 /** Fixed-fixed part: placed at the end of bank 02. */

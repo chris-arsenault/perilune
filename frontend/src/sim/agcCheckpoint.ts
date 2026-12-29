@@ -174,6 +174,7 @@ export function writeAscentCheckpointMemory(cpu: AgcCpu, c: AscentCheckpointMemo
     words(addr, metersToAgcPosDP(c.standingEnuM[i]))
   );
   e[FSW_ERASABLE.PROG_ID] = c.program;
+  e[ORBIT_NAV_ERASABLE.LANDED_OK] = eagle ? 0 : 1;
   if (c.program === 0) return;
 
   const noun = c.program === 12 ? 74 : 54;

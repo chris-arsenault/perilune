@@ -4816,7 +4816,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           "PHASE",
           "success",
           "TPF BRAKING CORRIDOR — STATIONKEEPING APPROACH",
-          `Intercept arrival at range ${Math.round(rangeM)} m; initiating P35 Terminal Phase Finalization braking gates.`
+          `Intercept arrival at range ${Math.round(rangeM)} m; initiating P35 Terminal Phase Finalization braking gates. ${FLOWN_BY_SIMULATOR}`
         );
         return;
       }
@@ -4955,7 +4955,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "PROP",
       "info",
       `${tag} MIDCOURSE RENDEZVOUS TRIM`,
-      `LM RCS trim (${trim.deltaVMagMps.toFixed(2)} m/s) refining intercept at T-${Math.round(tRemSec)} s (predicted miss ${trim.predictedMissDistanceM.toFixed(1)} m).`
+      `LM RCS trim (${trim.deltaVMagMps.toFixed(2)} m/s) refining intercept at T-${Math.round(tRemSec)} s (predicted miss ${trim.predictedMissDistanceM.toFixed(1)} m). ${FLOWN_BY_SIMULATOR}`
     );
   }
 
@@ -5109,7 +5109,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "PHASE",
         "success",
         "FINAL LUNAR DOCKING APPROACH",
-        `Range ${Math.round(tpf.rangeM)} m — aligning Eagle overhead drogue (+Z) to Columbia nose probe (+Z).`
+        `Range ${Math.round(tpf.rangeM)} m — aligning Eagle overhead drogue (+Z) to Columbia nose probe (+Z). ${FLOWN_BY_SIMULATOR}`
       );
     }
 
@@ -5819,7 +5819,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         `Preset Loaded: ${preset}`,
         isChutes
           ? "CM-107 Columbia descending subsonically at 8.5 km over the Pacific Recovery Zone — ready for drogue and Ringsail main parachutes."
-          : "CM-107 Columbia at Earth Entry Interface (121.92 km, Mach 36, -6.48 deg) — CMC P63/P64 lifting entry guidance active."
+          : `CM-107 Columbia at Earth Entry Interface (121.92 km, Mach 36, -6.48 deg). ${FLOWN_BY_SIMULATOR}`
       );
       return;
     }
@@ -6746,7 +6746,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "STAGE",
       "success",
       "HANDOFF — EARTH ENTRY INTERFACE (400,000 FT)",
-      `Zero-reset ECI -> Pacific Recovery ENU handoff at alt ${(this.reentryStep.reentry.earthAltitudeM / 1_000).toFixed(2)} km, speed ${Math.round(this.reentryStep.reentry.earthSpeedMps)} m/s, FPA ${this.reentryStep.reentry.flightPathAngleDeg.toFixed(2)} deg.`
+      `Zero-reset ECI -> Pacific Recovery ENU handoff at alt ${(this.reentryStep.reentry.earthAltitudeM / 1_000).toFixed(2)} km, speed ${Math.round(this.reentryStep.reentry.earthSpeedMps)} m/s, FPA ${this.reentryStep.reentry.flightPathAngleDeg.toFixed(2)} deg. ${FLOWN_BY_SIMULATOR}`
     );
   }
 
@@ -6824,7 +6824,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "PHASE",
         "warn",
         "S-BAND COMMUNICATIONS BLACKOUT",
-        `Ionized plasma sheath exceeding ${CM_REENTRY_SPEC.blackoutHeatFluxThresholdWcm2} W/cm^2 — P64 bank guidance autonomous.`
+        `Ionized plasma sheath exceeding ${CM_REENTRY_SPEC.blackoutHeatFluxThresholdWcm2} W/cm^2. No radio contact.`
       );
     }
 

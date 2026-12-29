@@ -33,6 +33,10 @@ interface Flight {
   readonly leg: AscentLeg;
   readonly events: ReadonlyMap<string, MissionEvent>;
   readonly phases: ReadonlySet<string>;
+  /** Every program and noun the DSKY has shown. */
+  readonly shown: { readonly programs: ReadonlySet<string>; readonly nouns: ReadonlySet<string> };
+  /** Columbia's elevation as the TPI burn began (deg). */
+  readonly tpiElevationDeg: () => number | null;
   /** Fly until `done`, or for so many seconds of mission time at most. */
   fly(done: (snap: ObservatorySnapshot) => boolean, forSec: number): Promise<ObservatorySnapshot>;
   /** From now on, change what the LGC's outputs say before the ship reads them. */
@@ -46,17 +50,24 @@ function start(preset: AscentScenarioPreset): Flight {
   const sim = new UnifiedMissionSimulation(preset);
   const events = new Map<string, MissionEvent>();
   const phases = new Set<string>();
+  const shown = { programs: new Set<string>(), nouns: new Set<string>() };
+  let tpiElevationDeg: number | null = null;
   return {
     sim,
     leg: sim["ascentLeg"]!,
     events,
     phases,
+    shown,
+    tpiElevationDeg: () => tpiElevationDeg,
     async fly(done, forSec) {
       let snap = sim.getSnapshot();
       const untilSec = snap.simTimeSec + forSec;
       for (let i = 1; !done(snap) && snap.simTimeSec < untilSec; i++) {
         snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1);
         phases.add(snap.phase);
+        shown.programs.add(snap.agc.dsky.prog);
+        shown.nouns.add(snap.agc.dsky.noun);
+        if (snap.phase === "TPI_BURN") tpiElevationDeg ??= snap.ascent!.csmElevationDeg;
         for (const event of snap.events) events.set(event.title, event);
         if (i % 30 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
@@ -126,7 +137,9 @@ describe("Eagle from Tranquility Base to Columbia", () => {
     expect(orbit.lunarOrbitPeriluneAltM).toBeLessThan(20_000);
     expect(orbit.lunarOrbitApoluneAltM).toBeGreaterThan(75_000);
     expect(orbit.lunarOrbitApoluneAltM).toBeLessThan(95_000);
-    expect(orbit.apsPropellantKg).toBeGreaterThan(20);
+    // 61 to 79 kg are left, by how the liftoff falls between two passes of the guidance
+    expect(orbit.apsPropellantKg).toBeGreaterThan(50);
+    expect(orbit.apsPropellantKg).toBeLessThan(95);
     expect(planeErrorDeg(flight)).toBeLessThan(0.1);
 
     const end = await flight.fly(over, 15_000);
@@ -144,7 +157,14 @@ describe("Eagle from Tranquility Base to Columbia", () => {
     expect(end.ascent!.docked).toBe(true);
     expect(contact!.captured).toBe(true);
     expect(contact!.closingMps).toBeLessThan(0.31);
-    expect(end.mission!.propellants.lmRcsPropKg).toBeGreaterThan(20);
+    expect(flight.tpiElevationDeg()).toBeGreaterThan(24);
+    expect(flight.tpiElevationDeg()).toBeLessThan(31);
+    for (const program of ["12", "20", "32", "33", "34", "35", "41"]) {
+      expect(flight.shown.programs).toContain(program);
+    }
+    for (const noun of ["54", "74", "76", "81"]) expect(flight.shown.nouns).toContain(noun);
+    expect(end.mission!.propellants.lmRcsPropKg).toBeGreaterThan(65);
+    expect(end.mission!.propellants.lmRcsPropKg).toBeLessThan(115);
     expect([...guard.outsideWrites]).toEqual([]);
     expect(guard.powerUps).toBe(powerUps);
   }, 900_000);
@@ -165,7 +185,7 @@ describe("Eagle from Tranquility Base to Columbia", () => {
         preset.startsWith("ASCENT") ? "MOON_TRANQUILITY_ENU" : "MOON_INERTIAL"
       );
     }
-  });
+  }, 60_000);
 });
 
 describe("liftoff", () => {
@@ -351,7 +371,7 @@ describe("the rendezvous", () => {
     await flight.fly(over, 900);
     const rcsKg = flight.leg.rcsPropellantKg;
     expect(flight.leg.docked).toBe(true);
-    expect(rcsKg).toBeGreaterThan(50);
+    expect(rcsKg).toBeGreaterThan(80);
 
     const home = await flight.fly((s) => s.mission!.activeLeg === "RETURN", 300);
     expect(home.mission!.activeLeg).toBe("RETURN");

@@ -141,7 +141,7 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
     expect(cm.step(0).reentry.cmRcsPropellantKg).toBeLessThan(entry.cmRcsPropellantKg);
   });
 
-  it("enforces zero RCS thrust when propellant is depleted, monotonic drogueDeployFrac on early deployMains, and exact non-zero omega round-trip in resetFromExactEntryState", () => {
+  it("enforces zero RCS thrust when propellant is depleted and exact non-zero omega round-trip in resetFromExactEntryState", () => {
     const eiPreset = returnCheckpoint("ENTRY_INTERFACE");
 
     // 1. Depleted CM-RCS propellant -> zero firing jets & zero phantom torque
@@ -161,22 +161,7 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
     expect(dryRes.reentry.cmRcsPropellantKg).toBe(0);
     expect(dryRes.state.rcsJets.every((j) => !j.firing && j.thrustN === 0)).toBe(true);
 
-    // 2. Early deployMains before drogues inflate must NEVER jump drogueDeployFrac upward
-    const chutePreset = returnCheckpoint("CHUTES_SPLASHDOWN");
-    const earlyMainEng = new CmReentryPhysicsEngine({
-      missionTimeSec: chutePreset.missionTimeSec,
-      getSec: chutePreset.missionTimeSec,
-      positionEnuM: chutePreset.positionM,
-      velocityEnuMps: chutePreset.velocityMps,
-      attitude: chutePreset.attitude,
-      angularVelocityBodyRadPerSec: ZERO_VEC3,
-      cmRcsPropellantKg: chutePreset.cmRcsPropellantKg,
-    });
-    const rEarly = earlyMainEng.step(0.2, { deployMains: true });
-    expect(rEarly.reentry.mainChutesDeployed).toBe(true);
-    expect(rEarly.reentry.drogueDeployFrac).toBe(0);
-
-    // 3. Non-zero angularVelocityBodyEciRadPerSec round-trip in resetFromExactEntryState
+    // 2. Non-zero angularVelocityBodyEciRadPerSec round-trip in resetFromExactEntryState
     const tEi = CM_REENTRY_SPEC.apollo11EiGetOffsetSec;
     const eciState = recoveryEnuToEci(
       eiPreset.positionM,

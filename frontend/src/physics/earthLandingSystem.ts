@@ -3,7 +3,7 @@
  *
  * The switches feel static pressure only. The pair set for 24,000 ft fires the drogues and cuts off
  * the reaction jets; the pair set for 10,000 ft then releases the drogues and pulls the mains. No
- * computer takes part, and the crew can fire either by hand.
+ * computer takes part. The crew's backup buttons are not modelled.
  */
 
 import { CM_REENTRY_SPEC } from "../contracts";
@@ -17,22 +17,13 @@ export interface LandingSystemState {
   readonly mains: boolean;
 }
 
-export interface LandingSystemButtons {
-  readonly deployDrogue?: boolean;
-  readonly deployMains?: boolean;
-}
-
 /** The parachutes fired once the switches have felt this static pressure. Firing is final. */
 export function landingSystemLogic(
   state: LandingSystemState,
-  staticPressurePa: number,
-  buttons: LandingSystemButtons = {}
+  staticPressurePa: number
 ): LandingSystemState {
-  const mains =
-    state.mains ||
-    Boolean(buttons.deployMains) ||
-    (state.drogues && staticPressurePa >= MAIN_SWITCH_PA);
-  const drogues =
-    state.drogues || mains || Boolean(buttons.deployDrogue) || staticPressurePa >= DROGUE_SWITCH_PA;
-  return { drogues, mains };
+  return {
+    mains: state.mains || (state.drogues && staticPressurePa >= MAIN_SWITCH_PA),
+    drogues: state.drogues || staticPressurePa >= DROGUE_SWITCH_PA,
+  };
 }

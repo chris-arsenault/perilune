@@ -56,11 +56,7 @@ import {
 } from "./gravity";
 import { rk4StepRigid6Dof, type Rigid6DofDerivative, type Rigid6DofState } from "./integrator";
 import { CISLUNAR_CMC_REFSMMAT, computeCislunarCmcGimbalAngles, platformAxes } from "./cmcPlatform";
-import {
-  landingSystemLogic,
-  type LandingSystemButtons,
-  type LandingSystemState,
-} from "./earthLandingSystem";
+import { landingSystemLogic, type LandingSystemState } from "./earthLandingSystem";
 import {
   RECOVERY_GRAVITY_FRAME,
   eciToRecoveryEnu,
@@ -205,7 +201,7 @@ export interface CmReentryInitialCondition {
 }
 
 /** What reaches the capsule from outside: the CMC's jet channels, its platform, and two buttons. */
-export interface CmReentryCommand extends LandingSystemButtons {
+export interface CmReentryCommand {
   /** Contents of the CMC output channels that open the jet valves, or none. */
   readonly rollJets?: number;
   readonly pitchYawJets?: number;
@@ -618,6 +614,15 @@ export function createInitialCmRcsJets(): RcsJetState[] {
   }));
 }
 
+/** How far the real air and capsule are from the ones the entry was planned with, as factors. */
+export interface EntryDispersion {
+  readonly density: number;
+  readonly lift: number;
+  readonly drag: number;
+}
+
+const AS_PLANNED: EntryDispersion = { density: 1, lift: 1, drag: 1 };
+
 export class CmReentryPhysicsEngine {
   private perturbations: PerturbationConfig;
   private readonly gravityFrame = RECOVERY_GRAVITY_FRAME;
@@ -663,7 +668,8 @@ export class CmReentryPhysicsEngine {
 
   constructor(
     initial?: CmReentryInitialCondition,
-    perturbations: PerturbationConfig = DEFAULT_PERTURBATIONS
+    perturbations: PerturbationConfig = DEFAULT_PERTURBATIONS,
+    private readonly dispersion: EntryDispersion = AS_PLANNED
   ) {
     this.perturbations = { ...perturbations };
     this.rcsJets = this.buildRcsJetStates(NO_JETS);
@@ -842,11 +848,11 @@ export class CmReentryPhysicsEngine {
     // 1. Earth Landing System: barometric switches fire the parachutes
     if (!this.splashedDown) {
       const { pressurePa } = evaluateUs76Atmosphere(Math.max(0, altBefore));
-      this.parachutes = landingSystemLogic(this.parachutes, pressurePa, cmd);
+      this.parachutes = landingSystemLogic(this.parachutes, pressurePa);
       const { drogues, mains } = this.parachutes;
       if (mains) {
         this.mainChutesDeployFrac = clamp(this.mainChutesDeployFrac + h / MAIN_INFLATION_SEC, 0, 1);
-        // Drogues release cleanly without ever jumping above existing inflation on early deployMains
+        // Drogues release cleanly without ever jumping above their existing inflation
         this.drogueDeployFrac = Math.min(
           this.drogueDeployFrac,
           clamp(1 - this.mainChutesDeployFrac * 1.5, 0, 1)
@@ -912,7 +918,7 @@ export class CmReentryPhysicsEngine {
     // 6. Update Aerodynamics, Sutton-Graves Heating, AVCOAT Ablation & S-Band Blackout
     this.refreshInstantaneousAeroDiagnostics();
     if (!this.splashedDown) {
-      const atm = evaluateUs76Atmosphere(Math.max(0, altAfter));
+      const atm = this.air(Math.max(0, altAfter));
       const wind = evaluatePacificWindEnuMps(Math.max(0, altAfter));
       const vAir = vecNorm(vecSub(this.rigid.vel, wind));
       const heating = evaluateStagnationHeating(atm.densityKgM3, vAir);
@@ -1032,14 +1038,14 @@ export class CmReentryPhysicsEngine {
     let aeroTorqueBody: Vec3 = ZERO_VEC3;
 
     if (altM > 0 && !this.splashedDown) {
-      const atm = evaluateUs76Atmosphere(altM);
+      const atm = this.air(altM);
       const wind = evaluatePacificWindEnuMps(altM);
       const vAirEnu = vecSub(st.vel, wind);
       const vAirMag = vecNorm(vAirEnu);
 
       if (atm.densityKgM3 > 1e-12 && vAirMag > 0.1) {
         const mach = vAirMag / Math.max(1, atm.speedOfSoundMps);
-        const aero = evaluateCmAerodynamics(mach, this.drogueDeployFrac, this.mainChutesDeployFrac);
+        const aero = this.aerodynamics(mach);
         const q = 0.5 * atm.densityKgM3 * vAirMag * vAirMag;
         const vHat = vecScale(vAirEnu, 1 / vAirMag);
 
@@ -1155,20 +1161,28 @@ export class CmReentryPhysicsEngine {
     };
   }
 
+  private air(altitudeM: number): ReturnType<typeof evaluateUs76Atmosphere> {
+    const air = evaluateUs76Atmosphere(altitudeM);
+    return { ...air, densityKgM3: air.densityKgM3 * this.dispersion.density };
+  }
+
+  private aerodynamics(mach: number): ReturnType<typeof evaluateCmAerodynamics> {
+    const aero = evaluateCmAerodynamics(mach, this.drogueDeployFrac, this.mainChutesDeployFrac);
+    const cdAreaM2 = aero.cdAreaM2 * this.dispersion.drag;
+    const liftAreaM2 = aero.liftAreaM2 * this.dispersion.lift;
+    return { ...aero, cdAreaM2, liftAreaM2, liftToDrag: liftAreaM2 / cdAreaM2 };
+  }
+
   private refreshInstantaneousAeroDiagnostics(): void {
     const altM = Math.max(0, getAltitudeAboveDatum(this.rigid.pos, this.gravityFrame));
-    const atm = evaluateUs76Atmosphere(altM);
+    const atm = this.air(altM);
     const wind = evaluatePacificWindEnuMps(altM);
     const vAir = vecSub(this.rigid.vel, wind);
     const vAirMag = vecNorm(vAir);
 
     this.machNumber = vAirMag / Math.max(1, atm.speedOfSoundMps);
     this.dynamicPressurePa = this.splashedDown ? 0 : 0.5 * atm.densityKgM3 * vAirMag * vAirMag;
-    const aero = evaluateCmAerodynamics(
-      this.machNumber,
-      this.drogueDeployFrac,
-      this.mainChutesDeployFrac
-    );
+    const aero = this.aerodynamics(this.machNumber);
     this.liftToDrag = this.splashedDown ? 0 : aero.liftToDrag;
 
     const massProps = computeCmMassProperties(

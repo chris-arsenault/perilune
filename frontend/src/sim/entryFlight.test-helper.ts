@@ -31,6 +31,7 @@ import {
   vecCross,
   vecNormalize,
   vecScale,
+  type EntryDispersion,
 } from "../physics";
 import { CislunarVehicleInterface } from "./cislunarInterface";
 
@@ -70,6 +71,8 @@ export interface EntryFlightOptions {
   readonly characters?: (words: AgcWord[]) => AgcWord[];
   /** Cut the wires from the CMC to the jets. */
   readonly jetsBlocked?: boolean;
+  /** Air and capsule that differ from the ones planned with. */
+  readonly dispersion?: EntryDispersion;
   /** Stop here even if the capsule is still up. */
   readonly maxSec?: number;
 }
@@ -88,7 +91,7 @@ export function flyEntry(entry: EntryState, options: EntryFlightOptions = {}) {
   );
   io.setModulesSeparated(true);
 
-  const cm = new CmReentryPhysicsEngine(undefined, DEFAULT_PERTURBATIONS);
+  const cm = new CmReentryPhysicsEngine(undefined, DEFAULT_PERTURBATIONS, options.dispersion);
   const { positionEnuM, velocityEnuMps } = eciToRecoveryEnu(
     entry.posEciM,
     entry.velEciMps,

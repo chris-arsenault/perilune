@@ -19,9 +19,4 @@ describe("Earth Landing System", () => {
     const out = { drogues: true, mains: true };
     expect(landingSystemLogic(out, at(50_000))).toEqual(out);
   });
-
-  it("lets the crew fire them by hand", () => {
-    expect(landingSystemLogic(packed, at(20_000), { deployDrogue: true }).drogues).toBe(true);
-    expect(landingSystemLogic(packed, at(20_000), { deployMains: true }).mains).toBe(true);
-  });
 });

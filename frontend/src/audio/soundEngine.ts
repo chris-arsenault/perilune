@@ -466,7 +466,11 @@ const ADAPTIVE_MOD_INTERVAL_MS = 250;
 const MACRO_CHANGE_THRESHOLD = 0.015;
 const STAGGER_FALLBACK_MS = 8000;
 const MUSIC_BASE_GAIN = 0.32;
-const RADIO_DUCK_GAIN = 0.35; // ~9 dB below the normal music level
+const RADIO_DUCK_GAIN = 0.65; // About 3.7 dB below the normal music level.
+// setTargetAtTime covers 95% of the change in three time constants.
+const RADIO_ATTACK_SEC = 0.22;
+const RADIO_HOLD_SEC = 0.45;
+const RADIO_RELEASE_SEC = 0.5;
 const SFX_BASE_GAIN = 0.56;
 
 /** Pitch map for crisp retro-telemetry DSKY keypad boops (Hz). */
@@ -514,8 +518,9 @@ export class PeriluneSoundEngine {
   private readonly radio = new MissionRadio((playing) => {
     if (playing === this.radioPlaying) return;
     this.radioPlaying = playing;
-    // Catch the first syllable quickly and ease back up between calls.
-    this.updateMusicGain(playing ? 0.02 : 0.28);
+    // Keep the music steady through brief gaps between speakers.
+    if (playing) this.updateMusicGain(RADIO_ATTACK_SEC);
+    else this.updateMusicGain(RADIO_RELEASE_SEC, RADIO_HOLD_SEC);
   });
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -1028,14 +1033,14 @@ export class PeriluneSoundEngine {
     this.setMuted(!this.muted);
   }
 
-  private updateMusicGain(timeConstant: number): void {
+  private updateMusicGain(timeConstant: number, delay = 0): void {
     if (!this.musicGain || !this.ctx || this.disposed) return;
     const level = MUSIC_BASE_GAIN * (this.radioPlaying ? RADIO_DUCK_GAIN : 1);
-    this.musicGain.gain.setTargetAtTime(
-      this.musicEnabled ? level : 0,
-      this.ctx.currentTime,
-      timeConstant
-    );
+    const now = this.ctx.currentTime;
+    const { gain } = this.musicGain;
+    // A new call or a manual toggle supersedes any pending release.
+    gain.cancelScheduledValues(now);
+    gain.setTargetAtTime(this.musicEnabled ? level : 0, now + delay, timeConstant);
   }
 
   public setMusicEnabled(enabled: boolean): void {

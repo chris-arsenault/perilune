@@ -103,6 +103,7 @@ export class BrakingPilot {
 
   /** Take the controls for braking. */
   public takeOver(): void {
+    this.#centre();
     this.#reset("BRAKE");
   }
 
@@ -115,7 +116,16 @@ export class BrakingPilot {
 
   /** Eagle has stopped beside Columbia and is out of P20: bring the roof round and dock. */
   public startDocking(): void {
+    this.#centre();
     this.#reset("TURN");
+  }
+
+  /** Both controllers are centred whenever someone takes them over: push afresh from there. */
+  #centre(): void {
+    this.#stick = [0, 0, 0];
+    this.#hand = CENTRED;
+    this.#pushUntilSec = 0;
+    this.#nextPushSec = 0;
   }
 
   /** Whether Eagle has stopped near enough to Columbia to go on to docking. */

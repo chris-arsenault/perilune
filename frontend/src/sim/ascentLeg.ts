@@ -78,8 +78,11 @@ const ARC_POINTS = 72;
 const ARC_REFRESH_SEC = 60;
 /** Lowest ground near the landing site, below the datum (m). */
 const DEEPEST_HOLLOW_M = 10;
-/** P41 counts as thrusting once this much has come off what is to gain (m/s). */
-const BURN_STARTED_MPS = 0.05;
+/** A burn counts as begun once the jets have given this much of it (m/s, fraction). */
+const BURN_BEGUN_MPS = 0.05;
+const BURN_BEGUN_FRACTION = 0.25;
+/** The jets come on when the count is this close to its end (s). */
+const BURN_LEAD_SEC = 0.35;
 
 /** The descent engine stays behind, or stands idle until it does. */
 export const IDLE_DPS_STATE: DpsState = {
@@ -173,7 +176,7 @@ export function loadAscentCheckpoint(
 export class AscentLeg {
   public readonly flight: AscentFlight;
   readonly #host: AscentLegHost;
-  readonly #crew: AscentCrew;
+  private readonly crew: AscentCrew;
   readonly #startSec: number;
   /** Where the descent stage stands. */
   #descentStage: { readonly positionEnuM: Vec3; readonly attitude: Quat } | null = null;
@@ -183,8 +186,11 @@ export class AscentLeg {
   #liftoffSec: number | null = null;
   #burn: "CSI" | "CDH" | "TPI" | "MCC" | null = null;
   #burning = false;
-  /** The most P41 has had to gain since it was selected (m/s). */
-  #toGainMps = 0;
+  /** Velocity felt up to P41's ignition time (m/s). */
+  #feltBeforeMps: Vec3 = ZERO_VEC3;
+  /** What P41 has to gain (m/s). */
+  #plannedMps = 0;
+  #columbiaTurned = false;
   #approach: "FAR" | "BRAKING" | "DOCKING" = "FAR";
   #callout: CrewTapeEvent | null = null;
   #arc: readonly Vec3[] = [];
@@ -228,10 +234,12 @@ export class AscentLeg {
       host.perturbations
     );
     this.#inOrbit = eagle.state.site === null;
-    this.#crew = new AscentCrew((severity, title, detail) =>
-      host.recordEvent(severity === "warn" ? "ALARM" : "PHASE", severity, title, detail)
+    this.crew = new AscentCrew(
+      (severity, title, detail) =>
+        host.recordEvent(severity === "warn" ? "ALARM" : "PHASE", severity, title, detail),
+      FLIGHT_PLAN.lunarLiftoffSec
     );
-    this.#crew.takeOver(init.missionTimeSec, init.situation);
+    this.crew.takeOver(init.missionTimeSec, init.situation);
     if (init.situation !== "LANDED" && init.situation !== "COUNTDOWN") {
       this.flight.toggleRadar();
       this.#approach = init.situation === "BRAKING" ? "DOCKING" : "FAR";
@@ -288,6 +296,13 @@ export class AscentLeg {
     return this.flight.eagle.state.rcsPropellantKg;
   }
 
+  /** Time to go that the LGC's program is counting: to ignition, or to the end of the ascent (s). */
+  public get timeToGoSec(): number {
+    const { progId, toGoSec } = this.#host.computer.readRendezvous();
+    const counts = progId === 12 || (progId >= 32 && progId <= 41);
+    return counts ? Math.max(0, toGoSec) : 0;
+  }
+
   public get arc(): readonly Vec3[] {
     return this.#arc;
   }
@@ -303,7 +318,7 @@ export class AscentLeg {
 
   /** The scripted crew takes the controls back. */
   public resumeCrew(): void {
-    this.#crew.resume(this.missionTimeSec);
+    this.crew.resume(this.missionTimeSec);
   }
 
   public operateSwitch(id: CrewSwitchId): void {
@@ -356,7 +371,7 @@ export class AscentLeg {
     const { progId } = computer.readProgramState();
     if (mode === "MANUAL") return progId === 0 || progId === 68;
     return (
-      progId === 0 && this.#crew.task === "SURFACE" && this.#crew.quietForSec(this.#cabin()) !== 0
+      progId === 0 && this.crew.task === "SURFACE" && this.crew.quietForSec(this.#cabin()) !== 0
     );
   }
 
@@ -368,7 +383,7 @@ export class AscentLeg {
     if (this.#lost) return 0;
     const { computer, uplink } = this.#host;
     if (mode === "AUTO") {
-      for (const action of this.#crew.step(this.#cabin())) this.#host.act(action);
+      for (const action of this.crew.step(this.#cabin())) this.#host.act(action);
     }
     const word = uplink.step(dtSec);
     if (word !== null) computer.receiveUplinkWord(word);
@@ -382,7 +397,7 @@ export class AscentLeg {
   /** Speed-up that suits what is going on. */
   public autoTimeScale(mode: OperationMode): number {
     if (this.#lost || this.docked) return 1;
-    const quietSec = this.#crew.quietForSec(this.#cabin());
+    const quietSec = this.crew.quietForSec(this.#cabin());
     if (this.canCoast(mode)) {
       if (quietSec === null || quietSec > 600) return 1_024;
       return quietSec > 120 ? 256 : 32;
@@ -393,7 +408,7 @@ export class AscentLeg {
       const { toGoSec } = this.#host.computer.readRendezvous();
       return apsBurnSec > 35 && toGoSec > 45 ? 4 : 1;
     }
-    switch (this.#crew.task) {
+    switch (this.crew.task) {
       case "BRAKE": {
         const rangeM = this.#rangeM();
         return rangeM > 1_500 ? 8 : rangeM > 300 ? 4 : 2;
@@ -413,7 +428,7 @@ export class AscentLeg {
   public readPhase(): AscentPhase {
     if (this.docked) return "DOCKED_LUNAR_ORBIT";
     if (!this.#inOrbit) return this.#lit ? "ASCENT_BURN" : "SURFACE_STAY";
-    if (this.#approach !== "FAR") {
+    if (this.#approach !== "FAR" && this.crew.task !== "STUCK") {
       return this.#approach === "DOCKING" ? "LUNAR_DOCKING" : "TPF_BRAKING";
     }
     if (this.#burning && this.#burn && this.#burn !== "MCC") return `${this.#burn}_BURN`;
@@ -578,6 +593,9 @@ export class AscentLeg {
       uplinkActive: uplink.busy,
       engineRunning: aps.ignited,
       captured: this.docked,
+      landed: this.flight.eagle.state.site !== null,
+      radarOn: this.flight.switches.radarOn,
+      engineStop: computer.switches.input.engineStop,
       ...this.flight.lookOut(),
     };
   }
@@ -586,6 +604,15 @@ export class AscentLeg {
     const { eagle } = this.flight;
     const { aps, site, missionTimeSec } = eagle.state;
     const { recordEvent } = this.#host;
+    if (!this.#columbiaTurned) {
+      this.#columbiaTurned = true;
+      recordEvent(
+        "PHASE",
+        "info",
+        "COLUMBIA TURNED BY THE SIMULATOR",
+        "From here until docking the simulator, not a computer or a crew, keeps Columbia's nose on Eagle."
+      );
+    }
     if (aps.ignited && !this.#lit) {
       this.#lit = true;
       this.#say("ASCENT_LIFTOFF");
@@ -626,43 +653,56 @@ export class AscentLeg {
     const km = (m: number): string => (m / 1_000).toFixed(1);
     this.#inOrbit = true;
     this.#refreshArc();
+    const { engineOffBy } = this.flight;
+    const cause =
+      engineOffBy === "EMPTY"
+        ? "PROPELLANT RAN OUT"
+        : engineOffBy === "ENGINE_STOP"
+          ? "ENGINE STOP WAS PRESSED"
+          : engineOffBy === "LGC"
+            ? "LGC CUT THE ENGINE OFF"
+            : "ENGINE WENT OUT";
     const path = `Path ${km(orbit.periluneAltM)} by ${km(orbit.apoluneAltM)} km, ${Math.round(this.apsPropellantKg)} kg of ascent propellant left.`;
     if (orbit.periluneAltM < 0) {
       this.#host.recordEvent(
         "ALARM",
         "critical",
-        "ASCENT ENGINE STOPPED SHORT",
+        `ASCENT STOPPED SHORT — ${cause}`,
         `The path comes down on the Moon again. ${path}`
       );
       return;
     }
     this.#say("ASCENT_INSERTION");
-    this.#host.recordEvent("STAGE", "success", "INSERTION — LGC CUT THE ENGINE OFF", path);
+    const severity = engineOffBy === "LGC" ? "success" : "warn";
+    this.#host.recordEvent("STAGE", severity, `INSERTION — ${cause}`, path);
   }
 
-  /** P41 with the jets pushing. */
+  /** P41 past its ignition time with the jets pushing, by the velocity they have given. */
   #watchBurn(): void {
-    const { progId, toGainMps } = this.#host.computer.readRendezvous();
+    const { progId, toGoSec } = this.#host.computer.readRendezvous();
     const names = { 32: "CSI", 33: "CDH", 34: "TPI", 35: "MCC" } as const;
     if (progId in names) this.#burn = names[progId as keyof typeof names];
-    if (progId !== 41) {
+    if (progId !== 41 || toGoSec > BURN_LEAD_SEC) {
       this.#burning = false;
-      this.#toGainMps = 0;
+      this.#feltBeforeMps = this.flight.feltMps;
+      if (progId === 41) this.#plannedMps = this.#host.computer.readRendezvous().toGainMps;
       return;
     }
-    this.#toGainMps = Math.max(this.#toGainMps, toGainMps);
-    if (!this.#burning && this.#burn && toGainMps < this.#toGainMps - BURN_STARTED_MPS) {
-      this.#burning = true;
-      if (this.#burn === "CSI") this.#say("CSI_BURN");
-      if (this.#burn === "CDH") this.#say("CDH_BURN");
-      if (this.#burn === "TPI") this.#say("TPI_IGNITION");
-      this.#host.recordEvent(
-        "PROP",
-        "info",
-        `${this.#burn === "MCC" ? "MIDCOURSE CORRECTION" : this.#burn} — RCS THRUSTING`,
-        `P41 is making ${this.#toGainMps.toFixed(1)} m/s with the jets.`
-      );
+    const gained = vecNorm(vecSub(this.flight.feltMps, this.#feltBeforeMps));
+    if (this.#burning || !this.#burn) return;
+    if (gained < Math.max(BURN_BEGUN_MPS, Math.min(0.5, BURN_BEGUN_FRACTION * this.#plannedMps))) {
+      return;
     }
+    this.#burning = true;
+    if (this.#burn === "CSI") this.#say("CSI_BURN");
+    if (this.#burn === "CDH") this.#say("CDH_BURN");
+    if (this.#burn === "TPI") this.#say("TPI_IGNITION");
+    this.#host.recordEvent(
+      "PROP",
+      "info",
+      `${this.#burn === "MCC" ? "MIDCOURSE CORRECTION" : this.#burn} — RCS THRUSTING`,
+      `P41 has the jets pushing. It asked for ${this.#plannedMps.toFixed(1)} m/s.`
+    );
   }
 
   #watchApproach(): void {
@@ -676,7 +716,7 @@ export class AscentLeg {
           "STAGE",
           "success",
           "CAPTURE — DOCKED WITH COLUMBIA",
-          `Probe met drogue at ${contact.closingMps.toFixed(2)} m/s, ${(contact.lateralM * 100).toFixed(0)} cm off centre and ${contact.misalignmentDeg.toFixed(1)}° out of line. ${Math.round(this.rcsPropellantKg)} kg of RCS propellant left.`
+          `Probe met drogue at ${contact.closingMps.toFixed(2)} m/s, ${(contact.lateralM * 100).toFixed(0)} cm off centre and ${contact.misalignmentDeg.toFixed(1)}° out of line. ${Math.round(this.rcsPropellantKg)} kg of RCS propellant left. The simulator shuts Eagle's jets off.`
         );
       }
       return;
@@ -689,7 +729,7 @@ export class AscentLeg {
         "PHASE",
         "info",
         "TERMINAL BRAKING",
-        "From here the crew flies by hand, from the radar tape, the needles and the view outside. Columbia turns to face Eagle: that part is flown by the simulator."
+        "From here the crew flies by hand, from the radar tape, the needles and the view outside. The simulator keeps Columbia facing Eagle, and holds her still from 60 m."
       );
     }
     if (this.#approach === "BRAKING" && rangeM < DOCKING_RANGE_M) {

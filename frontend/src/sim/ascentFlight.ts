@@ -74,6 +74,9 @@ export interface AscentSwitches {
   readonly radarOn: boolean;
 }
 
+/** What shut the ascent engine's valves, or that nothing was left to burn. */
+export type EngineOffCause = "LGC" | "ENGINE_STOP" | "EMPTY";
+
 export class AscentFlight {
   #switches: AscentSwitches = { engineArmed: false, radarOn: false };
   #columbia: ColumbiaState;
@@ -81,6 +84,10 @@ export class AscentFlight {
   #lastGapM: number | null = null;
   /** Once docked: where Eagle sits on Columbia's axes, and how she is turned. */
   #docked: { readonly offsetM: Vec3; readonly turn: Quat } | null = null;
+  /** Velocity the accelerometers have felt since the leg began, on the fixed axes (m/s). */
+  #feltMps: Vec3 = ZERO_VEC3;
+  #valvesOpen = false;
+  #engineOffBy: EngineOffCause | null = null;
   #mctOwed = 0;
   #proceedHeldSec = 0;
   readonly #noise = new DeterministicNoiseRng(0x19690721);
@@ -105,6 +112,14 @@ export class AscentFlight {
 
   public get contact(): DockingContact | null {
     return this.#contact;
+  }
+
+  public get feltMps(): Vec3 {
+    return this.#feltMps;
+  }
+
+  public get engineOffBy(): EngineOffCause | null {
+    return this.#engineOffBy;
   }
 
   public get docked(): boolean {
@@ -149,13 +164,25 @@ export class AscentFlight {
       this.#holdProceed(flown);
 
       const stop = this.computer.switches.input.engineStop;
-      // With the craft latched together the crew has the jets' valves shut.
+      // Once docked the simulator shuts the jets off, as the log says: no crew switch does it yet
       const jetsOpen = !this.#docked;
+      const valvesOpen = outputs.engineOn && this.#switches.engineArmed && !stop;
+      const wasBurning = state.aps.ignited;
       const pulses = this.eagle.step(flown, {
-        apsOpen: outputs.engineOn && this.#switches.engineArmed && !stop,
+        apsOpen: valvesOpen,
         rcsChannel5: jetsOpen ? outputs.rcsChannel5 : 0,
         rcsChannel6: jetsOpen ? outputs.rcsChannel6 : 0,
       });
+      if (this.#valvesOpen && !valvesOpen) this.#engineOffBy = stop ? "ENGINE_STOP" : "LGC";
+      else if (valvesOpen && wasBurning && !this.eagle.state.aps.ignited) {
+        this.#engineOffBy = "EMPTY";
+      }
+      this.#valvesOpen = valvesOpen;
+      const { attitude, specificForceBodyMps2, site } = this.eagle.state;
+      if (!site) {
+        const push = quatRotateVec(attitude, specificForceBodyMps2);
+        this.#feltMps = vecAddScaled(this.#feltMps, push, flown);
+      }
       this.#moveColumbia(state.missionTimeSec, flown);
       this.#pushSensors(pulses);
       left -= flown;

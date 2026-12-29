@@ -106,6 +106,25 @@ describe("Columbia's stick in MANUAL", { timeout: 30_000 }, () => {
     }
   );
 
+  it("holds the attitude it is left in after a turn on direct jets, not the one before it", () => {
+    const sim = byHand("LOI_BURN");
+    (sim as unknown as { keyedBurn: null }).keyedBurn = null;
+    // Hold here first, on the program's own account
+    sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
+    const start = sim.step(5).vehicle.attitude;
+    sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "MANUAL_DIRECT" });
+    push(sim, { pitchRateCmd: 1 });
+    sim.step(10);
+    push(sim, { pitchRateCmd: 0 });
+    const left = sim.step(30).vehicle.attitude;
+    expect(turnDeg(start, left)).toBeGreaterThan(20);
+    sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
+    const held = sim.step(90);
+    expect(held.agc.dsky.prog).toBe("00");
+    expect(turnDeg(left, held.vehicle.attitude)).toBeLessThan(10);
+    expect(turnDeg(held.vehicle.attitude, sim.step(30).vehicle.attitude)).toBeLessThan(2);
+  });
+
   it("does not let a long step stop the turn, and PTC comes back when it is keyed", () => {
     const sim = byHand("TRANSLUNAR_COAST");
     push(sim, { pitchRateCmd: 1 });

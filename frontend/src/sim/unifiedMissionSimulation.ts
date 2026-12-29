@@ -87,6 +87,7 @@ import {
   type Star,
 } from "../physics";
 import {
+  AGC_MCT_SEC,
   formatAlarmCode,
   P63_REFUSAL_ALARMS,
   programAlarmMeaning,
@@ -837,6 +838,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   // Free-flying LM-5 Eagle & CSM-107 Columbia state during LM_UNDOCKING / DOI / DESCENT
   private lmOrbit: LmOrbitPhysicsEngine | null = null;
   private csmOrbital: FreeBodyEciState | null = null;
+  /** Time Columbia's computer has run to while the flight is followed from Eagle, if it flew here. */
+  private columbiaRanToSec: number | null = null;
   private gearDeployElapsedSec = 0;
   private gearLockedLogged = false;
   private doiBurnDurationSec = 0;
@@ -1225,6 +1228,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.doiWindowSec = null;
     this.lmOrbit = null;
     this.csmOrbital = null;
+    this.columbiaRanToSec = null;
     this.doiBurnDurationSec = 0;
     this.doiMissed = false;
     this.doiFlown = false;
@@ -1413,6 +1417,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         agcCyclesPerStep: totalMcts,
         fpsTarget: 60,
       };
+      this.mindColumbia();
     }
 
     this.refreshAutoTimeScale();
@@ -3068,6 +3073,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       omegaBody: ZERO_VEC3,
     };
     this.keyedBurn = null;
+    // Until they are docked again the simulator turns Columbia, in the place of a hand on the stick
+    this.cislunarComputer.resetSwitches("MANUAL_DIRECT");
+    this.columbiaRanToSec = state.missionTimeSec;
     this.descentComputer.resetSwitches(this.defaultControlMode(this.operationMode));
     this.descentComputer.powerUpInOrbit(this.buildLmOrbitalVehicleState());
     this.cislunarMode = "LM_UNDOCKING";
@@ -3273,6 +3281,26 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       vecSub(csm.velEci, getMoonStateEci(this.lmOrbitalTimeSec).velocityEciMps),
       LUNAR_EQUATOR_FRAME.basisZ
     );
+  }
+
+  /** Keep Columbia's computer going, as in any long coast, while the flight is followed from Eagle. */
+  private mindColumbia(): void {
+    if (this.columbiaRanToSec === null) return;
+    const leg = this.ascentLeg;
+    const nowSec = this.getActiveVehicle().missionTimeSec;
+    const attitude = leg ? leg.flight.columbia.attitude : this.csmOrbital?.attitude;
+    if (!attitude || nowSec - this.columbiaRanToSec < COAST_AGC_MONITOR_INTERVAL_SEC) return;
+    this.runColumbiaComputer(nowSec, attitude);
+  }
+
+  /** Columbia falls freely all this time, so her accelerometers have nothing to report. */
+  private runColumbiaComputer(toSec: number, attitude: Quat): void {
+    const elapsedSec = toSec - this.columbiaRanToSec!;
+    this.columbiaRanToSec = toSec;
+    this.cislunarComputer.pushSensors({ ...this.cislunarStep.state, attitude }, ZERO_VEC3);
+    const mcts = Math.min(COAST_AGC_MONITOR_MCTS, Math.floor(elapsedSec / AGC_MCT_SEC));
+    const { mctsAdvanced } = this.cislunarComputer.advanceMcts(mcts);
+    this.cislunarComputer.runClockOnly(elapsedSec - mctsAdvanced * AGC_MCT_SEC);
   }
 
   private refreshLmArc(): void {
@@ -4591,8 +4619,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
    * Seamless zero-reset `ASCENT -> RETURN` handoff from `DOCKED_LUNAR_ORBIT`:
    * transforms Columbia's exact live MCI state into `EARTH_INERTIAL` (`posEci = moonPos + csmPosMci`,
    * `velEci = moonVel + csmVelMci`), carries exact remaining `spsPropKg` & `smRcsPropKg`, continuous
-   * `GET`, and `moonPlane`, increments `handoffCount`, powers on Block II CMC (`COLOSSUS-249`)
-   * with one-time uplink, jettisons empty LM-5 Ascent Stage, and solves the exact far-side TEI window!
+   * `GET`, and `moonPlane`, increments `handoffCount`, carries on with the CMC as it has been running
+   * since before undocking, jettisons empty LM-5 Ascent Stage, and solves the exact far-side TEI window!
    */
   private transitionAscentToReturn(): void {
     const { flight, missionTimeSec: tCur } = this.ascentLeg!;
@@ -4636,17 +4664,24 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     this.handoffCount += 1;
 
-    // Power on Block II CMC (COLOSSUS-249) with ONE-TIME return uplink (zero mid-flight writes!)
+    this.coastBurns = ["TEI"];
+    this.flyReturnCsmFrom(this.returnCsm);
+    const flewHere = this.columbiaRanToSec !== null;
+    if (flewHere) this.runColumbiaComputer(tCur, attitude);
+    this.columbiaRanToSec = null;
     this.cislunarComputer.resetSwitches(
       TEI_REENTRY_SPLASHDOWN_STAGE.defaultControlMode[this.operationMode]
     );
-    this.coastBurns = ["TEI"];
-    this.flyReturnCsmFrom(this.returnCsm);
-    this.cislunarComputer.resetWithReturnUplink(
-      this.buildReturnEciVehicleState(),
-      this.buildReturnEciCislunarTelemetry(),
-      CISLUNAR_SUBPHASE.LUNAR_ORBIT
-    );
+    if (flewHere) {
+      this.cislunarComputer.takeOver(this.cislunarComputer.switches);
+    } else {
+      // A preset that began with Eagle already alone has no computer for Columbia yet
+      this.cislunarComputer.resetWithReturnUplink(
+        this.buildReturnEciVehicleState(),
+        this.buildReturnEciCislunarTelemetry(),
+        CISLUNAR_SUBPHASE.LUNAR_ORBIT
+      );
+    }
     this.returnCrew.resetDynamic(tCur);
 
     this.eventRecorder.resetHistoryOnly(csmPosEci);

@@ -237,10 +237,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     for (let iter = 0; iter < 60_000 && !snap.reentry?.splashedDown; iter++) {
       snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1.0);
       for (const e of snap.events) titles.add(e.title);
-      if (!homeward && snap.mission!.activeLeg === "RETURN") {
-        homeward = true;
-        cmc.startOver(); // Columbia's computer is still set up afresh after the rendezvous
-      }
+      homeward ||= snap.mission!.activeLeg === "RETURN";
       if ((iter + 1) % 40 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       if (titles.has("MCC-5 NOT FLOWN")) break;
     }
@@ -254,6 +251,7 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.reentry!.peakGLoad).toBeLessThan(10);
     expect(snap.reentry!.rangeToHornetM).toBeLessThan(5_000);
     expect(homeward).toBe(true);
+    // And one CMC from the pad to splashdown
     expect([...cmc.outsideWrites]).toEqual([]);
     expect(cmc.powerUps).toBe(0);
   }, 900_000);

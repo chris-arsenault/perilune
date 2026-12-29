@@ -22,9 +22,6 @@
  */
 
 import {
-  APOLLO11_PDI_DOWNRANGE_ARC_M,
-  APOLLO11_TARGET_PERILUNE_ALT_M,
-  APOLLO11_DOI_PERILUNE_ALT_M,
   APOLLO11_TPI_TRANSFER_ANGLE_RAD,
   APS_ISP_VAC_SEC,
   buildCislunarAttitude,
@@ -32,49 +29,37 @@ import {
   clamp,
   CmReentryPhysicsEngine,
   composeRcsChannelWords,
-  computeApollo11FarSidePeriluneOutOfPlaneM,
   computeAscentRcsChannelWords,
   computeCdhBurnPlanMci,
   computeCduGimbalAngles,
   computeCislunarGravityEci,
   computeCsiBurnPlanMci,
-  computeDoiBurnDeltaVMci,
-  computeDynamicTliPlan,
   computeEarthGravityEnu,
   computeLmAscentMassProperties,
   computeLmMassProperties,
-  computeLoi2CircularizationDeltaVMci,
   computeLunarLiftoffWindowSec,
   computeLunarOrbitElements,
   computeLunarOrbitalElementsMci,
-  computeMcc2DeltaVEci,
   computeMidcourseRendezvousTrimMci,
   computeP12AscentSteering,
   computeRendezvousGeometryMci,
-  computeReturnMccDeltaVEci,
   computeSoloCsmDryMassKg,
-  computeSpsTliCompletionDeltaVEci,
-  computeTeiBurnPlanMci,
   computeTpfBrakingDeltaVMci,
   computeTpiBurnPlanMci,
-  computeTranquilitySiteEpochLonRad,
   convertAscentStateToLunarOrbitMci,
   convertLaunchStateToCislunarInitial,
   convertLunarOrbitToLmInitial,
-  createApollo11InclinedMoonPlane,
-  createAscentRendezvousPresetState,
+  createAscentPresetInitialState,
+  createPresetInitialState,
   createInitialCmRcsJets,
   createInitialFullPropellantTree,
   createInitialRcsJets,
   createInitialSmRcsJets,
-  createReturnRecoverySiteFromEntryEci,
   createSaturnVPresetInitialCondition,
-  createTeiPresetInitialCondition,
   DPS_ISP_MAX_SEC,
   DPS_MAX_THRUST_N,
-  EQUATORIAL_MOON_PLANE,
   getEarthAltitudeM,
-  getMoonStateInPlaneEci,
+  getMoonStateEci,
   getTerrainMeta,
   getTranquilityBasisMci,
   isOccultedByMoon,
@@ -92,9 +77,6 @@ import {
   mat3MulVec,
   mat3Transpose,
   moonInertialToTranquilityEnu,
-  NOMINAL_ENTRY_DOWNRANGE_ARC_M,
-  NOMINAL_LOI_DV_MPS,
-  NOMINAL_TLI_DV_MPS,
   predictEntryInterfaceEci,
   quatConj,
   quatDerivative,
@@ -116,24 +98,19 @@ import {
   vecNormalize,
   vecScale,
   vecSub,
-  wrapAngleRad,
   type AscentPhysicsStepResult,
   type CislunarActuatorCommand,
-  type CislunarInitialCondition,
   type CislunarStepResult,
   type CmReentryStepResult,
   type CsiBurnPlanMci,
-  type DoiBurnPlan,
-  type DynamicTliPlan,
   type EntryInterfacePrediction,
   type LmAscentActuatorCommand,
   type LunarLiftoffWindowPlan,
-  type MoonOrbitPlane,
   type P12AscentSteeringOutput,
   type SaturnVActuatorCommand,
   type SaturnVStepResult,
-  type TeiBurnPlan,
   type TpiBurnPlanMci,
+  LUNAR_EQUATOR_FRAME,
 } from "../physics";
 import {
   AGC_PIPA_PULSE_MPS,
@@ -160,7 +137,6 @@ import {
   SIVB_TLI_SPEC,
   STANDARD_G0,
   TEI_REENTRY_SPLASHDOWN_STAGE,
-  TRANQUILITY_LAT_DEG,
   ZERO_VEC3,
   type AgcRomImage,
   type AscentManeuverId,
@@ -233,6 +209,26 @@ import {
   type StageSpecificCommand,
 } from "./baseSimulation";
 import { CislunarComputerHarness } from "./cislunarComputerHarness";
+import {
+  ascentCheckpoint,
+  cislunarCheckpoint,
+  coastTo,
+  columbiaAt,
+  DOI_ENGINE,
+  FLIGHT_PLAN,
+  lunarAltitudeM,
+  lunarOrbitCheckpoint,
+  referenceMission,
+  returnCheckpoint,
+  targetCircularization,
+  targetDescentOrbit,
+  targetEntryCorridor,
+  targetLunarArrival,
+  targetTranslunarInjection,
+  targetTransearthInjection,
+  type TargetedManeuver,
+  type TrajectoryState,
+} from "../mission-control";
 import { CISLUNAR_LOI_APPROACH_LEAD_SEC, computeTimeToLoiIgnitionSec } from "./cislunarInterface";
 import { LuminaryLgcHarness } from "./computerHarness";
 import { FlightRecorder } from "./flightRecorder";
@@ -307,6 +303,24 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
 
 /** Viewing hold in `DOCKED_LUNAR_ORBIT` before seamless `ASCENT -> RETURN` handoff (s). */
 const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
+
+/** How early Mission Control starts looking for a translunar injection before the planned time (s). */
+const TLI_SEARCH_LEAD_SEC = 3_000;
+/** Ignition time that never comes (s). */
+const NEVER_SEC = 1e9;
+/** Time allowed to turn the docked stack to a burn attitude (s). */
+const SPS_SLEW_LEAD_SEC = 120;
+/** Smallest correction worth lighting the SPS for (m/s). */
+const MIN_SPS_BURN_MPS = 0.1;
+const UNDOCK_BEFORE_DOI_SEC = 40;
+/** S-IVB propellant left when the J-2 can no longer run (kg). */
+const S4B_DEPLETED_KG = 30;
+/** Farthest splashdown from the ship that still counts as on target (m). */
+const RECOVERY_ZONE_RADIUS_M = 25_000;
+/** The liftoff window search starts this long before the planned liftoff (s). */
+const LIFTOFF_WINDOW_LEAD_SEC = 3_600;
+
+type DescentOrbitPlan = NonNullable<ReturnType<typeof targetDescentOrbit>>;
 
 /** Lead time before Earth Entry Interface at which `SM_JETTISON` begins (s; 4 min, ~2,000 km alt). */
 const SM_JETTISON_BEFORE_EI_SEC = 240.0;
@@ -445,6 +459,7 @@ interface SpsManeuverState {
   readonly label: string;
   readonly targetDirEci: Vec3;
   readonly targetDvMps: number;
+  readonly tIgnSec: number;
   dvDoneMps: number;
   slewElapsedSec: number;
   aligned: boolean;
@@ -467,28 +482,27 @@ function stepReturn3BodyEci(
   vel: Vec3,
   t: number,
   h: number,
-  plane: MoonOrbitPlane,
   pert: Pick<PerturbationConfig, "j2Gravity">,
   thrustAccelFn?: (p: Vec3, v: Vec3, tEval: number) => Vec3
 ): { readonly pos: Vec3; readonly vel: Vec3 } {
   const halfH = 0.5 * h;
 
-  const g1 = computeCislunarGravityEci(pos, t, pert, plane);
+  const g1 = computeCislunarGravityEci(pos, t, pert);
   const a1 = thrustAccelFn ? vecAdd(g1, thrustAccelFn(pos, vel, t)) : g1;
 
   const p2 = vecAddScaled(pos, vel, halfH);
   const v2 = vecAddScaled(vel, a1, halfH);
-  const g2 = computeCislunarGravityEci(p2, t + halfH, pert, plane);
+  const g2 = computeCislunarGravityEci(p2, t + halfH, pert);
   const a2 = thrustAccelFn ? vecAdd(g2, thrustAccelFn(p2, v2, t + halfH)) : g2;
 
   const p3 = vecAddScaled(pos, v2, halfH);
   const v3 = vecAddScaled(vel, a2, halfH);
-  const g3 = computeCislunarGravityEci(p3, t + halfH, pert, plane);
+  const g3 = computeCislunarGravityEci(p3, t + halfH, pert);
   const a3 = thrustAccelFn ? vecAdd(g3, thrustAccelFn(p3, v3, t + halfH)) : g3;
 
   const p4 = vecAddScaled(pos, v3, h);
   const v4 = vecAddScaled(vel, a3, h);
-  const g4 = computeCislunarGravityEci(p4, t + h, pert, plane);
+  const g4 = computeCislunarGravityEci(p4, t + h, pert);
   const a4 = thrustAccelFn ? vecAdd(g4, thrustAccelFn(p4, v4, t + h)) : g4;
 
   return {
@@ -501,7 +515,6 @@ function predictReturnEciArc(
   pos0: Vec3,
   vel0: Vec3,
   t0: number,
-  plane: MoonOrbitPlane,
   pert: Pick<PerturbationConfig, "j2Gravity">,
   isLunarOrbit: boolean
 ): Vec3[] {
@@ -514,7 +527,7 @@ function predictReturnEciArc(
   if (isLunarOrbit) {
     const dt = 150;
     for (let i = 0; i < 48; i++) {
-      const next = stepReturn3BodyEci(pos, vel, t, dt, plane, pert);
+      const next = stepReturn3BodyEci(pos, vel, t, dt, pert);
       pos = next.pos;
       vel = next.vel;
       t += dt;
@@ -528,9 +541,9 @@ function predictReturnEciArc(
   for (let i = 0; i < 640 && t < tEnd && pts.length < 96; i++) {
     const rE = vecNorm(pos);
     if (rE <= eiRadius) break;
-    const rM = vecDistance(pos, getMoonStateInPlaneEci(t, plane).positionEciM);
+    const rM = vecDistance(pos, getMoonStateEci(t).positionEciM);
     const h = rE < 12_000_000 ? 30 : rE < 40_000_000 ? 120 : rM < 10_000_000 ? 90 : 450;
-    const next = stepReturn3BodyEci(pos, vel, t, h, plane, pert);
+    const next = stepReturn3BodyEci(pos, vel, t, h, pert);
     pos = next.pos;
     vel = next.vel;
     t += h;
@@ -578,21 +591,20 @@ function rk4Step3BodyPointMass(
   vel: Vec3,
   t: number,
   h: number,
-  plane: MoonOrbitPlane,
   pert: Pick<PerturbationConfig, "j2Gravity">,
   thrustAccelEci: Vec3 = ZERO_VEC3
 ): { readonly pos: Vec3; readonly vel: Vec3 } {
   const halfH = 0.5 * h;
-  const a1 = vecAdd(computeCislunarGravityEci(pos, t, pert, plane), thrustAccelEci);
+  const a1 = vecAdd(computeCislunarGravityEci(pos, t, pert), thrustAccelEci);
   const p2 = vecAddScaled(pos, vel, halfH);
   const v2 = vecAddScaled(vel, a1, halfH);
-  const a2 = vecAdd(computeCislunarGravityEci(p2, t + halfH, pert, plane), thrustAccelEci);
+  const a2 = vecAdd(computeCislunarGravityEci(p2, t + halfH, pert), thrustAccelEci);
   const p3 = vecAddScaled(pos, v2, halfH);
   const v3 = vecAddScaled(vel, a2, halfH);
-  const a3 = vecAdd(computeCislunarGravityEci(p3, t + halfH, pert, plane), thrustAccelEci);
+  const a3 = vecAdd(computeCislunarGravityEci(p3, t + halfH, pert), thrustAccelEci);
   const p4 = vecAddScaled(pos, v3, h);
   const v4 = vecAddScaled(vel, a3, h);
-  const a4 = vecAdd(computeCislunarGravityEci(p4, t + h, pert, plane), thrustAccelEci);
+  const a4 = vecAdd(computeCislunarGravityEci(p4, t + h, pert), thrustAccelEci);
   return {
     pos: rk4CombineVec3(pos, vel, v2, v3, v4, h),
     vel: rk4CombineVec3(vel, a1, a2, a3, a4, h),
@@ -699,7 +711,6 @@ function predictOrbitalLunarArcEci(
   vel0: Vec3,
   t0: number,
   horizonSec: number,
-  plane: MoonOrbitPlane,
   pert: Pick<PerturbationConfig, "j2Gravity">,
   samples = 80
 ): Vec3[] {
@@ -712,7 +723,7 @@ function predictOrbitalLunarArcEci(
     const substeps = Math.max(1, Math.ceil(h / 10));
     const subH = h / substeps;
     for (let s = 0; s < substeps; s++) {
-      const next = rk4Step3BodyPointMass(pos, vel, t, subH, plane, pert);
+      const next = rk4Step3BodyPointMass(pos, vel, t, subH, pert);
       pos = next.pos;
       vel = next.vel;
       t += subH;
@@ -726,7 +737,6 @@ function predictAscentOrbitalArcMci(
   pos0: Vec3,
   vel0: Vec3,
   horizonSec: number,
-  plane: MoonOrbitPlane,
   j2Gravity: boolean,
   samples = 72
 ): Vec3[] {
@@ -735,7 +745,7 @@ function predictAscentOrbitalArcMci(
   let vel = vel0;
   const h = Math.max(1, horizonSec / Math.max(1, samples - 1));
   for (let i = 1; i < samples; i++) {
-    const next = stepMciOrbitalBody(pos, vel, h, plane, j2Gravity, ZERO_VEC3, 15.0);
+    const next = stepMciOrbitalBody(pos, vel, h, j2Gravity, ZERO_VEC3, 15.0);
     pos = next.posMciM;
     vel = next.velMciMps;
     pts.push(pos);
@@ -773,86 +783,6 @@ function makeAscentTranslationRcsJets(
       thrustN: active ? thrustN / activeCount : 0,
     };
   });
-}
-
-/** Construct a 110 km circular retrograde lunar orbit initial condition in the Tranquility overflight plane. */
-function buildLunarOrbitDoiInitialCondition(moonPlane: MoonOrbitPlane): {
-  readonly init: CislunarInitialCondition;
-  readonly doiTriggerLonRad: number;
-  readonly tranquilityApexLonRad: number;
-} {
-  const t0 = 363_000; // ~100:50:00 GET (Apollo 11 Rev 13, ready for LM-5 Eagle undocking & DOI)
-  const rOrb = MOON_RADIUS + 110_000;
-  const vCirc = Math.sqrt(MOON_MU / rOrb);
-  const angularRate = Math.sqrt(MOON_MU / rOrb ** 3);
-  const lonApex = 0.0;
-  const arcRad = APOLLO11_PDI_DOWNRANGE_ARC_M / MOON_RADIUS;
-  const doiTriggerLonRad = wrapAngleRad(lonApex + arcRad + Math.PI);
-  // Start 35 s ahead of DOI trigger longitude in retrograde sense (+lon) so undocking + 25 s
-  // landing gear deployment completes right before DOI ignition!
-  const lonStart = wrapAngleRad(doiTriggerLonRad + 35.0 * angularRate);
-
-  const incRad = TRANQUILITY_LAT_DEG * DEG_TO_RAD;
-  const sinInc = Math.sin(incRad);
-  const cosInc = Math.cos(incRad);
-
-  // Orbit angular momentum normal `-northApex` where northApex is local North at (lat=+0.67408 deg, lon=lonApex)
-  const northApex: Vec3 = vecNormalize([
-    -sinInc * Math.cos(lonApex) * moonPlane.basisX[0] -
-      sinInc * Math.sin(lonApex) * moonPlane.basisY[0] +
-      cosInc * moonPlane.basisZ[0],
-    -sinInc * Math.cos(lonApex) * moonPlane.basisX[1] -
-      sinInc * Math.sin(lonApex) * moonPlane.basisY[1] +
-      cosInc * moonPlane.basisZ[1],
-    -sinInc * Math.cos(lonApex) * moonPlane.basisX[2] -
-      sinInc * Math.sin(lonApex) * moonPlane.basisY[2] +
-      cosInc * moonPlane.basisZ[2],
-  ]);
-
-  // Construct exact point on the great circle at longitude lonStart:
-  // uR · northApex = 0 => tan(latStart) = tan(incRad) * cos(lonStart - lonApex)
-  const latStart = Math.atan(Math.tan(incRad) * Math.cos(lonStart - lonApex));
-  const cosLat = Math.cos(latStart);
-  const sinLat = Math.sin(latStart);
-  const uR: Vec3 = vecNormalize([
-    cosLat * Math.cos(lonStart) * moonPlane.basisX[0] +
-      cosLat * Math.sin(lonStart) * moonPlane.basisY[0] +
-      sinLat * moonPlane.basisZ[0],
-    cosLat * Math.cos(lonStart) * moonPlane.basisX[1] +
-      cosLat * Math.sin(lonStart) * moonPlane.basisY[1] +
-      sinLat * moonPlane.basisZ[1],
-    cosLat * Math.cos(lonStart) * moonPlane.basisX[2] +
-      cosLat * Math.sin(lonStart) * moonPlane.basisY[2] +
-      sinLat * moonPlane.basisZ[2],
-  ]);
-  const uT = vecNormalize(vecCross(uR, northApex), moonPlane.basisY);
-
-  const moon0 = getMoonStateInPlaneEci(t0, moonPlane);
-  const posEciM = vecAdd(moon0.positionEciM, vecScale(uR, rOrb));
-  const velEciMps = vecAdd(moon0.velocityEciMps, vecScale(uT, vCirc));
-  const attitude = buildCislunarAttitude(vecScale(uT, -1), vecScale(moonPlane.basisZ, -1));
-
-  return {
-    init: {
-      missionTimeSec: t0,
-      getSec: t0,
-      positionEciM: posEciM,
-      velocityEciMps: velEciMps,
-      attitude,
-      angularVelocityBodyRadPerSec: ZERO_VEC3,
-      stackConfig: "CSM_LM_DOCKED",
-      activeEngine: "NONE",
-      engineIgnited: false,
-      s4bPropellantKg: 0,
-      spsPropellantKg: 6_800,
-      smRcsPropellantKg: 520,
-      slaPanelsDeployed: true,
-      lmDocked: true,
-      ptcRollActive: false,
-    },
-    doiTriggerLonRad,
-    tranquilityApexLonRad: lonApex,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -935,21 +865,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private maxQLogged = false;
 
   // Leg 2 (Cislunar) state
-  private moonPlane: MoonOrbitPlane = createApollo11InclinedMoonPlane();
   private cislunarStep!: CislunarStepResult;
   private cislunarMode: CislunarSubMode = "EPO_COAST";
   private isDynamicContinuousCislunar = true;
-  private tliPlan: DynamicTliPlan | null = null;
-  private spsCompletionDone = false;
+  private tliPlan: TargetedManeuver | null = null;
   private mcc2ScheduledTimeSec: number | null = null;
   private mcc2Completed = false;
   private mcc2DeltaVMps: number | null = null;
   private activeSpsManeuver: SpsManeuverState | null = null;
   private loi1CaptureChecked = false;
-  private loi2PrevVr = Number.POSITIVE_INFINITY;
   private epoCoastElapsedSec = 0;
-  private loi2CoastElapsedSec = 0;
-  private doiTriggerLonRad: number | null = null;
   private doiWindowSec: number | null = null;
   private lvdcSeco2HandedOff = false;
   private cachedPredictedArc: readonly Vec3[] = [];
@@ -972,7 +897,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private gearDeployElapsedSec = 0;
   private gearLockedLogged = false;
   private undockElapsedSec = 0;
-  private doiPlan: DoiBurnPlan | null = null;
+  private doiPlan: DescentOrbitPlan | null = null;
+  private loi2Plan: TargetedManeuver | null = null;
   private doiBurnDirMci: Vec3 = ZERO_VEC3;
   private doiTargetDvMps = 0;
   private doiDvDoneMps = 0;
@@ -983,7 +909,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private doiCoastElapsedSec = 0;
   private doiCoastPrevVr = Number.POSITIVE_INFINITY;
   private pdiEstimatedTimeSec: number | null = null;
-  private tranquilitySiteEpochLonRad = 0;
 
   // Dynamic continuous callout tracker (used during Leg 2 dynamic flight)
   private activeContinuousCallout: CrewTapeEvent | null = null;
@@ -1040,7 +965,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private returnSmJettisoned = false;
   private returnSpsIgnited = false;
   private returnSpsThrustN = 0;
-  private returnTeiPlan: TeiBurnPlan | null = null;
+  private returnTeiPlan: TargetedManeuver | null = null;
   private returnTeiTargetDvMps = 0;
   private returnTeiDvDoneMps = 0;
   private returnTeiBurnElapsedSec = 0;
@@ -1076,7 +1001,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     super();
     this.perturbations = { ...DEFAULT_PERTURBATIONS, ...perturbations };
     this.launchPhysics = new SaturnVPhysicsEngine("LAUNCH_FULL", this.perturbations);
-    this.cislunarPhysics = new CislunarPhysicsEngine("TLI_FULL", this.perturbations);
+    this.cislunarPhysics = new CislunarPhysicsEngine(
+      cislunarCheckpoint("TLI_FULL"),
+      this.perturbations
+    );
     this.lmPhysics = new LmPhysicsEngine("PDI_FULL", this.perturbations);
     this.ascentPhysics = new LmAscentPhysicsEngine("ASCENT_FULL", this.perturbations);
     this.reentryPhysics = new CmReentryPhysicsEngine(undefined, this.perturbations);
@@ -1118,20 +1046,17 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.resetTickAccumulators();
     this.handoffCount = 0;
     this.tliPlan = null;
-    this.spsCompletionDone = false;
     this.mcc2ScheduledTimeSec = null;
     this.mcc2Completed = false;
     this.mcc2DeltaVMps = null;
     this.activeSpsManeuver = null;
     this.loi1CaptureChecked = false;
-    this.loi2PrevVr = Number.POSITIVE_INFINITY;
     this.epoCoastElapsedSec = 0;
-    this.loi2CoastElapsedSec = 0;
-    this.doiTriggerLonRad = null;
     this.doiWindowSec = null;
     this.lmOrbital = null;
     this.csmOrbital = null;
     this.doiPlan = null;
+    this.loi2Plan = null;
     this.doiDpsIgnited = false;
     this.doiDpsThrottle = 0;
     this.doiDpsThrustN = 0;
@@ -1673,7 +1598,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private initLaunchPreset(launchPreset: LaunchScenarioPreset): void {
     this.activeLeg = "LAUNCH";
     this.isDynamicContinuousCislunar = true;
-    this.moonPlane = createApollo11InclinedMoonPlane();
     this.propTree = { ...createInitialFullPropellantTree() };
 
     this.launchComputer.resetSwitches(LAUNCH_TLI_STAGE.defaultControlMode[this.operationMode]);
@@ -1734,11 +1658,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private initCislunarPreset(cislunarPreset: CislunarScenarioPreset): void {
     this.activeLeg = "CISLUNAR";
-    this.isDynamicContinuousCislunar = false;
-    this.moonPlane = EQUATORIAL_MOON_PLANE;
+    this.isDynamicContinuousCislunar = true;
     this.cislunarComputer.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
 
-    const stepRes = this.cislunarPhysics.loadPreset(cislunarPreset);
+    const plan = referenceMission();
+    const stepRes = this.cislunarPhysics.resetFromExactEciState(cislunarCheckpoint(cislunarPreset));
     this.cislunarStep = stepRes;
     this.cachedPredictedArc = this.cislunarPhysics.predictTrajectory(80).pointsEciM;
 
@@ -1757,22 +1681,37 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       cislunarPreset,
       stepRes.state.positionEnuM,
       stepRes.state.velocityEnuMps,
-      NOMINAL_TLI_DV_MPS
+      plan.tli.deltaVMps,
+      {
+        burnStartTimeSec: plan.tli.tIgnSec,
+        orbitalNormalEci: vecNormalize(
+          vecCross(stepRes.state.positionEnuM, stepRes.state.velocityEnuMps)
+        ),
+        currentMissionTimeSec: stepRes.state.missionTimeSec,
+      }
     );
     this.lvdcSeco2HandedOff = stepRes.cislunar.stackConfig !== "SIVB_STACK";
-    this.cislunarCrew.takeOver(stepRes.state.missionTimeSec);
+    this.cislunarCrew.resetDynamic(stepRes.state.missionTimeSec);
+    if (cislunarPreset === "TLI_FULL") {
+      this.cislunarCrew.scheduleProcedure({
+        id: "cont-tli-prep-n40",
+        missionTimeSec: stepRes.state.missionTimeSec + 1,
+        keys: CONTINUOUS_MILESTONE_KEYS.EPO_TLI_PREP,
+      });
+    }
 
     const { progId, phase } = this.cislunarComputer.resetWithUplink(
       cislunarPreset,
       stepRes.state,
       [0, 0, 0],
       stepRes.cislunar,
-      { moonPlane: EQUATORIAL_MOON_PLANE }
+      { tliVgMps: plan.tli.deltaVMps, loiVgMps: plan.loi1.deltaVMps }
     );
 
     this.cislunarMode = cislunarPreset === "LOI_BURN" ? "LOI1_AGC" : "AGC_TLI_TDE_COAST";
-    this.spsCompletionDone = true;
-    this.mcc2Completed = true; // Equatorial standalone presets are pre-calibrated to ~110 km perilune
+    this.tliPlan = plan.tli;
+    this.mcc2ScheduledTimeSec = FLIGHT_PLAN.mcc2Sec;
+    this.mcc2Completed = stepRes.state.missionTimeSec >= FLIGHT_PLAN.mcc2Sec;
 
     this.eventRecorder.reset(stepRes.state.positionEnuM);
     this.prevCislunarPhase = phase;
@@ -1795,13 +1734,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private initLunarOrbitDoiPreset(): void {
     this.activeLeg = "CISLUNAR";
     this.isDynamicContinuousCislunar = true;
-    this.moonPlane = createApollo11InclinedMoonPlane();
     this.cislunarComputer.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
 
-    const { init, doiTriggerLonRad } = buildLunarOrbitDoiInitialCondition(this.moonPlane);
-    this.cislunarStep = this.cislunarPhysics.resetFromExactEciState(init, this.moonPlane);
-    this.doiTriggerLonRad = doiTriggerLonRad;
-    this.doiWindowSec = init.missionTimeSec + 35.0;
+    const init = lunarOrbitCheckpoint();
+    this.cislunarStep = this.cislunarPhysics.resetFromExactEciState(init);
 
     this.propTree = {
       s1cPropKg: 0,
@@ -1824,7 +1760,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       0
     );
     this.lvdcSeco2HandedOff = true;
-    this.spsCompletionDone = true;
     this.mcc2Completed = true;
     this.loi1CaptureChecked = true;
 
@@ -1834,7 +1769,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       [0, 0, 0],
       this.cislunarStep.cislunar,
       {
-        moonPlane: this.moonPlane,
         initialSubphaseOverride: CISLUNAR_SUBPHASE.LUNAR_ORBIT,
       }
     );
@@ -1855,6 +1789,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "Apollo 11 in 110 km circular retrograde lunar orbit over Statio Tranquillitatis corridor; initiating LM-5 Eagle undocking."
     );
 
+    this.targetDoi();
     // Begin LM-5 Eagle undocking immediately so gear unfolds 0 -> 1 before DOI ignition
     this.beginLmUndocking();
   }
@@ -1864,9 +1799,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.descentComputer.resetSwitches(
       POWERED_DESCENT_STAGE.defaultControlMode[this.operationMode]
     );
-    const vehicle = this.lmPhysics.loadPreset(descentPreset);
+    const init = createPresetInitialState(descentPreset);
+    const elapsedSec = init.missionTimeSec;
+    this.pdiStartTimeSec = FLIGHT_PLAN.poweredDescentSec;
+    const missionTimeSec = this.pdiStartTimeSec + elapsedSec;
+    const vehicle = this.lmPhysics.resetFromExactState({
+      ...init,
+      missionTimeSec,
+      getSec: missionTimeSec,
+    });
     this.lmVehicle = vehicle;
-    this.pdiStartTimeSec = 0;
     this.hasLiveCsmCompanion = false;
     this.cachedCsmCompanionEnu = null;
 
@@ -1884,8 +1826,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lmUndocked: true,
     };
 
-    this.rendezvousRadar.reset(vehicle.missionTimeSec);
-    this.descentCrew.takeOver(vehicle.missionTimeSec);
+    this.rendezvousRadar.reset(elapsedSec);
+    this.descentCrew.takeOver(elapsedSec);
 
     const { progId, phase } = this.descentComputer.resetWithUplink(
       descentPreset,
@@ -2003,33 +1945,39 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     // Exact mathematical EARTH_KSC_ENU -> EARTH_INERTIAL transform (zero propellant/mass reset!)
     const cislunarInit = convertLaunchStateToCislunarInitial(secoState, secoLaunch, this.propTree);
-    this.moonPlane = createApollo11InclinedMoonPlane();
-    this.cislunarStep = this.cislunarPhysics.resetFromExactEciState(cislunarInit, this.moonPlane);
+    this.cislunarStep = this.cislunarPhysics.resetFromExactEciState(cislunarInit);
 
-    // Solve dynamic TLI ignition window & Vgo directly from ACTUAL achieved EPO & remaining S-IVB fuel
-    const tliPlan = computeDynamicTliPlan(
-      this.cislunarStep.state.positionEnuM,
-      this.cislunarStep.state.velocityEnuMps,
-      this.cislunarStep.state.missionTimeSec,
-      this.cislunarStep.cislunar.s4bPropellantKg,
-      this.moonPlane,
-      this.perturbations,
-      {
-        spsPropKg: this.cislunarStep.cislunar.spsPropellantKg,
-        s4bDryMassKg: cislunarInit.s4bDryMassKg,
-      }
+    const tliPlan = targetTranslunarInjection(
+      this.trackSpacecraft(),
+      this.cislunarStep.state.mass.totalMassKg,
+      Math.max(
+        this.cislunarStep.state.missionTimeSec + 600,
+        FLIGHT_PLAN.translunarInjectionSec - TLI_SEARCH_LEAD_SEC
+      )
     );
     this.tliPlan = tliPlan;
+    if (!tliPlan) {
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "NO TRANSLUNAR INJECTION",
+        "Mission Control has no translunar injection from this parking orbit; staying in Earth orbit."
+      );
+    }
+    const tliVgMps = tliPlan?.deltaVMps ?? 0;
+    const tliIgnSec = tliPlan?.tIgnSec ?? NEVER_SEC;
 
     // Re-initialize IBM LVDC ST-124M in ECI for dynamic EPO coast -> TLI burn
     this.lvdc.resetForTli(
       "TLI_FULL",
       this.cislunarStep.state.positionEnuM,
       this.cislunarStep.state.velocityEnuMps,
-      tliPlan.targetVgoMps,
+      tliVgMps,
       {
-        burnStartTimeSec: tliPlan.tTliIgnSec,
-        orbitalNormalEci: this.moonPlane.basisZ,
+        burnStartTimeSec: tliIgnSec,
+        orbitalNormalEci: vecNormalize(
+          vecCross(this.cislunarStep.state.positionEnuM, this.cislunarStep.state.velocityEnuMps)
+        ),
         currentMissionTimeSec: this.cislunarStep.state.missionTimeSec,
       }
     );
@@ -2037,16 +1985,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     // Power-up / uplink COLOSSUS-249-CISLUNAR ONCE at Handoff 1 (zero mid-flight erasable writes!)
     this.cislunarComputer.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
-    const tToTli = Math.max(0, tliPlan.tTliIgnSec - this.cislunarStep.state.missionTimeSec);
+    const tToTli = Math.max(0, tliIgnSec - this.cislunarStep.state.missionTimeSec);
     this.cislunarComputer.resetWithUplink(
       "TLI_FULL",
       this.cislunarStep.state,
       [0, 0, 0],
       this.cislunarStep.cislunar,
       {
-        tliVgMps: tliPlan.targetVgoMps,
-        loiVgMps: NOMINAL_LOI_DV_MPS,
-        moonPlane: this.moonPlane,
+        tliVgMps: tliVgMps,
+        loiVgMps: referenceMission().loi1.deltaVMps,
         epoCoastHold: true,
         countdownOverrideSec: tToTli,
       }
@@ -2054,19 +2001,20 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     // Clear static standalone cislunar procedures and schedule dynamic continuous TLI procedure
     this.cislunarCrew.resetDynamic(this.cislunarStep.state.missionTimeSec);
-    this.cislunarCrew.scheduleProcedure({
-      id: "cont-tli-prep-n40",
-      missionTimeSec: Math.max(this.cislunarStep.state.missionTimeSec + 1, tliPlan.tTliIgnSec - 8),
-      keys: CONTINUOUS_MILESTONE_KEYS.EPO_TLI_PREP,
-    });
+    if (tliPlan) {
+      this.cislunarCrew.scheduleProcedure({
+        id: "cont-tli-prep-n40",
+        missionTimeSec: Math.max(this.cislunarStep.state.missionTimeSec + 1, tliIgnSec - 8),
+        keys: CONTINUOUS_MILESTONE_KEYS.EPO_TLI_PREP,
+      });
+    }
 
     this.handoffCount += 1;
     this.activeLeg = "CISLUNAR";
     this.cislunarMode = "EPO_COAST";
     this.epoCoastElapsedSec = 0;
     this.isDynamicContinuousCislunar = true;
-    this.spsCompletionDone = tliPlan.s4bMarginSufficient;
-    this.mcc2ScheduledTimeSec = tliPlan.tTliIgnSec + 26 * 3600;
+    this.mcc2ScheduledTimeSec = FLIGHT_PLAN.mcc2Sec;
     this.mcc2Completed = false;
     this.loi1CaptureChecked = false;
     this.cachedPredictedArc = this.cislunarPhysics.predictTrajectory(80).pointsEciM;
@@ -2085,7 +2033,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "STAGE",
       "success",
       "HANDOFF 1 — EARTH PARKING ORBIT (ECI)",
-      `Zero-reset KSC ENU -> ECI transform complete (${Math.round(this.propTree.s4bPropKg)} kg S-IVB fuel, TLI TIG at T+${Math.round(tliPlan.tTliIgnSec)} s, Vgo ${tliPlan.targetVgoMps.toFixed(1)} m/s).`
+      `Zero-reset KSC ENU -> ECI transform complete (${Math.round(this.propTree.s4bPropKg)} kg S-IVB fuel, ${tliPlan ? `TLI TIG at T+${Math.round(tliIgnSec)} s, Vgo ${tliVgMps.toFixed(1)} m/s` : "no TLI target"}).`
     );
   }
 
@@ -2198,7 +2146,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     if (this.cislunarMode === "EPO_COAST" && this.tliPlan) {
       const tNow = this.cislunarStep.state.missionTimeSec;
-      const dist = this.tliPlan.tTliIgnSec - EPO_COAST_EXIT_BEFORE_TLI_SEC - tNow;
+      const dist = this.tliPlan.tIgnSec - EPO_COAST_EXIT_BEFORE_TLI_SEC - tNow;
       if (dist > 1e-6) {
         return {
           budgetSec: Math.min(remaining, dist),
@@ -2242,7 +2190,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     if (this.cislunarMode === "LOI2_COAST") {
-      const tToPe = this.estimateTimeToNextPeriluneSec();
+      const tToPe = this.estimateTimeToLoi2Sec();
       if (tToPe !== null && tToPe > 60) {
         return {
           budgetSec: Math.min(remaining, tToPe - 45),
@@ -2293,7 +2241,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (isEpo) {
       this.epoCoastElapsedSec += hSec;
       // Keep S-IVB stack oriented prograde during high-warp EPO coast (APS attitude hold)
-      const qPrograde = buildCislunarAttitude(result.state.velocityEnuMps, this.moonPlane.basisZ);
+      const qPrograde = buildCislunarAttitude(
+        result.state.velocityEnuMps,
+        LUNAR_EQUATOR_FRAME.basisZ
+      );
       this.cislunarPhysics.setAttitude(qPrograde, ZERO_VEC3);
       this.cislunarStep = this.cislunarPhysics.getSnapshot(false);
       // Step independent LVDC ST-124M IMU during EPO coast (ZERO truth position/velocity!)
@@ -2327,18 +2278,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     if (this.cislunarMode === "LOI2_COAST") {
-      this.loi2CoastElapsedSec += hSec;
-      this.updateLoi2PeriluneTracker();
+      this.checkLoi2Window();
     } else if (this.cislunarMode === "CIRCULAR_ORBIT") {
       this.checkCircularOrbitUndockingWindow();
-    }
-
-    // Skip deep-coast preset procedures during standalone Translunar Coast
-    if (this.operationMode === "AUTO" && !this.isDynamicContinuousCislunar) {
-      const tLoiIgn = computeTimeToLoiIgnitionSec(this.cislunarStep.cislunar);
-      if (tLoiIgn === null || tLoiIgn > 600) {
-        this.cislunarCrew.takeOver(this.cislunarStep.state.missionTimeSec);
-      }
     }
 
     // Refresh trajectory predictor deterministically by sim time
@@ -2360,7 +2302,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.coastAgcAccumSec = 0;
       const epoCountdown =
         isEpo && this.tliPlan
-          ? Math.max(0, this.tliPlan.tTliIgnSec - this.cislunarStep.state.missionTimeSec)
+          ? Math.max(0, this.tliPlan.tIgnSec - this.cislunarStep.state.missionTimeSec)
           : null;
       this.cislunarComputer.pushSensors(
         this.cislunarStep.state,
@@ -2401,11 +2343,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return this.stepLmOrbitalTick(dtSec);
     }
 
-    if (
-      this.cislunarMode === "SPS_TLI_COMPLETION" ||
-      this.cislunarMode === "MCC2_BURN" ||
-      this.cislunarMode === "LOI2_BURN"
-    ) {
+    if (this.cislunarMode === "MCC2_BURN" || this.cislunarMode === "LOI2_BURN") {
       return this.stepManagedSpsBurnTick(dtSec);
     }
 
@@ -2415,7 +2353,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.epoCoastElapsedSec += dtSec;
     }
     if (isEpoCoast && this.tliPlan) {
-      const tToTli = this.tliPlan.tTliIgnSec - this.cislunarStep.state.missionTimeSec;
+      const tToTli = this.tliPlan.tIgnSec - this.cislunarStep.state.missionTimeSec;
       if (tToTli <= 10.0) {
         this.cislunarMode = "AGC_TLI_TDE_COAST";
         this.triggerContinuousCallout("TLI_GO");
@@ -2423,7 +2361,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           "PHASE",
           "info",
           "GO FOR TLI — 10-SECOND COUNTDOWN",
-          `Dynamic TLI window reached (Vgo ${this.tliPlan.targetVgoMps.toFixed(1)} m/s, ${Math.round(this.propTree.s4bPropKg)} kg S-IVB propellant).`
+          `Dynamic TLI window reached (Vgo ${this.tliPlan.deltaVMps.toFixed(1)} m/s, ${Math.round(this.propTree.s4bPropKg)} kg S-IVB propellant).`
         );
       }
     }
@@ -2487,7 +2425,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const stillEpo = this.cislunarMode === "EPO_COAST";
     const epoCountdown =
       stillEpo && this.tliPlan
-        ? Math.max(0, this.tliPlan.tTliIgnSec - result.state.missionTimeSec)
+        ? Math.max(0, this.tliPlan.tIgnSec - result.state.missionTimeSec)
         : null;
 
     this.cislunarComputer.pushSensors(
@@ -2505,76 +2443,39 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.eventRecorder.recordPosition(result.state.positionEnuM);
 
     // Check continuous state-machine transitions after AGC & physics step
-    this.evaluateCislunarModeTransitions(dtSec);
+    this.evaluateCislunarModeTransitions();
 
     return mctsAdvanced;
   }
 
-  private evaluateCislunarModeTransitions(dtSec: number): void {
+  private evaluateCislunarModeTransitions(): void {
     const { phase } = this.cislunarComputer.readProgramState();
     const state = this.cislunarStep.state;
-    const cis = this.cislunarStep.cislunar;
 
     if (this.cislunarMode === "AGC_TLI_TDE_COAST") {
-      // Optional post-TD&E SPS TLI completion burn if S-IVB depleted slightly short
-      if (
-        phase === "TRANSLUNAR_COAST" &&
-        cis.stackConfig === "CSM_LM_DOCKED" &&
-        !this.spsCompletionDone &&
-        this.tliPlan
-      ) {
-        this.spsCompletionDone = true;
-        const comp = computeSpsTliCompletionDeltaVEci(
-          state.positionEnuM,
-          state.velocityEnuMps,
-          this.tliPlan.targetTransferEnergyJPerKg
-        );
-        if (comp.deltaVMagMps > 0.5 && cis.spsPropellantKg > 500) {
-          this.startManagedSpsManeuver(
-            "SPS_TLI_COMPLETION",
-            "SPS TLI COMPLETION",
-            vecNormalize(comp.deltaVEciMps, [1, 0, 0]),
-            comp.deltaVMagMps
-          );
-          return;
-        }
-      }
-
-      // Scheduled Translunar MCC-2 midcourse correction (~26 h post-TLI)
+      // Second scheduled midcourse correction
       if (
         phase === "TRANSLUNAR_COAST" &&
         !this.mcc2Completed &&
         this.mcc2ScheduledTimeSec !== null &&
-        state.missionTimeSec >= this.mcc2ScheduledTimeSec
+        state.missionTimeSec >= this.mcc2ScheduledTimeSec - SPS_SLEW_LEAD_SEC
       ) {
         this.mcc2Completed = true;
-        const targetOutOfPlaneM = computeApollo11FarSidePeriluneOutOfPlaneM(
-          APOLLO11_TARGET_PERILUNE_ALT_M,
-          APOLLO11_PDI_DOWNRANGE_ARC_M
+        const mcc2 = targetLunarArrival(
+          this.trackSpacecraft(),
+          state.missionTimeSec + SPS_SLEW_LEAD_SEC,
+          state.mass.totalMassKg
         );
-        const mcc2 = computeMcc2DeltaVEci(
-          state.positionEnuM,
-          state.velocityEnuMps,
-          state.missionTimeSec,
-          APOLLO11_TARGET_PERILUNE_ALT_M,
-          this.moonPlane,
-          this.perturbations,
-          targetOutOfPlaneM
-        );
-        this.mcc2DeltaVMps = mcc2.deltaVMagMps;
-        if (mcc2.deltaVMagMps > 0.1 && cis.spsPropellantKg > 500) {
+        this.reportTargeting("MCC-2", mcc2);
+        this.mcc2DeltaVMps = mcc2?.deltaVMps ?? 0;
+        if (mcc2 && mcc2.deltaVMps > MIN_SPS_BURN_MPS) {
           this.cislunarCrew.scheduleProcedure({
             id: "cont-mcc2-n40",
             missionTimeSec: state.missionTimeSec + 0.5,
             keys: CONTINUOUS_MILESTONE_KEYS.MCC2_BURN,
           });
           this.triggerContinuousCallout("MCC2_BURN");
-          this.startManagedSpsManeuver(
-            "MCC2_BURN",
-            "MCC-2 MIDCOURSE CORRECTION",
-            vecNormalize(mcc2.deltaVEciMps, [1, 0, 0]),
-            mcc2.deltaVMagMps
-          );
+          this.startManagedSpsManeuver("MCC2_BURN", "MCC-2 MIDCOURSE CORRECTION", mcc2);
           return;
         }
       }
@@ -2597,35 +2498,22 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       const elems = computeLunarOrbitElements(
         state.positionEnuM,
         state.velocityEnuMps,
-        state.missionTimeSec,
-        this.moonPlane
+        state.missionTimeSec
       );
 
-      // If arrival hyperbolic excess speed left apolune high (> 500 km) or uncaptured, execute immediate capture trim
-      if (!elems.isClosedOrbit || elems.apoluneAltM > 500_000) {
-        const moon = getMoonStateInPlaneEci(state.missionTimeSec, this.moonPlane);
-        const rRel = vecSub(state.positionEnuM, moon.positionEciM);
-        const vRel = vecSub(state.velocityEnuMps, moon.velocityEciMps);
-        const r = Math.max(vecNorm(rRel), MOON_RADIUS + 10_000);
-        const rApTarget = MOON_RADIUS + 315_000;
-        const aTarget = 0.5 * (r + rApTarget);
-        const vTarget = Math.sqrt(Math.max(0, MOON_MU * (2 / r - 1 / aTarget)));
-        const dvTrim = Math.max(0, vecNorm(vRel) - vTarget);
-        if (dvTrim > 2.0 && cis.spsPropellantKg > 500) {
-          this.startManagedSpsManeuver(
-            "LOI2_BURN",
-            "LOI-1 CAPTURE TRIM",
-            vecNormalize(vecScale(vRel, -1), [1, 0, 0]),
-            dvTrim
-          );
-          return;
-        }
+      if (!elems.isClosedOrbit) {
+        this.recordEvent(
+          "ALARM",
+          "warn",
+          "NOT CAPTURED BY THE MOON",
+          "LOI-1 ended without a closed lunar orbit; the spacecraft is leaving the Moon."
+        );
+        return;
       }
 
-      // Coast forward in captured lunar orbit to next perilune for LOI-2 circularization & plane alignment
+      this.loi2Plan = targetCircularization(this.trackSpacecraft(), state.mass.totalMassKg);
+      this.reportTargeting("LOI-2", this.loi2Plan);
       this.cislunarMode = "LOI2_COAST";
-      this.loi2PrevVr = Number.POSITIVE_INFINITY;
-      this.loi2CoastElapsedSec = 0;
       this.recordEvent(
         "PHASE",
         "info",
@@ -2636,8 +2524,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     if (this.cislunarMode === "LOI2_COAST") {
-      this.loi2CoastElapsedSec += dtSec;
-      this.updateLoi2PeriluneTracker();
+      this.checkLoi2Window();
       return;
     }
 
@@ -2646,57 +2533,71 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
   }
 
-  private updateLoi2PeriluneTracker(): void {
-    const state = this.cislunarStep.state;
-    const moon = getMoonStateInPlaneEci(state.missionTimeSec, this.moonPlane);
-    const rRel = vecSub(state.positionEnuM, moon.positionEciM);
-    const vRel = vecSub(state.velocityEnuMps, moon.velocityEciMps);
-    const vr = vecDot(vRel, vecNormalize(rRel));
+  /** Time the crew starts turning to the LOI-2 attitude, or `null` when there is no LOI-2. */
+  private loi2StartSec(): number | null {
+    return this.loi2Plan && this.loi2Plan.tIgnSec - SPS_SLEW_LEAD_SEC;
+  }
 
-    const hitPerilune =
-      (this.loi2PrevVr < 0 && vr >= 0) || (this.loi2CoastElapsedSec > 7_800 && Math.abs(vr) < 5);
-    this.loi2PrevVr = vr;
+  private checkLoi2Window(): void {
+    const { missionTimeSec } = this.cislunarStep.state;
+    const startSec = this.loi2StartSec();
+    if (!this.loi2Plan || startSec === null || missionTimeSec < startSec) return;
+    this.cislunarCrew.scheduleProcedure({
+      id: "cont-loi2-n40",
+      missionTimeSec: missionTimeSec + 0.5,
+      keys: CONTINUOUS_MILESTONE_KEYS.LOI2_BURN,
+    });
+    this.triggerContinuousCallout("LOI2_BURN");
+    this.startManagedSpsManeuver("LOI2_BURN", "LOI-2 CIRCULARIZATION", this.loi2Plan);
+  }
 
-    if (!hitPerilune) return;
+  /** The spacecraft's track, as Mission Control's targeting takes it. */
+  private trackSpacecraft(): TrajectoryState {
+    const { missionTimeSec, positionEnuM, velocityEnuMps } = this.cislunarStep.state;
+    return { tSec: missionTimeSec, posEciM: positionEnuM, velEciMps: velocityEnuMps };
+  }
 
-    const loi2Plan = computeLoi2CircularizationDeltaVMci(
-      rRel,
-      vRel,
-      this.moonPlane,
-      true,
-      APOLLO11_PDI_DOWNRANGE_ARC_M
+  /** Compare the S-IVB's injection with the one Mission Control asked for. */
+  private reportInjection(): void {
+    const { s4bPropellantKg, earthSpeedMps } = this.cislunarStep.cislunar;
+    const track = this.trackSpacecraft();
+    const at = Math.max(track.tSec, this.tliPlan?.cutoff.tSec ?? 0);
+    const shortMps = this.tliPlan
+      ? vecNorm(coastTo(this.tliPlan.cutoff, at).velEciMps) - vecNorm(coastTo(track, at).velEciMps)
+      : 0;
+    const depleted = s4bPropellantKg < S4B_DEPLETED_KG;
+    this.recordEvent(
+      "PROP",
+      depleted ? "warn" : "success",
+      depleted ? "SECO-2 — S-IVB PROPELLANT DEPLETED" : "SECO-2 — TRANSLUNAR INJECTION",
+      `Cutoff at T+${track.tSec.toFixed(1)} s, ${earthSpeedMps.toFixed(1)} m/s, ${Math.abs(shortMps).toFixed(1)} m/s ${shortMps >= 0 ? "below" : "above"} the target.`
     );
-    this.doiTriggerLonRad = loi2Plan.doiTriggerLonRad;
+  }
 
-    if (loi2Plan.deltaVMagMps > 1.0 && this.cislunarStep.cislunar.spsPropellantKg > 300) {
-      this.cislunarCrew.scheduleProcedure({
-        id: "cont-loi2-n40",
-        missionTimeSec: state.missionTimeSec + 0.5,
-        keys: CONTINUOUS_MILESTONE_KEYS.LOI2_BURN,
-      });
-      this.triggerContinuousCallout("LOI2_BURN");
-      this.startManagedSpsManeuver(
-        "LOI2_BURN",
-        "LOI-2 CIRCULARIZATION",
-        vecNormalize(loi2Plan.deltaVMciMps, [1, 0, 0]),
-        loi2Plan.deltaVMagMps
-      );
-    } else {
-      this.enterCircularLunarOrbit();
-    }
+  /** Say so when Mission Control could not find a burn, or could not reach its target. */
+  private reportTargeting(name: string, plan: TargetedManeuver | null): void {
+    if (plan?.onTarget) return;
+    this.recordEvent(
+      "ALARM",
+      "warn",
+      plan ? `${name} OFF TARGET` : `NO ${name} SOLUTION`,
+      plan
+        ? `The best ${name} burn found (${plan.deltaVMps.toFixed(1)} m/s) does not reach its target.`
+        : `Mission Control found no ${name} burn from this trajectory.`
+    );
   }
 
   private startManagedSpsManeuver(
-    mode: "SPS_TLI_COMPLETION" | "MCC2_BURN" | "LOI2_BURN",
+    mode: "MCC2_BURN" | "LOI2_BURN",
     label: string,
-    targetDirEci: Vec3,
-    targetDvMps: number
+    plan: TargetedManeuver
   ): void {
     this.cislunarMode = mode;
     this.activeSpsManeuver = {
       label,
-      targetDirEci: vecNormalize(targetDirEci, [1, 0, 0]),
-      targetDvMps,
+      targetDirEci: plan.directionEci,
+      targetDvMps: plan.deltaVMps,
+      tIgnSec: plan.tIgnSec,
       dvDoneMps: 0,
       slewElapsedSec: 0,
       aligned: false,
@@ -2706,7 +2607,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "PROP",
       "info",
       `${label} INITIATED`,
-      `Slewing CSM+LM to burn attitude for ${targetDvMps.toFixed(2)} m/s AJ10-137 SPS maneuver.`
+      `Slewing CSM+LM to burn attitude for ${plan.deltaVMps.toFixed(2)} m/s AJ10-137 SPS maneuver.`
     );
   }
 
@@ -2720,7 +2621,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const state = this.cislunarStep.state;
     const cis = this.cislunarStep.cislunar;
     const engineStop = this.cislunarComputer.switches.input.engineStop;
-    const qDesired = buildCislunarAttitude(man.targetDirEci, this.moonPlane.basisZ);
+    const qDesired = buildCislunarAttitude(man.targetDirEci, LUNAR_EQUATOR_FRAME.basisZ);
     const err = computeBodyAttitudeErrorRad(state.attitude, qDesired);
     const omega = state.angularVelocityBodyRadPerSec;
 
@@ -2743,7 +2644,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       };
     } else if (this.operationMode === "MANUAL") {
       actuatorCmd = this.cislunarComputer.readActuators();
-    } else if (!man.aligned) {
+    } else if (!man.aligned || state.missionTimeSec < man.tIgnSec - 0.5 * dtSec) {
       man.slewElapsedSec += dtSec;
       if ((alignErrRad < 1.8 * DEG_TO_RAD && rateNorm < 0.015) || man.slewElapsedSec >= 85.0) {
         man.aligned = true;
@@ -2866,21 +2767,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       `SPS cutoff after ${man.dvDoneMps.toFixed(2)} m/s (${Math.round(this.propTree.spsPropKg)} kg SPS prop remaining).`
     );
 
-    if (completedMode === "SPS_TLI_COMPLETION" || completedMode === "MCC2_BURN") {
+    if (completedMode === "MCC2_BURN") {
       this.cislunarMode = "AGC_TLI_TDE_COAST";
       return;
     }
 
     if (completedMode === "LOI2_BURN") {
-      // If this was a LOI-1 capture trim (doiTriggerLonRad not set yet), proceed to LOI2_COAST;
-      // otherwise circularization + Tranquility plane alignment is complete!
-      if (this.doiTriggerLonRad === null) {
-        this.cislunarMode = "LOI2_COAST";
-        this.loi2PrevVr = Number.POSITIVE_INFINITY;
-        this.loi2CoastElapsedSec = 0;
-      } else {
-        this.enterCircularLunarOrbit();
-      }
+      this.enterCircularLunarOrbit();
     }
   }
 
@@ -2889,12 +2782,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const elems = computeLunarOrbitElements(
       state.positionEnuM,
       state.velocityEnuMps,
-      state.missionTimeSec,
-      this.moonPlane
+      state.missionTimeSec
     );
     this.cislunarMode = "CIRCULAR_ORBIT";
+    this.targetDoi();
     const tToUndock = this.estimateTimeToUndockingSec();
-    this.doiWindowSec = tToUndock !== null ? state.missionTimeSec + tToUndock + 40 : null;
+    this.doiWindowSec =
+      tToUndock !== null ? state.missionTimeSec + tToUndock + UNDOCK_BEFORE_DOI_SEC : null;
     this.recordEvent(
       "PHASE",
       "success",
@@ -2906,7 +2800,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private checkCircularOrbitUndockingWindow(): void {
     const tToUndock = this.estimateTimeToUndockingSec();
     if (tToUndock !== null) {
-      this.doiWindowSec = this.cislunarStep.state.missionTimeSec + tToUndock + 40;
+      this.doiWindowSec =
+        this.cislunarStep.state.missionTimeSec + tToUndock + UNDOCK_BEFORE_DOI_SEC;
       if (tToUndock <= 0) {
         this.beginLmUndocking();
       }
@@ -2915,12 +2810,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private beginLmUndocking(): void {
     const state = this.cislunarStep.state;
-    const moon = getMoonStateInPlaneEci(state.missionTimeSec, this.moonPlane);
+    const moon = getMoonStateEci(state.missionTimeSec);
     const rRel = vecSub(state.positionEnuM, moon.positionEciM);
     const vRel = vecSub(state.velocityEnuMps, moon.velocityEciMps);
-    const uR = vecNormalize(rRel, this.moonPlane.basisX);
-    const lmAtt = buildCislunarAttitude(vecScale(vRel, -1), vecScale(this.moonPlane.basisZ, -1));
-    const csmAtt = buildCislunarAttitude(vRel, this.moonPlane.basisZ);
+    const uR = vecNormalize(rRel, LUNAR_EQUATOR_FRAME.basisX);
+    const lmAtt = buildCislunarAttitude(
+      vecScale(vRel, -1),
+      vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+    );
+    const csmAtt = buildCislunarAttitude(vRel, LUNAR_EQUATOR_FRAME.basisZ);
 
     this.propTree.lmUndocked = true;
     this.propTree.lmGearDeployFrac = 0;
@@ -2951,7 +2849,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.lmOrbital.velEci,
       this.lmOrbitalTimeSec,
       3_600,
-      this.moonPlane,
       this.perturbations
     );
 
@@ -2998,7 +2895,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lm.velEci,
         this.lmOrbitalTimeSec,
         dtSec,
-        this.moonPlane,
         this.perturbations
       );
       const nextCsm = rk4Step3BodyPointMass(
@@ -3006,7 +2902,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.velEci,
         this.lmOrbitalTimeSec,
         dtSec,
-        this.moonPlane,
         this.perturbations
       );
       this.lmOrbitalTimeSec += dtSec;
@@ -3016,37 +2911,27 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posEci = nextCsm.pos;
       csm.velEci = nextCsm.vel;
 
-      const moon = getMoonStateInPlaneEci(this.lmOrbitalTimeSec, this.moonPlane);
-      const rRel = vecSub(lm.posEci, moon.positionEciM);
+      const moon = getMoonStateEci(this.lmOrbitalTimeSec);
       const vRel = vecSub(lm.velEci, moon.velocityEciMps);
-      lm.attitude = buildCislunarAttitude(vecScale(vRel, -1), vecScale(this.moonPlane.basisZ, -1));
+      lm.attitude = buildCislunarAttitude(
+        vecScale(vRel, -1),
+        vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+      );
       csm.attitude = buildCislunarAttitude(
         vecSub(csm.velEci, moon.velocityEciMps),
-        this.moonPlane.basisZ
+        LUNAR_EQUATOR_FRAME.basisZ
       );
 
-      // Trigger DOI burn automatically in AUTO once landing gear is deployed & we cross DOI longitude
+      // Trigger DOI burn automatically in AUTO at the targeted ignition time once the gear is down
       if (
         this.propTree.lmGearDeployFrac >= 1.0 &&
         this.operationMode === "AUTO" &&
         !this.cislunarComputer.switches.input.engineStop
       ) {
-        let readyForDoi = this.undockElapsedSec >= 35.0;
-        if (this.doiTriggerLonRad !== null) {
-          const lonNow = Math.atan2(
-            vecDot(rRel, this.moonPlane.basisY),
-            vecDot(rRel, this.moonPlane.basisX)
-          );
-          const lonAhead = wrapAngleRad(lonNow - this.doiTriggerLonRad);
-          if (lonAhead <= 0.002) {
-            readyForDoi = true;
-          }
-        }
-        if (readyForDoi) {
-          const doiPlan = computeDoiBurnDeltaVMci(rRel, vRel, APOLLO11_DOI_PERILUNE_ALT_M);
-          this.doiPlan = doiPlan;
-          this.doiBurnDirMci = vecNormalize(doiPlan.deltaVMciMps, [1, 0, 0]);
-          this.doiTargetDvMps = doiPlan.deltaVMagMps;
+        const { doiPlan } = this;
+        if (doiPlan && this.lmOrbitalTimeSec >= doiPlan.tIgnSec - 0.5 * dtSec) {
+          this.doiBurnDirMci = doiPlan.directionEci;
+          this.doiTargetDvMps = doiPlan.deltaVMps;
           this.doiDvDoneMps = 0;
           this.doiBurnDurationSec = 0;
           this.doiDpsIgnited = true;
@@ -3064,7 +2949,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             "PROP",
             "success",
             "DOI IGNITION — LM-5 EAGLE DPS",
-            `Descent Orbit Insertion retrograde burn (${doiPlan.deltaVMagMps.toFixed(2)} m/s) lowering perilune to ${(doiPlan.targetPeriluneAltM / 1000).toFixed(2)} km.`
+            `Descent Orbit Insertion retrograde burn (${doiPlan.deltaVMps.toFixed(2)} m/s) lowering perilune to ${(lunarAltitudeM(doiPlan.perilune) / 1000).toFixed(2)} km.`
           );
         }
       }
@@ -3107,7 +2992,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lm.velEci,
         this.lmOrbitalTimeSec,
         dtSec,
-        this.moonPlane,
         this.perturbations,
         thrustAccel
       );
@@ -3116,7 +3000,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.velEci,
         this.lmOrbitalTimeSec,
         dtSec,
-        this.moonPlane,
         this.perturbations
       );
       this.lmOrbitalTimeSec += dtSec;
@@ -3144,11 +3027,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         }
       }
 
-      const moon = getMoonStateInPlaneEci(this.lmOrbitalTimeSec, this.moonPlane);
-      lm.attitude = buildCislunarAttitude(this.doiBurnDirMci, vecScale(this.moonPlane.basisZ, -1));
+      const moon = getMoonStateEci(this.lmOrbitalTimeSec);
+      lm.attitude = buildCislunarAttitude(
+        this.doiBurnDirMci,
+        vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+      );
       csm.attitude = buildCislunarAttitude(
         vecSub(csm.velEci, moon.velocityEciMps),
-        this.moonPlane.basisZ
+        LUNAR_EQUATOR_FRAME.basisZ
       );
 
       const dpsRemainingKg = this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg;
@@ -3158,21 +3044,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.doiDpsThrustN = 0;
         this.doiCoastElapsedSec = 0;
         this.doiCoastPrevVr = Number.POSITIVE_INFINITY;
-        this.pdiEstimatedTimeSec = this.lmOrbitalTimeSec + (this.doiPlan?.coastToPdiSec ?? 3_420);
+        this.pdiEstimatedTimeSec = this.doiPlan?.perilune.tSec ?? this.lmOrbitalTimeSec + 3_420;
         this.cislunarMode = "DOI_COAST_TO_PDI";
 
-        const postElems = computeLunarOrbitElements(
-          lm.posEci,
-          lm.velEci,
-          this.lmOrbitalTimeSec,
-          this.moonPlane
-        );
+        const postElems = computeLunarOrbitElements(lm.posEci, lm.velEci, this.lmOrbitalTimeSec);
         this.cachedPredictedArc = predictOrbitalLunarArcEci(
           lm.posEci,
           lm.velEci,
           this.lmOrbitalTimeSec,
-          this.doiPlan?.coastToPdiSec ?? 3_420,
-          this.moonPlane,
+          this.pdiEstimatedTimeSec - this.lmOrbitalTimeSec,
           this.perturbations
         );
         this.triggerContinuousCallout("DOI_COAST");
@@ -3209,7 +3089,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.velEci,
       this.lmOrbitalTimeSec,
       hSec,
-      this.moonPlane,
       this.perturbations
     );
     const nextCsm = rk4Step3BodyPointMass(
@@ -3217,7 +3096,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.velEci,
       this.lmOrbitalTimeSec,
       hSec,
-      this.moonPlane,
       this.perturbations
     );
     this.lmOrbitalTimeSec += hSec;
@@ -3228,13 +3106,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     csm.posEci = nextCsm.pos;
     csm.velEci = nextCsm.vel;
 
-    const moon = getMoonStateInPlaneEci(this.lmOrbitalTimeSec, this.moonPlane);
+    const moon = getMoonStateEci(this.lmOrbitalTimeSec);
     const rRel = vecSub(lm.posEci, moon.positionEciM);
     const vRel = vecSub(lm.velEci, moon.velocityEciMps);
-    lm.attitude = buildCislunarAttitude(vecScale(vRel, -1), vecScale(this.moonPlane.basisZ, -1));
+    lm.attitude = buildCislunarAttitude(
+      vecScale(vRel, -1),
+      vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+    );
     csm.attitude = buildCislunarAttitude(
       vecSub(csm.velEci, moon.velocityEciMps),
-      this.moonPlane.basisZ
+      LUNAR_EQUATOR_FRAME.basisZ
     );
 
     // Refresh predicted descent transfer arc periodically
@@ -3250,18 +3131,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lm.velEci,
         this.lmOrbitalTimeSec,
         remHorizon,
-        this.moonPlane,
         this.perturbations
       );
     }
 
     // Detect exact PDI perilune arrival: vRadial crosses from negative to non-negative after ~80% of half-orbit
     const vr = vecDot(vRel, vecNormalize(rRel));
-    const minCoastSec = 0.75 * (this.doiPlan?.coastToPdiSec ?? 3_400);
-    const reachedPerilune =
-      this.doiCoastElapsedSec >= minCoastSec &&
-      ((this.doiCoastPrevVr < 0 && vr >= 0) ||
-        this.doiCoastElapsedSec >= (this.doiPlan?.coastToPdiSec ?? 3_420) + 120);
+    const reachedPerilune = this.doiCoastPrevVr < 0 && vr >= 0;
     this.doiCoastPrevVr = vr;
 
     this.eventRecorder.recordPosition(lm.posEci);
@@ -3279,7 +3155,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const tCur = this.lmOrbitalTimeSec;
     const getCur = this.lmOrbitalGetSec;
 
-    const moonAtPdi = getMoonStateInPlaneEci(tCur, this.moonPlane);
+    const moonAtPdi = getMoonStateEci(tCur);
     const pdiPosMci = vecSub(lm.posEci, moonAtPdi.positionEciM);
     const pdiVelMci = vecSub(lm.velEci, moonAtPdi.velocityEciMps);
     const csmPosMci = vecSub(csm.posEci, moonAtPdi.positionEciM);
@@ -3288,14 +3164,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     // Face-up retrograde braking attitude matching LmPhysicsEngine / LUMINARY-099 convention
     const pdiAttMci = buildCislunarAttitude(
       vecScale(pdiVelMci, -1),
-      vecScale(this.moonPlane.basisZ, -1)
-    );
-    this.tranquilitySiteEpochLonRad = computeTranquilitySiteEpochLonRad(
-      pdiPosMci,
-      pdiVelMci,
-      tCur,
-      this.moonPlane,
-      APOLLO11_PDI_DOWNRANGE_ARC_M
+      vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
     );
 
     // Exact zero-reset MOON_INERTIAL -> MOON_TRANQUILITY_ENU handoff!
@@ -3305,8 +3174,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       pdiAttMci,
       ZERO_VEC3,
       tCur,
-      this.moonPlane,
-      this.tranquilitySiteEpochLonRad,
       this.propTree,
       {
         getSec: getCur,
@@ -3403,21 +3270,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.prevCislunarEngine = c.activeEngine;
     } else if (!c.engineIgnited && this.prevCislunarIgnited) {
       if (this.activeSpsManeuver === null) {
-        const label =
-          this.prevCislunarEngine === "J2_TLI"
-            ? "SECO-2 — TRANSLUNAR INJECTION COMPLETE"
-            : "SPS SECO — LUNAR ORBIT CAPTURE";
         if (this.isDynamicContinuousCislunar) {
           this.triggerContinuousCallout(
             this.prevCislunarEngine === "J2_TLI" ? "TLI_SECO2" : "LOI1_SECO"
           );
         }
-        this.recordEvent(
-          "PROP",
-          "success",
-          label,
-          `Closed-loop PIPA VG cutoff at T+${v.missionTimeSec.toFixed(1)} s, Earth speed ${c.earthSpeedMps.toFixed(1)} m/s.`
-        );
+        if (this.prevCislunarEngine === "J2_TLI") {
+          this.reportInjection();
+        } else {
+          this.recordEvent(
+            "PROP",
+            "success",
+            "LOI-1 CUTOFF",
+            `PIPA VG cutoff at T+${v.missionTimeSec.toFixed(1)} s, ${Math.round(c.moonRelativeSpeedMps)} m/s relative to the Moon.`
+          );
+        }
         this.refreshCislunarPrediction(true);
       }
       this.prevCislunarEngine = "NONE";
@@ -3526,7 +3393,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     switch (this.cislunarMode) {
       case "EPO_COAST":
         return "EARTH_ORBIT";
-      case "SPS_TLI_COMPLETION":
       case "MCC2_BURN":
         return "MCC_BURN";
       case "LOI2_BURN":
@@ -3546,7 +3412,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private estimateTimeToNextCislunarEventSec(): number | null {
     if (this.cislunarMode === "EPO_COAST" && this.tliPlan) {
-      return Math.max(0, this.tliPlan.tTliIgnSec - this.cislunarStep.state.missionTimeSec);
+      return Math.max(0, this.tliPlan.tIgnSec - this.cislunarStep.state.missionTimeSec);
     }
     if (this.cislunarMode === "AGC_TLI_TDE_COAST") {
       if (!this.mcc2Completed && this.mcc2ScheduledTimeSec !== null) {
@@ -3555,7 +3421,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return null;
     }
     if (this.cislunarMode === "LOI2_COAST") {
-      return this.estimateTimeToNextPeriluneSec();
+      return this.estimateTimeToLoi2Sec();
     }
     if (this.cislunarMode === "CIRCULAR_ORBIT") {
       return this.estimateTimeToUndockingSec();
@@ -3566,47 +3432,26 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return null;
   }
 
-  private estimateTimeToNextPeriluneSec(): number | null {
-    const state = this.cislunarStep.state;
-    const elems = computeLunarOrbitElements(
-      state.positionEnuM,
-      state.velocityEnuMps,
-      state.missionTimeSec,
-      this.moonPlane
-    );
-    if (!elems.isClosedOrbit || !Number.isFinite(elems.semiMajorAxisM)) return null;
-    const periodSec = 2 * Math.PI * Math.sqrt(elems.semiMajorAxisM ** 3 / MOON_MU);
-    const moon = getMoonStateInPlaneEci(state.missionTimeSec, this.moonPlane);
-    const rRel = vecSub(state.positionEnuM, moon.positionEciM);
-    const vRel = vecSub(state.velocityEnuMps, moon.velocityEciMps);
-    const r = Math.max(vecNorm(rRel), MOON_RADIUS + 1_000);
-    const vr = vecDot(vRel, vecNormalize(rRel));
-    if (elems.eccentricity < 0.005) {
-      return Math.max(0, 0.25 * periodSec - this.loi2CoastElapsedSec);
-    }
-    const cosE = clamp((1 - r / elems.semiMajorAxisM) / elems.eccentricity, -1, 1);
-    let E = Math.acos(cosE);
-    if (vr < 0) E = 2 * Math.PI - E;
-    const M = E - elems.eccentricity * Math.sin(E);
-    const remM = 2 * Math.PI - M;
-    return (remM / (2 * Math.PI)) * periodSec;
+  private estimateTimeToLoi2Sec(): number | null {
+    const startSec = this.loi2StartSec();
+    return startSec === null
+      ? null
+      : Math.max(0, startSec - this.cislunarStep.state.missionTimeSec);
   }
 
   private estimateTimeToUndockingSec(): number | null {
-    if (this.doiTriggerLonRad === null) return 0;
-    const state = this.cislunarStep.state;
-    const moon = getMoonStateInPlaneEci(state.missionTimeSec, this.moonPlane);
-    const rRel = vecSub(state.positionEnuM, moon.positionEciM);
-    const r = Math.max(vecNorm(rRel), MOON_RADIUS + 10_000);
-    const lonNow = Math.atan2(
-      vecDot(rRel, this.moonPlane.basisY),
-      vecDot(rRel, this.moonPlane.basisX)
-    );
-    const rawDiff = wrapAngleRad(lonNow - this.doiTriggerLonRad);
-    const retroLonAhead = rawDiff >= 0 ? rawDiff : rawDiff + 2 * Math.PI;
-    const angularRate = Math.sqrt(MOON_MU / r ** 3);
-    const timeToDoi = retroLonAhead / angularRate;
-    return timeToDoi - 40.0;
+    if (!this.doiPlan) return null;
+    return this.doiPlan.tIgnSec - UNDOCK_BEFORE_DOI_SEC - this.cislunarStep.state.missionTimeSec;
+  }
+
+  private targetDoi(): void {
+    const lmMassKg =
+      LM5_DRY_PLUS_ASCENT_KG +
+      this.propTree.lmDpsFuelKg +
+      this.propTree.lmDpsOxKg +
+      this.propTree.lmRcsPropKg;
+    this.doiPlan = targetDescentOrbit(this.trackSpacecraft(), DOI_ENGINE, lmMassKg);
+    this.reportTargeting("DOI", this.doiPlan);
   }
 
   private triggerContinuousCallout(id: ContinuousMilestoneCalloutId): void {
@@ -3650,22 +3495,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.csmOrbital.velEci,
         this.lmVehicle.missionTimeSec - dtSec,
         dtSec,
-        this.moonPlane,
         this.perturbations
       );
       this.csmOrbital.posEci = nextCsm.pos;
       this.csmOrbital.velEci = nextCsm.vel;
-      const moonNow = getMoonStateInPlaneEci(this.lmVehicle.missionTimeSec, this.moonPlane);
+      const moonNow = getMoonStateEci(this.lmVehicle.missionTimeSec);
       const csmPosMci = vecSub(this.csmOrbital.posEci, moonNow.positionEciM);
       const csmVelMci = vecSub(this.csmOrbital.velEci, moonNow.velocityEciMps);
-      this.csmOrbital.attitude = buildCislunarAttitude(csmVelMci, this.moonPlane.basisZ);
+      this.csmOrbital.attitude = buildCislunarAttitude(csmVelMci, LUNAR_EQUATOR_FRAME.basisZ);
       const csmEnu = moonInertialToTranquilityEnu(
         csmPosMci,
         csmVelMci,
         this.csmOrbital.attitude,
-        this.lmVehicle.missionTimeSec,
-        this.moonPlane,
-        this.tranquilitySiteEpochLonRad
+        this.lmVehicle.missionTimeSec
       );
       this.cachedCsmCompanionEnu = {
         id: "csm-columbia",
@@ -3733,7 +3575,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       missionElapsedSec: vehicle.getSec,
       propellants: { ...this.propTree },
       handoffCount: this.handoffCount,
-      tliWindowSec: this.tliPlan ? this.tliPlan.tTliIgnSec : null,
+      tliWindowSec: this.tliPlan ? this.tliPlan.tIgnSec : null,
       mcc2DeltaVMps: this.mcc2DeltaVMps,
       doiWindowSec: this.doiWindowSec,
       ascentWindowSec: this.liftoffWindowPlan
@@ -3796,7 +3638,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private buildLmOrbitalVehicleState(): VehicleState6Dof {
     const lm = this.lmOrbital!;
-    const moon = getMoonStateInPlaneEci(this.lmOrbitalTimeSec, this.moonPlane);
+    const moon = getMoonStateEci(this.lmOrbitalTimeSec);
     const rRel = vecSub(lm.posEci, moon.positionEciM);
     const vRel = vecSub(lm.velEci, moon.velocityEciMps);
     const moonDist = vecNorm(rRel);
@@ -3869,16 +3711,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private buildLmOrbitalCislunarTelemetry(): CislunarTelemetry {
     const lm = this.lmOrbital!;
-    const moon = getMoonStateInPlaneEci(this.lmOrbitalTimeSec, this.moonPlane);
+    const moon = getMoonStateEci(this.lmOrbitalTimeSec);
     const rRel = vecSub(lm.posEci, moon.positionEciM);
     const vRel = vecSub(lm.velEci, moon.velocityEciMps);
     const moonDist = vecNorm(rRel);
-    const elems = computeLunarOrbitElements(
-      lm.posEci,
-      lm.velEci,
-      this.lmOrbitalTimeSec,
-      this.moonPlane
-    );
+    const elems = computeLunarOrbitElements(lm.posEci, lm.velEci, this.lmOrbitalTimeSec);
     const earthDist = vecNorm(lm.posEci);
     let dockingRangeM = 0;
     let dockingClosureMps = 0;
@@ -4091,10 +3928,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private initAscentPreset(preset: AscentScenarioPreset): void {
     this.activeLeg = "ASCENT";
     this.resetAscentStateFields();
-    this.moonPlane = createApollo11InclinedMoonPlane();
-    this.tranquilitySiteEpochLonRad = 0;
 
-    const bundle = createAscentRendezvousPresetState(preset, this.moonPlane);
+    const bundle = ascentCheckpoint(preset);
     this.propTree = {
       s1cPropKg: 0,
       s2PropKg: 0,
@@ -4122,20 +3957,20 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
 
     if (preset === "ASCENT_FULL" || preset === "ASCENT_LIFTOFF") {
-      this.ascentPhysics.loadPreset(preset);
+      this.ascentPhysics.resetFromInitialCondition({
+        ...createAscentPresetInitialState(preset),
+        missionTimeSec: bundle.missionTimeSec,
+        getSec: bundle.getSec,
+      });
       this.ascentStep = this.ascentPhysics.step(0);
       const ascState = this.ascentStep.state;
       this.ascentLastDesiredAttEnuOrMci = ascState.attitude;
       this.ascentCrew.resetDynamic(ascState.missionTimeSec);
 
-      const basis0 = getTranquilityBasisMci(
-        ascState.missionTimeSec,
-        this.moonPlane,
-        this.tranquilitySiteEpochLonRad
-      );
+      const basis0 = getTranquilityBasisMci(ascState.missionTimeSec);
       const csmH = vecNormalize(
         vecCross(bundle.csmPosMciM, bundle.csmVelMciMps),
-        vecScale(this.moonPlane.basisZ, -1)
+        vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
       );
       const orbitNormalEnu = vecNormalize(
         mat3MulVec(mat3Transpose(basis0.rotMatEnuToMci), csmH),
@@ -4149,8 +3984,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           bundle.csmPosMciM,
           bundle.csmVelMciMps,
           ascState.missionTimeSec,
-          this.moonPlane,
-          this.tranquilitySiteEpochLonRad,
           {
             minStaySec: 20,
             targetLeadPhaseDeg: 14.5,
@@ -4253,7 +4086,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       bundle.lmPosMciM,
       bundle.lmVelMciMps,
       2_400,
-      this.moonPlane,
       this.perturbations.j2Gravity
     );
 
@@ -4294,7 +4126,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     // Carry the exact live orbiting CSM-107 Columbia from Leg 2/3 into Stage 4 MCI!
     if (this.hasLiveCsmCompanion && this.csmOrbital) {
-      const moonNow = getMoonStateInPlaneEci(tCur, this.moonPlane);
+      const moonNow = getMoonStateEci(tCur);
       const csmPosMci = vecSub(this.csmOrbital.posEci, moonNow.positionEciM);
       const csmVelMci = vecSub(this.csmOrbital.velEci, moonNow.velocityEciMps);
       this.ascentOrbitCsm = {
@@ -4304,50 +4136,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         omegaBody: ZERO_VEC3,
       };
     } else {
-      // Standalone DESCENT preset fallback: spawn overhead 110 km retrograde Columbia aligned with site
-      this.moonPlane = EQUATORIAL_MOON_PLANE;
-      this.tranquilitySiteEpochLonRad = 0;
-      const siteMci = tranquilityEnuToMoonInertial(
-        landed.positionEnuM,
-        ZERO_VEC3,
-        landed.attitude,
-        tCur,
-        this.moonPlane,
-        this.tranquilitySiteEpochLonRad
-      );
-      const siteLon = Math.atan2(
-        vecDot(siteMci.positionMciM, this.moonPlane.basisY),
-        vecDot(siteMci.positionMciM, this.moonPlane.basisX)
-      );
-      const csmLon = siteLon - 8.5 * DEG_TO_RAD;
-      const rCsm = MOON_RADIUS + LM_ASCENT_SPEC.nominalCsmOrbitAltM;
-      const vCsm = Math.sqrt(MOON_MU / rCsm);
-      const csmPosMci: Vec3 = [
-        rCsm *
-          (Math.cos(csmLon) * this.moonPlane.basisX[0] +
-            Math.sin(csmLon) * this.moonPlane.basisY[0]),
-        rCsm *
-          (Math.cos(csmLon) * this.moonPlane.basisX[1] +
-            Math.sin(csmLon) * this.moonPlane.basisY[1]),
-        rCsm *
-          (Math.cos(csmLon) * this.moonPlane.basisX[2] +
-            Math.sin(csmLon) * this.moonPlane.basisY[2]),
-      ];
-      const csmVelMci: Vec3 = [
-        vCsm *
-          (Math.sin(csmLon) * this.moonPlane.basisX[0] -
-            Math.cos(csmLon) * this.moonPlane.basisY[0]),
-        vCsm *
-          (Math.sin(csmLon) * this.moonPlane.basisX[1] -
-            Math.cos(csmLon) * this.moonPlane.basisY[1]),
-        vCsm *
-          (Math.sin(csmLon) * this.moonPlane.basisX[2] -
-            Math.cos(csmLon) * this.moonPlane.basisY[2]),
-      ];
+      // A descent checkpoint has no Columbia of its own; use the planned mission's.
+      const csm = columbiaAt(tCur);
       this.ascentOrbitCsm = {
-        posMci: csmPosMci,
-        velMci: csmVelMci,
-        attMci: buildCislunarAttitude(csmVelMci, this.moonPlane.basisZ),
+        posMci: csm.posMciM,
+        velMci: csm.velMciMps,
+        attMci: buildCislunarAttitude(csm.velMciMps, LUNAR_EQUATOR_FRAME.basisZ),
         omegaBody: ZERO_VEC3,
       };
     }
@@ -4358,10 +4152,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.ascentOrbitCsm.posMci,
       this.ascentOrbitCsm.velMci,
       tCur,
-      this.moonPlane,
-      this.tranquilitySiteEpochLonRad,
       {
-        minStaySec: 60,
+        minStaySec: Math.max(60, FLIGHT_PLAN.lunarLiftoffSec - LIFTOFF_WINDOW_LEAD_SEC - tCur),
         targetLeadPhaseDeg: 14.5,
         maxSearchSec: 14_400,
         j2Gravity: this.perturbations.j2Gravity,
@@ -4450,14 +4242,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.posMci,
         csm.velMci,
         hSec,
-        this.moonPlane,
         this.perturbations.j2Gravity,
         ZERO_VEC3,
         2.0
       );
       csm.posMci = nextCsm.posMciM;
       csm.velMci = nextCsm.velMciMps;
-      csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+      csm.attMci = buildCislunarAttitude(csm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
 
       this.ascentCoastAgcAccumSec += hSec;
       if (this.ascentCoastAgcAccumSec >= 30.0 - 1e-9) {
@@ -4476,7 +4267,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.posMci,
       lm.velMci,
       hSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       2.0
@@ -4485,17 +4275,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       hSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       2.0
     );
     lm.posMci = nextLm.posMciM;
     lm.velMci = nextLm.velMciMps;
-    lm.attMci = buildCislunarAttitude(lm.velMci, this.moonPlane.basisZ);
+    lm.attMci = buildCislunarAttitude(lm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
     csm.posMci = nextCsm.posMciM;
     csm.velMci = nextCsm.velMciMps;
-    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+    csm.attMci = buildCislunarAttitude(csm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
 
     this.ascentOrbitTimeSec += hSec;
     this.ascentOrbitGetSec += hSec;
@@ -4513,7 +4302,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         lm.posMci,
         lm.velMci,
         2_400,
-        this.moonPlane,
         this.perturbations.j2Gravity
       );
     }
@@ -4580,14 +4368,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       0.1
     );
     csm.posMci = nextCsm.posMciM;
     csm.velMci = nextCsm.velMciMps;
-    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+    csm.attMci = buildCislunarAttitude(csm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
 
     const veh = this.buildAscentEnuVehicleState();
     this.pushAscentSensorsToLgc(veh, this.ascentStep.pipaDeltaPulses);
@@ -4709,14 +4496,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       0.1
     );
     csm.posMci = nextCsm.posMciM;
     csm.velMci = nextCsm.velMciMps;
-    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+    csm.attMci = buildCislunarAttitude(csm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
 
     if (!this.ascentPitchoverLogged && res.burnElapsedSec >= 10.0) {
       this.ascentPitchoverLogged = true;
@@ -4759,12 +4545,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private performHandoff3AscentToLunarOrbit(): void {
     const ascState = this.ascentStep.state;
-    const handed = convertAscentStateToLunarOrbitMci(
-      ascState,
-      this.propTree,
-      this.moonPlane,
-      this.tranquilitySiteEpochLonRad
-    );
+    const handed = convertAscentStateToLunarOrbitMci(ascState, this.propTree);
 
     this.ascentOrbitLm = {
       posMci: handed.positionMciM,
@@ -4780,11 +4561,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.ascentRcsDirMci = ZERO_VEC3;
     this.ascentRcsBurn = null;
 
-    const orbit = computeLunarOrbitalElementsMci(
-      handed.positionMciM,
-      handed.velocityMciMps,
-      this.moonPlane
-    );
+    const orbit = computeLunarOrbitalElementsMci(handed.positionMciM, handed.velocityMciMps);
     this.ascentCoastPrevVr = orbit.radialSpeedMps;
 
     this.handoffCount += 1;
@@ -4793,7 +4570,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       handed.positionMciM,
       handed.velocityMciMps,
       3_600,
-      this.moonPlane,
       this.perturbations.j2Gravity
     );
     this.eventRecorder.resetHistoryOnly(handed.positionMciM);
@@ -4839,7 +4615,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.posMci,
       lm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       0.1
@@ -4848,7 +4623,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       0.1
@@ -4859,11 +4633,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.integrateManualOrbitalAttitude(lm, dtSec);
     } else {
       lm.omegaBody = ZERO_VEC3;
-      lm.attMci = buildCislunarAttitude(lm.velMci, this.moonPlane.basisZ);
+      lm.attMci = buildCislunarAttitude(lm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
     }
     csm.posMci = nextCsm.posMciM;
     csm.velMci = nextCsm.velMciMps;
-    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+    csm.attMci = buildCislunarAttitude(csm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
 
     this.ascentOrbitTimeSec += dtSec;
     this.ascentOrbitGetSec += dtSec;
@@ -4890,7 +4664,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.operationMode === "AUTO" && !this.descentComputer.switches.input.engineStop;
 
     if (this.ascentMode === "COAST_TO_CSI") {
-      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci);
       const curVr = elems.radialSpeedMps;
       const reachedApolune =
         this.ascentCoastElapsedSec >= 300 &&
@@ -4904,7 +4678,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     if (this.ascentMode === "COAST_TO_CDH") {
-      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci);
       const curVr = elems.radialSpeedMps;
       const minCoast = 0.7 * (this.ascentCsiPlan?.coastToCdhSec ?? 3_400);
       const reachedCdh =
@@ -4921,13 +4695,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     if (this.ascentMode === "COAST_TO_TPI") {
-      const geom = computeRendezvousGeometryMci(
-        lm.posMci,
-        lm.velMci,
-        csm.posMci,
-        csm.velMci,
-        this.moonPlane
-      );
+      const geom = computeRendezvousGeometryMci(lm.posMci, lm.velMci, csm.posMci, csm.velMci);
       const tpiWindow =
         geom.csmPhaseAngleDeg > 0 &&
         geom.csmPhaseAngleDeg < 10 &&
@@ -4986,7 +4754,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.velMci,
       csm.posMci,
       csm.velMci,
-      this.moonPlane,
       this.getCurrentAscentOrbitMassKg()
     );
     this.ascentCsiPlan = plan;
@@ -5015,7 +4782,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.velMci,
       csm.posMci,
       csm.velMci,
-      this.moonPlane,
       this.getCurrentAscentOrbitMassKg()
     );
     this.ascentRcsBurn = {
@@ -5043,7 +4809,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.velMci,
       csm.posMci,
       csm.velMci,
-      this.moonPlane,
       APOLLO11_TPI_TRANSFER_ANGLE_RAD,
       {
         vehicleMassKg: this.getCurrentAscentOrbitMassKg(),
@@ -5080,7 +4845,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       tRemSec,
-      this.moonPlane,
       {
         vehicleMassKg: this.getCurrentAscentOrbitMassKg(),
         j2Gravity: this.perturbations.j2Gravity,
@@ -5146,7 +4910,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.posMci,
       lm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       thrustAccel,
       0.1
@@ -5155,7 +4918,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       0.1
@@ -5166,11 +4928,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.integrateManualOrbitalAttitude(lm, dtSec);
     } else {
       lm.omegaBody = ZERO_VEC3;
-      lm.attMci = buildCislunarAttitude(burn.dirMci, this.moonPlane.basisZ);
+      lm.attMci = buildCislunarAttitude(burn.dirMci, LUNAR_EQUATOR_FRAME.basisZ);
     }
     csm.posMci = nextCsm.posMciM;
     csm.velMci = nextCsm.velMciMps;
-    csm.attMci = buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+    csm.attMci = buildCislunarAttitude(csm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
 
     this.ascentOrbitTimeSec += dtSec;
     this.ascentOrbitGetSec += dtSec;
@@ -5193,13 +4955,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.ascentRcsDirMci = ZERO_VEC3;
       this.ascentRcsBurn = null;
       this.ascentCoastElapsedSec = 0;
-      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+      const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci);
       this.ascentCoastPrevVr = elems.radialSpeedMps;
       this.ascentCachedArcMci = predictAscentOrbitalArcMci(
         lm.posMci,
         lm.velMci,
         2_400,
-        this.moonPlane,
         this.perturbations.j2Gravity
       );
 
@@ -5243,13 +5004,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private stepAscentTpfDockingTick(dtSec: number): number {
     const lm = this.ascentOrbitLm!;
     const csm = this.ascentOrbitCsm!;
-    const tpf = computeTpfBrakingDeltaVMci(
-      lm.posMci,
-      lm.velMci,
-      csm.posMci,
-      csm.velMci,
-      this.moonPlane
-    );
+    const tpf = computeTpfBrakingDeltaVMci(lm.posMci, lm.velMci, csm.posMci, csm.velMci);
 
     if (this.ascentMode === "TPF_BRAKING" && tpf.rangeM <= 150) {
       this.ascentMode = "LUNAR_DOCKING";
@@ -5307,7 +5062,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lm.posMci,
       lm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       thrustAccel,
       0.1
@@ -5316,7 +5070,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       0.1
@@ -5332,12 +5085,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.integrateManualOrbitalAttitude(lm, dtSec);
     } else {
       lm.omegaBody = ZERO_VEC3;
-      lm.attMci = buildCislunarAttitude(uLosAfter, this.moonPlane.basisZ);
+      lm.attMci = buildCislunarAttitude(uLosAfter, LUNAR_EQUATOR_FRAME.basisZ);
     }
     csm.attMci =
       this.ascentMode === "LUNAR_DOCKING"
-        ? buildCislunarAttitude(vecScale(uLosAfter, -1), this.moonPlane.basisZ)
-        : buildCislunarAttitude(csm.velMci, this.moonPlane.basisZ);
+        ? buildCislunarAttitude(vecScale(uLosAfter, -1), LUNAR_EQUATOR_FRAME.basisZ)
+        : buildCislunarAttitude(csm.velMci, LUNAR_EQUATOR_FRAME.basisZ);
 
     this.ascentOrbitTimeSec += dtSec;
     this.ascentOrbitGetSec += dtSec;
@@ -5360,8 +5113,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       // Mechanical capture latch equalizes orbital velocity of the mated stack
       lm.velMci = [...csm.velMci] as Vec3;
       const dockDir = vecNormalize(this.ascentDockedOffsetMci, uLosAfter);
-      lm.attMci = buildCislunarAttitude(dockDir, this.moonPlane.basisZ);
-      csm.attMci = buildCislunarAttitude(vecScale(dockDir, -1), this.moonPlane.basisZ);
+      lm.attMci = buildCislunarAttitude(dockDir, LUNAR_EQUATOR_FRAME.basisZ);
+      csm.attMci = buildCislunarAttitude(vecScale(dockDir, -1), LUNAR_EQUATOR_FRAME.basisZ);
       this.triggerAscentCallout("HARD_DOCK", this.ascentOrbitTimeSec, this.ascentOrbitGetSec);
       this.recordEvent(
         "STAGE",
@@ -5388,7 +5141,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.posMci,
       csm.velMci,
       dtSec,
-      this.moonPlane,
       this.perturbations.j2Gravity,
       ZERO_VEC3,
       0.1
@@ -5399,8 +5151,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     lm.velMci = [...csm.velMci] as Vec3;
 
     const dockDir = vecNormalize(this.ascentDockedOffsetMci, vecNormalize(csm.velMci));
-    lm.attMci = buildCislunarAttitude(dockDir, this.moonPlane.basisZ);
-    csm.attMci = buildCislunarAttitude(vecScale(dockDir, -1), this.moonPlane.basisZ);
+    lm.attMci = buildCislunarAttitude(dockDir, LUNAR_EQUATOR_FRAME.basisZ);
+    csm.attMci = buildCislunarAttitude(vecScale(dockDir, -1), LUNAR_EQUATOR_FRAME.basisZ);
 
     this.ascentOrbitTimeSec += dtSec;
     this.ascentOrbitGetSec += dtSec;
@@ -5493,8 +5245,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.ascentMode === "COAST_TO_CSI") {
       const elems = computeLunarOrbitalElementsMci(
         this.ascentOrbitLm.posMci,
-        this.ascentOrbitLm.velMci,
-        this.moonPlane
+        this.ascentOrbitLm.velMci
       );
       if (elems.radialSpeedMps <= 0) return 0;
       if (!Number.isFinite(elems.periodSec) || elems.eccentricity < 1e-4) {
@@ -5518,8 +5269,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.ascentOrbitLm.posMci,
         this.ascentOrbitLm.velMci,
         this.ascentOrbitCsm.posMci,
-        this.ascentOrbitCsm.velMci,
-        this.moonPlane
+        this.ascentOrbitCsm.velMci
       );
       if (
         geom.csmPhaseAngleDeg > 0 &&
@@ -5567,21 +5317,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         ascState.positionEnuM,
         ascState.velocityEnuMps,
         ascState.attitude,
-        ascState.missionTimeSec,
-        this.moonPlane,
-        this.tranquilitySiteEpochLonRad
+        ascState.missionTimeSec
       );
       lmPosMci = converted.positionMciM;
       lmVelMci = converted.velocityMciMps;
     }
 
-    const geom = computeRendezvousGeometryMci(
-      lmPosMci,
-      lmVelMci,
-      csm.posMci,
-      csm.velMci,
-      this.moonPlane
-    );
+    const geom = computeRendezvousGeometryMci(lmPosMci, lmVelMci, csm.posMci, csm.velMci);
 
     const apsPropKg = this.propTree.lmApsPropKg;
     const apsInitKg = LM_ASCENT_SPEC.apsPropellantLoadedKg;
@@ -5606,13 +5348,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       timeToCutoffSec = velocityToGoMps / Math.max(accel, 0.05);
     } else if (this.ascentMode === "TPF_BRAKING" || this.ascentMode === "LUNAR_DOCKING") {
       activeManeuver = this.ascentMode === "LUNAR_DOCKING" ? "DOCKING" : "TPF";
-      const tpf = computeTpfBrakingDeltaVMci(
-        lmPosMci,
-        lmVelMci,
-        csm.posMci,
-        csm.velMci,
-        this.moonPlane
-      );
+      const tpf = computeTpfBrakingDeltaVMci(lmPosMci, lmVelMci, csm.posMci, csm.velMci);
       velocityToGoMps = tpf.deltaVMagMps;
       timeToCutoffSec =
         tpf.targetClosureSpeedMps > 0.05 ? tpf.rangeM / tpf.targetClosureSpeedMps : 0;
@@ -5671,7 +5407,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private buildAscentOrbitVehicleState(): VehicleState6Dof {
     const lm = this.ascentOrbitLm!;
     const csm = this.ascentOrbitCsm!;
-    const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci, this.moonPlane);
+    const elems = computeLunarOrbitalElementsMci(lm.posMci, lm.velMci);
     const mass = computeLmAscentMassProperties(
       this.propTree.lmApsPropKg,
       this.propTree.lmRcsPropKg,
@@ -5792,9 +5528,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.posMci,
         csm.velMci,
         csm.attMci,
-        vehicle.missionTimeSec,
-        this.moonPlane,
-        this.tranquilitySiteEpochLonRad
+        vehicle.missionTimeSec
       );
       companionBodies.push({
         id: "csm-columbia",
@@ -5899,15 +5633,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private initReentryPreset(preset: ReentryScenarioPreset): void {
     this.activeLeg = "RETURN";
     this.resetReturnStateFields();
-    this.moonPlane = EQUATORIAL_MOON_PLANE;
     this.cislunarComputer.resetSwitches(
       TEI_REENTRY_SPLASHDOWN_STAGE.defaultControlMode[this.operationMode]
     );
 
-    const init = createTeiPresetInitialCondition(preset, this.moonPlane);
-    this.returnTeiPlan = init.teiPlan;
+    const init = returnCheckpoint(preset);
+    this.returnTeiPlan = init.tei;
     this.returnTimeSec = init.missionTimeSec;
-    this.returnGetSec = init.getSec;
+    this.returnGetSec = init.missionTimeSec;
     this.returnLmJettisoned = init.lmJettisoned;
     this.returnSmJettisoned = init.smJettisoned;
     this.returnCmRcsPropKg = init.cmRcsPropellantKg;
@@ -5934,13 +5667,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.reentryPhysics.reset(
         {
           missionTimeSec: init.missionTimeSec,
-          getSec: init.getSec,
+          getSec: init.missionTimeSec,
           positionEnuM: init.positionM,
           velocityEnuMps: init.velocityMps,
           attitude: init.attitude,
-          angularVelocityBodyRadPerSec: init.angularVelocityBodyRadPerSec,
+          angularVelocityBodyRadPerSec: ZERO_VEC3,
           cmRcsPropellantKg: init.cmRcsPropellantKg,
-          recoverySite: init.recoverySite,
           spsPropellantKg: 0,
         },
         this.perturbations
@@ -5967,7 +5699,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           dispVerb: 16,
           dispNoun: isChutes ? 67 : 64,
           countdownSec: 0,
-          moonPlane: this.moonPlane,
           isAtmosphericEntry: true,
         }
       );
@@ -5975,7 +5706,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.returnCrew.resetDynamic(init.missionTimeSec);
       this.eventRecorder.reset(this.reentryStep.state.positionEnuM);
       if (!isChutes) {
-        this.triggerReturnCallout("ENTRY_INTERFACE", init.missionTimeSec, init.getSec);
+        this.triggerReturnCallout("ENTRY_INTERFACE", init.missionTimeSec, init.missionTimeSec);
       }
       this.recordEvent(
         "PHASE",
@@ -5993,7 +5724,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       posEci: init.positionM,
       velEci: init.velocityMps,
       attitude: init.attitude,
-      omegaBody: init.angularVelocityBodyRadPerSec,
+      omegaBody: ZERO_VEC3,
     };
 
     if (preset === "TEI_FULL") {
@@ -6002,7 +5733,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.returnCompanion = {
         posEci: vecAddScaled(init.positionM, fwd, 7.9),
         velEci: [...init.velocityMps] as Vec3,
-        attitude: buildCislunarAttitude(vecScale(fwd, -1), this.moonPlane.basisZ),
+        attitude: buildCislunarAttitude(vecScale(fwd, -1), LUNAR_EQUATOR_FRAME.basisZ),
         omegaBody: ZERO_VEC3,
       };
       this.returnCompanionKind = "LM_ASCENT";
@@ -6010,7 +5741,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         init.positionM,
         init.velocityMps,
         init.missionTimeSec,
-        this.moonPlane,
         this.perturbations,
         true
       );
@@ -6020,16 +5750,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         init.positionM,
         init.velocityMps,
         init.missionTimeSec,
-        this.moonPlane,
         84 * 3600,
         this.perturbations
       );
-      this.returnMccScheduledTimeSec = init.missionTimeSec + 20.0;
+      this.returnMccScheduledTimeSec = FLIGHT_PLAN.mcc5Sec;
       this.returnCachedArc = predictReturnEciArc(
         init.positionM,
         init.velocityMps,
         init.missionTimeSec,
-        this.moonPlane,
         this.perturbations,
         false
       );
@@ -6041,7 +5769,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         init.positionM,
         init.velocityMps,
         init.missionTimeSec,
-        this.moonPlane,
         12 * 3600,
         this.perturbations
       );
@@ -6049,7 +5776,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         init.positionM,
         init.velocityMps,
         init.missionTimeSec,
-        this.moonPlane,
         this.perturbations,
         false
       );
@@ -6070,9 +5796,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             : CISLUNAR_SUBPHASE.LUNAR_ORBIT,
       dispVerb: 16,
       dispNoun: preset === "TEI_FULL" ? 40 : 62,
-      teiVgMps: init.teiPlan?.deltaVMps ?? 0,
+      teiVgMps: init.tei?.deltaVMps ?? 0,
       countdownSec,
-      moonPlane: this.moonPlane,
       isAtmosphericEntry: false,
       cislunar: cis,
     });
@@ -6118,20 +5843,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const tCur = this.ascentOrbitTimeSec;
     const getCur = this.ascentOrbitGetSec;
 
-    const moonNow = getMoonStateInPlaneEci(tCur, this.moonPlane);
+    const moonNow = getMoonStateEci(tCur);
     const csmPosEci = vecAdd(moonNow.positionEciM, csm.posMci);
     const csmVelEci = vecAdd(moonNow.velocityEciMps, csm.velMci);
     const lmVelEci = vecAdd(moonNow.velocityEciMps, lm.velMci);
 
-    const teiPlan = computeTeiBurnPlanMci(
-      csm.posMci,
-      csm.velMci,
-      tCur,
-      this.moonPlane,
-      this.propTree.spsPropKg,
-      this.propTree.smRcsPropKg,
-      this.perturbations
+    const teiPlan = targetTransearthInjection(
+      { tSec: tCur, posEciM: csmPosEci, velEciMps: csmVelEci },
+      computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg
     );
+    this.reportTargeting("TEI", teiPlan);
 
     this.resetReturnStateFields();
     this.activeLeg = "RETURN";
@@ -6163,7 +5884,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csmPosEci,
       csmVelEci,
       tCur,
-      this.moonPlane,
       this.perturbations,
       true
     );
@@ -6177,16 +5897,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const veh = this.buildReturnEciVehicleState();
     const cis = this.buildReturnEciCislunarTelemetry();
     const reentry = this.buildReturnEciReentryTelemetry();
-    const countdownSec = Math.max(0, teiPlan.tIgnSec - tCur);
+    const teiVgMps = teiPlan?.deltaVMps ?? 0;
+    const countdownSec = teiPlan ? Math.max(0, teiPlan.tIgnSec - tCur) : 0;
 
     this.cislunarComputer.resetWithReturnUplink(veh, [0, 0, 0], reentry, {
       progId: 0,
       subphase: CISLUNAR_SUBPHASE.LUNAR_ORBIT,
       dispVerb: 16,
       dispNoun: 40,
-      teiVgMps: teiPlan.deltaVMps,
+      teiVgMps,
       countdownSec,
-      moonPlane: this.moonPlane,
       isAtmosphericEntry: false,
       cislunar: cis,
     });
@@ -6204,7 +5924,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "STAGE",
       "success",
       "HANDOFF — MCI -> ECI RETURN & TEI PREP",
-      `Zero-reset MCI -> ECI handoff complete (${Math.round(this.propTree.spsPropKg)} kg SPS prop carried). Far-side TEI solved: dV ${teiPlan.deltaVMps.toFixed(1)} m/s in ${Math.round(countdownSec)} s.`
+      `Zero-reset MCI -> ECI handoff complete (${Math.round(this.propTree.spsPropKg)} kg SPS prop carried). Far-side TEI solved: dV ${teiVgMps.toFixed(1)} m/s in ${Math.round(countdownSec)} s.`
     );
   }
 
@@ -6246,7 +5966,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       const rE = vecNorm(this.returnCsm.posEci);
       const rM = vecDistance(
         this.returnCsm.posEci,
-        getMoonStateInPlaneEci(this.returnTimeSec, this.moonPlane).positionEciM
+        getMoonStateEci(this.returnTimeSec).positionEciM
       );
       const maxSubstepSec =
         rM < 4_000_000
@@ -6272,7 +5992,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.velEci,
       this.returnTimeSec,
       hSec,
-      this.moonPlane,
       this.perturbations
     );
     csm.posEci = next.pos;
@@ -6284,7 +6003,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.returnCompanion.velEci,
         this.returnTimeSec,
         hSec,
-        this.moonPlane,
         this.perturbations
       );
       this.returnCompanion.posEci = nextComp.pos;
@@ -6297,11 +6015,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     // Keep attitude aligned cleanly in high-warp coast
     if (this.returnMode === "LM_JETTISON") {
-      const moon = getMoonStateInPlaneEci(this.returnTimeSec, this.moonPlane);
-      const vMci = vecSub(csm.velEci, moon.velocityEciMps);
-      csm.attitude = buildCislunarAttitude(vecNormalize(vMci), this.moonPlane.basisZ);
+      csm.attitude = buildCislunarAttitude(this.teiDirection(csm), LUNAR_EQUATOR_FRAME.basisZ);
     } else {
-      csm.attitude = buildCislunarAttitude(vecNormalize(csm.velEci), this.moonPlane.basisZ);
+      csm.attitude = buildCislunarAttitude(vecNormalize(csm.velEci), LUNAR_EQUATOR_FRAME.basisZ);
     }
 
     // Refresh predicted Entry Interface & trajectory arc periodically
@@ -6314,7 +6030,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           csm.posEci,
           csm.velEci,
           this.returnTimeSec,
-          this.moonPlane,
           84 * 3600,
           this.perturbations
         );
@@ -6323,7 +6038,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.posEci,
         csm.velEci,
         this.returnTimeSec,
-        this.moonPlane,
         this.perturbations,
         this.returnMode === "LM_JETTISON"
       );
@@ -6377,6 +6091,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     ]);
   }
 
+  /** Burn attitude for transearth injection, or the current heading without a target. */
+  private teiDirection(csm: { readonly velEci: Vec3 }): Vec3 {
+    return this.returnTeiPlan?.directionEci ?? vecNormalize(csm.velEci);
+  }
+
   private stepReturnEciTick(dtSec: number): number {
     const csm = this.returnCsm!;
     const tBefore = this.returnTimeSec;
@@ -6394,8 +6113,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     const engineStop = this.cislunarComputer.switches.input.engineStop;
     const { input } = this.cislunarComputer.switches;
-    const moonBefore = getMoonStateInPlaneEci(tBefore, this.moonPlane);
-    const vMciBefore = vecSub(csm.velEci, moonBefore.velocityEciMps);
+    const moonBefore = getMoonStateEci(tBefore);
     const altBeforeM = vecNorm(csm.posEci) - EARTH_RADIUS;
 
     let pipaZPulses = 0;
@@ -6413,7 +6131,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         if (this.returnCompanion) {
           const uRadMoon = vecNormalize(
             vecSub(csm.posEci, moonBefore.positionEciM),
-            this.moonPlane.basisX
+            LUNAR_EQUATOR_FRAME.basisX
           );
           // Gentle pyro separation pulse pushing empty Eagle ascent stage away from Columbia
           this.returnCompanion.velEci = vecAddScaled(this.returnCompanion.velEci, uRadMoon, -0.4);
@@ -6431,7 +6149,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (this.operationMode === "MANUAL") {
         this.integrateReturnManualAttitude(csm, dtSec);
       } else {
-        csm.attitude = buildCislunarAttitude(vecNormalize(vMciBefore), this.moonPlane.basisZ);
+        csm.attitude = buildCislunarAttitude(this.teiDirection(csm), LUNAR_EQUATOR_FRAME.basisZ);
         csm.omegaBody = ZERO_VEC3;
       }
 
@@ -6493,7 +6211,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         if (this.operationMode === "MANUAL") {
           this.integrateReturnManualAttitude(csm, dtSec);
         } else {
-          csm.attitude = buildCislunarAttitude(vecNormalize(vMciBefore), this.moonPlane.basisZ);
+          csm.attitude = buildCislunarAttitude(this.teiDirection(csm), LUNAR_EQUATOR_FRAME.basisZ);
           csm.omegaBody = ZERO_VEC3;
         }
 
@@ -6518,16 +6236,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           this.returnTeiBurnElapsedSec += dtSec;
           spsIgnWin = true;
 
-          if (this.operationMode === "MANUAL") {
-            const thrustDir = quatRotateVec(csm.attitude, [0, 0, 1]);
-            thrustAccelFn = () => vecScale(thrustDir, accelMid);
-          } else {
-            thrustAccelFn = (_pEval, vEval, tEval) => {
-              const mEval = getMoonStateInPlaneEci(tEval, this.moonPlane);
-              const vRelM = vecSub(vEval, mEval.velocityEciMps);
-              return vecScale(vecNormalize(vRelM, [1, 0, 0]), accelMid);
-            };
-          }
+          const thrustDir = quatRotateVec(csm.attitude, [0, 0, 1]);
+          thrustAccelFn = () => vecScale(thrustDir, accelMid);
 
           this.propTree.spsPropKg = Math.max(0, this.propTree.spsPropKg - dm);
           const dvStep =
@@ -6565,7 +6275,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         if (this.operationMode === "MANUAL") {
           this.integrateReturnManualAttitude(csm, dtSec);
         } else {
-          csm.attitude = buildCislunarAttitude(this.returnMccDirEci, this.moonPlane.basisZ);
+          csm.attitude = buildCislunarAttitude(this.returnMccDirEci, LUNAR_EQUATOR_FRAME.basisZ);
           csm.omegaBody = ZERO_VEC3;
         }
         const mBefore =
@@ -6615,7 +6325,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.propTree.smJettisoned = true;
         const bodyZ = quatRotateVec(csm.attitude, [0, 0, 1]);
         const uRadE = vecNormalize(csm.posEci, [0, 0, 1]);
-        const side = vecNormalize(vecCross(uRadE, bodyZ), this.moonPlane.basisZ);
+        const side = vecNormalize(vecCross(uRadE, bodyZ), LUNAR_EQUATOR_FRAME.basisZ);
         // Service Module separates aft along -bodyZ cleanly behind CM-107 heat shield
         this.returnCompanion = {
           posEci: vecAddScaled(csm.posEci, bodyZ, -4.0),
@@ -6655,7 +6365,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (this.operationMode === "MANUAL") {
         this.integrateReturnManualAttitude(csm, dtSec);
       } else {
-        csm.attitude = buildCislunarAttitude(vecNormalize(csm.velEci), this.moonPlane.basisZ);
+        csm.attitude = buildCislunarAttitude(vecNormalize(csm.velEci), LUNAR_EQUATOR_FRAME.basisZ);
         csm.omegaBody = ZERO_VEC3;
       }
     }
@@ -6666,7 +6376,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       csm.velEci,
       tBefore,
       dtSec,
-      this.moonPlane,
       this.perturbations,
       thrustAccelFn
     );
@@ -6679,7 +6388,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.returnCompanion.velEci,
         tBefore,
         dtSec,
-        this.moonPlane,
         this.perturbations
       );
       this.returnCompanion.posEci = nextComp.pos;
@@ -6717,19 +6425,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.posEci,
         csm.velEci,
         this.returnTimeSec,
-        this.moonPlane,
         84 * 3600,
         this.perturbations
       );
-      this.returnMccScheduledTimeSec =
-        this.returnPredEi.entryTimeSec !== null
-          ? Math.min(this.returnTimeSec + 18 * 3600, this.returnPredEi.entryTimeSec - 6 * 3600)
-          : this.returnTimeSec + 18 * 3600;
+      this.returnMccScheduledTimeSec = FLIGHT_PLAN.mcc5Sec;
       this.returnCachedArc = predictReturnEciArc(
         csm.posEci,
         csm.velEci,
         this.returnTimeSec,
-        this.moonPlane,
         this.perturbations,
         false
       );
@@ -6765,7 +6468,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.posEci,
         csm.velEci,
         this.returnTimeSec,
-        this.moonPlane,
         84 * 3600,
         this.perturbations
       );
@@ -6773,7 +6475,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         csm.posEci,
         csm.velEci,
         this.returnTimeSec,
-        this.moonPlane,
         this.perturbations,
         false
       );
@@ -6800,21 +6501,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.returnMccScheduledTimeSec !== null &&
         this.returnTimeSec >= this.returnMccScheduledTimeSec
       ) {
-        const mcc = computeReturnMccDeltaVEci(
-          csm.posEci,
-          csm.velEci,
+        const mcc = targetEntryCorridor(
+          { tSec: this.returnTimeSec, posEciM: csm.posEci, velEciMps: csm.velEci },
           this.returnTimeSec,
-          this.moonPlane,
-          CM_REENTRY_SPEC.targetEntryGammaDeg,
-          this.perturbations
+          computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg
         );
-        this.returnMccDeltaVMps = mcc.deltaVMagMps;
-        if (mcc.deltaVMagMps >= 0.02 && this.propTree.spsPropKg > 2 && !engineStop) {
+        this.reportTargeting("MCC-5", mcc);
+        this.returnMccDeltaVMps = mcc?.deltaVMps ?? 0;
+        if (mcc && mcc.deltaVMps >= 0.02 && this.propTree.spsPropKg > 2 && !engineStop) {
           this.returnMode = "MCC_RETURN_BURN";
-          this.returnMccTargetDvMps = mcc.deltaVMagMps;
+          this.returnMccTargetDvMps = mcc.deltaVMps;
           this.returnMccDvDoneMps = 0;
           this.returnPipaZAccumMps = 0;
-          this.returnMccDirEci = vecNormalize(mcc.deltaVEciMps, [1, 0, 0]);
+          this.returnMccDirEci = mcc.directionEci;
           this.returnSpsIgnited = true;
           this.returnCoastElapsedSec = 0;
           this.returnCrew.scheduleProcedure({
@@ -6826,7 +6525,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             "PROP",
             "info",
             "MCC-5 RETURN MIDCOURSE BURN INITIATED",
-            `Targeting -6.48 deg Entry Interface corridor with ${mcc.deltaVMagMps.toFixed(2)} m/s AJ10-137 SPS trim.`
+            `Targeting -6.48 deg Entry Interface corridor with ${mcc.deltaVMps.toFixed(2)} m/s AJ10-137 SPS trim.`
           );
         } else {
           this.returnMccCompleted = true;
@@ -6835,7 +6534,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             csm.posEci,
             csm.velEci,
             this.returnTimeSec,
-            this.moonPlane,
             84 * 3600,
             this.perturbations
           );
@@ -6916,13 +6614,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.propTree.smJettisoned = true;
     }
 
-    const site = createReturnRecoverySiteFromEntryEci(
-      csm.posEci,
-      csm.velEci,
-      this.returnTimeSec,
-      NOMINAL_ENTRY_DOWNRANGE_ARC_M
-    );
-
     this.reentryPhysics.resetFromExactEntryState(
       csm.posEci,
       csm.velEci,
@@ -6931,7 +6622,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.returnTimeSec,
       this.returnGetSec,
       this.returnCmRcsPropKg,
-      site,
       0,
       this.perturbations
     );
@@ -7084,11 +6774,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (res.reentry.splashedDown && !this.returnSplashdownLogged) {
       this.returnSplashdownLogged = true;
       this.triggerReturnCallout("SPLASHDOWN", res.state.missionTimeSec, res.state.getSec);
+      const missM = res.reentry.rangeToHornetM;
+      const onTarget = missM <= RECOVERY_ZONE_RADIUS_M;
       this.recordEvent(
         "CONTACT",
-        "success",
-        "SPLASHDOWN — PACIFIC OCEAN NEAR USS HORNET (CV-12)",
-        `Apollo 11 safely home! Water contact at ${(res.reentry.splashdownSpeedMps ?? 0).toFixed(2)} m/s, ${(res.reentry.rangeToHornetM / 1_000).toFixed(2)} km from USS Hornet, peak ${res.reentry.peakGLoad.toFixed(2)} G, AVCOAT ablated ${res.reentry.avcoatAblatedKg.toFixed(1)} kg.`
+        onTarget ? "success" : "warn",
+        onTarget
+          ? "SPLASHDOWN — USS HORNET RECOVERY ZONE"
+          : `SPLASHDOWN — ${Math.round(missM / 1_000)} KM FROM USS HORNET`,
+        `Water contact at ${(res.reentry.splashdownSpeedMps ?? 0).toFixed(2)} m/s, ${(missM / 1_000).toFixed(1)} km from the ship, peak ${res.reentry.peakGLoad.toFixed(2)} G, AVCOAT ablated ${res.reentry.avcoatAblatedKg.toFixed(1)} kg.`
       );
     }
 
@@ -7276,7 +6970,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private buildReturnEciCislunarTelemetry(): CislunarTelemetry {
     const csm = this.returnCsm!;
-    const moon = getMoonStateInPlaneEci(this.returnTimeSec, this.moonPlane);
+    const moon = getMoonStateEci(this.returnTimeSec);
     const rE = vecNorm(csm.posEci);
     const vE = vecNorm(csm.velEci);
     const relMoonPos = vecSub(csm.posEci, moon.positionEciM);
@@ -7362,12 +7056,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       earthAltitudeM: Math.max(0, rE - EARTH_RADIUS),
       earthSpeedMps: vE,
       flightPathAngleDeg: fpaDeg,
-      predictedEntryPerigeeAltM:
-        this.returnPredEi?.vacuumPerigeeAltM ??
-        this.returnTeiPlan?.predictedVacuumPerigeeAltM ??
-        null,
-      predictedEntryGammaDeg:
-        this.returnPredEi?.entryGammaDeg ?? this.returnTeiPlan?.predictedEntryGammaDeg ?? null,
+      predictedEntryPerigeeAltM: this.returnPredEi?.vacuumPerigeeAltM ?? null,
+      predictedEntryGammaDeg: this.returnPredEi?.entryGammaDeg ?? null,
       machNumber: 0,
       dynamicPressurePa: 0,
       gLoad: 0,

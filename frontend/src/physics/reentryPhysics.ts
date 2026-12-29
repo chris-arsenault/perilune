@@ -57,12 +57,7 @@ import {
 } from "./gravity";
 import { rk4StepRigid6Dof, type Rigid6DofDerivative, type Rigid6DofState } from "./integrator";
 import { createInitialImuState, stepImu } from "./sensors";
-import {
-  createDefaultPacificRecoverySite,
-  createRecoveryGravityFrame,
-  eciToRecoveryEnu,
-  type RecoverySiteFrame,
-} from "./teiTargeting";
+import { RECOVERY_GRAVITY_FRAME, eciToRecoveryEnu } from "./teiTargeting";
 import {
   buildInertiaMatrix,
   clamp,
@@ -196,7 +191,6 @@ export interface CmReentryInitialCondition {
   readonly attitude: Quat;
   readonly angularVelocityBodyRadPerSec: Vec3;
   readonly cmRcsPropellantKg: number;
-  readonly recoverySite: RecoverySiteFrame;
   /** Residual SM SPS propellant carried into telemetry (0 after SM jettison, kg). */
   readonly spsPropellantKg?: number;
   readonly initialHeatLoadJcm2?: number;
@@ -931,8 +925,7 @@ export function createInitialCmRcsJets(): RcsJetState[] {
 
 export class CmReentryPhysicsEngine {
   private perturbations: PerturbationConfig;
-  private recoverySite: RecoverySiteFrame;
-  private gravityFrame: GravityFrame;
+  private readonly gravityFrame = RECOVERY_GRAVITY_FRAME;
 
   private missionTimeSec = 0;
   private getSec = CM_REENTRY_SPEC.apollo11EiGetOffsetSec;
@@ -985,8 +978,6 @@ export class CmReentryPhysicsEngine {
     perturbations: PerturbationConfig = DEFAULT_PERTURBATIONS
   ) {
     this.perturbations = { ...perturbations };
-    this.recoverySite = initial?.recoverySite ?? createDefaultPacificRecoverySite();
-    this.gravityFrame = createRecoveryGravityFrame(this.recoverySite);
     this.rcsJets = this.buildRcsJetStates(ZERO_VEC3);
     if (initial) {
       this.reset(initial, perturbations);
@@ -998,9 +989,6 @@ export class CmReentryPhysicsEngine {
     if (perturbations) {
       this.perturbations = { ...perturbations };
     }
-    this.recoverySite = initial.recoverySite;
-    this.gravityFrame = createRecoveryGravityFrame(this.recoverySite);
-
     this.missionTimeSec = finiteOr(initial.missionTimeSec, 0);
     this.getSec = finiteOr(initial.getSec, CM_REENTRY_SPEC.apollo11EiGetOffsetSec);
     this.rigid = {
@@ -1088,12 +1076,11 @@ export class CmReentryPhysicsEngine {
     missionTimeSec: number,
     getSec: number,
     cmRcsPropellantKg: number,
-    recoverySite: RecoverySiteFrame,
     spsPropellantKg: number = 0,
     perturbations?: PerturbationConfig
   ): void {
     const safeT = finiteOr(missionTimeSec, 0);
-    const enu = eciToRecoveryEnu(posEciM, velEciMps, attitudeEci, safeT, recoverySite);
+    const enu = eciToRecoveryEnu(posEciM, velEciMps, attitudeEci, safeT);
     // Convert inertial body angular rate into rotating EARTH_RECOVERY_ENU body angular rate
     const omegaEarthBody = quatInvRotateVec(quatNormalize(attitudeEci), [0, 0, EARTH_OMEGA]);
     const omegaEnuBody = isFiniteVec3(angularVelocityBodyEciRadPerSec)
@@ -1109,19 +1096,13 @@ export class CmReentryPhysicsEngine {
         attitude: enu.attitudeEnu,
         angularVelocityBodyRadPerSec: omegaEnuBody,
         cmRcsPropellantKg,
-        recoverySite,
         spsPropellantKg,
       },
       perturbations
     );
   }
 
-  /** Return the active `RecoverySiteFrame` (USS Hornet CV-12 anchor). */
-  getRecoverySite(): RecoverySiteFrame {
-    return this.recoverySite;
-  }
-
-  /** Return the active `GravityFrame` matching `recoverySite`. */
+  /** Return the gravity frame of the recovery site. */
   getGravityFrame(): GravityFrame {
     return this.gravityFrame;
   }

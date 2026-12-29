@@ -97,8 +97,9 @@ export interface SivbTliSpec {
 export const SIVB_TLI_SPEC: SivbTliSpec = {
   dryMassKg: 15_300,
   initialPropellantKg: 69_700,
-  thrustVacN: 1_023_000,
-  ispVacSec: 421,
+  // Measured on the second burn: AS-506 flight evaluation report MPR-SAT-FE-69-9, table 7-2.
+  thrustVacN: 894_364,
+  ispVacSec: 428.7,
   gimbalMaxRad: 7.0 * DEG_TO_RAD,
 };
 

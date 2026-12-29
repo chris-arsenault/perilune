@@ -8,6 +8,7 @@ import {
   MOON_MU,
   MOON_RADIUS,
   STANDARD_G0,
+  TRANQUILITY_LON_DEG,
   TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
   type FullVehiclePropellantTree,
@@ -27,12 +28,12 @@ import {
   createAscentPresetInitialState,
   stepApsEngine,
 } from "./ascentPhysics";
+import { ascentCheckpoint } from "../mission-control";
 import {
-  EQUATORIAL_MOON_PLANE,
-  createApollo11InclinedMoonPlane,
+  LUNAR_EQUATOR_FRAME,
+  lunarInertialLongitudeRad,
   moonInertialToTranquilityEnu,
   tranquilityEnuToMoonInertial,
-  type MoonOrbitPlane,
 } from "./ephemeris";
 import { LmPhysicsEngine } from "./lmPhysics";
 import {
@@ -48,7 +49,6 @@ import {
   computeTpfBrakingDeltaVMci,
   computeTpiBurnPlanMci,
   convertAscentStateToLunarOrbitMci,
-  createAscentRendezvousPresetState,
   isLunarLosClear,
   solveLambertUniversalMci,
   stepMciOrbitalBody,
@@ -78,7 +78,6 @@ function executeFiniteRcsBurnMci(params: {
   apsPropKg: number;
   rcsPropKg: number;
   deltaVMci: Vec3;
-  moonPlane: MoonOrbitPlane;
   thrustN?: number;
 }): {
   lmPos: Vec3;
@@ -116,8 +115,8 @@ function executeFiniteRcsBurnMci(params: {
     const massMid = massNow - 0.5 * dm;
     const thrustAccel = vecScale(uDir, thrustN / massMid);
 
-    const lmNext = stepMciOrbitalBody(lmPos, lmVel, h, params.moonPlane, true, thrustAccel, 0.25);
-    const csmNext = stepMciOrbitalBody(csmPos, csmVel, h, params.moonPlane, true, ZERO_VEC3, 0.25);
+    const lmNext = stepMciOrbitalBody(lmPos, lmVel, h, true, thrustAccel, 0.25);
+    const csmNext = stepMciOrbitalBody(csmPos, csmVel, h, true, ZERO_VEC3, 0.25);
 
     lmPos = lmNext.posMciM;
     lmVel = lmNext.velMciMps;
@@ -264,17 +263,11 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     expect(stepRes.rcsPropellantKg).toBeGreaterThan(180);
 
     // Convert insertion state to MCI and verify retrograde lunar orbit (~16-18 km x ~80-95 km)
-    const mciState = convertAscentStateToLunarOrbitMci(
-      stepRes.state,
-      { lmApsPropKg: stepRes.apsPropellantKg, lmRcsPropKg: stepRes.rcsPropellantKg },
-      EQUATORIAL_MOON_PLANE,
-      0
-    );
-    const orbit = computeLunarOrbitalElementsMci(
-      mciState.positionMciM,
-      mciState.velocityMciMps,
-      EQUATORIAL_MOON_PLANE
-    );
+    const mciState = convertAscentStateToLunarOrbitMci(stepRes.state, {
+      lmApsPropKg: stepRes.apsPropellantKg,
+      lmRcsPropKg: stepRes.rcsPropellantKg,
+    });
+    const orbit = computeLunarOrbitalElementsMci(mciState.positionMciM, mciState.velocityMciMps);
 
     expect(orbit.isRetrograde).toBe(true);
     expect(orbit.altitudeM).toBeGreaterThan(16_500);
@@ -289,21 +282,17 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
   });
 
   it("preserves exact 3D round-trip precision (< 1e-6 m, < 1e-9 m/s, 0.000 kg prop loss) across ENU <-> MCI handoff", () => {
-    const plane = createApollo11InclinedMoonPlane();
-    const siteEpochLonRad = 0.412345;
     const tSec = 448_155.25;
     const posEnu: Vec3 = [-312_450.125, 184.5, -9_812.75];
     const velEnu: Vec3 = [-1_686.42, 0.35, 312.18];
     const attEnu = buildTranquilitySurfaceAttitude(posEnu);
 
-    const mci = tranquilityEnuToMoonInertial(posEnu, velEnu, attEnu, tSec, plane, siteEpochLonRad);
+    const mci = tranquilityEnuToMoonInertial(posEnu, velEnu, attEnu, tSec);
     const back = moonInertialToTranquilityEnu(
       mci.positionMciM,
       mci.velocityMciMps,
       mci.attitudeMci,
-      tSec,
-      plane,
-      siteEpochLonRad
+      tSec
     );
 
     expect(vecDistance(back.positionEnuM, posEnu)).toBeLessThan(1e-6);
@@ -327,7 +316,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       lmUndocked: true,
       lmStaged: true,
     };
-    const handed = convertAscentStateToLunarOrbitMci(snap, propTree, plane, siteEpochLonRad);
+    const handed = convertAscentStateToLunarOrbitMci(snap, propTree);
     expect(handed.apsPropellantKg).toBe(137.425);
     expect(handed.rcsPropellantKg).toBe(221.875);
     expect(handed.totalMassKg).toBeCloseTo(LM_ASCENT_SPEC.dryMassKg + 137.425 + 221.875, 9);
@@ -336,9 +325,8 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
 
   it("executes the COMPLETE ZERO-RESET PHYSICS CHAIN from Tranquility Base + live 102 km Columbia to HARD DOCK (< 1 m, < 0.25 m/s)", () => {
     // 1. Setup: Landed LM-5 Eagle on Statio Tranquillitatis + live 102 x 102 km retrograde CSM-107 Columbia
-    const moonPlane = createApollo11InclinedMoonPlane();
-    const siteEpochLonRad = 0.25;
     const t0 = 447_000;
+    const siteLonRad = lunarInertialLongitudeRad(TRANQUILITY_LON_DEG * DEG_TO_RAD, t0);
     const siteBase = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
     const terrainZ = getSurfaceEnuZ(siteBase[0], siteBase[1], true);
     const landedPosEnu: Vec3 = [siteBase[0], siteBase[1], terrainZ + 3.8];
@@ -348,28 +336,35 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     const rCsm = MOON_RADIUS + 102_000;
     const j2Circ = 1 + 1.5 * MOON_J2 * (MOON_RADIUS / rCsm) ** 2;
     const vCsmMag = Math.sqrt((MOON_MU / rCsm) * j2Circ);
-    const csmLon0 = siteEpochLonRad + 40 * DEG_TO_RAD; // 40 deg East (approaching from behind!)
+    const csmLon0 = siteLonRad + 40 * DEG_TO_RAD; // 40 deg East (approaching from behind!)
     let csmPos: Vec3 = [
-      rCsm * (Math.cos(csmLon0) * moonPlane.basisX[0] + Math.sin(csmLon0) * moonPlane.basisY[0]),
-      rCsm * (Math.cos(csmLon0) * moonPlane.basisX[1] + Math.sin(csmLon0) * moonPlane.basisY[1]),
-      rCsm * (Math.cos(csmLon0) * moonPlane.basisX[2] + Math.sin(csmLon0) * moonPlane.basisY[2]),
+      rCsm *
+        (Math.cos(csmLon0) * LUNAR_EQUATOR_FRAME.basisX[0] +
+          Math.sin(csmLon0) * LUNAR_EQUATOR_FRAME.basisY[0]),
+      rCsm *
+        (Math.cos(csmLon0) * LUNAR_EQUATOR_FRAME.basisX[1] +
+          Math.sin(csmLon0) * LUNAR_EQUATOR_FRAME.basisY[1]),
+      rCsm *
+        (Math.cos(csmLon0) * LUNAR_EQUATOR_FRAME.basisX[2] +
+          Math.sin(csmLon0) * LUNAR_EQUATOR_FRAME.basisY[2]),
     ];
     let csmVel: Vec3 = [
-      vCsmMag * (Math.sin(csmLon0) * moonPlane.basisX[0] - Math.cos(csmLon0) * moonPlane.basisY[0]),
-      vCsmMag * (Math.sin(csmLon0) * moonPlane.basisX[1] - Math.cos(csmLon0) * moonPlane.basisY[1]),
-      vCsmMag * (Math.sin(csmLon0) * moonPlane.basisX[2] - Math.cos(csmLon0) * moonPlane.basisY[2]),
+      vCsmMag *
+        (Math.sin(csmLon0) * LUNAR_EQUATOR_FRAME.basisX[0] -
+          Math.cos(csmLon0) * LUNAR_EQUATOR_FRAME.basisY[0]),
+      vCsmMag *
+        (Math.sin(csmLon0) * LUNAR_EQUATOR_FRAME.basisX[1] -
+          Math.cos(csmLon0) * LUNAR_EQUATOR_FRAME.basisY[1]),
+      vCsmMag *
+        (Math.sin(csmLon0) * LUNAR_EQUATOR_FRAME.basisX[2] -
+          Math.cos(csmLon0) * LUNAR_EQUATOR_FRAME.basisY[2]),
     ];
 
     // 2. Solve dynamic liftoff window for Columbia's live overflight (~14.5 deg West of Tranquility Base)
-    const liftoffWindow = computeLunarLiftoffWindowSec(
-      landedPosEnu,
-      csmPos,
-      csmVel,
-      t0,
-      moonPlane,
-      siteEpochLonRad,
-      { minStaySec: 120, targetLeadPhaseDeg: 14.5 }
-    );
+    const liftoffWindow = computeLunarLiftoffWindowSec(landedPosEnu, csmPos, csmVel, t0, {
+      minStaySec: 120,
+      targetLeadPhaseDeg: 14.5,
+    });
     expect(liftoffWindow.waitDurationSec).toBeGreaterThanOrEqual(120);
     expect(liftoffWindow.csmPhaseAtLiftoffDeg).toBeCloseTo(14.5, 0);
 
@@ -396,15 +391,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     // Advance both landed Eagle and live orbiting Columbia continuously to exact tLiftoffSec
     const stayDt = liftoffWindow.waitDurationSec;
     ascentEngine.step(stayDt);
-    const csmAtLiftoff = stepMciOrbitalBody(
-      csmPos,
-      csmVel,
-      stayDt,
-      moonPlane,
-      true,
-      ZERO_VEC3,
-      10.0
-    );
+    const csmAtLiftoff = stepMciOrbitalBody(csmPos, csmVel, stayDt, true, ZERO_VEC3, 10.0);
     csmPos = csmAtLiftoff.posMciM;
     csmVel = csmAtLiftoff.velMciMps;
     let tSec = liftoffWindow.tLiftoffSec;
@@ -438,7 +425,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
         rcsChannel5: rcs.rcsChannel5,
         rcsChannel6: rcs.rcsChannel6,
       });
-      const csmNext = stepMciOrbitalBody(csmPos, csmVel, dtAsc, moonPlane, true, ZERO_VEC3, 0.1);
+      const csmNext = stepMciOrbitalBody(csmPos, csmVel, dtAsc, true, ZERO_VEC3, 0.1);
       csmPos = csmNext.posMciM;
       csmVel = csmNext.velMciMps;
       tSec += dtAsc;
@@ -446,33 +433,31 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     expect(ascCutoff).toBe(true);
 
     // 4. Zero-reset ENU -> MCI handoff preserving exact 3D state & remaining propellants
-    const handedMci = convertAscentStateToLunarOrbitMci(
-      ascStep.state,
-      { lmApsPropKg: ascStep.apsPropellantKg, lmRcsPropKg: ascStep.rcsPropellantKg },
-      moonPlane,
-      siteEpochLonRad
-    );
+    const handedMci = convertAscentStateToLunarOrbitMci(ascStep.state, {
+      lmApsPropKg: ascStep.apsPropellantKg,
+      lmRcsPropKg: ascStep.rcsPropellantKg,
+    });
     let lmPos = handedMci.positionMciM;
     let lmVel = handedMci.velocityMciMps;
     const apsPropKg = handedMci.apsPropellantKg;
     let rcsPropKg = handedMci.rcsPropellantKg;
 
-    const insertionOrbit = computeLunarOrbitalElementsMci(lmPos, lmVel, moonPlane);
+    const insertionOrbit = computeLunarOrbitalElementsMci(lmPos, lmVel);
     expect(insertionOrbit.isRetrograde).toBe(true);
     expect(apsPropKg).toBeGreaterThan(80);
     expect(rcsPropKg).toBeGreaterThan(180);
 
     // 5. Coast to first apolune (radial speed crosses from positive to <= 0)
-    let prevVr = computeLunarOrbitalElementsMci(lmPos, lmVel, moonPlane).radialSpeedMps;
+    let prevVr = computeLunarOrbitalElementsMci(lmPos, lmVel).radialSpeedMps;
     for (let s = 0; s < 500; s++) {
-      const lmN = stepMciOrbitalBody(lmPos, lmVel, 10.0, moonPlane, true, ZERO_VEC3, 10.0);
-      const csmN = stepMciOrbitalBody(csmPos, csmVel, 10.0, moonPlane, true, ZERO_VEC3, 10.0);
+      const lmN = stepMciOrbitalBody(lmPos, lmVel, 10.0, true, ZERO_VEC3, 10.0);
+      const csmN = stepMciOrbitalBody(csmPos, csmVel, 10.0, true, ZERO_VEC3, 10.0);
       lmPos = lmN.posMciM;
       lmVel = lmN.velMciMps;
       csmPos = csmN.posMciM;
       csmVel = csmN.velMciMps;
       tSec += 10.0;
-      const curVr = computeLunarOrbitalElementsMci(lmPos, lmVel, moonPlane).radialSpeedMps;
+      const curVr = computeLunarOrbitalElementsMci(lmPos, lmVel).radialSpeedMps;
       if (prevVr > 0 && curVr <= 0) break;
       prevVr = curVr;
     }
@@ -483,7 +468,6 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       lmVel,
       csmPos,
       csmVel,
-      moonPlane,
       LM_ASCENT_SPEC.dryMassKg + apsPropKg + rcsPropKg
     );
     expect(csiPlan.deltaVMagMps).toBeGreaterThan(8);
@@ -497,7 +481,6 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       apsPropKg,
       rcsPropKg,
       deltaVMci: csiPlan.deltaVMciMps,
-      moonPlane,
     });
     lmPos = csiRes.lmPos;
     lmVel = csiRes.lmVel;
@@ -507,16 +490,16 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     rcsPropKg = csiRes.rcsPropKg;
 
     // 7. Coast half an orbit from CSI to CDH (radial speed crosses from negative to >= 0)
-    prevVr = computeLunarOrbitalElementsMci(lmPos, lmVel, moonPlane).radialSpeedMps;
+    prevVr = computeLunarOrbitalElementsMci(lmPos, lmVel).radialSpeedMps;
     for (let s = 0; s < 500; s++) {
-      const lmN = stepMciOrbitalBody(lmPos, lmVel, 10.0, moonPlane, true, ZERO_VEC3, 10.0);
-      const csmN = stepMciOrbitalBody(csmPos, csmVel, 10.0, moonPlane, true, ZERO_VEC3, 10.0);
+      const lmN = stepMciOrbitalBody(lmPos, lmVel, 10.0, true, ZERO_VEC3, 10.0);
+      const csmN = stepMciOrbitalBody(csmPos, csmVel, 10.0, true, ZERO_VEC3, 10.0);
       lmPos = lmN.posMciM;
       lmVel = lmN.velMciMps;
       csmPos = csmN.posMciM;
       csmVel = csmN.velMciMps;
       tSec += 10.0;
-      const curVr = computeLunarOrbitalElementsMci(lmPos, lmVel, moonPlane).radialSpeedMps;
+      const curVr = computeLunarOrbitalElementsMci(lmPos, lmVel).radialSpeedMps;
       if (prevVr < 0 && curVr >= 0) break;
       prevVr = curVr;
     }
@@ -527,7 +510,6 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       lmVel,
       csmPos,
       csmVel,
-      moonPlane,
       LM_ASCENT_SPEC.dryMassKg + apsPropKg + rcsPropKg
     );
     const cdhRes = executeFiniteRcsBurnMci({
@@ -539,7 +521,6 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       apsPropKg,
       rcsPropKg,
       deltaVMci: cdhPlan.deltaVMciMps,
-      moonPlane,
     });
     lmPos = cdhRes.lmPos;
     lmVel = cdhRes.lmVel;
@@ -548,7 +529,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     tSec = cdhRes.tSec;
     rcsPropKg = cdhRes.rcsPropKg;
 
-    const postCdhGeom = computeRendezvousGeometryMci(lmPos, lmVel, csmPos, csmVel, moonPlane);
+    const postCdhGeom = computeRendezvousGeometryMci(lmPos, lmVel, csmPos, csmVel);
     expect(postCdhGeom.relativeInclinationDeg).toBeLessThan(0.1);
     expect(postCdhGeom.eagleOrbit.eccentricity).toBeLessThan(0.005);
     expect(postCdhGeom.deltaAltitudeM).toBeGreaterThan(20_000);
@@ -558,7 +539,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     let reachedTpi = false;
     let tpiTriggerElevDeg = 0;
     for (let s = 0; s < 1_500; s++) {
-      const geom = computeRendezvousGeometryMci(lmPos, lmVel, csmPos, csmVel, moonPlane);
+      const geom = computeRendezvousGeometryMci(lmPos, lmVel, csmPos, csmVel);
       if (
         geom.csmPhaseAngleDeg > 0 &&
         geom.csmPhaseAngleDeg < 8 &&
@@ -569,8 +550,8 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
         expect(geom.radarLocked).toBe(true);
         break;
       }
-      const lmN = stepMciOrbitalBody(lmPos, lmVel, 10.0, moonPlane, true, ZERO_VEC3, 10.0);
-      const csmN = stepMciOrbitalBody(csmPos, csmVel, 10.0, moonPlane, true, ZERO_VEC3, 10.0);
+      const lmN = stepMciOrbitalBody(lmPos, lmVel, 10.0, true, ZERO_VEC3, 10.0);
+      const csmN = stepMciOrbitalBody(csmPos, csmVel, 10.0, true, ZERO_VEC3, 10.0);
       lmPos = lmN.posMciM;
       lmVel = lmN.velMciMps;
       csmPos = csmN.posMciM;
@@ -581,15 +562,9 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     expect(tpiTriggerElevDeg).toBeCloseTo(26.6, 0);
 
     // 10. Solve TPI Lambert + full-gravity shooting intercept and execute real finite-thrust RCS burn
-    const tpiPlan = computeTpiBurnPlanMci(
-      lmPos,
-      lmVel,
-      csmPos,
-      csmVel,
-      moonPlane,
-      130 * DEG_TO_RAD,
-      { vehicleMassKg: LM_ASCENT_SPEC.dryMassKg + apsPropKg + rcsPropKg }
-    );
+    const tpiPlan = computeTpiBurnPlanMci(lmPos, lmVel, csmPos, csmVel, 130 * DEG_TO_RAD, {
+      vehicleMassKg: LM_ASCENT_SPEC.dryMassKg + apsPropKg + rcsPropKg,
+    });
     expect(tpiPlan.predictedMissDistanceM).toBeLessThan(10);
     expect(tpiPlan.deltaVMagMps).toBeGreaterThan(4);
     expect(tpiPlan.deltaVMagMps).toBeLessThan(18);
@@ -604,7 +579,6 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       apsPropKg,
       rcsPropKg,
       deltaVMci: tpiPlan.deltaVMciMps,
-      moonPlane,
     });
     lmPos = tpiRes.lmPos;
     lmVel = tpiRes.lmVel;
@@ -623,14 +597,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
 
       if (!mc1Done && tRem <= 1_200) {
         mc1Done = true;
-        const mc1 = computeMidcourseRendezvousTrimMci(
-          lmPos,
-          lmVel,
-          csmPos,
-          csmVel,
-          tRem,
-          moonPlane
-        );
+        const mc1 = computeMidcourseRendezvousTrimMci(lmPos, lmVel, csmPos, csmVel, tRem);
         const r1 = executeFiniteRcsBurnMci({
           lmPos,
           lmVel,
@@ -640,7 +607,6 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
           apsPropKg,
           rcsPropKg,
           deltaVMci: mc1.deltaVMciMps,
-          moonPlane,
         });
         lmPos = r1.lmPos;
         lmVel = r1.lmVel;
@@ -653,14 +619,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
 
       if (!mc2Done && tRem <= 400) {
         mc2Done = true;
-        const mc2 = computeMidcourseRendezvousTrimMci(
-          lmPos,
-          lmVel,
-          csmPos,
-          csmVel,
-          tRem,
-          moonPlane
-        );
+        const mc2 = computeMidcourseRendezvousTrimMci(lmPos, lmVel, csmPos, csmVel, tRem);
         const r2 = executeFiniteRcsBurnMci({
           lmPos,
           lmVel,
@@ -670,7 +629,6 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
           apsPropKg,
           rcsPropKg,
           deltaVMci: mc2.deltaVMciMps,
-          moonPlane,
         });
         lmPos = r2.lmPos;
         lmVel = r2.lmVel;
@@ -682,8 +640,8 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       }
 
       const stepH = Math.min(10.0, Math.max(1.0, tRem - 45));
-      const lmN = stepMciOrbitalBody(lmPos, lmVel, stepH, moonPlane, true, ZERO_VEC3, 10.0);
-      const csmN = stepMciOrbitalBody(csmPos, csmVel, stepH, moonPlane, true, ZERO_VEC3, 10.0);
+      const lmN = stepMciOrbitalBody(lmPos, lmVel, stepH, true, ZERO_VEC3, 10.0);
+      const csmN = stepMciOrbitalBody(csmPos, csmVel, stepH, true, ZERO_VEC3, 10.0);
       lmPos = lmN.posMciM;
       lmVel = lmN.velMciMps;
       csmPos = csmN.posMciM;
@@ -699,7 +657,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     const veRcs = LM_ASCENT_SPEC.rcsIspVacSec * STANDARD_G0;
     const dtDock = 0.5;
     for (let step = 0; step < 3_600 && !docked; step++) {
-      const tpf = computeTpfBrakingDeltaVMci(lmPos, lmVel, csmPos, csmVel, moonPlane);
+      const tpf = computeTpfBrakingDeltaVMci(lmPos, lmVel, csmPos, csmVel);
       if (tpf.phaseRecommendation === "DOCKED") {
         docked = true;
         break;
@@ -719,8 +677,8 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
         rcsPropKg = Math.max(0, rcsPropKg - dm);
       }
 
-      const lmN = stepMciOrbitalBody(lmPos, lmVel, dtDock, moonPlane, true, thrustAccel, 0.5);
-      const csmN = stepMciOrbitalBody(csmPos, csmVel, dtDock, moonPlane, true, ZERO_VEC3, 0.5);
+      const lmN = stepMciOrbitalBody(lmPos, lmVel, dtDock, true, thrustAccel, 0.5);
+      const csmN = stepMciOrbitalBody(csmPos, csmVel, dtDock, true, ZERO_VEC3, 0.5);
       lmPos = lmN.posMciM;
       lmVel = lmN.velMciMps;
       csmPos = csmN.posMciM;
@@ -740,41 +698,36 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
   });
 
   it("provides physically calibrated standalone presets for all 5 Stage 4 entry points", () => {
-    const plane = createApollo11InclinedMoonPlane();
-
-    const csiPreset = createAscentRendezvousPresetState("CSI_BURN", plane);
+    const csiPreset = ascentCheckpoint("CSI_BURN");
     const csiGeom = computeRendezvousGeometryMci(
       csiPreset.lmPosMciM,
       csiPreset.lmVelMciMps,
       csiPreset.csmPosMciM,
-      csiPreset.csmVelMciMps,
-      plane
+      csiPreset.csmVelMciMps
     );
     expect(csiGeom.eagleOrbit.isRetrograde).toBe(true);
     expect(csiGeom.csmOrbit.isRetrograde).toBe(true);
     expect(csiGeom.radarLocked).toBe(true);
     expect(csiGeom.eagleOrbit.apoluneAltM).toBeCloseTo(85_000, -2);
 
-    const tpiPreset = createAscentRendezvousPresetState("TPI_RENDEZVOUS", plane);
+    const tpiPreset = ascentCheckpoint("TPI_RENDEZVOUS");
     const tpiGeom = computeRendezvousGeometryMci(
       tpiPreset.lmPosMciM,
       tpiPreset.lmVelMciMps,
       tpiPreset.csmPosMciM,
-      tpiPreset.csmVelMciMps,
-      plane
+      tpiPreset.csmVelMciMps
     );
     expect(tpiGeom.deltaAltitudeM).toBeCloseTo(LM_ASCENT_SPEC.coellipticDeltaAltM, -2);
     expect(tpiGeom.csmElevationDeg).toBeGreaterThan(20);
     expect(tpiGeom.csmElevationDeg).toBeLessThan(27);
     expect(tpiGeom.radarLocked).toBe(true);
 
-    const dockPreset = createAscentRendezvousPresetState("LUNAR_DOCKING", plane);
+    const dockPreset = ascentCheckpoint("LUNAR_DOCKING");
     const dockGeom = computeRendezvousGeometryMci(
       dockPreset.lmPosMciM,
       dockPreset.lmVelMciMps,
       dockPreset.csmPosMciM,
-      dockPreset.csmVelMciMps,
-      plane
+      dockPreset.csmVelMciMps
     );
     expect(dockGeom.csmRangeM).toBeGreaterThan(100);
     expect(dockGeom.csmRangeM).toBeLessThan(150);
@@ -790,13 +743,12 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     expect(liftoffPreset.positionEnuM[2]).toBeCloseTo(expectedZ, 9);
 
     // Surface-stay geometry keeps continuous elevation (no 180 deg flip from Eastward lunar rotation)
-    const surfacePreset = createAscentRendezvousPresetState("ASCENT_LIFTOFF", plane);
+    const surfacePreset = ascentCheckpoint("ASCENT_LIFTOFF");
     const surfaceGeom = computeRendezvousGeometryMci(
       surfacePreset.lmPosMciM,
       surfacePreset.lmVelMciMps,
       surfacePreset.csmPosMciM,
-      surfacePreset.csmVelMciMps,
-      plane
+      surfacePreset.csmVelMciMps
     );
     expect(surfaceGeom.csmPhaseAngleDeg).toBeCloseTo(14.5, 1);
     expect(surfaceGeom.csmElevationDeg).toBeGreaterThan(-10);
@@ -824,15 +776,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
       const r2Vec = pointAtRetroAngle(deg * DEG_TO_RAD, r2);
       const sol = solveLambertUniversalMci(r1Vec, r2Vec, tofSec, orbitNormal, MOON_MU);
       expect(sol).not.toBeNull();
-      const prop = stepMciOrbitalBody(
-        r1Vec,
-        sol!.v1,
-        tofSec,
-        EQUATORIAL_MOON_PLANE,
-        false,
-        ZERO_VEC3,
-        2.0
-      );
+      const prop = stepMciOrbitalBody(r1Vec, sol!.v1, tofSec, false, ZERO_VEC3, 2.0);
       expect(vecDistance(prop.posMciM, r2Vec)).toBeLessThan(1.0);
       expect(vecDistance(prop.velMciMps, sol!.v2)).toBeLessThan(0.01);
     }
@@ -842,15 +786,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     const tofLong = 4_600;
     const solLong = solveLambertUniversalMci(r1Vec, r2Long, tofLong, orbitNormal, MOON_MU);
     expect(solLong).not.toBeNull();
-    const propLong = stepMciOrbitalBody(
-      r1Vec,
-      solLong!.v1,
-      tofLong,
-      EQUATORIAL_MOON_PLANE,
-      false,
-      ZERO_VEC3,
-      2.0
-    );
+    const propLong = stepMciOrbitalBody(r1Vec, solLong!.v1, tofLong, false, ZERO_VEC3, 2.0);
     expect(vecDistance(propLong.posMciM, r2Long)).toBeLessThan(1.0);
     expect(vecDistance(propLong.velMciMps, solLong!.v2)).toBeLessThan(0.01);
 
@@ -861,15 +797,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     expect(solHyp).not.toBeNull();
     const hypEnergy = 0.5 * vecNorm(solHyp!.v1) ** 2 - MOON_MU / r1;
     expect(hypEnergy).toBeGreaterThan(0);
-    const propHyp = stepMciOrbitalBody(
-      r1Vec,
-      solHyp!.v1,
-      tofHyp,
-      EQUATORIAL_MOON_PLANE,
-      false,
-      ZERO_VEC3,
-      1.0
-    );
+    const propHyp = stepMciOrbitalBody(r1Vec, solHyp!.v1, tofHyp, false, ZERO_VEC3, 1.0);
     expect(vecDistance(propHyp.posMciM, r2Hyp)).toBeLessThan(1.0);
 
     // 4. Degenerate / invalid geometries return null cleanly
@@ -935,36 +863,42 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
   });
 
   it("converges computeLunarLiftoffWindowSec across full 0..360 deg phase sweep for both immediate and 21.5h stays", () => {
-    const plane = createApollo11InclinedMoonPlane();
-    const siteEpochLonRad = 0.3;
     const tCurSec = 370_000;
+    const siteLonRad = lunarInertialLongitudeRad(TRANQUILITY_LON_DEG * DEG_TO_RAD, tCurSec);
     const rCsm = MOON_RADIUS + 110_000;
     const vCsm = Math.sqrt(MOON_MU / rCsm);
     const siteEnu: Vec3 = [0, 0, -FOOTPAD_Z_BODY_M];
 
     for (const minStaySec of [0, 77_400]) {
       for (const phaseDeg of [0, 45, 90, 135, 180, 225, 270, 315]) {
-        const lon = siteEpochLonRad + phaseDeg * DEG_TO_RAD;
+        const lon = siteLonRad + phaseDeg * DEG_TO_RAD;
         const csmPos: Vec3 = [
-          rCsm * (Math.cos(lon) * plane.basisX[0] + Math.sin(lon) * plane.basisY[0]),
-          rCsm * (Math.cos(lon) * plane.basisX[1] + Math.sin(lon) * plane.basisY[1]),
-          rCsm * (Math.cos(lon) * plane.basisX[2] + Math.sin(lon) * plane.basisY[2]),
+          rCsm *
+            (Math.cos(lon) * LUNAR_EQUATOR_FRAME.basisX[0] +
+              Math.sin(lon) * LUNAR_EQUATOR_FRAME.basisY[0]),
+          rCsm *
+            (Math.cos(lon) * LUNAR_EQUATOR_FRAME.basisX[1] +
+              Math.sin(lon) * LUNAR_EQUATOR_FRAME.basisY[1]),
+          rCsm *
+            (Math.cos(lon) * LUNAR_EQUATOR_FRAME.basisX[2] +
+              Math.sin(lon) * LUNAR_EQUATOR_FRAME.basisY[2]),
         ];
         const csmVel: Vec3 = [
-          vCsm * (Math.sin(lon) * plane.basisX[0] - Math.cos(lon) * plane.basisY[0]),
-          vCsm * (Math.sin(lon) * plane.basisX[1] - Math.cos(lon) * plane.basisY[1]),
-          vCsm * (Math.sin(lon) * plane.basisX[2] - Math.cos(lon) * plane.basisY[2]),
+          vCsm *
+            (Math.sin(lon) * LUNAR_EQUATOR_FRAME.basisX[0] -
+              Math.cos(lon) * LUNAR_EQUATOR_FRAME.basisY[0]),
+          vCsm *
+            (Math.sin(lon) * LUNAR_EQUATOR_FRAME.basisX[1] -
+              Math.cos(lon) * LUNAR_EQUATOR_FRAME.basisY[1]),
+          vCsm *
+            (Math.sin(lon) * LUNAR_EQUATOR_FRAME.basisX[2] -
+              Math.cos(lon) * LUNAR_EQUATOR_FRAME.basisY[2]),
         ];
 
-        const plan = computeLunarLiftoffWindowSec(
-          siteEnu,
-          csmPos,
-          csmVel,
-          tCurSec,
-          plane,
-          siteEpochLonRad,
-          { minStaySec, targetLeadPhaseDeg: 14.5 }
-        );
+        const plan = computeLunarLiftoffWindowSec(siteEnu, csmPos, csmVel, tCurSec, {
+          minStaySec,
+          targetLeadPhaseDeg: 14.5,
+        });
         expect(plan.waitDurationSec).toBeGreaterThanOrEqual(minStaySec - 1e-6);
         expect(plan.waitDurationSec).toBeLessThan(minStaySec + 8_000);
         expect(Math.abs(plan.csmPhaseAtLiftoffDeg - 14.5)).toBeLessThan(0.15);
@@ -1027,14 +961,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     expect(rcsBad.rcsChannel5).toBeGreaterThanOrEqual(0);
     expect(rcsBad.rcsChannel6).toBeGreaterThanOrEqual(0);
 
-    const liftoff = computeLunarLiftoffWindowSec(
-      nanVec,
-      nanVec,
-      nanVec,
-      Number.NaN,
-      EQUATORIAL_MOON_PLANE,
-      Number.NaN
-    );
+    const liftoff = computeLunarLiftoffWindowSec(nanVec, nanVec, nanVec, Number.NaN);
     expect(Number.isFinite(liftoff.tLiftoffSec)).toBe(true);
     expect(Number.isFinite(liftoff.csmPhaseAtLiftoffDeg)).toBe(true);
 
@@ -1048,14 +975,7 @@ describe("Stage 4: LM-5 Eagle Ascent Stage Physics & Lunar Rendezvous Targeting"
     const cdh = computeCdhBurnPlanMci(nanVec, nanVec, nanVec, nanVec);
     expect(Number.isFinite(cdh.deltaVMagMps)).toBe(true);
 
-    const tpi = computeTpiBurnPlanMci(
-      nanVec,
-      nanVec,
-      nanVec,
-      nanVec,
-      EQUATORIAL_MOON_PLANE,
-      Number.NaN
-    );
+    const tpi = computeTpiBurnPlanMci(nanVec, nanVec, nanVec, nanVec, Number.NaN);
     expect(Number.isFinite(tpi.deltaVMagMps)).toBe(true);
 
     const mc = computeMidcourseRendezvousTrimMci(nanVec, nanVec, nanVec, nanVec, Number.NaN);

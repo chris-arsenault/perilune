@@ -1318,7 +1318,7 @@ const ASCENT_META: StageUiMeta = {
     metWhat:
       "Ascent & Rendezvous elapsed timer measured relative to the Stage 4 start / lunar liftoff epoch.",
     metRead:
-      "Tracks the ~7 min 14 s RS-18 APS powered ascent burn and the ~3.5-hour coelliptic rendezvous sequence (warpable up to 256×).",
+      "Tracks the ~7 min 14 s RS-18 APS powered ascent burn and the ~3.5-hour coelliptic rendezvous sequence (warpable up to 1,024×).",
     metZeroMeans:
       "On Statio Tranquillitatis awaiting the live CSM-107 Columbia overflight liftoff window.",
     metCompletePhase: "DOCKED_LUNAR_ORBIT",

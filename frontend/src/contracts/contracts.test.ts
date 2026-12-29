@@ -424,7 +424,7 @@ describe("Perilune shared domain contracts", () => {
       activeVehicle: "LM_EAGLE_ASCENT",
       flightComputer: "LGC_LUMINARY",
       presets: ["ASCENT_FULL", "ASCENT_LIFTOFF", "CSI_BURN", "TPI_RENDEZVOUS", "LUNAR_DOCKING"],
-      maxTimeScale: 256,
+      maxTimeScale: 1_024,
       defaultControlMode: {
         AUTO: "PGNS_AUTO",
         MANUAL: "MANUAL_DIRECT",
@@ -484,8 +484,8 @@ describe("Perilune shared domain contracts", () => {
     expect(CSM_SPEC.smRcsJetThrustN).toBe(445);
     expect(SIVB_TLI_SPEC.dryMassKg).toBe(15_300);
     expect(SIVB_TLI_SPEC.initialPropellantKg).toBe(69_700);
-    expect(SIVB_TLI_SPEC.thrustVacN).toBe(1_023_000);
-    expect(SIVB_TLI_SPEC.ispVacSec).toBe(421);
+    expect(SIVB_TLI_SPEC.thrustVacN).toBe(894_364);
+    expect(SIVB_TLI_SPEC.ispVacSec).toBe(428.7);
 
     expect(EARTH_INERTIAL_FRAME_DESCRIPTOR).toEqual({
       id: "EARTH_INERTIAL",

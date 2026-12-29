@@ -214,7 +214,8 @@ export function computeAscentAutoTimeScale(
     if (surfaceStayElapsedSec < 8) return 1;
     if (eta <= 90) return 32;
     if (eta <= 300) return 64;
-    return 256;
+    if (eta <= 7_200) return 256;
+    return 1_024;
   }
 
   if (phase === "ASCENT_BURN") {
@@ -281,7 +282,8 @@ export function computeReentryAutoTimeScale(
     }
     if (timeToNextEventSec <= 300) return 4;
     if (timeToNextEventSec <= 1_200) return 64;
-    return 128;
+    if (timeToNextEventSec <= 7_200) return 128;
+    return 1_024;
   }
 
   if (phase === "SM_JETTISON") {
@@ -448,7 +450,8 @@ export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInp
     if (tEvent === null || tEvent <= 60) return 1;
     if (tEvent <= 240) return 8;
     if (tEvent <= 1_200) return 64;
-    return 128;
+    if (tEvent <= 7_200) return 128;
+    return 1_024;
   }
 
   if (phase === "TRANSLUNAR_COAST" && c) {

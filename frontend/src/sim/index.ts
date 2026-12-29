@@ -3,7 +3,6 @@ export * from "./agcInterfaceBase";
 export * from "./baseSimulation";
 export * from "./cislunarComputerHarness";
 export * from "./cislunarInterface";
-export * from "./cislunarSimulation";
 export * from "./computerHarness";
 export * from "./flightRecorder";
 export * from "./launchComputerHarness";

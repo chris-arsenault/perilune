@@ -16,7 +16,6 @@ import {
   EARTH_MU,
   EARTH_RADIUS,
   MOON_MU,
-  MOON_ORBIT_OMEGA_RAD_S,
   MOON_RADIUS,
   type CameraMode,
   type MissionStageId,
@@ -671,6 +670,25 @@ export function isAscentStageSnapshot(snapshot: ObservatorySnapshot | null | und
     return snapshot.stage.id === "LUNAR_ASCENT_RENDEZVOUS";
   }
   return snapshot.ascent !== undefined;
+}
+
+const MOON_ORBIT_MU = EARTH_MU + MOON_MU;
+
+/** Where the Moon will be `aheadSec` from now on its orbit around the Earth. */
+function moonAhead(posM: Vec3, velMps: Vec3, aheadSec: number): Vec3 {
+  const steps = 48;
+  const h = aheadSec / steps;
+  let p = posM;
+  let v = velMps;
+  const pull = (r: Vec3): number => -MOON_ORBIT_MU / vec3Length(r) ** 3;
+  for (let i = 0; i < steps; i++) {
+    const k0 = 0.5 * h * pull(p);
+    v = [v[0] + k0 * p[0], v[1] + k0 * p[1], v[2] + k0 * p[2]];
+    p = [p[0] + h * v[0], p[1] + h * v[1], p[2] + h * v[2]];
+    const k1 = 0.5 * h * pull(p);
+    v = [v[0] + k1 * p[0], v[1] + k1 * p[1], v[2] + k1 * p[2]];
+  }
+  return p;
 }
 
 /** True when `snapshot` represents Apollo 11 Stage 5: TEI, Reentry & Splashdown (`TEI_REENTRY_SPLASHDOWN`). */
@@ -1896,19 +1914,14 @@ function buildCislunarDynamicOverlays(
     );
 
     // Glowing emerald Perilune diamond marker at closest lunar approach along predicted curve
-    // Rotate current `moonPositionEciM` forward by `MOON_ORBIT_OMEGA_RAD_S * timeToPeriluneSec`
-    // so the marker lands on the Moon's actual arrival location 74 hours out!
+    // (where the Moon will be then, not where it is now)
     if (cislunar && cislunar.lunarPeriluneAltM !== null) {
       const dtPerilune = cislunar.timeToPeriluneSec ?? 0;
-      const dTheta = MOON_ORBIT_OMEGA_RAD_S * dtPerilune;
-      const cosT = Math.cos(dTheta);
-      const sinT = Math.sin(dTheta);
-      const m0 = cislunar.moonPositionEciM;
-      const moonArrivalPos: Vec3 = [
-        m0[0] * cosT - m0[1] * sinT,
-        m0[0] * sinT + m0[1] * cosT,
-        m0[2],
-      ];
+      const moonArrivalPos = moonAhead(
+        cislunar.moonPositionEciM,
+        cislunar.moonVelocityEciMps,
+        dtPerilune
+      );
       let bestIdx = -1;
       let bestDistSq = Number.POSITIVE_INFINITY;
       const pts = snapshot.predictedTrajectoryEnuM;

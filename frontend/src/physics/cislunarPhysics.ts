@@ -5,12 +5,12 @@
  * Architecture:
  * - 100% pure float64 TypeScript with zero React or DOM dependencies.
  * - Reference frame: `EARTH_INERTIAL` (ECI), Earth center at `[0, 0, 0]`, Moon on a
- *   moving circular Keplerian orbit in the XY plane (`z = 0`) at `EARTH_MOON_DISTANCE_M`.
+ *   Keplerian ellipse fitted to the JPL ephemeris for July 1969 (see `ephemeris.ts`).
  * - Exact 3-body gravity: Earth central + optional Earth J2 (`EARTH_INERTIAL_GRAVITY_FRAME`)
  *   + moving Moon central gravity with singularity safety floor.
  * - Authentic Apollo 11 stack mass, CG shift, and full 3x3 inertia tensor across all 3
  *   configurations (`SIVB_STACK`, `CSM_FREE_TDE`, `CSM_LM_DOCKED`).
- * - S-IVB J-2 TLI main engine (`1,023 kN`, `421 s` Isp, `+/-7.0 deg` TVC), CSM AJ10-137 SPS
+ * - S-IVB J-2 TLI main engine (`894 kN`, `428.7 s` Isp, `+/-7.0 deg` TVC), CSM AJ10-137 SPS
  *   main engine (`91.188 kN`, `314.5 s` Isp, `+/-4.5 deg` TVC), and 16-jet Service Module
  *   R-4D RCS (`445 N` per jet, `290 s` Isp, 4 quads).
  * - Dual-mode deterministic integration:
@@ -41,17 +41,15 @@ import {
   IDENTITY_QUAT,
   LM_STACK_MASS_KG,
   LUNAR_SOI_RADIUS_M,
+  MOON_J2,
   MOON_MU,
-  MOON_ORBIT_OMEGA_RAD_S,
   MOON_RADIUS,
   SATURN_V_STAGES,
   SIVB_TLI_SPEC,
   STANDARD_G0,
   ZERO_VEC3,
   type CelestialBodyId,
-  type CislunarBodyState,
   type CislunarEngineId,
-  type CislunarScenarioPreset,
   type CislunarStackConfig,
   type CislunarTelemetry,
   type CompanionBodyState,
@@ -68,12 +66,7 @@ import {
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
-import {
-  EQUATORIAL_MOON_PLANE,
-  getMoonStateInPlaneEci,
-  MOON_INITIAL_PHASE_RAD,
-  type MoonOrbitPlane,
-} from "./ephemeris";
+import { getMoonStateEci, LUNAR_EQUATOR_FRAME } from "./ephemeris";
 import { computeGravity, EARTH_INERTIAL_GRAVITY_FRAME } from "./gravity";
 import {
   rk4CombineVec3,
@@ -108,29 +101,14 @@ import {
 } from "./vecMath";
 
 // ---------------------------------------------------------------------------
-// Calibrated Apollo 11 Free-Return / Lunar Capture Constants
+// Planned LOI-1
 // ---------------------------------------------------------------------------
 
-// Re-export calibrated initial Moon phase angle from ephemeris.ts for backwards compatibility.
-export { MOON_INITIAL_PHASE_RAD };
-
-/** Nominal TLI ignition mission time relative to `TLI_FULL` `t = 0` (`02:44:16` GET, s). */
-export const NOMINAL_TLI_IGNITION_SEC = 10.0;
-
-/** Nominal S-IVB J-2 finite-burn TLI duration from 185.2 km circular EPO (s). */
-export const NOMINAL_TLI_BURN_SEC = 280.75;
-
-/** Nominal TLI cutoff ECI speed at J-2 shutdown (m / s). */
-export const NOMINAL_TLI_CUTOFF_SPEED_MPS = 10_874.37;
-
-/** Nominal TLI ideal delta-V budget (m / s). */
-export const NOMINAL_TLI_DV_MPS = 3_158.63;
-
 /** Nominal SPS retrograde LOI-1 burn duration centered on far-side perilune (s). */
-export const NOMINAL_LOI_BURN_SEC = 368.0;
+export const NOMINAL_LOI_BURN_SEC = 377.0;
 
 /** Nominal LOI-1 ideal delta-V budget (m / s). */
-export const NOMINAL_LOI_DV_MPS = 851.4;
+export const NOMINAL_LOI_DV_MPS = 876.4;
 
 /** Default Passive Thermal Control ("barbecue") roll rate about body `+Z` during coast (0.3 deg/s). */
 export const DEFAULT_PTC_ROLL_RATE_RAD_S = 0.3 * DEG_TO_RAD;
@@ -286,25 +264,15 @@ export interface LunarOrbitElements {
 // ---------------------------------------------------------------------------
 
 /**
- * Evaluate the Moon's circular Keplerian state in `EARTH_INERTIAL` (ECI) at `missionTimeSec`.
- */
-export function getMoonStateEci(
-  missionTimeSec: number,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
-): CislunarBodyState {
-  return getMoonStateInPlaneEci(missionTimeSec, moonPlane);
-}
-
-/**
  * Compute exact Earth–Moon 3-body gravitational acceleration in `EARTH_INERTIAL` (m / s^2):
  * - Earth central gravity + optional Earth J2 via `computeGravity(..., EARTH_INERTIAL_GRAVITY_FRAME)`.
- * - Moving Moon central gravity `-MOON_MU / r_M^3 * (r - r_M(t))` with safe singularity floor.
+ * - Moving Moon gravity `-MOON_MU / r_M^3 * (r - r_M(t))`, with lunar J2 inside its sphere of influence.
+ * - The Moon's pull on the Earth itself, because the frame is centred on the Earth.
  */
 export function computeCislunarGravityEci(
   posEciM: Vec3,
   missionTimeSec: number,
-  perturbations: Pick<PerturbationConfig, "j2Gravity">,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  perturbations: Pick<PerturbationConfig, "j2Gravity">
 ): Vec3 {
   if (!isFiniteVec3(posEciM)) {
     return ZERO_VEC3;
@@ -314,14 +282,33 @@ export function computeCislunarGravityEci(
     coriolisAndCentrifugal: false,
   });
 
-  const moon = getMoonStateInPlaneEci(missionTimeSec, moonPlane);
+  const moon = getMoonStateEci(missionTimeSec);
   const dx = posEciM[0] - moon.positionEciM[0];
   const dy = posEciM[1] - moon.positionEciM[1];
   const dz = posEciM[2] - moon.positionEciM[2];
   const rM = Math.max(Math.hypot(dx, dy, dz), MOON_GRAVITY_FLOOR_M);
   const moonFactor = -MOON_MU / (rM * rM * rM);
 
-  return [aEarth[0] + dx * moonFactor, aEarth[1] + dy * moonFactor, aEarth[2] + dz * moonFactor];
+  // The frame is centred on the Earth, which the Moon also accelerates.
+  const [mx, my, mz] = moon.positionEciM;
+  const frameFactor = -MOON_MU / Math.hypot(mx, my, mz) ** 3;
+
+  let ax = aEarth[0] + dx * moonFactor + mx * frameFactor;
+  let ay = aEarth[1] + dy * moonFactor + my * frameFactor;
+  let az = aEarth[2] + dz * moonFactor + mz * frameFactor;
+
+  if (perturbations.j2Gravity && rM < LUNAR_SOI_RADIUS_M) {
+    const [px, py, pz] = LUNAR_EQUATOR_FRAME.basisZ;
+    const zp = dx * px + dy * py + dz * pz;
+    const coeff = (-1.5 * MOON_J2 * MOON_MU * MOON_RADIUS * MOON_RADIUS) / rM ** 5;
+    const radial = coeff * (1 - (5 * zp * zp) / (rM * rM));
+    const polar = coeff * 2 * zp;
+    ax += radial * dx + polar * px;
+    ay += radial * dy + polar * py;
+    az += radial * dz + polar * pz;
+  }
+
+  return [ax, ay, az];
 }
 
 /**
@@ -343,35 +330,14 @@ export function isOccultedByMoon(posEciM: Vec3, moonPosEciM: Vec3): boolean {
 }
 
 /**
- * Exact Earth–Moon 3-body Jacobi energy invariant `E_J` (J / kg = m^2 / s^2) in the
- * circular moving-Moon Earth-centered potential (strictly conserved when `j2Gravity = false`):
- *   `E_J = 0.5 * ||v||^2 - omega * (x * vy - y * vx) - mu_E / ||r|| - mu_M / ||r - r_M(t)||`.
- */
-export function computeCislunarJacobiEnergy(
-  posEciM: Vec3,
-  velEciMps: Vec3,
-  missionTimeSec: number,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
-): number {
-  const moon = getMoonStateInPlaneEci(missionTimeSec, moonPlane);
-  const rE = Math.max(vecNorm(posEciM), 1e-3);
-  const rM = Math.max(vecDistance(posEciM, moon.positionEciM), MOON_GRAVITY_FLOOR_M);
-  const lNormal = vecDot(vecCross(posEciM, velEciMps), moonPlane.basisZ);
-  return (
-    0.5 * vecNormSq(velEciMps) - MOON_ORBIT_OMEGA_RAD_S * lNormal - EARTH_MU / rE - MOON_MU / rM
-  );
-}
-
-/**
  * Compute osculating Moon-centered Keplerian orbital elements at `missionTimeSec`.
  */
 export function computeLunarOrbitElements(
   posEciM: Vec3,
   velEciMps: Vec3,
-  missionTimeSec: number,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  missionTimeSec: number
 ): LunarOrbitElements {
-  const moon = getMoonStateInPlaneEci(missionTimeSec, moonPlane);
+  const moon = getMoonStateEci(missionTimeSec);
   const rRel = vecSub(posEciM, moon.positionEciM);
   const vRel = vecSub(velEciMps, moon.velocityEciMps);
   const r = Math.max(vecNorm(rRel), 1e-3);
@@ -395,7 +361,7 @@ export function computeLunarOrbitElements(
     periluneAltM: periluneRadiusM - MOON_RADIUS,
     apoluneAltM: isClosedOrbit ? apoluneRadiusM - MOON_RADIUS : Number.POSITIVE_INFINITY,
     isClosedOrbit,
-    isRetrograde: vecDot(hVec, moonPlane.basisZ) < 0,
+    isRetrograde: vecDot(hVec, LUNAR_EQUATOR_FRAME.basisZ) < 0,
   };
 }
 
@@ -930,22 +896,21 @@ function rk4PointMass3BodyStep(
   vel: Vec3,
   t: number,
   h: number,
-  perturbations: Pick<PerturbationConfig, "j2Gravity">,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  perturbations: Pick<PerturbationConfig, "j2Gravity">
 ): { readonly pos: Vec3; readonly vel: Vec3 } {
   const halfH = 0.5 * h;
-  const a1 = computeCislunarGravityEci(pos, t, perturbations, moonPlane);
+  const a1 = computeCislunarGravityEci(pos, t, perturbations);
   const p2 = vecAddScaled(pos, vel, halfH);
   const v2 = vecAddScaled(vel, a1, halfH);
-  const a2 = computeCislunarGravityEci(p2, t + halfH, perturbations, moonPlane);
+  const a2 = computeCislunarGravityEci(p2, t + halfH, perturbations);
 
   const p3 = vecAddScaled(pos, v2, halfH);
   const v3 = vecAddScaled(vel, a2, halfH);
-  const a3 = computeCislunarGravityEci(p3, t + halfH, perturbations, moonPlane);
+  const a3 = computeCislunarGravityEci(p3, t + halfH, perturbations);
 
   const p4 = vecAddScaled(pos, v3, h);
   const v4 = vecAddScaled(vel, a3, h);
-  const a4 = computeCislunarGravityEci(p4, t + h, perturbations, moonPlane);
+  const a4 = computeCislunarGravityEci(p4, t + h, perturbations);
 
   return {
     pos: rk4CombineVec3(pos, vel, v2, v3, v4, h),
@@ -982,10 +947,8 @@ export function predictCislunarTrajectoryEci(
   opts?: {
     readonly maxHorizonSec?: number;
     readonly sampleCount?: number;
-    readonly moonPlane?: MoonOrbitPlane;
   }
 ): CislunarTrajectoryPrediction {
-  const moonPlane = opts?.moonPlane ?? EQUATORIAL_MOON_PLANE;
   const rawSamples = opts?.sampleCount;
   const sampleCount = clamp(
     Math.round(rawSamples !== undefined && Number.isFinite(rawSamples) ? rawSamples : 80),
@@ -1011,9 +974,9 @@ export function predictCislunarTrajectoryEci(
 
   const rEarth0 = vecNorm(posEciM);
   const vEarth0 = vecNorm(velEciMps);
-  const moon0 = getMoonStateInPlaneEci(missionTimeSec, moonPlane);
+  const moon0 = getMoonStateEci(missionTimeSec);
   const rMoon0 = vecDistance(posEciM, moon0.positionEciM);
-  const lunarElem0 = computeLunarOrbitElements(posEciM, velEciMps, missionTimeSec, moonPlane);
+  const lunarElem0 = computeLunarOrbitElements(posEciM, velEciMps, missionTimeSec);
 
   // Detect flight regime to select clean prediction horizon
   const inClosedLunarOrbit = rMoon0 < LUNAR_SOI_RADIUS_M && lunarElem0.isClosedOrbit;
@@ -1060,16 +1023,16 @@ export function predictCislunarTrajectoryEci(
   // For closed lunar orbit, find the next local minimum of moon distance
   const maxSteps = 2200;
   for (let step = 0; step < maxSteps && t < tEnd; step++) {
-    const moonNow = getMoonStateInPlaneEci(t, moonPlane);
+    const moonNow = getMoonStateEci(t);
     const rMNow = vecDistance(p, moonNow.positionEciM);
     const rENow = vecNorm(p);
     let h = choosePredictorStepSec(rENow, rMNow, inClosedLunarOrbit);
     if (t + h > tEnd) h = tEnd - t;
     if (h <= 1e-6) break;
 
-    const next = rk4PointMass3BodyStep(p, v, t, h, perturbations, moonPlane);
+    const next = rk4PointMass3BodyStep(p, v, t, h, perturbations);
     const nextT = t + h;
-    const moonNext = getMoonStateInPlaneEci(nextT, moonPlane);
+    const moonNext = getMoonStateEci(nextT);
     const nextDist = vecDistance(next.pos, moonNext.positionEciM);
 
     if (nextDist < LUNAR_SOI_RADIUS_M) {
@@ -1095,11 +1058,11 @@ export function predictCislunarTrajectoryEci(
         const fineH = Math.max(0.5, (fineEnd - fineT) / 20);
         while (fineT < fineEnd) {
           const dtF = Math.min(fineH, fineEnd - fineT);
-          const fNext = rk4PointMass3BodyStep(fineP, fineV, fineT, dtF, perturbations, moonPlane);
+          const fNext = rk4PointMass3BodyStep(fineP, fineV, fineT, dtF, perturbations);
           fineT += dtF;
           fineP = fNext.pos;
           fineV = fNext.vel;
-          const fd = vecDistance(fineP, getMoonStateInPlaneEci(fineT, moonPlane).positionEciM);
+          const fd = vecDistance(fineP, getMoonStateEci(fineT).positionEciM);
           if (fd < bestD) {
             bestD = fd;
             bestT = fineT;
@@ -1164,323 +1127,6 @@ export function predictCislunarTrajectoryEci(
     timeToPeriluneSec: foundPerilune ? periluneTimeSec : null,
     entersLunarSoi,
   };
-}
-
-// ---------------------------------------------------------------------------
-// Calibrated 5-Preset Initial Conditions (Derived from Exact 3-Body Trajectory)
-// ---------------------------------------------------------------------------
-
-interface CalibratedCheckpoint {
-  readonly missionTimeSec: number;
-  readonly positionEciM: Vec3;
-  readonly velocityEciMps: Vec3;
-  readonly s4bPropellantKg: number;
-}
-
-/**
- * Exact checkpoints along the calibrated `TLI_FULL` -> 280.75 s J-2 TLI -> 3-body coast trajectory,
- * lazily computed once on demand from `CislunarPhysicsEngine` with `DEFAULT_PERTURBATIONS` so
- * all 5 presets (`TLI_FULL`, `TLI_BURN`, `TDE_DOCKING`, `TRANSLUNAR_COAST`, `LOI_BURN`) are
- * guaranteed bit-continuous with the live physics engine!
- */
-interface CalibratedPresetCache {
-  readonly tliBurn: CalibratedCheckpoint;
-  readonly tdeDocking: CalibratedCheckpoint;
-  readonly translunarCoast: CalibratedCheckpoint;
-  readonly loiBurn: CalibratedCheckpoint;
-}
-
-let cachedCalibratedPresets: CalibratedPresetCache | null = null;
-
-function buildTliFullInitialCondition(): CislunarInitialCondition {
-  // Circular 185.2 km EPO at [-r0, 0, 0] moving CCW prograde [0, -v0, 0]
-  const positionEciM: Vec3 = [-TLI_PARKING_ORBIT_RADIUS_M, 0, 0];
-  const velocityEciMps: Vec3 = [0, -TLI_PARKING_ORBIT_SPEED_MPS, 0];
-  const attitude = buildCislunarAttitude(velocityEciMps);
-
-  return {
-    missionTimeSec: 0,
-    getSec: APOLLO_TLI_GET_OFFSET_SEC,
-    positionEciM,
-    velocityEciMps,
-    attitude,
-    angularVelocityBodyRadPerSec: ZERO_VEC3,
-    stackConfig: "SIVB_STACK",
-    activeEngine: "NONE",
-    engineIgnited: false,
-    s4bPropellantKg: SIVB_TLI_SPEC.initialPropellantKg,
-    spsPropellantKg: CSM_SPEC.spsPropellantLoadedKg,
-    smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg,
-    slaPanelsDeployed: false,
-    lmDocked: false,
-    ptcRollActive: false,
-  };
-}
-
-function getCalibratedCheckpoints(): CalibratedPresetCache {
-  if (cachedCalibratedPresets) {
-    return cachedCalibratedPresets;
-  }
-
-  const pert: Pick<PerturbationConfig, "j2Gravity"> = { j2Gravity: true };
-  let p: Vec3 = [-TLI_PARKING_ORBIT_RADIUS_M, 0, 0];
-  let v: Vec3 = [0, -TLI_PARKING_ORBIT_SPEED_MPS, 0];
-  let t = 0;
-  let s4bProp = SIVB_TLI_SPEC.initialPropellantKg;
-
-  // 1. Pre-TLI 10 s coast to ignition (t = 10 s)
-  const dtBurn = 0.025;
-  for (let i = 0; i < Math.round(NOMINAL_TLI_IGNITION_SEC / dtBurn); i++) {
-    const next = rk4PointMass3BodyStep(p, v, t, dtBurn, pert);
-    p = next.pos;
-    v = next.vel;
-    t += dtBurn;
-  }
-  const tliBurn: CalibratedCheckpoint = {
-    missionTimeSec: t,
-    positionEciM: p,
-    velocityEciMps: v,
-    s4bPropellantKg: s4bProp,
-  };
-
-  // 2. Finite-burn 280.75 s prograde J-2 TLI burn (matching CislunarPhysicsEngine step)
-  const mDryStack =
-    SIVB_TLI_SPEC.dryMassKg +
-    CSM_SPEC.dryMassKg +
-    CSM_SPEC.spsPropellantLoadedKg +
-    LM_STACK_MASS_KG;
-  const mdotJ2 = SIVB_TLI_SPEC.thrustVacN / (SIVB_TLI_SPEC.ispVacSec * STANDARD_G0);
-  const burnSteps = Math.round(NOMINAL_TLI_BURN_SEC / dtBurn);
-  for (let i = 0; i < burnSteps; i++) {
-    const invM = 1 / (mDryStack + s4bProp);
-    const vUnit = vecNormalize(v, [0, -1, 0]);
-    const aThrust = vecScale(vUnit, SIVB_TLI_SPEC.thrustVacN * invM);
-    const halfH = 0.5 * dtBurn;
-
-    const a1 = vecAdd(computeCislunarGravityEci(p, t, pert), aThrust);
-    const p2 = vecAddScaled(p, v, halfH);
-    const v2 = vecAddScaled(v, a1, halfH);
-    const a2 = vecAdd(computeCislunarGravityEci(p2, t + halfH, pert), aThrust);
-    const p3 = vecAddScaled(p, v2, halfH);
-    const v3 = vecAddScaled(v, a2, halfH);
-    const a3 = vecAdd(computeCislunarGravityEci(p3, t + halfH, pert), aThrust);
-    const p4 = vecAddScaled(p, v3, dtBurn);
-    const v4 = vecAddScaled(v, a3, dtBurn);
-    const a4 = vecAdd(computeCislunarGravityEci(p4, t + dtBurn, pert), aThrust);
-
-    p = rk4CombineVec3(p, v, v2, v3, v4, dtBurn);
-    v = rk4CombineVec3(v, a1, a2, a3, a4, dtBurn);
-    t += dtBurn;
-    s4bProp = Math.max(0, s4bProp - mdotJ2 * dtBurn);
-  }
-
-  // 3. Coast to TDE_DOCKING (t = 1,800 s), TRANSLUNAR_COAST (t = 36 h), and LOI_BURN (perilune - 600 s)
-  const tTdeTarget = 1_800;
-  const tCoastTarget = 36 * 3600;
-  let tdeDocking: CalibratedCheckpoint | null = null;
-  let translunarCoast: CalibratedCheckpoint | null = null;
-  const prePeriluneBuffer: CalibratedCheckpoint[] = [];
-
-  let minMoonD = Number.POSITIVE_INFINITY;
-  let periluneTime = 0;
-
-  while (t < 90 * 3600) {
-    const rE = vecNorm(p);
-    const rM = vecDistance(p, getMoonStateEci(t).positionEciM);
-    let h = rM < 12_000_000 ? 1.0 : rM < 40_000_000 ? 5.0 : rE < 25_000_000 ? 2.0 : 10.0;
-
-    if (!tdeDocking && t < tTdeTarget && t + h >= tTdeTarget) {
-      h = tTdeTarget - t;
-    } else if (!translunarCoast && t < tCoastTarget && t + h >= tCoastTarget) {
-      h = tCoastTarget - t;
-    }
-
-    const next = rk4PointMass3BodyStep(p, v, t, h, pert);
-    p = next.pos;
-    v = next.vel;
-    t += h;
-
-    if (!tdeDocking && t >= tTdeTarget - 1e-6) {
-      tdeDocking = {
-        missionTimeSec: t,
-        positionEciM: p,
-        velocityEciMps: v,
-        s4bPropellantKg: s4bProp,
-      };
-    }
-    if (!translunarCoast && t >= tCoastTarget - 1e-6) {
-      translunarCoast = {
-        missionTimeSec: t,
-        positionEciM: p,
-        velocityEciMps: v,
-        s4bPropellantKg: s4bProp,
-      };
-    }
-
-    const dNow = vecDistance(p, getMoonStateEci(t).positionEciM);
-    if (dNow < 10_000_000) {
-      prePeriluneBuffer.push({
-        missionTimeSec: t,
-        positionEciM: p,
-        velocityEciMps: v,
-        s4bPropellantKg: s4bProp,
-      });
-    }
-    if (dNow < minMoonD) {
-      minMoonD = dNow;
-      periluneTime = t;
-    }
-    if (dNow > minMoonD + 2_000_000 && minMoonD < 60_000_000) {
-      break;
-    }
-  }
-
-  const loiTargetTime = periluneTime - 600;
-  let loiBurn = prePeriluneBuffer[0] ?? {
-    missionTimeSec: t,
-    positionEciM: p,
-    velocityEciMps: v,
-    s4bPropellantKg: s4bProp,
-  };
-  for (const cp of prePeriluneBuffer) {
-    if (cp.missionTimeSec >= loiTargetTime) {
-      loiBurn = cp;
-      break;
-    }
-  }
-
-  cachedCalibratedPresets = {
-    tliBurn,
-    tdeDocking: tdeDocking ?? tliBurn,
-    translunarCoast: translunarCoast ?? tliBurn,
-    loiBurn,
-  };
-  return cachedCalibratedPresets;
-}
-
-/**
- * Construct authentic, physically continuous initial 6-DOF conditions for all 5
- * Apollo 11 Cislunar scenario presets along the calibrated 3-body Earth–Moon trajectory.
- */
-export function createCislunarPresetInitialCondition(
-  preset: CislunarScenarioPreset
-): CislunarInitialCondition {
-  if (preset === "TLI_FULL") {
-    return buildTliFullInitialCondition();
-  }
-
-  const cp = getCalibratedCheckpoints();
-
-  switch (preset) {
-    case "TLI_BURN":
-      return {
-        missionTimeSec: cp.tliBurn.missionTimeSec,
-        getSec: APOLLO_TLI_GET_OFFSET_SEC + cp.tliBurn.missionTimeSec,
-        positionEciM: cp.tliBurn.positionEciM,
-        velocityEciMps: cp.tliBurn.velocityEciMps,
-        attitude: buildCislunarAttitude(cp.tliBurn.velocityEciMps),
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        stackConfig: "SIVB_STACK",
-        activeEngine: "J2_TLI",
-        engineIgnited: true,
-        s4bPropellantKg: cp.tliBurn.s4bPropellantKg,
-        spsPropellantKg: CSM_SPEC.spsPropellantLoadedKg,
-        smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg,
-        slaPanelsDeployed: false,
-        lmDocked: false,
-        ptcRollActive: false,
-      };
-
-    case "TDE_DOCKING": {
-      // CSM separated 22 m ahead of S-IVB/LM along prograde, pitched 180 deg nose-to-LM for docking
-      const vDir = vecNormalize(cp.tdeDocking.velocityEciMps, [1, 0, 0]);
-      const csmAttitude = buildCislunarAttitude(vecScale(vDir, -1));
-      const s4bAttitude = buildCislunarAttitude(vDir);
-      const s4bPos = vecAddScaled(cp.tdeDocking.positionEciM, vDir, -22.0);
-      const lmPos = vecAddScaled(cp.tdeDocking.positionEciM, vDir, -16.0);
-
-      return {
-        missionTimeSec: cp.tdeDocking.missionTimeSec,
-        getSec: APOLLO_TLI_GET_OFFSET_SEC + cp.tdeDocking.missionTimeSec,
-        positionEciM: cp.tdeDocking.positionEciM,
-        velocityEciMps: cp.tdeDocking.velocityEciMps,
-        attitude: csmAttitude,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        stackConfig: "CSM_FREE_TDE",
-        activeEngine: "NONE",
-        engineIgnited: false,
-        s4bPropellantKg: cp.tdeDocking.s4bPropellantKg,
-        spsPropellantKg: CSM_SPEC.spsPropellantLoadedKg,
-        smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg - 15,
-        slaPanelsDeployed: true,
-        lmDocked: false,
-        ptcRollActive: false,
-        companions: [
-          {
-            id: "s4b-spent",
-            label: "S-IVB Third Stage",
-            vehicleModel: "SATURN_V",
-            positionEciM: s4bPos,
-            velocityEciMps: cp.tdeDocking.velocityEciMps,
-            attitude: s4bAttitude,
-            omegaBody: ZERO_VEC3,
-          },
-          {
-            id: "lm-eagle-stowed",
-            label: "LM-5 Eagle (SLA Stowed)",
-            vehicleModel: "LM_EAGLE_DESCENT",
-            positionEciM: lmPos,
-            velocityEciMps: cp.tdeDocking.velocityEciMps,
-            attitude: s4bAttitude,
-            omegaBody: ZERO_VEC3,
-          },
-        ],
-      };
-    }
-
-    case "TRANSLUNAR_COAST":
-      return {
-        missionTimeSec: cp.translunarCoast.missionTimeSec,
-        getSec: APOLLO_TLI_GET_OFFSET_SEC + cp.translunarCoast.missionTimeSec,
-        positionEciM: cp.translunarCoast.positionEciM,
-        velocityEciMps: cp.translunarCoast.velocityEciMps,
-        attitude: buildCislunarAttitude(cp.translunarCoast.velocityEciMps),
-        angularVelocityBodyRadPerSec: [0, 0, DEFAULT_PTC_ROLL_RATE_RAD_S],
-        stackConfig: "CSM_LM_DOCKED",
-        activeEngine: "NONE",
-        engineIgnited: false,
-        s4bPropellantKg: 0,
-        spsPropellantKg: CSM_SPEC.spsPropellantLoadedKg,
-        smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg - 40,
-        slaPanelsDeployed: true,
-        lmDocked: true,
-        ptcRollActive: true,
-      };
-
-    case "LOI_BURN": {
-      const moon = getMoonStateEci(cp.loiBurn.missionTimeSec);
-      const vRelMoon = vecSub(cp.loiBurn.velocityEciMps, moon.velocityEciMps);
-      // Align +Z SPS thrust axis retrograde (opposite Moon-relative velocity) ready for LOI-1
-      const retroAttitude = buildCislunarAttitude(vecScale(vRelMoon, -1));
-      return {
-        missionTimeSec: cp.loiBurn.missionTimeSec,
-        getSec: APOLLO_TLI_GET_OFFSET_SEC + cp.loiBurn.missionTimeSec,
-        positionEciM: cp.loiBurn.positionEciM,
-        velocityEciMps: cp.loiBurn.velocityEciMps,
-        attitude: retroAttitude,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        stackConfig: "CSM_LM_DOCKED",
-        activeEngine: "SPS",
-        engineIgnited: false,
-        s4bPropellantKg: 0,
-        spsPropellantKg: CSM_SPEC.spsPropellantLoadedKg,
-        smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg - 55,
-        slaPanelsDeployed: true,
-        lmDocked: true,
-        ptcRollActive: false,
-      };
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1566,45 +1212,22 @@ export class CislunarPhysicsEngine {
   private rcsJets: RcsJetState[] = [];
   private companions: TrackedCislunarCompanion[] = [];
   private perturbations: PerturbationConfig;
-  private moonPlane: MoonOrbitPlane;
 
   // Cached 3-body perilune prediction (refreshed on state change)
   private cachedPrediction: CislunarTrajectoryPrediction | null = null;
   private predictionDirty = true;
 
-  constructor(
-    presetOrInit: CislunarScenarioPreset | CislunarInitialCondition = "TLI_FULL",
-    perturbations: Partial<PerturbationConfig> = {},
-    moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
-  ) {
+  constructor(init: CislunarInitialCondition, perturbations: Partial<PerturbationConfig> = {}) {
     this.perturbations = { ...DEFAULT_PERTURBATIONS, ...perturbations };
-    if (typeof presetOrInit === "string") {
-      // Standalone calibrated cislunar presets always operate in the equatorial Moon plane.
-      this.moonPlane = EQUATORIAL_MOON_PLANE;
-      this.loadPreset(presetOrInit);
-    } else {
-      this.moonPlane = moonPlane;
-      this.resetFromInitialCondition(presetOrInit);
-    }
-  }
-
-  /** Get active 3D lunar orbital plane in `EARTH_INERTIAL`. */
-  getMoonPlane(): MoonOrbitPlane {
-    return this.moonPlane;
+    this.resetFromInitialCondition(init);
   }
 
   /**
    * Resume cislunar 3-body physics directly from an exact converted ECI state (e.g. Saturn V
-   * SECO-1 handoff) with optional 3D `moonPlane`, preserving exact position, velocity, attitude,
+   * SECO-1 handoff), preserving exact position, velocity, attitude,
    * angular rate, GET, and actual residual propellants with zero resets.
    */
-  resetFromExactEciState(
-    init: CislunarInitialCondition,
-    moonPlane?: MoonOrbitPlane
-  ): CislunarStepResult {
-    if (moonPlane) {
-      this.moonPlane = moonPlane;
-    }
+  resetFromExactEciState(init: CislunarInitialCondition): CislunarStepResult {
     return this.resetFromInitialCondition(init);
   }
 
@@ -1620,12 +1243,6 @@ export class CislunarPhysicsEngine {
     return { ...this.perturbations };
   }
 
-  /** Reset simulation to one of the 5 calibrated Apollo 11 Cislunar presets (equatorial plane). */
-  loadPreset(preset: CislunarScenarioPreset): CislunarStepResult {
-    this.moonPlane = EQUATORIAL_MOON_PLANE;
-    return this.resetFromInitialCondition(createCislunarPresetInitialCondition(preset));
-  }
-
   /** Reset simulation to an explicit 6-DOF cislunar initial condition. */
   resetFromInitialCondition(init: CislunarInitialCondition): CislunarStepResult {
     this.missionTimeSec = finiteOrZero(init.missionTimeSec);
@@ -1633,12 +1250,7 @@ export class CislunarPhysicsEngine {
 
     this.posEci = sanitizeVec3(init.positionEciM);
     this.velEci = sanitizeVec3(init.velocityEciMps);
-    this.accelEci = computeCislunarGravityEci(
-      this.posEci,
-      this.missionTimeSec,
-      this.perturbations,
-      this.moonPlane
-    );
+    this.accelEci = computeCislunarGravityEci(this.posEci, this.missionTimeSec, this.perturbations);
     this.attitude = sanitizeQuat(init.attitude);
     this.omegaBody = sanitizeVec3(init.angularVelocityBodyRadPerSec);
 
@@ -1781,10 +1393,7 @@ export class CislunarPhysicsEngine {
     let remaining = dtSec;
     while (remaining > 1e-9) {
       const rE = vecNorm(this.posEci);
-      const rM = vecDistance(
-        this.posEci,
-        getMoonStateInPlaneEci(this.missionTimeSec, this.moonPlane).positionEciM
-      );
+      const rM = vecDistance(this.posEci, getMoonStateEci(this.missionTimeSec).positionEciM);
       const maxH = rM < 12_000_000 ? 1.0 : rM < 40_000_000 ? 5.0 : rE < 25_000_000 ? 2.0 : 10.0;
       const h = Math.min(remaining, maxH);
 
@@ -1793,8 +1402,7 @@ export class CislunarPhysicsEngine {
         this.velEci,
         this.missionTimeSec,
         h,
-        this.perturbations,
-        this.moonPlane
+        this.perturbations
       );
       this.posEci = next.pos;
       this.velEci = next.vel;
@@ -1814,12 +1422,7 @@ export class CislunarPhysicsEngine {
       remaining -= h;
     }
 
-    this.accelEci = computeCislunarGravityEci(
-      this.posEci,
-      this.missionTimeSec,
-      this.perturbations,
-      this.moonPlane
-    );
+    this.accelEci = computeCislunarGravityEci(this.posEci, this.missionTimeSec, this.perturbations);
     const imuStep = stepImu(
       this.imu,
       ZERO_VEC3,
@@ -1860,7 +1463,7 @@ export class CislunarPhysicsEngine {
       this.velEci,
       this.missionTimeSec,
       this.perturbations,
-      { sampleCount, moonPlane: this.moonPlane }
+      { sampleCount }
     );
     this.cachedPrediction = pred;
     this.predictionDirty = false;
@@ -1870,7 +1473,7 @@ export class CislunarPhysicsEngine {
   /** Produce an immutable telemetry snapshot of the current 6-DOF cislunar state. */
   getSnapshot(refreshPrediction = false): CislunarStepResult {
     const eulerAnglesRad = quatToEulerZYX(this.attitude);
-    const moon = getMoonStateInPlaneEci(this.missionTimeSec, this.moonPlane);
+    const moon = getMoonStateEci(this.missionTimeSec);
 
     const earthDistanceM = vecNorm(this.posEci);
     const earthAltitudeM = earthDistanceM - EARTH_RADIUS;
@@ -2270,7 +1873,7 @@ export class CislunarPhysicsEngine {
       stageIdx++;
 
       const qUnit = quatNormalize(y.quat);
-      const gEci = computeCislunarGravityEci(y.pos, tStage, this.perturbations, this.moonPlane);
+      const gEci = computeCislunarGravityEci(y.pos, tStage, this.perturbations);
       const forceEci = quatRotateVec(qUnit, totalForceBody);
       const totalAccel = vecAddScaled(gEci, forceEci, invMass);
 
@@ -2358,7 +1961,7 @@ export class CislunarPhysicsEngine {
       const evalAccel = (pos: Vec3): Vec3 => {
         const tStage = tStart + stageOffsets[Math.min(stageIdx, 3)];
         stageIdx++;
-        return computeCislunarGravityEci(pos, tStage, this.perturbations, this.moonPlane);
+        return computeCislunarGravityEci(pos, tStage, this.perturbations);
       };
       const next = rk4StepBallisticBody(
         { pos: c.posEci, vel: c.velEci, attitude: c.attitude, omegaBody: c.omegaBody },

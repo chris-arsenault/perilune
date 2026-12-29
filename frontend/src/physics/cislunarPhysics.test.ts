@@ -1,12 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  APOLLO_TLI_GET_OFFSET_SEC,
   CSM_SPEC,
-  EARTH_MOON_DISTANCE_M,
   EARTH_RADIUS,
   LM_STACK_MASS_KG,
   LUNAR_SOI_RADIUS_M,
-  MOON_ORBIT_OMEGA_RAD_S,
   MOON_RADIUS,
   SIVB_TLI_SPEC,
   STANDARD_G0,
@@ -17,19 +14,22 @@ import {
   buildCislunarAttitude,
   CislunarPhysicsEngine,
   computeCislunarGravityEci,
-  computeCislunarJacobiEnergy,
   computeCislunarMassProperties,
   computeLunarOrbitElements,
-  getMoonStateEci,
   IDLE_CISLUNAR_ACTUATOR_COMMAND,
   isOccultedByMoon,
-  NOMINAL_LOI_BURN_SEC,
-  NOMINAL_TLI_BURN_SEC,
-  NOMINAL_TLI_IGNITION_SEC,
   predictCislunarTrajectoryEci,
   type CislunarActuatorCommand,
 } from "./cislunarPhysics";
-import { vecDistance, vecNorm, vecScale, vecSub } from "./vecMath";
+import { getMoonStateEci } from "./ephemeris";
+import { vecAddScaled, vecDistance, vecNorm, vecNormalize, vecScale } from "./vecMath";
+import {
+  cislunarCheckpoint,
+  referenceMission,
+  targetLunarArrival,
+  targetLunarOrbitInsertion,
+  type TargetedManeuver,
+} from "../mission-control";
 
 function assertAllFiniteVec3(v: readonly [number, number, number]): void {
   expect(Number.isFinite(v[0])).toBe(true);
@@ -38,94 +38,42 @@ function assertAllFiniteVec3(v: readonly [number, number, number]): void {
 }
 
 describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
-  it("models moving Moon circular ephemeris speed, radius, and Keplerian orbital period", () => {
-    const m0 = getMoonStateEci(0);
-    expect(vecNorm(m0.positionEciM)).toBeCloseTo(EARTH_MOON_DISTANCE_M, 2);
-    expect(m0.radiusM).toBe(MOON_RADIUS);
+  it("coasts to the same place with 10 s steps as with 1 s steps", () => {
+    const coarse = new CislunarPhysicsEngine(cislunarCheckpoint("TRANSLUNAR_COAST"));
+    const fine = new CislunarPhysicsEngine(cislunarCheckpoint("TRANSLUNAR_COAST"));
+    const hours = 36;
+    for (let i = 0; i < hours * 360; i++) coarse.stepCoast(10);
+    for (let i = 0; i < hours * 3_600; i++) fine.stepCoast(1);
 
-    const expectedSpeed = EARTH_MOON_DISTANCE_M * MOON_ORBIT_OMEGA_RAD_S;
-    expect(vecNorm(m0.velocityEciMps)).toBeCloseTo(expectedSpeed, 6);
-    expect(expectedSpeed).toBeGreaterThan(1_015);
-    expect(expectedSpeed).toBeLessThan(1_035);
+    expect(
+      vecDistance(
+        coarse.getSnapshot(false).state.positionEnuM,
+        fine.getSnapshot(false).state.positionEnuM
+      )
+    ).toBeLessThan(5);
 
-    const periodSec = (2 * Math.PI) / MOON_ORBIT_OMEGA_RAD_S;
-    const periodDays = periodSec / 86_400;
-    expect(periodDays).toBeGreaterThan(27.0);
-    expect(periodDays).toBeLessThan(27.6);
-
-    // After one full sidereal period Moon returns to exact initial ECI coordinates
-    const m1 = getMoonStateEci(periodSec);
-    expect(vecDistance(m0.positionEciM, m1.positionEciM)).toBeLessThan(1e-3);
-    expect(vecDistance(m0.velocityEciMps, m1.velocityEciMps)).toBeLessThan(1e-6);
-
-    // After half period Moon is directly opposite
-    const mHalf = getMoonStateEci(0.5 * periodSec);
-    expect(vecDistance(m0.positionEciM, vecScale(mHalf.positionEciM, -1))).toBeLessThan(1e-3);
-  });
-
-  it("conserves Earth-Moon 3-body Jacobi energy over 72h coast and matches fine RK4", () => {
-    const coarse = new CislunarPhysicsEngine("TRANSLUNAR_COAST", { j2Gravity: false });
-    const fine = new CislunarPhysicsEngine("TRANSLUNAR_COAST", { j2Gravity: false });
-
-    const snap0 = coarse.getSnapshot(false);
-    const eJacobi0 = computeCislunarJacobiEnergy(
-      snap0.state.positionEnuM,
-      snap0.state.velocityEnuMps,
-      snap0.state.missionTimeSec
+    // The gravity floor keeps the Moon's centre finite.
+    assertAllFiniteVec3(
+      computeCislunarGravityEci(getMoonStateEci(0).positionEciM, 0, { j2Gravity: true })
     );
-
-    // Propagate 36 hours across mid-cislunar -> Lunar SOI approach with 10s stepCoast vs 1s fine RK4
-    const coastDurationSec = 36 * 3600;
-    const coarseSteps = coastDurationSec / 10;
-    for (let i = 0; i < coarseSteps; i++) {
-      coarse.stepCoast(10.0);
-    }
-    const fineSteps = coastDurationSec / 1;
-    for (let i = 0; i < fineSteps; i++) {
-      fine.stepCoast(1.0);
-    }
-
-    const snapCoarse = coarse.getSnapshot(false);
-    const snapFine = fine.getSnapshot(false);
-
-    const eJacobiCoarse = computeCislunarJacobiEnergy(
-      snapCoarse.state.positionEnuM,
-      snapCoarse.state.velocityEnuMps,
-      snapCoarse.state.missionTimeSec
-    );
-    const relJacobiDrift = Math.abs(eJacobiCoarse - eJacobi0) / Math.abs(eJacobi0);
-    expect(relJacobiDrift).toBeLessThan(1e-7);
-
-    // Position difference between 10s stepCoast and 1s fine RK4 over 36h stays tiny (< 5 m!)
-    const posDiffM = vecDistance(snapCoarse.state.positionEnuM, snapFine.state.positionEnuM);
-    expect(posDiffM).toBeLessThan(5.0);
-
-    // Also verify 3-body gravity singularity floor does not produce NaN at Moon center
-    const gAtMoonCenter = computeCislunarGravityEci(getMoonStateEci(0).positionEciM, 0, {
-      j2Gravity: true,
-    });
-    assertAllFiniteVec3(gAtMoonCenter);
   });
 
   it("detects far-side Earth-Moon line-of-sight occultation accurately", () => {
     const moon = getMoonStateEci(0);
     const radialUnit = vecScale(moon.positionEciM, 1 / vecNorm(moon.positionEciM));
-    const tangentUnit: readonly [number, number, number] = [-radialUnit[1], radialUnit[0], 0];
+    const moonDistM = vecNorm(moon.positionEciM);
+    const tangentUnit = vecNormalize([-radialUnit[1], radialUnit[0], 0]);
 
     // 115 km above far side (directly behind Moon as seen from Earth) -> LOS true
-    const farSidePos = vecScale(radialUnit, EARTH_MOON_DISTANCE_M + MOON_RADIUS + 115_000);
+    const farSidePos = vecScale(radialUnit, moonDistM + MOON_RADIUS + 115_000);
     expect(isOccultedByMoon(farSidePos, moon.positionEciM)).toBe(true);
 
     // 115 km above near side (Earth-facing side) -> LOS false
-    const nearSidePos = vecScale(radialUnit, EARTH_MOON_DISTANCE_M - MOON_RADIUS - 115_000);
+    const nearSidePos = vecScale(radialUnit, moonDistM - MOON_RADIUS - 115_000);
     expect(isOccultedByMoon(nearSidePos, moon.positionEciM)).toBe(false);
 
     // 115 km above lunar limb (perpendicular to Earth-Moon axis) -> LOS false
-    const limbPos: readonly [number, number, number] = [
-      moon.positionEciM[0] + tangentUnit[0] * (MOON_RADIUS + 115_000),
-      moon.positionEciM[1] + tangentUnit[1] * (MOON_RADIUS + 115_000),
-      0,
-    ];
+    const limbPos = vecAddScaled(moon.positionEciM, tangentUnit, MOON_RADIUS + 115_000);
     expect(isOccultedByMoon(limbPos, moon.positionEciM)).toBe(false);
 
     // Low Earth Orbit spacecraft -> LOS false
@@ -133,23 +81,25 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
   });
 
   it("flies full open-loop TLI -> TD&E separation -> 3-body coast -> far-side perilune -> SPS LOI-1 capture into closed lunar orbit", () => {
-    const engine = new CislunarPhysicsEngine("TLI_FULL");
+    const plan = referenceMission();
+    const engine = new CislunarPhysicsEngine(cislunarCheckpoint("TLI_FULL"));
     const initSnap = engine.getSnapshot();
     expect(initSnap.cislunar.stackConfig).toBe("SIVB_STACK");
     expect(initSnap.cislunar.dominantBody).toBe("EARTH");
-    expect(initSnap.state.getSec).toBe(APOLLO_TLI_GET_OFFSET_SEC);
-    expect(initSnap.cislunar.earthAltitudeM).toBeCloseTo(185_200, -1);
+    expect(initSnap.state.missionTimeSec).toBeCloseTo(plan.tli.tIgnSec - 10, 6);
+    expect(initSnap.cislunar.earthAltitudeM).toBeGreaterThan(175_000);
+    expect(initSnap.cislunar.earthAltitudeM).toBeLessThan(195_000);
 
     // 1. Pre-TLI 10 s coast to ignition
     const dtTick = 0.025;
-    for (let i = 0; i < Math.round(NOMINAL_TLI_IGNITION_SEC / dtTick); i++) {
+    for (let i = 0; i < Math.round(10 / dtTick); i++) {
       engine.step(dtTick, IDLE_CISLUNAR_ACTUATOR_COMMAND);
     }
 
-    // 2. Finite-burn open-loop S-IVB J-2 prograde TLI burn (280.75 s)
+    // 2. Finite-burn open-loop S-IVB J-2 prograde TLI burn
     const preBurnMassKg = engine.getSnapshot(false).state.mass.totalMassKg;
     let totalPipaZ = 0;
-    const tliSteps = Math.round(NOMINAL_TLI_BURN_SEC / dtTick);
+    const tliSteps = Math.round(plan.tli.burnSec / dtTick);
     for (let i = 0; i < tliSteps; i++) {
       const cur = engine.getSnapshot(false);
       // Align +Z thrust axis along instantaneous prograde ECI velocity
@@ -173,7 +123,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     expect(tliDvMps).toBeGreaterThan(3_130);
     expect(tliDvMps).toBeLessThan(3_180);
     expect(postTli.cislunar.s4bPropellantKg).toBeGreaterThan(50);
-    expect(postTli.cislunar.s4bPropellantKg).toBeLessThan(500);
+    expect(postTli.cislunar.s4bPropellantKg).toBeLessThan(1_500);
     expect(totalPipaZ).toBeGreaterThan(50_000); // ~3,158 / 0.0585 ≈ 54,000 PIPA pulses
 
     // 3. TD&E separation: CSM separates from S-IVB -> docks with LM -> S-IVB drifts away
@@ -217,160 +167,67 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     );
     expect(s4bDistLater).toBeGreaterThan(s4bDistStart + 50);
 
-    // 4. Translunar 3-body coast to Lunar SOI and far-side perilune
-    let enteredLunarSoi = false;
-    let checkedMidCoastPredictor = false;
-    let predictedAltAtMidCoastM: number | null = null;
-    let predictedTPeriAtMidCoastSec: number | null = null;
-    let midCoastTimeSec = 0;
-
-    let minMoonDist = Number.POSITIVE_INFINITY;
-    let periluneTimeSec = 0;
-    let periluneAltM = 0;
-    let periluneLos = false;
-    let periluneRetrograde = false;
-
-    const prePeriluneStates: {
-      t: number;
-      pos: readonly [number, number, number];
-      vel: readonly [number, number, number];
-    }[] = [];
-
-    while (engine.getSnapshot(false).state.missionTimeSec < 90 * 3600) {
-      const cur = engine.getSnapshot(false);
-      const stepDt = cur.cislunar.moonDistanceM < 12_000_000 ? 1.0 : 10.0;
-      const snap = engine.stepCoast(stepDt);
-
-      if (!checkedMidCoastPredictor && snap.state.missionTimeSec >= 36 * 3600) {
-        checkedMidCoastPredictor = true;
-        midCoastTimeSec = snap.state.missionTimeSec;
-        const pred = engine.predictTrajectory(80);
-        expect(pred.pointsEciM).toHaveLength(80);
-        expect(pred.entersLunarSoi).toBe(true);
-        predictedAltAtMidCoastM = pred.lunarPeriluneAltM;
-        predictedTPeriAtMidCoastSec = pred.timeToPeriluneSec;
-        expect(snap.cislunar.coastIntegratorActive).toBe(true);
-        expect(snap.cislunar.ptcRollActive).toBe(true);
-      }
-
-      if (snap.cislunar.dominantBody === "MOON") {
-        enteredLunarSoi = true;
-      }
-
-      if (snap.cislunar.moonDistanceM < 10_000_000) {
-        prePeriluneStates.push({
-          t: snap.state.missionTimeSec,
-          pos: snap.state.positionEnuM,
-          vel: snap.state.velocityEnuMps,
+    // 4. A midcourse correction and LOI-1, each targeted from the tracked state
+    const track = () => {
+      const { state } = engine.getSnapshot(false);
+      return {
+        tSec: state.missionTimeSec,
+        posEciM: state.positionEnuM,
+        velEciMps: state.velocityEnuMps,
+      };
+    };
+    const massKg = () => engine.getSnapshot(false).state.mass.totalMassKg;
+    const coastUntil = (tSec: number) => {
+      while (track().tSec < tSec - 1e-6) engine.stepCoast(Math.min(10, tSec - track().tSec));
+    };
+    const fly = (burn: TargetedManeuver) => {
+      coastUntil(burn.tIgnSec);
+      const steps = Math.ceil(burn.burnSec / dtTick);
+      for (let k = 0; k < steps; k++) {
+        // Hold the burn attitude; there is no autopilot here.
+        engine.setAttitude(buildCislunarAttitude(burn.directionEci));
+        engine.step(burn.burnSec / steps, {
+          engineId: "SPS",
+          ignited: true,
+          gimbalPitchRad: 0,
+          gimbalYawRad: 0,
+          rcsTorqueCmdBodyNm: ZERO_VEC3,
+          rcsTranslationCmdBodyN: ZERO_VEC3,
         });
       }
+    };
 
-      if (snap.cislunar.moonDistanceM < minMoonDist) {
-        minMoonDist = snap.cislunar.moonDistanceM;
-        periluneTimeSec = snap.state.missionTimeSec;
-        periluneAltM = snap.cislunar.moonAltitudeM;
-        periluneLos = snap.cislunar.losBehindMoon;
-        periluneRetrograde = computeLunarOrbitElements(
-          snap.state.positionEnuM,
-          snap.state.velocityEnuMps,
-          snap.state.missionTimeSec
-        ).isRetrograde;
-      }
+    const mcc2 = targetLunarArrival(track(), plan.mcc2.tIgnSec, massKg());
+    expect(mcc2?.onTarget).toBe(true);
+    fly(mcc2!);
 
-      if (snap.cislunar.moonDistanceM > minMoonDist + 1_500_000 && minMoonDist < 50_000_000) {
-        break;
-      }
-    }
+    const loi1 = targetLunarOrbitInsertion(track(), massKg());
+    expect(loi1?.onTarget).toBe(true);
 
-    const transitHours = periluneTimeSec / 3600;
-    expect(enteredLunarSoi).toBe(true);
-    expect(transitHours).toBeGreaterThanOrEqual(68);
-    expect(transitHours).toBeLessThanOrEqual(76);
-    expect(periluneAltM).toBeGreaterThanOrEqual(95_000);
-    expect(periluneAltM).toBeLessThanOrEqual(160_000);
-    expect(periluneLos).toBe(true);
-    expect(periluneRetrograde).toBe(true);
+    // The onboard predictor agrees with Mission Control about the arrival.
+    coastUntil(60 * 3_600);
+    const pred = engine.predictTrajectory(80);
+    expect(pred.entersLunarSoi).toBe(true);
+    expect(pred.lunarPeriluneAltM!).toBeGreaterThan(95_000);
+    expect(pred.lunarPeriluneAltM!).toBeLessThan(130_000);
+    expect(engine.getSnapshot(false).cislunar.ptcRollActive).toBe(true);
 
-    // Mid-coast 3-body predictor matched actual perilune cleanly
-    expect(predictedAltAtMidCoastM).not.toBeNull();
-    expect(predictedTPeriAtMidCoastSec).not.toBeNull();
-    expect(Math.abs((predictedAltAtMidCoastM ?? 0) - periluneAltM)).toBeLessThan(15_000);
-    expect(
-      Math.abs(midCoastTimeSec + (predictedTPeriAtMidCoastSec ?? 0) - periluneTimeSec)
-    ).toBeLessThan(180);
+    coastUntil(loi1!.tIgnSec);
+    expect(engine.getSnapshot(false).cislunar.losBehindMoon).toBe(true);
+    fly(loi1!);
 
-    // 5. Open-loop SPS retrograde LOI-1 burn centered on perilune -> stable closed lunar orbit
-    const loiIgnitionTime = periluneTimeSec - 0.5 * NOMINAL_LOI_BURN_SEC;
-    const loiStart = prePeriluneStates.find((s) => s.t >= loiIgnitionTime);
-    expect(loiStart).toBeDefined();
+    const orbitNow = () => {
+      const t = track();
+      return computeLunarOrbitElements(t.posEciM, t.velEciMps, t.tSec);
+    };
+    expect(orbitNow().isClosedOrbit).toBe(true);
+    expect(orbitNow().isRetrograde).toBe(true);
+    expect(orbitNow().periluneAltM).toBeGreaterThan(95_000);
+    expect(orbitNow().apoluneAltM).toBeLessThan(330_000);
 
-    const loiEngine = new CislunarPhysicsEngine({
-      missionTimeSec: loiStart!.t,
-      getSec: APOLLO_TLI_GET_OFFSET_SEC + loiStart!.t,
-      positionEciM: loiStart!.pos,
-      velocityEciMps: loiStart!.vel,
-      attitude: buildCislunarAttitude(
-        vecScale(vecSub(loiStart!.vel, getMoonStateEci(loiStart!.t).velocityEciMps), -1)
-      ),
-      angularVelocityBodyRadPerSec: ZERO_VEC3,
-      stackConfig: "CSM_LM_DOCKED",
-      activeEngine: "SPS",
-      engineIgnited: true,
-      s4bPropellantKg: 0,
-      spsPropellantKg: CSM_SPEC.spsPropellantLoadedKg,
-      smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg - 50,
-      slaPanelsDeployed: true,
-      lmDocked: true,
-      ptcRollActive: false,
-    });
-
-    let sawLosDuringLoi = false;
-    const loiDt = 0.05;
-    const loiSteps = Math.round(NOMINAL_LOI_BURN_SEC / loiDt);
-    for (let i = 0; i < loiSteps; i++) {
-      const cur = loiEngine.getSnapshot(false);
-      if (cur.cislunar.losBehindMoon) sawLosDuringLoi = true;
-      const vRelMoon = vecSub(cur.state.velocityEnuMps, cur.cislunar.moonVelocityEciMps);
-      loiEngine.setAttitude(buildCislunarAttitude(vecScale(vRelMoon, -1)));
-      loiEngine.step(loiDt, {
-        engineId: "SPS",
-        ignited: true,
-        gimbalPitchRad: 0,
-        gimbalYawRad: 0,
-        rcsTorqueCmdBodyNm: ZERO_VEC3,
-        rcsTranslationCmdBodyN: ZERO_VEC3,
-      });
-    }
-
-    const postLoi = loiEngine.getSnapshot();
-    const orbit = computeLunarOrbitElements(
-      postLoi.state.positionEnuM,
-      postLoi.state.velocityEnuMps,
-      postLoi.state.missionTimeSec
-    );
-
-    expect(sawLosDuringLoi).toBe(true);
-    expect(orbit.isClosedOrbit).toBe(true);
-    expect(orbit.isRetrograde).toBe(true);
-    expect(orbit.periluneAltM).toBeGreaterThanOrEqual(85_000);
-    expect(orbit.periluneAltM).toBeLessThanOrEqual(140_000);
-    expect(orbit.apoluneAltM).toBeGreaterThanOrEqual(100_000);
-    expect(orbit.apoluneAltM).toBeLessThanOrEqual(350_000);
-    expect(orbit.eccentricity).toBeLessThan(0.15);
-    expect(postLoi.cislunar.spsPropellantKg).toBeGreaterThan(7_000);
-
-    // Coast 1 full hour in captured lunar orbit to verify stability
-    for (let i = 0; i < 360; i++) {
-      loiEngine.stepCoast(10.0);
-    }
-    const laterOrbit = computeLunarOrbitElements(
-      loiEngine.getSnapshot(false).state.positionEnuM,
-      loiEngine.getSnapshot(false).state.velocityEnuMps,
-      loiEngine.getSnapshot(false).state.missionTimeSec
-    );
-    expect(laterOrbit.isClosedOrbit).toBe(true);
-    expect(laterOrbit.periluneAltM).toBeGreaterThan(80_000);
-    expect(laterOrbit.apoluneAltM).toBeLessThan(380_000);
+    coastUntil(track().tSec + 3_600);
+    expect(orbitNow().isClosedOrbit).toBe(true);
+    expect(orbitNow().periluneAltM).toBeGreaterThan(80_000);
   });
 
   it("initializes all 5 cislunar presets cleanly with expected stack config, dominant body, and finite telemetry", () => {
@@ -419,7 +276,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
       CislunarScenarioPreset,
       (typeof expected)[CislunarScenarioPreset],
     ][]) {
-      const engine = new CislunarPhysicsEngine(preset);
+      const engine = new CislunarPhysicsEngine(cislunarCheckpoint(preset));
       const snap = engine.getSnapshot();
       expect(snap.cislunar.stackConfig).toBe(spec.stackConfig);
       expect(snap.cislunar.dominantBody).toBe(spec.dominantBody);
@@ -483,7 +340,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     expect(mDocked.totalMassKg - mCsmFree.totalMassKg).toBeCloseTo(LM_STACK_MASS_KG, 6);
 
     // Verify 16-jet SM RCS fires, imparts angular & linear velocity, and consumes SM RCS propellant
-    const engine = new CislunarPhysicsEngine("TDE_DOCKING");
+    const engine = new CislunarPhysicsEngine(cislunarCheckpoint("TDE_DOCKING"));
     const rcsBefore = engine.getSnapshot(false).cislunar.smRcsPropellantKg;
     const cmd: CislunarActuatorCommand = {
       engineId: "NONE",
@@ -505,7 +362,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
   });
 
   it("guards step() and stepCoast() safely against NaN, Infinity, and non-positive dt inputs", () => {
-    const engine = new CislunarPhysicsEngine("TRANSLUNAR_COAST");
+    const engine = new CislunarPhysicsEngine(cislunarCheckpoint("TRANSLUNAR_COAST"));
     const before = engine.getSnapshot(false);
 
     const badDtValues = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5];
@@ -547,7 +404,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
   });
 
   it("predicts Earth parking orbit arc cleanly when called pre-TLI", () => {
-    const engine = new CislunarPhysicsEngine("TLI_FULL");
+    const engine = new CislunarPhysicsEngine(cislunarCheckpoint("TLI_FULL"));
     const snap = engine.getSnapshot(false);
     const pred = predictCislunarTrajectoryEci(
       snap.state.positionEnuM,
@@ -604,7 +461,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     }
 
     // Valid position with NaN sampleCount still falls back cleanly to 80 samples
-    const engine = new CislunarPhysicsEngine("TRANSLUNAR_COAST");
+    const engine = new CislunarPhysicsEngine(cislunarCheckpoint("TRANSLUNAR_COAST"));
     const snap = engine.getSnapshot(false);
     const fallbackPred = predictCislunarTrajectoryEci(
       snap.state.positionEnuM,
@@ -624,7 +481,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
 
   it("enforces zero reactionless SM RCS thrust in deadband, TVC gimbal torque sign, and clean stepCoast -> step handoff", () => {
     // 1. Sub-threshold RCS command must apply zero torque/force and zero propellant burn
-    const rcsEngine = new CislunarPhysicsEngine("TDE_DOCKING");
+    const rcsEngine = new CislunarPhysicsEngine(cislunarCheckpoint("TDE_DOCKING"));
     const beforeSub = rcsEngine.getSnapshot(false);
     const subCmd: CislunarActuatorCommand = {
       engineId: "NONE",
@@ -640,7 +497,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     expect(vecNorm(afterSub.state.angularVelocityBodyRadPerSec)).toBe(0);
 
     // 2. TVC gimbal sign convention: +gimbalPitchRad -> +Y pitch rate, +gimbalYawRad -> +X yaw rate
-    const tvcPitchEngine = new CislunarPhysicsEngine("LOI_BURN");
+    const tvcPitchEngine = new CislunarPhysicsEngine(cislunarCheckpoint("LOI_BURN"));
     const pitchSnap = tvcPitchEngine.step(0.1, {
       engineId: "SPS",
       ignited: true,
@@ -651,7 +508,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     });
     expect(pitchSnap.state.angularVelocityBodyRadPerSec[1]).toBeGreaterThan(0);
 
-    const tvcYawEngine = new CislunarPhysicsEngine("LOI_BURN");
+    const tvcYawEngine = new CislunarPhysicsEngine(cislunarCheckpoint("LOI_BURN"));
     const yawSnap = tvcYawEngine.step(0.1, {
       engineId: "SPS",
       ignited: true,
@@ -663,7 +520,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     expect(yawSnap.state.angularVelocityBodyRadPerSec[0]).toBeGreaterThan(0);
 
     // 3. stepCoast() -> step() handoff produces zero spurious PIPA velocity spike
-    const handoffEngine = new CislunarPhysicsEngine("TRANSLUNAR_COAST");
+    const handoffEngine = new CislunarPhysicsEngine(cislunarCheckpoint("TRANSLUNAR_COAST"));
     handoffEngine.stepCoast(10.0);
     handoffEngine.stepCoast(10.0);
     const handoffRes = handoffEngine.step(0.025, IDLE_CISLUNAR_ACTUATOR_COMMAND);

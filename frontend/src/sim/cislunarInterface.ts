@@ -37,38 +37,24 @@ import {
 import {
   clamp,
   computeLunarOrbitElements,
-  EQUATORIAL_MOON_PLANE,
   NOMINAL_LOI_BURN_SEC,
   quatRotateVec,
   vecDot,
   vecNormalize,
   vecSub,
   type CislunarActuatorCommand,
-  type MoonOrbitPlane,
+  LUNAR_EQUATOR_FRAME,
 } from "../physics";
 import { BaseAgcHardwareInterface, decodeSigned7 } from "./agcInterfaceBase";
 
 /**
- * Apollo 11 P52 Orbital-Plane CMC REFSMMAT (REF -> ECI) where `Y_ref = +Z_eci` (orbital normal),
- * `X_ref = +X_eci`, and `Z_ref = -Y_eci` (TLI initial prograde vector).
- * Ensures 360-degree planar pitch freedom in `CDUY` with zero gimbal lock across TLI, TD&E, and LOI.
+ * Inertial orientation of the CMC stable platform (REF -> ECI). `Y_ref` is the lunar north pole,
+ * so attitudes in the Moon's equatorial plane are pure `CDUY` pitch, clear of gimbal lock.
  */
-export const CISLUNAR_CMC_REFSMMAT: Mat3 = [1, 0, 0, 0, 0, -1, 0, 1, 0];
-
-/**
- * Construct the P52 Orbital-Plane CMC REFSMMAT (`REF -> ECI`) for an arbitrary 3D
- * `MoonOrbitPlane` (`X_ref = basisX`, `Y_ref = basisZ`, `Z_ref = -basisY`).
- * Reduces bit-for-bit to `CISLUNAR_CMC_REFSMMAT` on `EQUATORIAL_MOON_PLANE`.
- */
-export function buildCislunarCmcRefsmmat(plane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE): Mat3 {
-  if (plane === EQUATORIAL_MOON_PLANE) {
-    return CISLUNAR_CMC_REFSMMAT;
-  }
-  const [bx0, bx1, bx2] = plane.basisX;
-  const [by0, by1, by2] = plane.basisY;
-  const [bz0, bz1, bz2] = plane.basisZ;
-  return [bx0, bz0, -by0, bx1, bz1, -by1, bx2, bz2, -by2];
-}
+export const CISLUNAR_CMC_REFSMMAT: Mat3 = (() => {
+  const { basisX: x, basisY: y, basisZ: z } = LUNAR_EQUATOR_FRAME;
+  return [x[0], z[0], -y[0], x[1], z[1], -y[1], x[2], z[2], -y[2]];
+})();
 
 /** SM RCS physical torque/translation maxima matching `CislunarPhysicsEngine`. */
 const SM_RCS_QUAD_RADIUS_M = 1.98;
@@ -88,10 +74,7 @@ export const CISLUNAR_LOI_APPROACH_LEAD_SEC = 180;
  * - `+omega_y` (body pitch) -> increases `pitchY` (`CDUY`)
  * - `+omega_z` (body roll) -> increases `rollZ` (`CDUZ`)
  */
-export function computeCislunarCmcGimbalAngles(
-  attitude: Quat,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
-): {
+export function computeCislunarCmcGimbalAngles(attitude: Quat): {
   readonly gimbalAnglesRad: Vec3;
   readonly gimbalLockWarning: boolean;
 } {
@@ -99,38 +82,20 @@ export function computeCislunarCmcGimbalAngles(
   const bY = quatRotateVec(attitude, [0, 1, 0]);
   const bZ = quatRotateVec(attitude, [0, 0, 1]);
 
-  if (moonPlane === EQUATORIAL_MOON_PLANE) {
-    // In-plane heading of thrust axis +Z (0 at [0, -1, 0], increases CCW in ECI XY plane)
-    const pitchY = Math.atan2(bZ[0], -bZ[1]);
-    // Out-of-plane elevation of +Z (negated so +omega_x increases yawX)
-    const elev = Math.asin(clamp(bZ[2], -1, 1));
-    const yawX = -elev;
-
-    // Roll about +Z relative to orbital north normal +Z_eci projected perpendicular to bZ
-    const refYRaw: Vec3 = [-bZ[2] * bZ[0], -bZ[2] * bZ[1], 1 - bZ[2] * bZ[2]];
-    const refY = vecNormalize(refYRaw, [0, 0, 1]);
-    const rollZ = Math.atan2(vecDot(bX, refY), vecDot(bY, refY));
-
-    return {
-      gimbalAnglesRad: [yawX, pitchY, rollZ],
-      gimbalLockWarning: Math.abs(elev) > (70 * Math.PI) / 180,
-    };
-  }
-
-  const zPx = vecDot(bZ, moonPlane.basisX);
-  const zPy = vecDot(bZ, moonPlane.basisY);
-  const zPz = vecDot(bZ, moonPlane.basisZ);
+  const zPx = vecDot(bZ, LUNAR_EQUATOR_FRAME.basisX);
+  const zPy = vecDot(bZ, LUNAR_EQUATOR_FRAME.basisY);
+  const zPz = vecDot(bZ, LUNAR_EQUATOR_FRAME.basisZ);
 
   const pitchY = Math.atan2(zPx, -zPy);
   const elev = Math.asin(clamp(zPz, -1, 1));
   const yawX = -elev;
 
   const refYRaw: Vec3 = [
-    moonPlane.basisZ[0] - zPz * bZ[0],
-    moonPlane.basisZ[1] - zPz * bZ[1],
-    moonPlane.basisZ[2] - zPz * bZ[2],
+    LUNAR_EQUATOR_FRAME.basisZ[0] - zPz * bZ[0],
+    LUNAR_EQUATOR_FRAME.basisZ[1] - zPz * bZ[1],
+    LUNAR_EQUATOR_FRAME.basisZ[2] - zPz * bZ[2],
   ];
-  const refY = vecNormalize(refYRaw, moonPlane.basisZ);
+  const refY = vecNormalize(refYRaw, LUNAR_EQUATOR_FRAME.basisZ);
   const rollZ = Math.atan2(vecDot(bX, refY), vecDot(bY, refY));
 
   return {
@@ -146,8 +111,7 @@ export function computeCislunarCmcGimbalAngles(
  */
 export function computeCislunarTargetPitchRad(
   vehicle: VehicleState6Dof,
-  cislunar: CislunarTelemetry,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  cislunar: CislunarTelemetry
 ): number {
   const dir: Vec3 =
     cislunar.dominantBody === "MOON"
@@ -157,10 +121,10 @@ export function computeCislunarTargetPitchRad(
         })()
       : vehicle.velocityEnuMps;
 
-  if (moonPlane === EQUATORIAL_MOON_PLANE) {
-    return Math.atan2(dir[0], -dir[1]);
-  }
-  return Math.atan2(vecDot(dir, moonPlane.basisX), -vecDot(dir, moonPlane.basisY));
+  return Math.atan2(
+    vecDot(dir, LUNAR_EQUATOR_FRAME.basisX),
+    -vecDot(dir, LUNAR_EQUATOR_FRAME.basisY)
+  );
 }
 
 /** Compute remaining time until LOI-1 ignition (`timeToPeriluneSec - 0.5 * NOMINAL_LOI_BURN_SEC`), or `null`. */
@@ -175,17 +139,6 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
   private lastGimbalLockWarning = false;
   private lvdcSeco2Discrete = false;
   private epoCoastHoldDiscrete = false;
-  private moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE;
-
-  /** Configure the active 3D lunar orbital plane used by the CMC P52 REFSMMAT & hardware discretes. */
-  public setMoonPlane(plane: MoonOrbitPlane): void {
-    this.moonPlane = plane;
-  }
-
-  /** Get the active 3D lunar orbital plane. */
-  public getMoonPlane(): MoonOrbitPlane {
-    return this.moonPlane;
-  }
 
   /**
    * Decode Cislunar 6-DOF actuator & pyro commands strictly from AGC output channels
@@ -280,7 +233,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     epoCoastHoldDiscrete = false,
     countdownOverrideSec: number | null = null
   ): void {
-    const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude, this.moonPlane);
+    const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude);
     this.lastGimbalLockWarning = cmcCdu.gimbalLockWarning;
     this.lvdcSeco2Discrete = lvdcSeco2Discrete;
     this.epoCoastHoldDiscrete = epoCoastHoldDiscrete;
@@ -300,7 +253,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       this.lastStackConfig = cislunar.stackConfig;
 
       // 2. Optical/navigation hardware input counters (OPTX, OPTY, RNRAD, RADARVEL, INLINK, ALTM)
-      const targetPitchRad = computeCislunarTargetPitchRad(vehicle, cislunar, this.moonPlane);
+      const targetPitchRad = computeCislunarTargetPitchRad(vehicle, cislunar);
       this.cpu.setInputCounter(AgcAddr.OPTX, radToCduWord(targetPitchRad));
 
       const dockRangeDeciM = Math.round(
@@ -358,8 +311,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
           ? computeLunarOrbitElements(
               vehicle.positionEnuM,
               vehicle.velocityEnuMps,
-              vehicle.missionTimeSec,
-              this.moonPlane
+              vehicle.missionTimeSec
             )
           : null;
       const isCaptured = lunarOrbit !== null && lunarOrbit.isClosedOrbit;
@@ -449,7 +401,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       this.lastGimbalLockWarning = vehicle.imu.gimbalLockWarning;
       this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
     } else {
-      const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude, this.moonPlane);
+      const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude);
       this.lastGimbalLockWarning = cmcCdu.gimbalLockWarning;
       this.pushImuCounters(
         {
@@ -463,7 +415,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
 
     // 2. Hardware input counters (strictly hardware counter interface, zero erasable writes)
     const targetPitchRad = options?.cislunar
-      ? computeCislunarTargetPitchRad(vehicle, options.cislunar, this.moonPlane)
+      ? computeCislunarTargetPitchRad(vehicle, options.cislunar)
       : 0;
     this.cpu.setInputCounter(AgcAddr.OPTX, radToCduWord(targetPitchRad));
 

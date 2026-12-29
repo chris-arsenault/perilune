@@ -15,7 +15,6 @@ import {
 } from "../contracts";
 import {
   CislunarPhysicsEngine,
-  NOMINAL_TLI_DV_MPS,
   SaturnVPhysicsEngine,
   clamp,
   quatFromAxisAngle,
@@ -27,7 +26,9 @@ import {
   type SaturnVActuatorCommand,
   type SaturnVStepResult,
 } from "../physics";
+import { cislunarCheckpoint, referenceMission } from "../mission-control";
 import {
+  LVDC_DEFAULT_TLI_VGO_MPS,
   LVDC_ROLL_TORQUE_FULL_SCALE_NM,
   SaturnVLvdc,
   type LvdcLaunchCommand,
@@ -239,14 +240,16 @@ function flyTliAndCoastToPerilune(preset: "TLI_FULL" | "TLI_BURN"): {
   readonly losAtPerilune: boolean;
   readonly postSecoSnap: LvdcSnapshot;
 } {
-  const physics = new CislunarPhysicsEngine(preset);
+  const physics = new CislunarPhysicsEngine(cislunarCheckpoint(preset));
   let stepRes = physics.getSnapshot();
+  const { tli } = referenceMission();
   const lvdc = new SaturnVLvdc();
   lvdc.resetForTli(
     preset,
     stepRes.state.positionEnuM,
     stepRes.state.velocityEnuMps,
-    NOMINAL_TLI_DV_MPS
+    tli.deltaVMps,
+    { burnStartTimeSec: tli.tIgnSec, currentMissionTimeSec: stepRes.state.missionTimeSec }
   );
 
   let sawPreIgnHold = false;
@@ -255,7 +258,7 @@ function flyTliAndCoastToPerilune(preset: "TLI_FULL" | "TLI_BURN"): {
   let seco2SpeedMps = 0;
   let integratedDvMps = 0;
 
-  for (let i = 0; i < Math.round(330 / FIXED_TICK_SEC); i++) {
+  for (let i = 0; i < Math.round(345 / FIXED_TICK_SEC); i++) {
     const sensors = buildTliSensors(stepRes);
     const aMag = vecNorm(sensors.sensedSpecificForceBodyMps2);
     if (sawTliBurn && seco2TimeSec < 0 && aMag > 0.5) {
@@ -306,7 +309,7 @@ function flyTliAndCoastToPerilune(preset: "TLI_FULL" | "TLI_BURN"): {
     if (minMoonAltM < 5_000_000 && altM > minMoonAltM + 250_000) {
       break;
     }
-    if (stepRes.state.missionTimeSec > 85 * 3_600) break;
+    if (stepRes.state.missionTimeSec > 95 * 3_600) break;
   }
 
   return {
@@ -403,34 +406,28 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     );
   });
 
-  it("flies TLI_FULL and TLI_BURN closed-loop strictly via ST-124M nav -> SECO-2 -> far-side lunar perilune (75–180 km)", () => {
+  it("flies TLI_FULL and TLI_BURN closed-loop strictly via ST-124M nav -> SECO-2 -> a pass close enough to the Moon for a midcourse correction to fix", () => {
     const tliFull = flyTliAndCoastToPerilune("TLI_FULL");
     expect(tliFull.sawPreIgnHold).toBe(true);
     expect(tliFull.sawTliBurn).toBe(true);
-    expect(tliFull.seco2TimeSec).toBeGreaterThan(285);
-    expect(tliFull.seco2TimeSec).toBeLessThan(300);
-    expect(tliFull.integratedDvMps).toBeGreaterThan(3_150);
-    expect(tliFull.integratedDvMps).toBeLessThan(3_168);
+    const { tli } = referenceMission();
+    expect(Math.abs(tliFull.seco2TimeSec - tli.cutoff.tSec)).toBeLessThan(1);
+    expect(tliFull.integratedDvMps).toBeGreaterThan(tli.deltaVMps - 5);
+    expect(tliFull.integratedDvMps).toBeLessThan(tli.deltaVMps + 5);
     expect(tliFull.seco2SpeedMps).toBeGreaterThan(10_840);
     expect(tliFull.seco2SpeedMps).toBeLessThan(10_910);
     expect(tliFull.postSecoSnap.mode).toBe("ORBIT_HOLD");
     expect(tliFull.postSecoSnap.discreteFlags.engineCutoff).toBe(true);
     expect(tliFull.postSecoSnap.velocityToGoMps).toBe(0);
-    expect(tliFull.minMoonAltKm).toBeGreaterThanOrEqual(75);
-    expect(tliFull.minMoonAltKm).toBeLessThanOrEqual(180);
-    expect(tliFull.sawFarSideLos).toBe(true);
-    expect(tliFull.losAtPerilune).toBe(true);
+    expect(tliFull.minMoonAltKm).toBeLessThan(3_000);
 
-    // TLI_BURN ignites immediately (no 10 s pre-ignition hold) and reaches far-side lunar perilune
+    // TLI_BURN ignites immediately (no 10 s pre-ignition hold) and passes close to the Moon
     const tliBurn = flyTliAndCoastToPerilune("TLI_BURN");
     expect(tliBurn.sawPreIgnHold).toBe(false);
     expect(tliBurn.sawTliBurn).toBe(true);
-    expect(tliBurn.integratedDvMps).toBeGreaterThan(3_150);
-    expect(tliBurn.integratedDvMps).toBeLessThan(3_168);
-    expect(tliBurn.minMoonAltKm).toBeGreaterThanOrEqual(75);
-    expect(tliBurn.minMoonAltKm).toBeLessThanOrEqual(180);
-    expect(tliBurn.sawFarSideLos).toBe(true);
-    expect(tliBurn.losAtPerilune).toBe(true);
+    expect(tliBurn.integratedDvMps).toBeGreaterThan(tli.deltaVMps - 5);
+    expect(tliBurn.integratedDvMps).toBeLessThan(tli.deltaVMps + 5);
+    expect(tliBurn.minMoonAltKm).toBeLessThan(3_000);
   });
 
   it("enforces sticky DETACHED state on non-SIVB presets, stack separation, and DETACHED authority", () => {
@@ -451,7 +448,7 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     }
 
     // Active TLI transitions to sticky DETACHED once stackConfig !== "SIVB_STACK"
-    lvdc.resetForTli("TLI_BURN", [-6_556_208, 0, 0], [0, -7_795, 0], NOMINAL_TLI_DV_MPS);
+    lvdc.resetForTli("TLI_BURN", [-6_556_208, 0, 0], [0, -7_795, 0], LVDC_DEFAULT_TLI_VGO_MPS);
     expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("TLI_IGM");
 
     const detachedCmd = lvdc.stepTli(
@@ -580,14 +577,14 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     expect(Math.abs(resumedCmd.gimbalYawRad - backupCmd.gimbalYawRad)).toBeLessThan(0.002);
 
     // 2. TLI authority handoff: unsaturated 3 deg pitch offset across LVDC_PRIMARY -> CMC_BACKUP -> LVDC_PRIMARY
-    const tliPhys = new CislunarPhysicsEngine("TLI_BURN");
+    const tliPhys = new CislunarPhysicsEngine(cislunarCheckpoint("TLI_BURN"));
     const tliSnap0 = tliPhys.getSnapshot();
     const lvdcTli = new SaturnVLvdc();
     lvdcTli.resetForTli(
       "TLI_BURN",
       tliSnap0.state.positionEnuM,
       tliSnap0.state.velocityEnuMps,
-      NOMINAL_TLI_DV_MPS
+      LVDC_DEFAULT_TLI_VGO_MPS
     );
     const tliExcursionSensors: LvdcTliSensors = {
       ...buildTliSensors(tliSnap0),
@@ -644,7 +641,7 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     expect(launchStop.gimbalYawRad).toBe(0);
     expect(lvdc.getSnapshot("LVDC_PRIMARY").discreteFlags.engineCutoff).toBe(true);
 
-    lvdc.resetForTli("TLI_BURN", [-6_556_208, 0, 0], [0, -7_795, 0], NOMINAL_TLI_DV_MPS);
+    lvdc.resetForTli("TLI_BURN", [-6_556_208, 0, 0], [0, -7_795, 0], LVDC_DEFAULT_TLI_VGO_MPS);
     const tliStop = lvdc.stepTli(
       FIXED_TICK_SEC,
       {

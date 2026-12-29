@@ -43,12 +43,10 @@ import {
 import {
   cduAnglesToQuat,
   clamp,
-  EQUATORIAL_MOON_PLANE,
   NOMINAL_LOI_DV_MPS,
   quatRotateVec,
   vecScale,
   type CislunarActuatorCommand,
-  type MoonOrbitPlane,
 } from "../physics";
 import {
   AgcDapRecorder,
@@ -57,7 +55,7 @@ import {
   type AgcWaitlistTimerSpec,
 } from "./agcDownlinkBase";
 import {
-  buildCislunarCmcRefsmmat,
+  CISLUNAR_CMC_REFSMMAT,
   CislunarVehicleInterface,
   computeCislunarCmcGimbalAngles,
   computeCislunarTargetPitchRad,
@@ -145,7 +143,6 @@ export interface ReturnUplinkOptions {
   readonly dispNoun?: number;
   readonly teiVgMps?: number;
   readonly countdownSec?: number;
-  readonly moonPlane?: MoonOrbitPlane;
   readonly isAtmosphericEntry?: boolean;
   readonly cislunar?: CislunarTelemetry;
 }
@@ -154,7 +151,6 @@ export interface ReturnUplinkOptions {
 export interface CislunarUplinkOptions {
   readonly tliVgMps?: number;
   readonly loiVgMps?: number;
-  readonly moonPlane?: MoonOrbitPlane;
   readonly epoCoastHold?: boolean;
   readonly countdownOverrideSec?: number | null;
   readonly initialSubphaseOverride?: number;
@@ -172,7 +168,6 @@ export function uplinkCislunarInitialState(
   options?: CislunarUplinkOptions
 ): void {
   const e = cpu.memory.erasable;
-  const plane = options?.moonPlane ?? EQUATORIAL_MOON_PLANE;
   const tliVgMps = options?.tliVgMps ?? UPLINK_TLI_VG_MPS;
   const loiVgMps = options?.loiVgMps ?? UPLINK_LOI_VG_MPS;
 
@@ -293,7 +288,7 @@ export function uplinkCislunarInitialState(
   e[CISLUNAR_ERASABLE.DV_MPS] = toAgc15(0);
 
   // Align initial DAP attitude commands to initial vehicle attitude (zero initial transient)
-  const { gimbalAnglesRad } = computeCislunarCmcGimbalAngles(vehicle.attitude, plane);
+  const { gimbalAnglesRad } = computeCislunarCmcGimbalAngles(vehicle.attitude);
   const cx = radToCduWord(gimbalAnglesRad[0]);
   const cy = radToCduWord(gimbalAnglesRad[1]);
   const cz = radToCduWord(gimbalAnglesRad[2]);
@@ -307,7 +302,7 @@ export function uplinkCislunarInitialState(
   e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
 
   // Pre-seed optical/sensor mirrors for initial DSKY display before first T3RUPT
-  const targetPitch = computeCislunarTargetPitchRad(vehicle, cislunar, plane);
+  const targetPitch = computeCislunarTargetPitchRad(vehicle, cislunar);
   e[CISLUNAR_ERASABLE.SENS_OPTX] = radToCduWord(targetPitch);
   e[CISLUNAR_ERASABLE.SENS_OPTY] = toAgc15(
     Math.round(clamp(cislunar.dockingRangeM / CISLUNAR_SCALES.DOCK_RANGE_LSB_M, 0, 16_383))
@@ -415,10 +410,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     );
   }
 
-  public setMoonPlane(plane: MoonOrbitPlane): void {
-    this.io.setMoonPlane(plane);
-  }
-
   public resetWithUplink(
     preset: SimScenarioPreset,
     vehicle: VehicleState6Dof,
@@ -426,8 +417,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     cislunar: CislunarTelemetry,
     options?: CislunarUplinkOptions
   ): ComputerProgramState {
-    const plane = options?.moonPlane ?? EQUATORIAL_MOON_PLANE;
-    this.io.setMoonPlane(plane);
     this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
     uplinkCislunarInitialState(
@@ -505,7 +494,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     reentry: ReentryTelemetry,
     options?: ReturnUplinkOptions
   ): ComputerProgramState {
-    const plane = options?.moonPlane ?? EQUATORIAL_MOON_PLANE;
     const isEntry = options?.isAtmosphericEntry === true;
     const progId = options?.progId ?? 0;
     const subphase = options?.subphase ?? CISLUNAR_SUBPHASE.LUNAR_ORBIT;
@@ -514,7 +502,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const teiVgMps = options?.teiVgMps ?? 0;
     const countdownSec = Math.round(clamp(options?.countdownSec ?? 0, 0, 16_383));
 
-    this.io.setMoonPlane(plane);
     this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
 
@@ -545,7 +532,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
 
     const cduAngles = isEntry
       ? vehicle.imu.gimbalAnglesRad
-      : computeCislunarCmcGimbalAngles(vehicle.attitude, plane).gimbalAnglesRad;
+      : computeCislunarCmcGimbalAngles(vehicle.attitude).gimbalAnglesRad;
     const cx = radToCduWord(cduAngles[0]);
     const cy = radToCduWord(cduAngles[1]);
     const cz = radToCduWord(cduAngles[2]);
@@ -658,10 +645,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const cmdOx = cduWordToRad(e[CISLUNAR_ERASABLE.CDUX_CMD]);
     const cmdIy = cduWordToRad(e[CISLUNAR_ERASABLE.CDUY_CMD]);
     const cmdMz = cduWordToRad(e[CISLUNAR_ERASABLE.CDUZ_CMD]);
-    const commandedAttitude = cduAnglesToQuat(
-      [cmdOx, cmdIy, cmdMz],
-      buildCislunarCmcRefsmmat(this.io.getMoonPlane())
-    );
+    const commandedAttitude = cduAnglesToQuat([cmdOx, cmdIy, cmdMz], CISLUNAR_CMC_REFSMMAT);
 
     const commandedThrottle = clamp(
       fromAgc15(e[CISLUNAR_ERASABLE.ENG_THROT]) / CISLUNAR_SCALES.THROT_MAX_INT,

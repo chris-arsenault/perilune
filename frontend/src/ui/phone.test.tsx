@@ -431,9 +431,9 @@ describe("Phone layout", () => {
       "AUTO",
       "1",
       "4",
-      "16",
-      "64",
+      "32",
       "256",
+      "1024",
     ]);
 
     // Switch to RETURN (TEI_REENTRY_SPLASHDOWN) from phone menu -> 4096× warp in Transearth Coast

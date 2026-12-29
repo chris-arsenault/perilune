@@ -135,7 +135,7 @@ export const LUNAR_ASCENT_RENDEZVOUS_STAGE: MissionStageDescriptor = {
   activeVehicle: "LM_EAGLE_ASCENT",
   flightComputer: "LGC_LUMINARY",
   presets: ["ASCENT_FULL", "ASCENT_LIFTOFF", "CSI_BURN", "TPI_RENDEZVOUS", "LUNAR_DOCKING"],
-  maxTimeScale: 256,
+  maxTimeScale: 1_024,
   defaultControlMode: {
     AUTO: "PGNS_AUTO",
     MANUAL: "MANUAL_DIRECT",

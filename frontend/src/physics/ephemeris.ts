@@ -12,16 +12,14 @@
  */
 
 import {
-  APOLLO11_LAUNCH_AZIMUTH_DEG,
   DEG_TO_RAD,
-  EARTH_MOON_DISTANCE_M,
   EARTH_OMEGA,
   EARTH_RADIUS,
   KSC_LC39A_FRAME,
   MOON_OMEGA,
-  MOON_ORBIT_OMEGA_RAD_S,
   MOON_RADIUS,
   TRANQUILITY_LAT_DEG,
+  TRANQUILITY_LON_DEG,
   type CislunarBodyState,
   type Mat3,
   type Quat,
@@ -42,114 +40,117 @@ import {
 } from "./vecMath";
 
 // ---------------------------------------------------------------------------
-// 3D Lunar Orbital Plane & Multi-Body Ephemeris
+// The fixed Earth–Moon world, July 16–24, 1969
 // ---------------------------------------------------------------------------
+//
+// Everything here is a function of mission time only. Time zero is the Apollo 11 liftoff,
+// 1969-07-16 13:32:00 UT. `EARTH_INERTIAL` is the mean equator and equinox of that date.
+// Nothing may move the Moon, the launch pad, the landing site or the recovery ship to suit a
+// trajectory: a vehicle that misses has missed.
+
+/** Greenwich mean sidereal angle at liftoff (rad): the inertial longitude of Greenwich at `t = 0`. */
+export const GREENWICH_SIDEREAL_ANGLE_AT_LIFTOFF_RAD = 137.211028909 * DEG_TO_RAD;
 
 /**
- * Calibrated initial Moon phase angle at `t = 0` (`02:44:06` GET for standalone `TLI_FULL`, rad).
- * Preserved identically for `EQUATORIAL_MOON_PLANE` so standalone cislunar trajectories remain
- * bit-identical.
+ * Kepler ellipse fitted to the JPL DE441 geocentric Moon for liftoff through splashdown.
+ * It stays within 870 km (rms 320 km) of DE441 over those 196 hours.
  */
-export const MOON_INITIAL_PHASE_RAD = -0.67236125;
+export const MOON_ORBIT_ELEMENTS = {
+  semiMajorAxisM: 380_612_265.7,
+  eccentricity: 0.06092112536,
+  inclinationRad: 0.49780224382,
+  ascendingNodeRad: -0.02463682411,
+  argPerigeeRad: 5.31889321908,
+  meanAnomalyAtLiftoffRad: -2.9077177879,
+  meanMotionRadPerSec: 2.70962290754e-6,
+} as const;
+
+/** Orthonormal inertial axes of the Moon's orbit: toward perigee, along perigee velocity, normal. */
+const MOON_ORBIT_AXES = (() => {
+  const { inclinationRad: i, ascendingNodeRad: node, argPerigeeRad: arg } = MOON_ORBIT_ELEMENTS;
+  const [cO, sO, ci, si, cw, sw] = [
+    Math.cos(node),
+    Math.sin(node),
+    Math.cos(i),
+    Math.sin(i),
+    Math.cos(arg),
+    Math.sin(arg),
+  ];
+  const perigee: Vec3 = [cO * cw - sO * sw * ci, sO * cw + cO * sw * ci, sw * si];
+  const transverse: Vec3 = [-cO * sw - sO * cw * ci, -sO * sw + cO * cw * ci, cw * si];
+  const normal: Vec3 = [sO * si, -cO * si, ci];
+  return { perigee, transverse, normal };
+})();
+
+/** Unit angular momentum of the Moon's orbit about the Earth. */
+export const MOON_ORBIT_NORMAL_ECI: Vec3 = MOON_ORBIT_AXES.normal;
+
+/** The Moon's position and velocity in `EARTH_INERTIAL` at `missionTimeSec` after liftoff. */
+export function getMoonStateEci(missionTimeSec: number): CislunarBodyState {
+  const t = Number.isFinite(missionTimeSec) ? missionTimeSec : 0;
+  const {
+    semiMajorAxisM: a,
+    eccentricity: e,
+    meanAnomalyAtLiftoffRad,
+    meanMotionRadPerSec: n,
+  } = MOON_ORBIT_ELEMENTS;
+  const meanAnomaly = meanAnomalyAtLiftoffRad + n * t;
+  let eccAnomaly = meanAnomaly + e * Math.sin(meanAnomaly);
+  for (let k = 0; k < 5; k++) {
+    eccAnomaly -=
+      (eccAnomaly - e * Math.sin(eccAnomaly) - meanAnomaly) / (1 - e * Math.cos(eccAnomaly));
+  }
+  const cosE = Math.cos(eccAnomaly);
+  const sinE = Math.sin(eccAnomaly);
+  const b = a * Math.sqrt(1 - e * e);
+  const eccRate = n / (1 - e * cosE);
+  const x = a * (cosE - e);
+  const y = b * sinE;
+  const vx = -a * sinE * eccRate;
+  const vy = b * cosE * eccRate;
+  const { perigee: p, transverse: q } = MOON_ORBIT_AXES;
+  return {
+    positionEciM: [x * p[0] + y * q[0], x * p[1] + y * q[1], x * p[2] + y * q[2]],
+    velocityEciMps: [vx * p[0] + vy * q[0], vx * p[1] + vy * q[1], vx * p[2] + vy * q[2]],
+    radiusM: MOON_RADIUS,
+  };
+}
+
+declare const lunarFrameBrand: unique symbol;
 
 /**
- * Orthonormal right-handed 3D basis defining the Moon's circular orbital plane in `EARTH_INERTIAL`:
- * - `basisX`, `basisY`: orthonormal axes spanning the Moon's orbital plane
- * - `basisZ`: orbital angular momentum normal (`basisX x basisY = basisZ`), also serving as
- *   the Moon's prograde spin pole (so retrograde lunar orbits travel in the `-basisZ` sense,
- *   i.e., East-to-West over Statio Tranquillitatis just like Apollo 11).
- * - `initialPhaseRad`: Moon orbital angle from `+basisX` toward `+basisY` at `missionTimeSec = 0`.
+ * Inertial axes of the Moon's equator at liftoff, from the IAU lunar pole and prime meridian:
+ * - `basisX`: the prime meridian at `t = 0`
+ * - `basisY`: 90 degrees East of it
+ * - `basisZ`: the lunar north pole, about which the Moon turns at `MOON_OMEGA`
+ *
+ * The lunar equator is tilted 6.65 degrees to the Moon's orbit. The type is branded so that
+ * `LUNAR_EQUATOR_FRAME` is the only value of it.
  */
-export interface MoonOrbitPlane {
+export interface LunarEquatorFrame {
   readonly basisX: Vec3;
   readonly basisY: Vec3;
   readonly basisZ: Vec3;
-  readonly initialPhaseRad: number;
+  readonly [lunarFrameBrand]: true;
 }
 
-/**
- * Equatorial XY Moon orbital plane matching Perilune's standalone `CISLUNAR_LOI` stage
- * bit-for-bit (`basisX = +X`, `basisY = +Y`, `basisZ = +Z`, `initialPhaseRad = MOON_INITIAL_PHASE_RAD`).
- */
-export const EQUATORIAL_MOON_PLANE: MoonOrbitPlane = {
-  basisX: [1, 0, 0],
-  basisY: [0, 1, 0],
-  basisZ: [0, 0, 1],
-  initialPhaseRad: MOON_INITIAL_PHASE_RAD,
-};
+/** Fixed angle from the equator's ascending node to the prime meridian at liftoff (rad). */
+const LUNAR_PRIME_MERIDIAN_AT_LIFTOFF_RAD = -0.728640301;
 
-/**
- * Construct the authentic 3D inclined Apollo 11 Moon orbital plane coplanar with KSC LC-39A's
- * `72 deg` launch azimuth (`lat = 28.608389 deg`, `lon = -80.604333 deg` at `t = 0`,
- * inclination `~33.39 deg`).
- *
- * - `basisX`: KSC LC-39A zenith unit vector at `t = 0` (`up_0`)
- * - `basisY`: KSC LC-39A `72 deg` launch azimuth unit vector at `t = 0` (`downrange_0`)
- * - `basisZ`: `basisX x basisY` (orbital angular momentum normal, inclined `~33.39 deg` to Earth equator)
- */
-export function createApollo11InclinedMoonPlane(
-  initialPhaseRad: number = MOON_INITIAL_PHASE_RAD
-): MoonOrbitPlane {
-  const ksc0 = getKscEnuBasisEci(0);
-  const azRad = APOLLO11_LAUNCH_AZIMUTH_DEG * DEG_TO_RAD;
-  const sinAz = Math.sin(azRad);
-  const cosAz = Math.cos(azRad);
+export const LUNAR_EQUATOR_FRAME: LunarEquatorFrame = (() => {
+  const basisZ = vecNormalize([0.00224560015, -0.373154214861, 0.927766613546]);
+  const node = vecNormalize(vecCross([0, 0, 1], basisZ));
+  const east = vecCross(basisZ, node);
+  const c = Math.cos(LUNAR_PRIME_MERIDIAN_AT_LIFTOFF_RAD);
+  const s = Math.sin(LUNAR_PRIME_MERIDIAN_AT_LIFTOFF_RAD);
+  const basisX = vecAdd(vecScale(node, c), vecScale(east, s));
+  const basisY = vecCross(basisZ, basisX);
+  return Object.freeze({ basisX, basisY, basisZ }) as LunarEquatorFrame;
+})();
 
-  const downrange0: Vec3 = vecNormalize([
-    sinAz * ksc0.eastEci[0] + cosAz * ksc0.northEci[0],
-    sinAz * ksc0.eastEci[1] + cosAz * ksc0.northEci[1],
-    sinAz * ksc0.eastEci[2] + cosAz * ksc0.northEci[2],
-  ]);
-
-  const basisX = vecNormalize(ksc0.upEci);
-  const basisZ = vecNormalize(vecCross(basisX, downrange0));
-  const basisY = vecNormalize(vecCross(basisZ, basisX));
-
-  return {
-    basisX,
-    basisY,
-    basisZ,
-    initialPhaseRad: Number.isFinite(initialPhaseRad) ? initialPhaseRad : MOON_INITIAL_PHASE_RAD,
-  };
-}
-
-/**
- * Evaluate the Moon's exact circular 3D Keplerian state in `EARTH_INERTIAL` (ECI) inside `plane`
- * at `missionTimeSec` (radius `EARTH_MOON_DISTANCE_M = 384,400 km`, angular rate `MOON_ORBIT_OMEGA_RAD_S`).
- */
-export function getMoonStateInPlaneEci(
-  missionTimeSec: number,
-  plane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
-): CislunarBodyState {
-  const t = Number.isFinite(missionTimeSec) ? missionTimeSec : 0;
-  const theta = plane.initialPhaseRad + MOON_ORBIT_OMEGA_RAD_S * t;
-  const cosT = Math.cos(theta);
-  const sinT = Math.sin(theta);
-  const r = EARTH_MOON_DISTANCE_M;
-  const v = EARTH_MOON_DISTANCE_M * MOON_ORBIT_OMEGA_RAD_S;
-
-  if (plane === EQUATORIAL_MOON_PLANE) {
-    return {
-      positionEciM: [r * cosT, r * sinT, 0],
-      velocityEciMps: [-v * sinT, v * cosT, 0],
-      radiusM: MOON_RADIUS,
-    };
-  }
-
-  const [bx0, bx1, bx2] = plane.basisX;
-  const [by0, by1, by2] = plane.basisY;
-  const rx = r * (cosT * bx0 + sinT * by0);
-  const ry = r * (cosT * bx1 + sinT * by1);
-  const rz = r * (cosT * bx2 + sinT * by2);
-  const vx = v * (-sinT * bx0 + cosT * by0);
-  const vy = v * (-sinT * bx1 + cosT * by1);
-  const vz = v * (-sinT * bx2 + cosT * by2);
-
-  return {
-    positionEciM: [rx, ry, rz],
-    velocityEciMps: [vx, vy, vz],
-    radiusM: MOON_RADIUS,
-  };
+/** Inertial longitude (rad, from `basisX`) of a point at Moon-fixed longitude `lonRad`. */
+export function lunarInertialLongitudeRad(lonRad: number, missionTimeSec: number): number {
+  return lonRad + MOON_OMEGA * missionTimeSec;
 }
 
 // ---------------------------------------------------------------------------
@@ -167,7 +168,7 @@ export interface KscEnuBasisEci {
 }
 
 const KSC_LAT_RAD = KSC_LC39A_FRAME.latDeg * DEG_TO_RAD;
-const KSC_LON0_RAD = KSC_LC39A_FRAME.lonDeg * DEG_TO_RAD;
+const KSC_LON0_RAD = GREENWICH_SIDEREAL_ANGLE_AT_LIFTOFF_RAD + KSC_LC39A_FRAME.lonDeg * DEG_TO_RAD;
 const KSC_SIN_LAT = Math.sin(KSC_LAT_RAD);
 const KSC_COS_LAT = Math.cos(KSC_LAT_RAD);
 const EARTH_OMEGA_VEC_ECI: Vec3 = [0, 0, EARTH_OMEGA];
@@ -273,28 +274,24 @@ export interface TranquilityBasisMci {
 }
 
 const TRANQUILITY_LAT_RAD = TRANQUILITY_LAT_DEG * DEG_TO_RAD;
+const TRANQUILITY_LON_RAD = TRANQUILITY_LON_DEG * DEG_TO_RAD;
 const TRANQUILITY_SIN_LAT = Math.sin(TRANQUILITY_LAT_RAD);
 const TRANQUILITY_COS_LAT = Math.cos(TRANQUILITY_LAT_RAD);
 
 /**
  * Compute the exact Statio Tranquillitatis local ENU origin and orthonormal basis in
  * `MOON_INERTIAL` (MCI) at mission time `tSec` for a Moon spinning prograde about
- * `plane.basisZ` at `MOON_OMEGA` with selenographic site longitude `siteEpochLonRad` at `t = 0`.
+ * its fixed pole at `MOON_OMEGA`.
  */
-export function getTranquilityBasisMci(
-  tSec: number,
-  plane: MoonOrbitPlane,
-  siteEpochLonRad: number
-): TranquilityBasisMci {
+export function getTranquilityBasisMci(tSec: number): TranquilityBasisMci {
   const t = Number.isFinite(tSec) ? tSec : 0;
-  const lon0 = Number.isFinite(siteEpochLonRad) ? siteEpochLonRad : 0;
-  const lon = lon0 + MOON_OMEGA * t;
+  const lon = lunarInertialLongitudeRad(TRANQUILITY_LON_RAD, t);
   const cosLon = Math.cos(lon);
   const sinLon = Math.sin(lon);
 
-  const [bx0, bx1, bx2] = plane.basisX;
-  const [by0, by1, by2] = plane.basisY;
-  const [bz0, bz1, bz2] = plane.basisZ;
+  const [bx0, bx1, bx2] = LUNAR_EQUATOR_FRAME.basisX;
+  const [by0, by1, by2] = LUNAR_EQUATOR_FRAME.basisY;
+  const [bz0, bz1, bz2] = LUNAR_EQUATOR_FRAME.basisZ;
 
   // East = -sin(lon)*bx + cos(lon)*by
   const eastMci: Vec3 = [
@@ -342,25 +339,23 @@ export function getTranquilityBasisMci(
 
 /**
  * Exact rigid/rotating-frame transform from `MOON_INERTIAL` (MCI) to `MOON_TRANQUILITY_ENU(t)`.
- * A retrograde lunar orbit (`h · plane.basisZ < 0`) transforms directly into an East-to-West
+ * A retrograde lunar orbit (`h · LUNAR_EQUATOR_FRAME.basisZ < 0`) transforms directly into an East-to-West
  * (`-X`) orbital pass over Statio Tranquillitatis.
  */
 export function moonInertialToTranquilityEnu(
   posMciM: Vec3,
   velMciMps: Vec3,
   attMci: Quat,
-  tSec: number,
-  plane: MoonOrbitPlane,
-  siteEpochLonRad: number
+  tSec: number
 ): {
   readonly positionEnuM: Vec3;
   readonly velocityEnuMps: Vec3;
   readonly attitudeEnu: Quat;
 } {
-  const basis = getTranquilityBasisMci(tSec, plane, siteEpochLonRad);
+  const basis = getTranquilityBasisMci(tSec);
   const rotMciToEnu = mat3Transpose(basis.rotMatEnuToMci);
   const positionEnuM = mat3MulVec(rotMciToEnu, vecSub(posMciM, basis.originMciM));
-  const omegaMoonMci = vecScale(plane.basisZ, MOON_OMEGA);
+  const omegaMoonMci = vecScale(LUNAR_EQUATOR_FRAME.basisZ, MOON_OMEGA);
   const velCorotMci = vecSub(velMciMps, vecCross(omegaMoonMci, posMciM));
   const velocityEnuMps = mat3MulVec(rotMciToEnu, velCorotMci);
   const qEnuToMci = quatFromBasisEnu(basis.eastMci, basis.northMci, basis.upMci);
@@ -377,17 +372,15 @@ export function tranquilityEnuToMoonInertial(
   posEnuM: Vec3,
   velEnuMps: Vec3,
   attEnu: Quat,
-  tSec: number,
-  plane: MoonOrbitPlane,
-  siteEpochLonRad: number
+  tSec: number
 ): {
   readonly positionMciM: Vec3;
   readonly velocityMciMps: Vec3;
   readonly attitudeMci: Quat;
 } {
-  const basis = getTranquilityBasisMci(tSec, plane, siteEpochLonRad);
+  const basis = getTranquilityBasisMci(tSec);
   const positionMciM = vecAdd(basis.originMciM, mat3MulVec(basis.rotMatEnuToMci, posEnuM));
-  const omegaMoonMci = vecScale(plane.basisZ, MOON_OMEGA);
+  const omegaMoonMci = vecScale(LUNAR_EQUATOR_FRAME.basisZ, MOON_OMEGA);
   const velRotMci = mat3MulVec(basis.rotMatEnuToMci, velEnuMps);
   const velocityMciMps = vecAdd(velRotMci, vecCross(omegaMoonMci, positionMciM));
   const qEnuToMci = quatFromBasisEnu(basis.eastMci, basis.northMci, basis.upMci);

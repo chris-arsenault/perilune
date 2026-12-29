@@ -31,6 +31,7 @@ import type {
   ObservatorySnapshot,
   TouchdownStatus,
 } from "../contracts";
+import { SIVB_TLI_SPEC } from "../contracts";
 import {
   APOLLO11_MISSION_RIG_DOCUMENT,
   RIG_LAYER_IDS,
@@ -327,7 +328,7 @@ export function computeAdaptiveRigMacros(
       ? Math.max(0, snapshot.cislunar.engineThrustN)
       : 0;
     if (thrustN > 50) {
-      const refN = snapshot.cislunar.activeEngine === "J2_TLI" ? 1_023_000 : 91_188;
+      const refN = snapshot.cislunar.activeEngine === "J2_TLI" ? SIVB_TLI_SPEC.thrustVacN : 91_188;
       propulsionDrive = Math.max(propulsionDrive, clamp01(Math.pow(thrustN / refN, 0.5)));
     }
   }
@@ -2025,7 +2026,7 @@ export class PeriluneSoundEngine {
             this.dpsGain.gain.setTargetAtTime(0, now, 0.07);
           } else if (cislunar.activeEngine === "J2_TLI") {
             // Deep cryogenic J-2 vacuum TLI roar (~1.02 MN)
-            const drive = Math.min(1, Math.pow(safeThrustN / 1_023_000, 0.5));
+            const drive = Math.min(1, Math.pow(safeThrustN / SIVB_TLI_SPEC.thrustVacN, 0.5));
             this.dpsGain.gain.setTargetAtTime(0.05 + 0.24 * drive, now, 0.07);
             this.dpsNoiseFilter.frequency.setTargetAtTime(90 + 185 * drive, now, 0.08);
             this.dpsShudderLfoGain.gain.setTargetAtTime(14 + 34 * drive, now, 0.1);

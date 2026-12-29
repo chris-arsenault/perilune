@@ -281,7 +281,7 @@ describe("MissionSimulation commands and time warp", () => {
     expect(ascentCtrl.stage.id).toBe("LUNAR_ASCENT_RENDEZVOUS");
     expect(ascentCtrl.stage.primaryBody).toBe("MOON");
     expect(ascentCtrl.stage.flightComputer).toBe("LGC_LUMINARY");
-    expect(ascentCtrl.stage.maxTimeScale).toBe(256);
+    expect(ascentCtrl.stage.maxTimeScale).toBe(1_024);
     expect(ascentCtrl.terrainMeta).not.toBeNull();
     expect(ascentCtrl.getSnapshot().ascent).toBeDefined();
     expect(ascentCtrl.getSnapshot().vehicle.dps.ignited).toBe(false);

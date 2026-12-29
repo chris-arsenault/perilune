@@ -28,6 +28,7 @@
     "src/physics",
     "src/fsw",
     "src/crew",
+    "src/mission-control",
     "src/sim",
     "src/hostGlobals.d.ts"
   ],

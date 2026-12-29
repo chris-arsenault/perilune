@@ -1661,7 +1661,7 @@ export function buildTransportPopup(
         label: autoWarp ? `AUTO ${timeScale}×` : "MANUAL",
         tone: autoWarp ? "cyan" : "muted",
       },
-      what: "Automatically speeds up during long steady burns, multi-hour lunar rendezvous orbits (up to 256×), and multi-day Translunar & Transearth coasts (up to 4096×) while smoothly clamping back to 1×–16× near staging, TD&E/lunar docking, alarms, LOI-1, landing, TEI, Entry Interface, and Pacific splashdown.",
+      what: "Automatically speeds up during long steady burns, multi-hour lunar stays and rendezvous orbits (up to 1,024×), and multi-day Translunar & Transearth coasts (up to 4096×) while smoothly clamping back to 1×–16× near staging, TD&E/lunar docking, alarms, LOI-1, landing, TEI, Entry Interface, and Pacific splashdown.",
       howToRead:
         "Clicking any fixed speed switches to fixed warp; click AUTO anytime to re-engage adaptive pacing.",
       now: autoWarp ? `ACTIVE — CURRENTLY ${timeScale}×` : `OFF — FIXED AT ${timeScale}×`,
@@ -1704,10 +1704,10 @@ export function buildTimeScalePopup(
     },
     what: "Locks the simulation rate to a fixed multiple of real time while preserving deterministic physics and bit-exact AGC/CMC execution.",
     howToRead:
-      scale > 256
+      scale > 1024
         ? "High-warp multipliers (64×–4096×) smoothly traverse the 73-hour Translunar and 60-hour Transearth coasts using the 3-body RK4 coast integrator, clamping automatically before Entry Interface & major burns."
         : scale > 16
-          ? "Medium-high warp multipliers (64×–256×) smoothly fast-forward multi-hour lunar coelliptic rendezvous orbits between CSI, CDH, and TPI."
+          ? "Medium-high warp multipliers (32×–1,024×) smoothly fast-forward the surface stay and multi-hour lunar coelliptic rendezvous orbits between CSI, CDH, and TPI."
           : "0.25× gives slow-motion inspection; 1× is real time; 8×–16× fast-forwards powered burns and atmospheric reentry cleanly.",
     now: isManualMatch
       ? `LOCKED AT ${scale}×`

@@ -18,9 +18,9 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
     expect(snap.vehicle.dps.ignited).toBe(false);
     expect(snap.mission!.activeLeg).toBe("ASCENT");
     expect(snap.mission!.ascentWindowSec).not.toBeNull();
-    // ascentWindowSec must be emitted in GET (~124:22:00 GET = 447,720 s), not missionTimeSec
-    expect(snap.mission!.ascentWindowSec!).toBeGreaterThan(447_600);
-    expect(snap.mission!.ascentWindowSec!).toBeLessThan(447_900);
+    // Liftoff follows Columbia: within 15 minutes of the flight plan's 124:22 (447,721 s)
+    expect(snap.mission!.ascentWindowSec!).toBeGreaterThan(446_800);
+    expect(snap.mission!.ascentWindowSec!).toBeLessThan(448_650);
 
     const initialApsKg = snap.ascent!.apsPropellantKg;
     const initialRcsKg = snap.mission!.propellants.lmRcsPropKg;

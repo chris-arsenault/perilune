@@ -334,11 +334,11 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "PLAY / PAUSE", text: "Freezes the computer and the spacecraft together." },
           {
             term: "Speed",
-            text: "Runs the flight slower or faster than real life. Multi-day Translunar and Transearth Coasts can run up to 4,096×, and multi-hour lunar rendezvous orbits up to 256×, clamping automatically near Entry Interface and major burns.",
+            text: "Runs the flight slower or faster than real life. Multi-day Translunar and Transearth Coasts can run up to 4,096×, and the surface stay and lunar rendezvous orbits up to 1,024×, clamping automatically near Entry Interface and major burns.",
           },
           {
             term: "AUTO speed",
-            text: "Hurries through the quiet stretches (up to 4,096× across deep space and 256× in lunar rendezvous) and slows back down to 1×–16× before staging, burns, alarms, docking, landing, Entry Interface, and splashdown.",
+            text: "Hurries through the quiet stretches (up to 4,096× across deep space and 1,024× in lunar orbit and on the surface) and slows back down to 1×–16× before staging, burns, alarms, docking, landing, Entry Interface, and splashdown.",
           },
           {
             term: "STEP 1 CYC",

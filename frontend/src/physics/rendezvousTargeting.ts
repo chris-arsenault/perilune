@@ -32,10 +32,9 @@ import {
 } from "../contracts";
 import { buildCislunarAttitude } from "./cislunarPhysics";
 import {
-  EQUATORIAL_MOON_PLANE,
   getTranquilityBasisMci,
   tranquilityEnuToMoonInertial,
-  type MoonOrbitPlane,
+  LUNAR_EQUATOR_FRAME,
 } from "./ephemeris";
 import { rk4CombineVec3 } from "./integrator";
 import { getSurfaceEnuZ } from "./terrain";
@@ -248,8 +247,6 @@ export interface AscentRendezvousPresetBundle {
   readonly preset: AscentScenarioPreset;
   readonly missionTimeSec: number;
   readonly getSec: number;
-  readonly moonPlane: MoonOrbitPlane;
-  readonly siteEpochLonRad: number;
   readonly lmPosMciM: Vec3;
   readonly lmVelMciMps: Vec3;
   readonly lmAttMci: Quat;
@@ -266,13 +263,9 @@ export interface AscentRendezvousPresetBundle {
 
 /**
  * Compute Moon-centered inertial (`MOON_INERTIAL`) gravitational acceleration with optional
- * lunar J2 oblateness harmonic about `moonPlane.basisZ` (exact match to `computeLunarGravityEnu`).
+ * lunar J2 oblateness harmonic about `LUNAR_EQUATOR_FRAME.basisZ` (exact match to `computeLunarGravityEnu`).
  */
-export function computeLunarGravityMci(
-  posMciM: Vec3,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE,
-  j2Gravity = true
-): Vec3 {
+export function computeLunarGravityMci(posMciM: Vec3, j2Gravity = true): Vec3 {
   const rx = posMciM[0];
   const ry = posMciM[1];
   const rz = posMciM[2];
@@ -289,7 +282,7 @@ export function computeLunarGravityMci(
 
   if (j2Gravity) {
     const r5 = r2 * r2 * r;
-    const [px, py, pz] = moonPlane.basisZ;
+    const [px, py, pz] = LUNAR_EQUATOR_FRAME.basisZ;
     const zp = rx * px + ry * py + rz * pz;
     const sinLatSq = (zp * zp) / r2;
     const coeff = -1.5 * MOON_J2 * ((MOON_MU * MOON_RADIUS * MOON_RADIUS) / r5);
@@ -308,7 +301,6 @@ export function stepMciOrbitalBody(
   posMciM: Vec3,
   velMciMps: Vec3,
   dtSec: number,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE,
   j2Gravity = true,
   thrustAccelMciMps2: Vec3 = ZERO_VEC3,
   maxStepSec = 10.0
@@ -326,22 +318,22 @@ export function stepMciOrbitalBody(
   let vel = velMciMps;
 
   for (let i = 0; i < substeps; i++) {
-    const g1 = computeLunarGravityMci(pos, moonPlane, j2Gravity);
+    const g1 = computeLunarGravityMci(pos, j2Gravity);
     const a1 = hasThrust ? vecAdd(g1, thrustAccelMciMps2) : g1;
 
     const p2 = vecAddScaled(pos, vel, halfH);
     const v2 = vecAddScaled(vel, a1, halfH);
-    const g2 = computeLunarGravityMci(p2, moonPlane, j2Gravity);
+    const g2 = computeLunarGravityMci(p2, j2Gravity);
     const a2 = hasThrust ? vecAdd(g2, thrustAccelMciMps2) : g2;
 
     const p3 = vecAddScaled(pos, v2, halfH);
     const v3 = vecAddScaled(vel, a2, halfH);
-    const g3 = computeLunarGravityMci(p3, moonPlane, j2Gravity);
+    const g3 = computeLunarGravityMci(p3, j2Gravity);
     const a3 = hasThrust ? vecAdd(g3, thrustAccelMciMps2) : g3;
 
     const p4 = vecAddScaled(pos, v3, h);
     const v4 = vecAddScaled(vel, a3, h);
-    const g4 = computeLunarGravityMci(p4, moonPlane, j2Gravity);
+    const g4 = computeLunarGravityMci(p4, j2Gravity);
     const a4 = hasThrust ? vecAdd(g4, thrustAccelMciMps2) : g4;
 
     pos = rk4CombineVec3(pos, vel, v2, v3, v4, h);
@@ -354,8 +346,7 @@ export function stepMciOrbitalBody(
 /** Compute osculating 2-body selenocentric orbital elements in `MOON_INERTIAL` (MCI). */
 export function computeLunarOrbitalElementsMci(
   posMciM: Vec3,
-  velMciMps: Vec3,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  velMciMps: Vec3
 ): LunarOrbitalElementsMci {
   const pos = sanitizeVec3(posMciM, [MOON_RADIUS + 100_000, 0, 0]);
   const vel = sanitizeVec3(velMciMps, ZERO_VEC3);
@@ -400,7 +391,7 @@ export function computeLunarOrbitalElementsMci(
     periodSec,
     specificEnergyJPerKg,
     angularMomentumMci: hVec,
-    isRetrograde: vecDot(hVec, moonPlane.basisZ) < 0,
+    isRetrograde: vecDot(hVec, LUNAR_EQUATOR_FRAME.basisZ) < 0,
     radialSpeedMps,
     horizontalSpeedMps,
     altitudeM: r - MOON_RADIUS,
@@ -436,25 +427,23 @@ export function isLunarLosClear(posAMciM: Vec3, posBMciM: Vec3): boolean {
  */
 export function convertAscentStateToLunarOrbitMci(
   ascentState: VehicleState6Dof,
-  propTree: Pick<FullVehiclePropellantTree, "lmApsPropKg" | "lmRcsPropKg">,
-  moonPlane: MoonOrbitPlane,
-  siteEpochLonRad: number
+  propTree: Pick<FullVehiclePropellantTree, "lmApsPropKg" | "lmRcsPropKg">
 ): LunarOrbitAscentState {
   const missionTimeSec = finiteOrZero(ascentState.missionTimeSec);
   const getSec = finiteOrZero(ascentState.getSec);
-  const safeSiteEpoch = finiteOrZero(siteEpochLonRad);
 
   const mci = tranquilityEnuToMoonInertial(
     sanitizeVec3(ascentState.positionEnuM),
     sanitizeVec3(ascentState.velocityEnuMps),
     quatNormalize(ascentState.attitude),
-    missionTimeSec,
-    moonPlane,
-    safeSiteEpoch
+    missionTimeSec
   );
 
   // Convert body angular velocity from rotating MOON_TRANQUILITY_ENU back to inertial MOON_INERTIAL
-  const omegaMoonBody = quatInvRotateVec(mci.attitudeMci, vecScale(moonPlane.basisZ, MOON_OMEGA));
+  const omegaMoonBody = quatInvRotateVec(
+    mci.attitudeMci,
+    vecScale(LUNAR_EQUATOR_FRAME.basisZ, MOON_OMEGA)
+  );
   const angularVelocityBodyRadPerSec = vecAdd(
     sanitizeVec3(ascentState.angularVelocityBodyRadPerSec),
     omegaMoonBody
@@ -481,9 +470,12 @@ export function convertAscentStateToLunarOrbitMci(
 // 3. Dynamic Lunar Liftoff Window Solver
 // ---------------------------------------------------------------------------
 
-/** Compute selenographic inertial longitude in `moonPlane` (rad). */
-function getPlaneLonRad(posMciM: Vec3, moonPlane: MoonOrbitPlane): number {
-  return Math.atan2(vecDot(posMciM, moonPlane.basisY), vecDot(posMciM, moonPlane.basisX));
+/** Inertial longitude about the lunar pole (rad). */
+function getPlaneLonRad(posMciM: Vec3): number {
+  return Math.atan2(
+    vecDot(posMciM, LUNAR_EQUATOR_FRAME.basisY),
+    vecDot(posMciM, LUNAR_EQUATOR_FRAME.basisX)
+  );
 }
 
 /**
@@ -498,8 +490,6 @@ export function computeLunarLiftoffWindowSec(
   csmPosMci: Vec3,
   csmVelMci: Vec3,
   tCurSec: number,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE,
-  siteEpochLonRad = 0,
   options?: LunarLiftoffWindowOptions
 ): LunarLiftoffWindowPlan {
   const safeSiteEnu = sanitizeVec3(sitePosEnuM);
@@ -514,7 +504,6 @@ export function computeLunarLiftoffWindowSec(
     0,
   ]);
   const safeTCur = finiteOrZero(tCurSec);
-  const safeSiteEpoch = finiteOrZero(siteEpochLonRad);
   const minStaySec = finiteNonNeg(options?.minStaySec ?? 0);
   const targetLeadPhaseRad =
     clamp(
@@ -527,33 +516,23 @@ export function computeLunarLiftoffWindowSec(
 
   // Determine Columbia orbital direction (retrograde h · basisZ < 0 moves in decreasing longitude)
   const hCsm = vecCross(safeCsmPos, safeCsmVel);
-  const isRetrograde = vecDot(hCsm, moonPlane.basisZ) <= 0;
+  const isRetrograde = vecDot(hCsm, LUNAR_EQUATOR_FRAME.basisZ) <= 0;
 
   const evalPhaseAheadRad = (posCsm: Vec3, t: number): number => {
     const siteMci = tranquilityEnuToMoonInertial(
       safeSiteEnu,
       ZERO_VEC3,
       IDENTITY_QUAT,
-      t,
-      moonPlane,
-      safeSiteEpoch
+      t
     ).positionMciM;
-    const lonSite = getPlaneLonRad(siteMci, moonPlane);
-    const lonCsm = getPlaneLonRad(posCsm, moonPlane);
+    const lonSite = getPlaneLonRad(siteMci);
+    const lonCsm = getPlaneLonRad(posCsm);
     return isRetrograde ? wrapAngleRad(lonSite - lonCsm) : wrapAngleRad(lonCsm - lonSite);
   };
 
   // Propagate CSM accurately through minimum surface stay
   const tStart = safeTCur + minStaySec;
-  let state = stepMciOrbitalBody(
-    safeCsmPos,
-    safeCsmVel,
-    minStaySec,
-    moonPlane,
-    j2,
-    ZERO_VEC3,
-    20.0
-  );
+  let state = stepMciOrbitalBody(safeCsmPos, safeCsmVel, minStaySec, j2, ZERO_VEC3, 20.0);
   let t = tStart;
   let prevState = state;
   let prevT = t;
@@ -576,7 +555,6 @@ export function computeLunarLiftoffWindowSec(
       state.posMciM,
       state.velMciMps,
       scanStepSec,
-      moonPlane,
       j2,
       ZERO_VEC3,
       10.0
@@ -603,7 +581,6 @@ export function computeLunarLiftoffWindowSec(
           loState.posMciM,
           loState.velMciMps,
           midT - loT,
-          moonPlane,
           j2,
           ZERO_VEC3,
           5.0
@@ -635,9 +612,9 @@ export function computeLunarLiftoffWindowSec(
   const csmPhaseAtLiftoffDeg = evalPhaseAheadRad(bestState.posMciM, bestT) * RAD_TO_DEG;
   const orbitPlaneNormalMci = vecNormalize(
     vecCross(bestState.posMciM, bestState.velMciMps),
-    vecScale(moonPlane.basisZ, -1)
+    vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
   );
-  const basisAtLiftoff = getTranquilityBasisMci(bestT, moonPlane, safeSiteEpoch);
+  const basisAtLiftoff = getTranquilityBasisMci(bestT);
   const orbitPlaneNormalEnuAtLiftoff = vecNormalize(
     mat3MulVec(mat3Transpose(basisAtLiftoff.rotMatEnuToMci), orbitPlaneNormalMci),
     [0, -1, 0]
@@ -667,8 +644,7 @@ export function computeRendezvousGeometryMci(
   lmPosMci: Vec3,
   lmVelMci: Vec3,
   csmPosMci: Vec3,
-  csmVelMci: Vec3,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  csmVelMci: Vec3
 ): RendezvousGeometryMci {
   const pLm = sanitizeVec3(lmPosMci, [MOON_RADIUS + 82_000, 0, 0]);
   const vLm = sanitizeVec3(lmVelMci, ZERO_VEC3);
@@ -680,8 +656,8 @@ export function computeRendezvousGeometryMci(
   const csmRangeM = vecNorm(relPos);
   const csmRangeRateMps = csmRangeM > 1e-6 ? vecDot(relPos, relVel) / csmRangeM : 0;
 
-  const eagleOrbit = computeLunarOrbitalElementsMci(pLm, vLm, moonPlane);
-  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm, moonPlane);
+  const eagleOrbit = computeLunarOrbitalElementsMci(pLm, vLm);
+  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm);
 
   const eagleAltitudeM = eagleOrbit.altitudeM;
   const csmAltitudeM = csmOrbit.altitudeM;
@@ -690,11 +666,20 @@ export function computeRendezvousGeometryMci(
   // Local radial Up and in-plane forward horizontal unit vectors at Eagle.
   // When horizontal speed is small (e.g. SURFACE_STAY or early VERTICAL_RISE where lunar rotation
   // is slightly Eastward), anchor forward to Columbia's orbital plane so elevation stays continuous.
-  const uR = vecNormalize(pLm, moonPlane.basisX);
+  const uR = vecNormalize(pLm, LUNAR_EQUATOR_FRAME.basisX);
   const vHoriz = vecAddScaled(vLm, uR, -vecDot(vLm, uR));
-  const hLmHat = vecNormalize(eagleOrbit.angularMomentumMci, vecScale(moonPlane.basisZ, -1));
-  const hCsmHat = vecNormalize(csmOrbit.angularMomentumMci, vecScale(moonPlane.basisZ, -1));
-  const fallbackFwd = vecNormalize(vecCross(vecScale(moonPlane.basisZ, -1), uR), moonPlane.basisY);
+  const hLmHat = vecNormalize(
+    eagleOrbit.angularMomentumMci,
+    vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+  );
+  const hCsmHat = vecNormalize(
+    csmOrbit.angularMomentumMci,
+    vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+  );
+  const fallbackFwd = vecNormalize(
+    vecCross(vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1), uR),
+    LUNAR_EQUATOR_FRAME.basisY
+  );
   const csmPlaneFwd = vecNormalize(vecCross(hCsmHat, uR), fallbackFwd);
   const uFwd = vecNorm(vHoriz) >= 50 ? vecNormalize(vHoriz, csmPlaneFwd) : csmPlaneFwd;
 
@@ -703,8 +688,8 @@ export function computeRendezvousGeometryMci(
   const csmElevationDeg = csmRangeM > 1e-6 ? Math.atan2(losUp, losFwd) * RAD_TO_DEG : 0;
 
   // Phase angle of Columbia ahead of Eagle in the orbital plane (positive = Columbia ahead)
-  const lonLm = getPlaneLonRad(pLm, moonPlane);
-  const lonCsm = getPlaneLonRad(pCsm, moonPlane);
+  const lonLm = getPlaneLonRad(pLm);
+  const lonCsm = getPlaneLonRad(pCsm);
   const phaseRad = csmOrbit.isRetrograde
     ? wrapAngleRad(lonLm - lonCsm)
     : wrapAngleRad(lonCsm - lonLm);
@@ -745,7 +730,6 @@ export function computeCsiBurnPlanMci(
   lmVelMci: Vec3,
   csmPosMci: Vec3,
   csmVelMci: Vec3,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE,
   vehicleMassKg: number = LM_ASCENT_SPEC.dryMassKg + 350
 ): CsiBurnPlanMci {
   const pLm = sanitizeVec3(lmPosMci, [MOON_RADIUS + 85_000, 0, 0]);
@@ -754,7 +738,7 @@ export function computeCsiBurnPlanMci(
   const vCsm = sanitizeVec3(csmVelMci, ZERO_VEC3);
 
   const r1 = Math.max(vecNorm(pLm), MOON_RADIUS + 5_000);
-  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm, moonPlane);
+  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm);
   const csmRefAltM = Number.isFinite(csmOrbit.semiMajorAxisM)
     ? csmOrbit.semiMajorAxisM - MOON_RADIUS
     : csmOrbit.altitudeM;
@@ -767,9 +751,12 @@ export function computeCsiBurnPlanMci(
   );
   const r2 = MOON_RADIUS + targetCoellipticAltM;
 
-  const uR = vecNormalize(pLm, moonPlane.basisX);
+  const uR = vecNormalize(pLm, LUNAR_EQUATOR_FRAME.basisX);
   const vHoriz = vecAddScaled(vLm, uR, -vecDot(vLm, uR));
-  const fallbackT = vecNormalize(vecCross(vecScale(moonPlane.basisZ, -1), uR), moonPlane.basisY);
+  const fallbackT = vecNormalize(
+    vecCross(vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1), uR),
+    LUNAR_EQUATOR_FRAME.basisY
+  );
   const uT = vecNormalize(vHoriz, fallbackT);
 
   const aCsi = 0.5 * (r1 + r2);
@@ -781,7 +768,7 @@ export function computeCsiBurnPlanMci(
   const coastToCdhSec = Math.PI * Math.sqrt(aCsi ** 3 / MOON_MU);
   const targetBurnAttitudeMci = buildCislunarAttitude(
     deltaVMagMps > 1e-4 ? deltaVMciMps : uT,
-    moonPlane.basisZ
+    LUNAR_EQUATOR_FRAME.basisZ
   );
 
   return {
@@ -804,7 +791,6 @@ export function computeCdhBurnPlanMci(
   lmVelMci: Vec3,
   csmPosMci: Vec3,
   csmVelMci: Vec3,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE,
   vehicleMassKg: number = LM_ASCENT_SPEC.dryMassKg + 330
 ): CdhBurnPlanMci {
   const pLm = sanitizeVec3(lmPosMci, [MOON_RADIUS + 82_000, 0, 0]);
@@ -813,11 +799,11 @@ export function computeCdhBurnPlanMci(
   const vCsm = sanitizeVec3(csmVelMci, ZERO_VEC3);
 
   const r1 = Math.max(vecNorm(pLm), MOON_RADIUS + 5_000);
-  const uR = vecNormalize(pLm, moonPlane.basisX);
+  const uR = vecNormalize(pLm, LUNAR_EQUATOR_FRAME.basisX);
 
   // Align velocity tangent directly into CSM-107 Columbia's orbital plane normal (h_csm = r_csm x v_csm)
-  const hCsmHat = vecNormalize(vecCross(pCsm, vCsm), vecScale(moonPlane.basisZ, -1));
-  const uT = vecNormalize(vecCross(hCsmHat, uR), vecNormalize(vLm, moonPlane.basisY));
+  const hCsmHat = vecNormalize(vecCross(pCsm, vCsm), vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1));
+  const uT = vecNormalize(vecCross(hCsmHat, uR), vecNormalize(vLm, LUNAR_EQUATOR_FRAME.basisY));
 
   // J2-compensated circular speed at r1 keeps coelliptic Δh flat across the full lunar orbit
   const j2Factor = 1 + 1.5 * MOON_J2 * (MOON_RADIUS / r1) ** 2;
@@ -828,12 +814,12 @@ export function computeCdhBurnPlanMci(
   const outOfPlaneDvMps = Math.abs(vecDot(deltaVMciMps, hCsmHat));
 
   const coellipticAltM = r1 - MOON_RADIUS;
-  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm, moonPlane);
+  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm);
   const rCsm = Number.isFinite(csmOrbit.semiMajorAxisM) ? csmOrbit.semiMajorAxisM : vecNorm(pCsm);
   const deltaAltitudeM = rCsm - r1;
 
   // Estimate coast time until Columbia reaches 26.6 deg TPI elevation angle
-  const geom = computeRendezvousGeometryMci(pLm, vDesired, pCsm, vCsm, moonPlane);
+  const geom = computeRendezvousGeometryMci(pLm, vDesired, pCsm, vCsm);
   const tpiElevRad = LM_ASCENT_SPEC.tpiElevationDeg * DEG_TO_RAD;
   const sinGamma = clamp((r1 / Math.max(rCsm, r1 + 1_000)) * Math.cos(tpiElevRad), -1, 1);
   const tpiPhaseRad = Math.max(0.005, 0.5 * Math.PI - tpiElevRad - Math.asin(sinGamma));
@@ -849,7 +835,7 @@ export function computeCdhBurnPlanMci(
 
   const targetBurnAttitudeMci = buildCislunarAttitude(
     deltaVMagMps > 1e-4 ? deltaVMciMps : uT,
-    moonPlane.basisZ
+    LUNAR_EQUATOR_FRAME.basisZ
   );
 
   return {
@@ -1090,7 +1076,6 @@ function refineInterceptShootingMci(
   v1Guess: Vec3,
   targetPosMci: Vec3,
   tofSec: number,
-  moonPlane: MoonOrbitPlane,
   j2Gravity: boolean,
   maxIterations = 5
 ): {
@@ -1101,7 +1086,7 @@ function refineInterceptShootingMci(
   readonly iterations: number;
 } {
   let v1 = v1Guess;
-  let prop = stepMciOrbitalBody(lmPosMci, v1, tofSec, moonPlane, j2Gravity, ZERO_VEC3, 15.0);
+  let prop = stepMciOrbitalBody(lmPosMci, v1, tofSec, j2Gravity, ZERO_VEC3, 15.0);
   let err = vecSub(prop.posMciM, targetPosMci);
   let miss = vecNorm(err);
   let iterations = 0;
@@ -1116,7 +1101,6 @@ function refineInterceptShootingMci(
       lmPosMci,
       [v1[0] + eps, v1[1], v1[2]],
       tofSec,
-      moonPlane,
       j2Gravity,
       ZERO_VEC3,
       15.0
@@ -1125,7 +1109,6 @@ function refineInterceptShootingMci(
       lmPosMci,
       [v1[0], v1[1] + eps, v1[2]],
       tofSec,
-      moonPlane,
       j2Gravity,
       ZERO_VEC3,
       15.0
@@ -1134,7 +1117,6 @@ function refineInterceptShootingMci(
       lmPosMci,
       [v1[0], v1[1], v1[2] + eps],
       tofSec,
-      moonPlane,
       j2Gravity,
       ZERO_VEC3,
       15.0
@@ -1168,15 +1150,7 @@ function refineInterceptShootingMci(
     }
 
     const candV1 = vecSub(v1, stepDv);
-    const candProp = stepMciOrbitalBody(
-      lmPosMci,
-      candV1,
-      tofSec,
-      moonPlane,
-      j2Gravity,
-      ZERO_VEC3,
-      15.0
-    );
+    const candProp = stepMciOrbitalBody(lmPosMci, candV1, tofSec, j2Gravity, ZERO_VEC3, 15.0);
     const candErr = vecSub(candProp.posMciM, targetPosMci);
     const candMiss = vecNorm(candErr);
     if (candMiss < miss) {
@@ -1209,7 +1183,6 @@ export function computeTpiBurnPlanMci(
   lmVelMci: Vec3,
   csmPosMci: Vec3,
   csmVelMci: Vec3,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE,
   transferAngleRad: number = APOLLO11_TPI_TRANSFER_ANGLE_RAD,
   options?: { readonly vehicleMassKg?: number; readonly j2Gravity?: boolean }
 ): TpiBurnPlanMci {
@@ -1226,29 +1199,24 @@ export function computeTpiBurnPlanMci(
     170 * DEG_TO_RAD
   );
 
-  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm, moonPlane);
+  const csmOrbit = computeLunarOrbitalElementsMci(pCsm, vCsm);
   const aCsm = Number.isFinite(csmOrbit.semiMajorAxisM) ? csmOrbit.semiMajorAxisM : vecNorm(pCsm);
   const nCsm = Math.sqrt(MOON_MU / Math.max(MOON_RADIUS, aCsm) ** 3);
   const tofSec = clamp(safeTransferAngle / nCsm, 300, 5_000);
 
   // Propagate CSM-107 Columbia forward by tofSec under exact lunar MCI gravity (+ J2)
-  const csmFuture = stepMciOrbitalBody(pCsm, vCsm, tofSec, moonPlane, j2, ZERO_VEC3, 15.0);
+  const csmFuture = stepMciOrbitalBody(pCsm, vCsm, tofSec, j2, ZERO_VEC3, 15.0);
 
   // Initial guess from universal-variable 2-body Lambert solver
-  const orbitNormalHat = vecNormalize(vecCross(pCsm, vCsm), vecScale(moonPlane.basisZ, -1));
+  const orbitNormalHat = vecNormalize(
+    vecCross(pCsm, vCsm),
+    vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+  );
   const lambert = solveLambertUniversalMci(pLm, csmFuture.posMciM, tofSec, orbitNormalHat, MOON_MU);
   const v1Initial = lambert ? lambert.v1 : vLm;
 
   // Iterative full-gravity (+ J2) shooting refinement
-  const refined = refineInterceptShootingMci(
-    pLm,
-    v1Initial,
-    csmFuture.posMciM,
-    tofSec,
-    moonPlane,
-    j2,
-    5
-  );
+  const refined = refineInterceptShootingMci(pLm, v1Initial, csmFuture.posMciM, tofSec, j2, 5);
 
   const deltaVMciMps = vecSub(refined.v1, vLm);
   const deltaVMagMps = vecNorm(deltaVMciMps);
@@ -1257,7 +1225,7 @@ export function computeTpiBurnPlanMci(
 
   const targetBurnAttitudeMci = buildCislunarAttitude(
     deltaVMagMps > 1e-4 ? deltaVMciMps : vecSub(pCsm, pLm),
-    moonPlane.basisZ
+    LUNAR_EQUATOR_FRAME.basisZ
   );
 
   return {
@@ -1285,7 +1253,6 @@ export function computeMidcourseRendezvousTrimMci(
   csmPosMci: Vec3,
   csmVelMci: Vec3,
   timeToInterceptSec: number,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE,
   options?: { readonly vehicleMassKg?: number; readonly j2Gravity?: boolean }
 ): MidcourseRendezvousTrimMci {
   const pLm = sanitizeVec3(lmPosMci, [MOON_RADIUS + 95_000, 0, 0]);
@@ -1296,20 +1263,15 @@ export function computeMidcourseRendezvousTrimMci(
   const massKg = options?.vehicleMassKg ?? LM_ASCENT_SPEC.dryMassKg + 300;
   const tof = clamp(finiteNonNeg(timeToInterceptSec), 30, 4_000);
 
-  const csmFuture = stepMciOrbitalBody(pCsm, vCsm, tof, moonPlane, j2, ZERO_VEC3, 10.0);
-  const orbitNormalHat = vecNormalize(vecCross(pCsm, vCsm), vecScale(moonPlane.basisZ, -1));
+  const csmFuture = stepMciOrbitalBody(pCsm, vCsm, tof, j2, ZERO_VEC3, 10.0);
+  const orbitNormalHat = vecNormalize(
+    vecCross(pCsm, vCsm),
+    vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
+  );
   const lambert = solveLambertUniversalMci(pLm, csmFuture.posMciM, tof, orbitNormalHat, MOON_MU);
   const v1Initial = lambert ? lambert.v1 : vLm;
 
-  const refined = refineInterceptShootingMci(
-    pLm,
-    v1Initial,
-    csmFuture.posMciM,
-    tof,
-    moonPlane,
-    j2,
-    4
-  );
+  const refined = refineInterceptShootingMci(pLm, v1Initial, csmFuture.posMciM, tof, j2, 4);
 
   let deltaVMciMps = vecSub(refined.v1, vLm);
   let deltaVMagMps = vecNorm(deltaVMciMps);
@@ -1322,7 +1284,7 @@ export function computeMidcourseRendezvousTrimMci(
 
   const targetBurnAttitudeMci = buildCislunarAttitude(
     deltaVMagMps > 1e-4 ? deltaVMciMps : vecSub(pCsm, pLm),
-    moonPlane.basisZ
+    LUNAR_EQUATOR_FRAME.basisZ
   );
 
   return {
@@ -1350,8 +1312,7 @@ export function computeTpfBrakingDeltaVMci(
   lmPosMci: Vec3,
   lmVelMci: Vec3,
   csmPosMci: Vec3,
-  csmVelMci: Vec3,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  csmVelMci: Vec3
 ): TpfBrakingPlanMci {
   const pLm = sanitizeVec3(lmPosMci, [MOON_RADIUS + 110_000, 0, 0]);
   const vLm = sanitizeVec3(lmVelMci, ZERO_VEC3);
@@ -1367,7 +1328,7 @@ export function computeTpfBrakingDeltaVMci(
     return {
       deltaVMciMps: ZERO_VEC3,
       deltaVMagMps: 0,
-      targetBurnAttitudeMci: buildCislunarAttitude(vCsm, moonPlane.basisZ),
+      targetBurnAttitudeMci: buildCislunarAttitude(vCsm, LUNAR_EQUATOR_FRAME.basisZ),
       rangeM,
       relativeSpeedMps,
       currentClosureSpeedMps: 0,
@@ -1377,7 +1338,7 @@ export function computeTpfBrakingDeltaVMci(
     };
   }
 
-  const uLos = vecNormalize(relPos, vecNormalize(vCsm, moonPlane.basisY));
+  const uLos = vecNormalize(relPos, vecNormalize(vCsm, LUNAR_EQUATOR_FRAME.basisY));
   const currentClosureSpeedMps = vecDot(vRel, uLos);
   const vLat = vecAddScaled(vRel, uLos, -currentClosureSpeedMps);
   const lateralSpeedMps = vecNorm(vLat);
@@ -1405,7 +1366,7 @@ export function computeTpfBrakingDeltaVMci(
   const phaseRecommendation: TpfBrakingPlanMci["phaseRecommendation"] =
     rangeM <= 150 ? "LUNAR_DOCKING" : "TPF_BRAKING";
 
-  const targetBurnAttitudeMci = buildCislunarAttitude(uLos, moonPlane.basisZ);
+  const targetBurnAttitudeMci = buildCislunarAttitude(uLos, LUNAR_EQUATOR_FRAME.basisZ);
 
   return {
     deltaVMciMps,
@@ -1421,166 +1382,96 @@ export function computeTpfBrakingDeltaVMci(
 }
 
 // ---------------------------------------------------------------------------
-// 8. Standalone Calibrated Orbital Presets (CSI_BURN, TPI_RENDEZVOUS, LUNAR_DOCKING)
+// 8. Jump-in Orbital Presets
 // ---------------------------------------------------------------------------
 
-/** Construct a retrograde circular lunar orbit state at angle `lonRad` in `moonPlane`. */
-function buildRetrogradeCircularOrbitMci(
-  altM: number,
-  lonRad: number,
-  moonPlane: MoonOrbitPlane
-): { readonly posMciM: Vec3; readonly velMciMps: Vec3; readonly attMci: Quat } {
-  const r = MOON_RADIUS + altM;
-  const j2Factor = 1 + 1.5 * MOON_J2 * (MOON_RADIUS / r) ** 2;
-  const v = Math.sqrt((MOON_MU / r) * j2Factor);
-  const cosL = Math.cos(lonRad);
-  const sinL = Math.sin(lonRad);
-
-  const uR: Vec3 = [
-    cosL * moonPlane.basisX[0] + sinL * moonPlane.basisY[0],
-    cosL * moonPlane.basisX[1] + sinL * moonPlane.basisY[1],
-    cosL * moonPlane.basisX[2] + sinL * moonPlane.basisY[2],
-  ];
-  // Retrograde motion decreases longitude: uT = sin(lon)*bx - cos(lon)*by
-  const uT: Vec3 = [
-    sinL * moonPlane.basisX[0] - cosL * moonPlane.basisY[0],
-    sinL * moonPlane.basisX[1] - cosL * moonPlane.basisY[1],
-    sinL * moonPlane.basisX[2] - cosL * moonPlane.basisY[2],
-  ];
-
-  const posMciM = vecScale(uR, r);
-  const velMciMps = vecScale(uT, v);
-  const attMci = buildCislunarAttitude(velMciMps, moonPlane.basisZ);
-  return { posMciM, velMciMps, attMci };
+/** Where Columbia is when a jump-in preset starts. */
+export interface ColumbiaState {
+  readonly tSec: number;
+  readonly posMciM: Vec3;
+  readonly velMciMps: Vec3;
 }
 
 /**
- * Build calibrated, physically consistent lunar-orbit initial states in `moonPlane` for
- * standalone Stage 4 jump-in presets (`CSI_BURN`, `TPI_RENDEZVOUS`, `LUNAR_DOCKING`, as well
- * as surface-aligned companion CSM states for `ASCENT_FULL` and `ASCENT_LIFTOFF`).
+ * Lunar-orbit states for the Stage 4 jump-in presets. Eagle is placed relative to where Columbia
+ * actually is, in Columbia's orbital plane.
  */
 export function createAscentRendezvousPresetState(
   preset: AscentScenarioPreset,
-  moonPlane: MoonOrbitPlane = EQUATORIAL_MOON_PLANE
+  csm: ColumbiaState
 ): AscentRendezvousPresetBundle {
-  const csmAltM = LM_ASCENT_SPEC.nominalCsmOrbitAltM; // 110 km circular retrograde
-  const baseGetSec = LM_ASCENT_SPEC.apollo11AscentGetOffsetSec;
+  const uR = vecNormalize(csm.posMciM);
+  const normal = vecNormalize(vecCross(csm.posMciM, csm.velMciMps));
+  const uFwd = vecCross(normal, uR);
+  const csmRadiusM = vecNorm(csm.posMciM);
+
+  /** Eagle `behindDeg` behind Columbia at radius `rM`, moving horizontally at `speedMps`. */
+  const eagle = (behindDeg: number, rM: number, speedMps: number) => {
+    const a = behindDeg * DEG_TO_RAD;
+    const up = vecAdd(vecScale(uR, Math.cos(a)), vecScale(uFwd, -Math.sin(a)));
+    return { pos: vecScale(up, rM), vel: vecScale(vecCross(normal, up), speedMps) };
+  };
+  const circularSpeed = (rM: number): number =>
+    Math.sqrt((MOON_MU / rM) * (1 + 1.5 * MOON_J2 * (MOON_RADIUS / rM) ** 2));
+
+  const bundle = (
+    lm: { readonly pos: Vec3; readonly vel: Vec3 },
+    lmApsPropKg: number,
+    lmRcsPropKg: number,
+    lmForwardMci: Vec3 = lm.vel
+  ): AscentRendezvousPresetBundle => ({
+    preset,
+    missionTimeSec: csm.tSec,
+    getSec: csm.tSec,
+    lmPosMciM: lm.pos,
+    lmVelMciMps: lm.vel,
+    lmAttMci: buildCislunarAttitude(lmForwardMci, LUNAR_EQUATOR_FRAME.basisZ),
+    csmPosMciM: csm.posMciM,
+    csmVelMciMps: csm.velMciMps,
+    csmAttMci: buildCislunarAttitude(csm.velMciMps, LUNAR_EQUATOR_FRAME.basisZ),
+    lmApsPropKg,
+    lmRcsPropKg,
+  });
 
   switch (preset) {
     case "CSI_BURN": {
-      // Eagle at apolune (~85 km) of its 16.7 x 85 km insertion orbit; Columbia ~16.5 deg ahead
+      // Eagle at the high point of its 16.7 x 85 km insertion orbit, 16.5 degrees behind.
       const rAp = MOON_RADIUS + 85_000;
       const rPe = MOON_RADIUS + 16_700;
-      const a = 0.5 * (rAp + rPe);
-      const vAp = Math.sqrt(MOON_MU * (2 / rAp - 1 / a));
-
-      const lmLon = 0;
-      const csmLon = -16.5 * DEG_TO_RAD; // Retrograde ahead = smaller longitude
-      const lmPosMciM = vecScale(moonPlane.basisX, rAp);
-      const lmVelMciMps = vecScale(moonPlane.basisY, -vAp);
-      const lmAttMci = buildCislunarAttitude(lmVelMciMps, moonPlane.basisZ);
-      const csm = buildRetrogradeCircularOrbitMci(csmAltM, csmLon, moonPlane);
-
-      return {
-        preset,
-        missionTimeSec: 3_420,
-        getSec: baseGetSec + 3_420,
-        moonPlane,
-        siteEpochLonRad: lmLon,
-        lmPosMciM,
-        lmVelMciMps,
-        lmAttMci,
-        csmPosMciM: csm.posMciM,
-        csmVelMciMps: csm.velMciMps,
-        csmAttMci: csm.attMci,
-        lmApsPropKg: 140,
-        lmRcsPropKg: 230,
-      };
+      return bundle(eagle(16.5, rAp, Math.sqrt(MOON_MU * (2 / rAp - 2 / (rAp + rPe)))), 140, 230);
     }
 
     case "TPI_RENDEZVOUS": {
-      // Eagle in 82.2 km coelliptic circular orbit (Δh = 27.8 km below 110 km Columbia),
-      // with Columbia ~1.95 deg ahead (elevation ~24.0 deg, reaching 26.6 deg in ~2 min!)
-      const coellipticAltM = csmAltM - LM_ASCENT_SPEC.coellipticDeltaAltM;
-      const lm = buildRetrogradeCircularOrbitMci(coellipticAltM, 0, moonPlane);
-      const csm = buildRetrogradeCircularOrbitMci(csmAltM, -1.95 * DEG_TO_RAD, moonPlane);
-
-      return {
-        preset,
-        missionTimeSec: 9_600,
-        getSec: baseGetSec + 9_600,
-        moonPlane,
-        siteEpochLonRad: 0,
-        lmPosMciM: lm.posMciM,
-        lmVelMciMps: lm.velMciMps,
-        lmAttMci: lm.attMci,
-        csmPosMciM: csm.posMciM,
-        csmVelMciMps: csm.velMciMps,
-        csmAttMci: csm.attMci,
-        lmApsPropKg: 140,
-        lmRcsPropKg: 205,
-      };
+      // Eagle 27.8 km below Columbia and about two minutes from the 26.6 degree elevation cue.
+      const r = csmRadiusM - LM_ASCENT_SPEC.coellipticDeltaAltM;
+      return bundle(eagle(1.95, r, circularSpeed(r)), 140, 205);
     }
 
     case "LUNAR_DOCKING": {
-      // Eagle 120 m aft/below Columbia in 110 km circular retrograde orbit, closing at ~0.9 m/s
-      const csm = buildRetrogradeCircularOrbitMci(csmAltM, 0, moonPlane);
-      const uR = vecNormalize(csm.posMciM, moonPlane.basisX);
-      const uFwd = vecNormalize(csm.velMciMps, vecScale(moonPlane.basisY, -1));
-      const offsetVec = vecAdd(vecScale(uFwd, -110), vecScale(uR, -45));
-      const lmPosMciM = vecAdd(csm.posMciM, offsetVec);
-      const uLos = vecNormalize(vecSub(csm.posMciM, lmPosMciM), uFwd);
-      const lmVelMciMps = vecAddScaled(csm.velMciMps, uLos, 0.9);
-      const lmAttMci = buildCislunarAttitude(uLos, moonPlane.basisZ);
-
-      return {
-        preset,
-        missionTimeSec: 12_450,
-        getSec: baseGetSec + 12_450,
-        moonPlane,
-        siteEpochLonRad: 0,
-        lmPosMciM,
-        lmVelMciMps,
-        lmAttMci,
-        csmPosMciM: csm.posMciM,
-        csmVelMciMps: csm.velMciMps,
-        csmAttMci: csm.attMci,
-        lmApsPropKg: 140,
-        lmRcsPropKg: 185,
-      };
+      // Eagle 120 m behind and below Columbia, closing at 0.9 m/s.
+      const pos = vecAdd(csm.posMciM, vecAdd(vecScale(uFwd, -110), vecScale(uR, -45)));
+      const los = vecNormalize(vecSub(csm.posMciM, pos), uFwd);
+      return bundle({ pos, vel: vecAddScaled(csm.velMciMps, los, 0.9) }, 140, 185, los);
     }
 
     case "ASCENT_LIFTOFF":
     case "ASCENT_FULL":
     default: {
-      // Surface-aligned CSM-107 Columbia positioned at optimal ~14.5 deg West lead angle at liftoff
-      const leadDeg = preset === "ASCENT_LIFTOFF" ? 14.5 : 8.5;
-      const csm = buildRetrogradeCircularOrbitMci(csmAltM, -leadDeg * DEG_TO_RAD, moonPlane);
       const siteBase = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
       const terrainZ = getSurfaceEnuZ(siteBase[0], siteBase[1], true);
-      const siteMci = tranquilityEnuToMoonInertial(
+      const site = tranquilityEnuToMoonInertial(
         [siteBase[0], siteBase[1], terrainZ - FOOTPAD_Z_BODY_M],
         ZERO_VEC3,
         IDENTITY_QUAT,
-        0,
-        moonPlane,
-        0
+        csm.tSec
       );
-
       return {
-        preset,
-        missionTimeSec: 0,
-        getSec: baseGetSec - (preset === "ASCENT_LIFTOFF" ? 0 : 120),
-        moonPlane,
-        siteEpochLonRad: 0,
-        lmPosMciM: siteMci.positionMciM,
-        lmVelMciMps: siteMci.velocityMciMps,
-        lmAttMci: siteMci.attitudeMci,
-        csmPosMciM: csm.posMciM,
-        csmVelMciMps: csm.velMciMps,
-        csmAttMci: csm.attMci,
-        lmApsPropKg: LM_ASCENT_SPEC.apsPropellantLoadedKg,
-        lmRcsPropKg: 245,
+        ...bundle(
+          { pos: site.positionMciM, vel: site.velocityMciMps },
+          LM_ASCENT_SPEC.apsPropellantLoadedKg,
+          245
+        ),
+        lmAttMci: site.attitudeMci,
       };
     }
   }

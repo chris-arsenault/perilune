@@ -54,8 +54,8 @@ export function overlaysForStage(stageId: MissionStageId): readonly StageOverlay
 
 export const TIME_SCALES: readonly number[] = [0.25, 1, 2, 4, 8, 16];
 
-/** Medium-high manual time-scale choices for multi-hour lunar orbital rendezvous stages (up to 256×). */
-export const MEDIUM_WARP_TIME_SCALES: readonly number[] = [1, 4, 16, 64, 256];
+/** Medium-high manual time-scale choices for multi-hour lunar orbital rendezvous and the surface stay. */
+export const MEDIUM_WARP_TIME_SCALES: readonly number[] = [1, 4, 32, 256, 1024];
 
 /** High-warp manual time-scale choices for multi-day cislunar transfer stages. */
 export const HIGH_WARP_TIME_SCALES: readonly number[] = [1, 8, 64, 512, 4096];
@@ -69,7 +69,7 @@ export function timeScalesForStage(
     maxTimeScale !== undefined && Number.isFinite(maxTimeScale) && maxTimeScale > 0
       ? maxTimeScale
       : getStageUiMeta(stageId).descriptor.maxTimeScale;
-  if (limit > 256) {
+  if (limit > 1024) {
     return HIGH_WARP_TIME_SCALES;
   }
   if (limit > 16) {

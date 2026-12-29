@@ -4278,7 +4278,7 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
     container.remove();
   });
 
-  it("renders ASCENT stage tab, switches cleanly, exposes 256× warp, auto-syncs DESCENT -> ASCENT without LOAD_STAGE, and supports cross-leg RESET", () => {
+  it("renders ASCENT stage tab, switches cleanly, exposes 1,024× warp, auto-syncs DESCENT -> ASCENT without LOAD_STAGE, and supports cross-leg RESET", () => {
     const mock = createMockSimClient();
     const mockRenderer = createMockRenderer();
 
@@ -4292,7 +4292,7 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
     expect(ascentBtn).not.toBeNull();
     expect(ascentBtn.textContent).toBe("ASCENT");
 
-    // Click ASCENT stage tab -> dispatches LOAD_STAGE with ASCENT_FULL and exposes 256× warp
+    // Click ASCENT stage tab -> dispatches LOAD_STAGE with ASCENT_FULL and exposes 1,024× warp
     act(() => {
       ascentBtn.click();
     });
@@ -4301,7 +4301,7 @@ describe("Stage 4: Lunar Ascent & Rendezvous (LUNAR_ASCENT_RENDEZVOUS) UI, Propu
       stageId: "LUNAR_ASCENT_RENDEZVOUS",
       preset: "ASCENT_FULL",
     });
-    expect(container.querySelector('[data-testid="btn-time-scale-256"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="btn-time-scale-1024"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="btn-time-scale-4096"]')).toBeNull();
 
     // Emit matching ASCENT READY & SNAPSHOT

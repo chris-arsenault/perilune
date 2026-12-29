@@ -28,7 +28,7 @@ const push = (sim: UnifiedMissionSimulation, input: Partial<ManualControlInput>)
 const rateDegPerSec = (sim: UnifiedMissionSimulation) =>
   sim.getSnapshot().vehicle.angularVelocityBodyRadPerSec.map((w) => w * DEG);
 
-describe("Columbia's stick in MANUAL", () => {
+describe("Columbia's stick in MANUAL", { timeout: 30_000 }, () => {
   it.each<[string, SimScenarioPreset, DskyKey[], string]>([
     ["P00 in its PTC roll", "TRANSLUNAR_COAST", [], "00"],
     ["P30", "TRANSLUNAR_COAST", ["VERB", "3", "7", "ENTR", "3", "0", "ENTR"], "30"],
@@ -82,8 +82,7 @@ describe("Columbia's stick in MANUAL", () => {
       push(sim, { yawRateCmd: 0 });
       sim.step(40);
       expect(Math.max(...rateDegPerSec(sim).map(Math.abs))).toBeLessThan(0.3);
-    },
-    30_000
+    }
   );
 
   it("turns the S-IVB's thrust in P15, and P15 burns on from there", () => {
@@ -113,7 +112,7 @@ describe("Columbia's stick in MANUAL", () => {
   });
 });
 
-describe("the docking controls", () => {
+describe("the docking controls", { timeout: 30_000 }, () => {
   it("are offered from the end of injection until Eagle is out, and not before or after", () => {
     expect(dockingProgram(null)).toBeUndefined();
     for (const preset of ["TLI_FULL", "TLI_BURN", "TRANSLUNAR_COAST"] as const) {

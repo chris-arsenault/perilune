@@ -1013,6 +1013,12 @@ AA_2:   CA      T6_SET
 # ---- T6RUPT: the next jets, or the end of the ascent burn ----
         ROUTINE ASCT6
 ASCT6_ENTRY:
+        # A timer that ran out while the autopilot worked is answered after it has set a new one. That
+        # one still has time on it: taking this for its end would run out the engine's time too
+        CA      TIME6
+        BZF     T6_DUE
+        RETURN
+T6_DUE:
         QXCH    I_RET1
         CA      T6_SET
         TS      I_TMP0

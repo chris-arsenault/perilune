@@ -216,6 +216,17 @@ describe("liftoff", () => {
     expect(flight.sim["descentComputer"].readAscentStageOutputs().engineOn).toBe(false);
   }, 60_000);
 
+  it("does not take a late jet-timer interrupt for the end of the burn", async () => {
+    const flight = start("ASCENT_LIFTOFF");
+    await flight.fly(lit, 60);
+    const { cpu } = flight.sim["descentComputer"];
+    for (let i = 0; i < 20; i++) {
+      cpu.requestInterrupt("T6RUPT");
+      flight.sim.step(0.13);
+    }
+    expect(flight.sim.getSnapshot().ascent!.apsThrustN).toBeGreaterThan(10_000);
+  }, 60_000);
+
   it("loses its steering when the LGC's jet commands are cut off", async () => {
     const flight = start("ASCENT_LIFTOFF");
     flight.spoilOutputs({ rcsChannel5: 0, rcsChannel6: 0 });

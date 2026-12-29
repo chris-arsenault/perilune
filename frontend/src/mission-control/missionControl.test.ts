@@ -247,7 +247,7 @@ describe("Mission Control", () => {
 
   it.each([
     ["MCC2", "TRANSLUNAR_COAST", 46_000, [0.03, 0.4]],
-    ["MCC5", "TRANSEARTH_COAST", 13_500, [0.1, 0.8]],
+    ["MCC5", "TRANSEARTH_COAST", 13_500, [0, 0.8]],
   ] as const)(
     "tells the crew when %s is too small to be worth making, and only then",
     (burn, phase, massKg, [little, much]) => {

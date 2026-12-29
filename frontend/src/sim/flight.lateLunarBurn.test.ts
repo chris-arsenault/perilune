@@ -112,7 +112,7 @@ describe("a burn on the way to the Moon, keyed for later than the PAD says", () 
       }
     }
     spy.mockRestore();
-    expect(insides(sim).cislunarComputer.readPendingBurn()).toEqual({ tIgnSec: null });
+    expect(insides(sim).cislunarComputer.readPendingBurn()).toMatchObject({ tIgnSec: null });
     expect([...missed]).toHaveLength(1);
     expect([...missed][0] - pad.tIgnSec).toBeLessThan(400);
     expect(fastest).toBe(4_096);

@@ -108,11 +108,9 @@ function platformTorque(directionEci: Vec3, nextEci: Vec3, platform: Mat3): Vec3
   return [keyed(x), keyed(y), keyed(z)];
 }
 
-const leastSpsBurnMps = (massKg: number) => (SHORTEST_SPS_BURN_SEC * SPS_ENGINE.thrustN) / massKg;
-
 /** Under half the least the SPS can give, a burn misses by more than leaving it out does. */
 const isTooSmallForSps = (plan: Solution, massKg: number) =>
-  plan.onTarget && plan.deltaVMps < 0.5 * leastSpsBurnMps(massKg);
+  plan.onTarget && plan.deltaVMps < (0.5 * SHORTEST_SPS_BURN_SEC * SPS_ENGINE.thrustN) / massKg;
 
 type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
@@ -221,8 +219,7 @@ export class MissionControl {
           FLIGHT_PLAN.mcc5Sec,
           () => targetEntryCorridor(state, FLIGHT_PLAN.mcc5Sec, massKg),
           // Judged by where the entry comes out: a small velocity error grows large on the way home
-          (plan) =>
-            plan.onTarget && plan.deltaVMps < leastSpsBurnMps(massKg) && entersWithinLeeway(state)
+          (plan) => isTooSmallForSps(plan, massKg) && entersWithinLeeway(state)
         );
         if (now >= FLIGHT_PLAN.mcc5Sec + AFTER_MIDCOURSE_SEC) this.#sendEntry(state);
         return;

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MOON_OMEGA, type DskyKey, type GroundMessage, type Vec3 } from "../contracts";
-import { ignitionTimeKeys } from "../crew";
+import { ignitionTimeKeys, SELECT_P00_KEYS, SELECT_P63_KEYS } from "../crew";
+import { FSW_ERASABLE } from "../fsw";
 import {
   getMoonStateEci,
   LUNAR_EQUATOR_FRAME,
@@ -235,4 +236,52 @@ describe("powered descent is flown by the LGC from Mission Control's uplink and 
     expect(seen.has("PDI — POWERED DESCENT IGNITION")).toBe(true);
     expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
   }, 180_000);
+
+  /** Fly down, and leave P63 `beforeSec` before ignition. With `again`, select it once more. */
+  function flyLeavingP63(beforeSec: number, again: boolean, alarm = 0) {
+    const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+    const step = sim.step.bind(sim);
+    const type = (keys: readonly DskyKey[]) => {
+      for (const key of keys) {
+        sim.handleCommand({ type: "DSKY_KEY", key });
+        step(0.2);
+      }
+    };
+    let left = false;
+    sim.step = (dtSec: number) => {
+      const { inP63, tIgnSec } = sim["descentComputer"].readDescentPreparation();
+      const nowSec = sim.getSnapshot().vehicle.missionTimeSec;
+      if (!left && inP63 && nowSec > tIgnSec - beforeSec) {
+        left = true;
+        const { erasable } = sim["descentComputer"].cpu.memory;
+        if (alarm) erasable[FSW_ERASABLE.LAST_ALARM] = alarm;
+        type(SELECT_P00_KEYS);
+        step(1);
+        if (again) type(SELECT_P63_KEYS);
+      }
+      return step(dtSec);
+    };
+    return flyDown(undefined, sim);
+  }
+
+  it("does not say the descent is off when the crew leaves P63 and selects it again", () => {
+    const { seen, snap } = flyLeavingP63(120, true);
+    expect(seen.get("P63 ENDED BEFORE IGNITION")).toMatch(/crew left P63/);
+    expect(seen.has("NO POWERED DESCENT")).toBe(false);
+    expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
+  }, 180_000);
+
+  it.each([
+    ["in orbit", 120],
+    ["after the handoff", 6],
+  ])(
+    "does not blame an alarm that happens to be up when the crew leaves P63: %s",
+    (_, beforeSec) => {
+      const { seen, snap } = flyLeavingP63(beforeSec, false, 0o1202);
+      expect(seen.get("P63 ENDED BEFORE IGNITION")).toMatch(/crew left P63/);
+      expect(seen.get("NO POWERED DESCENT")).toMatch(/crew left P63/);
+      expect(snap.vehicle.dps.thrustN).toBe(0);
+    },
+    180_000
+  );
 });

@@ -308,6 +308,8 @@ export function readDescentPreparation(cpu: AgcCpu): {
   readonly hasLandingSite: boolean;
   /** P63 is selected and has not lit the engine yet. */
   readonly inP63: boolean;
+  /** An ignition time is loaded. The LGC drops it when it gives up P63 itself. */
+  readonly hasIgnitionTime: boolean;
   /** Keyed ignition time (s). */
   readonly tIgnSec: number;
   /** Average-G navigation is running and P63 is counting down to ignition. */
@@ -318,6 +320,7 @@ export function readDescentPreparation(cpu: AgcCpu): {
     hasStateVector: e[ORBIT_NAV_ERASABLE.HAVE_SV] !== 0,
     hasLandingSite: e[ORBIT_NAV_ERASABLE.HAVE_LS] !== 0,
     inP63: e[ORBIT_NAV_ERASABLE.P63_PH] !== 0,
+    hasIgnitionTime: e[FSW_ERASABLE.HAVE_TIG] !== 0,
     tIgnSec: fromAgcDP(e[FSW_ERASABLE.EXT_TIG_HI], e[FSW_ERASABLE.EXT_TIG_LO]) / 100,
     averageG: e[ORBIT_NAV_ERASABLE.P63_PH] === P63_STAGE.AVERAGE_G,
   };

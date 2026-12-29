@@ -34,5 +34,8 @@ export function programAlarmMeaning(code: number): ProgramAlarmMeaning {
   );
 }
 
+/** Alarms with which the LGC gives up P63. Any other alarm leaves the program running. */
+export const P63_REFUSAL_ALARMS: ReadonlySet<number> = new Set([0o1410, 0o1703]);
+
 /** Alarm codes are read as four octal digits. */
 export const formatAlarmCode = (code: number): string => code.toString(8).padStart(4, "0");

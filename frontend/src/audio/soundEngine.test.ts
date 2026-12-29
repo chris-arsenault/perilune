@@ -236,7 +236,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(phaseToSoundtrackStage("P68_LANDED")).toBe("descent-tranquility");
 
     const tracks = Object.values(SOUNDTRACK_TRACKS);
-    expect(tracks).toHaveLength(13);
+    expect(tracks).toHaveLength(14);
     expect(APOLLO11_MISSION_RIG_DOCUMENT).toContain("Voltaflora project 1");
     for (const track of tracks) {
       expect(track.sourceDoc).toBe("apollo11-mission.vf.txt");
@@ -250,28 +250,28 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       title: "Tranquility Liftoff",
       sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
-      bpm: 88,
+      bpm: 114,
     });
     expect(SOUNDTRACK_TRACKS["ascent-rendezvous"]).toMatchObject({
       id: "ascent-rendezvous",
       title: "Columbia Rendezvous",
       sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
-      bpm: 70,
+      bpm: 94,
     });
     expect(SOUNDTRACK_TRACKS["return-reentry"]).toMatchObject({
       id: "return-reentry",
       title: "Homeward Plasma",
       sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "TEI_REENTRY_SPLASHDOWN",
-      bpm: 84,
+      bpm: 112,
     });
     expect(SOUNDTRACK_TRACKS["return-splashdown"]).toMatchObject({
       id: "return-splashdown",
       title: "Pacific Homecoming",
       sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "TEI_REENTRY_SPLASHDOWN",
-      bpm: 66,
+      bpm: 100,
     });
   });
 
@@ -397,8 +397,8 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       SM_JETTISON: "return-reentry",
       ENTRY_INTERFACE: "return-reentry",
       ENTRY_PLASMA: "return-reentry",
-      DROGUE_DEPLOY: "return-splashdown",
-      MAIN_CHUTES: "return-splashdown",
+      DROGUE_DEPLOY: "return-canopy",
+      MAIN_CHUTES: "return-canopy",
       SPLASHDOWN: "return-splashdown",
     };
     for (const [phase, expectedTrack] of Object.entries(expectedPhaseMap) as [
@@ -435,14 +435,14 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
       title: "Translunar Drift",
       sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "CISLUNAR_LOI",
-      bpm: 66,
+      bpm: 78,
     });
     expect(SOUNDTRACK_TRACKS["cislunar-loi"]).toMatchObject({
       id: "cislunar-loi",
       title: "Far Side Capture",
       sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "CISLUNAR_LOI",
-      bpm: 82,
+      bpm: 106,
     });
     expect(phaseToSoundtrackStage("TLI_BURN")).toBe("launch-climb");
     expect(phaseToSoundtrackStage("TDE_DOCKING")).toBe("cislunar-coast");
@@ -1203,8 +1203,8 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(phaseToSoundtrackStage("SM_JETTISON")).toBe("return-reentry");
     expect(phaseToSoundtrackStage("ENTRY_INTERFACE")).toBe("return-reentry");
     expect(phaseToSoundtrackStage("ENTRY_PLASMA")).toBe("return-reentry");
-    expect(phaseToSoundtrackStage("DROGUE_DEPLOY")).toBe("return-splashdown");
-    expect(phaseToSoundtrackStage("MAIN_CHUTES")).toBe("return-splashdown");
+    expect(phaseToSoundtrackStage("DROGUE_DEPLOY")).toBe("return-canopy");
+    expect(phaseToSoundtrackStage("MAIN_CHUTES")).toBe("return-canopy");
     expect(phaseToSoundtrackStage("SPLASHDOWN")).toBe("return-splashdown");
 
     const engine = new PeriluneSoundEngine();
@@ -1408,7 +1408,7 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
         })
       )
     );
-    expect(engine.getState().activeStage).toBe("return-splashdown");
+    expect(engine.getState().activeStage).toBe("return-canopy");
     expect(blackoutEndSpy).toHaveBeenCalledTimes(1);
     expect(drogueSpy).toHaveBeenCalledTimes(1);
 
@@ -1794,9 +1794,9 @@ function makeMockRig(): {
 }
 
 describe("Voltaflora real Dynamic Modular Rig validation", () => {
-  it("parses APOLLO11_MISSION_RIG_DOCUMENT through real createRig, verifies all 13 states, bench items, transitions, cue, 4 layers, and Tier-1 macros", () => {
+  it("parses APOLLO11_MISSION_RIG_DOCUMENT through real createRig, verifies all 14 states, bench items, transitions, cue, 4 layers, and Tier-1 macros", () => {
     const trackIds = Object.keys(SOUNDTRACK_TRACKS) as SoundtrackTrackId[];
-    expect(trackIds).toHaveLength(13);
+    expect(trackIds).toHaveLength(14);
 
     const calmCoast = makeAudioTestSnapshot(
       120_000,
@@ -1912,7 +1912,13 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
       expect(listed.cues).toContain("milestone_bloom");
       expect(listed.bench.sketch).toEqual(trackIds.slice(1));
       expect(listed.bench.fx).toEqual(["tranquil_hall", "orbit_echo", "radar_echo"]);
-      expect(listed.transitions).toEqual(["smooth", "staged_burn", "staged_coast", "layer_glide"]);
+      expect(listed.transitions).toEqual([
+        "smooth",
+        "staged_burn",
+        "staged_coast",
+        "layer_glide",
+        "arrival",
+      ]);
 
       // Verify zero cross-boundary Map lines targeting console strips.*/summer.* so Voltaflora's
       // canSplitConsole(g) stays true and Send A/B reverb & delay tails never cut off on Inst 1 swaps.
@@ -1939,7 +1945,7 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
       }
 
       // Each state owns a complete score and a distinct voicing for each role.
-      const patches = [new Set<string>(), new Set<string>(), new Set<string>()];
+      const patches = [new Set<string>(), new Set<string>(), new Set<string>(), new Set<string>()];
       for (const trackId of trackIds) {
         expect(() => rig.state(trackId)).not.toThrow();
         const snapState = rig.snapshot();
@@ -1948,7 +1954,7 @@ describe("Voltaflora real Dynamic Modular Rig validation", () => {
         expect(snapState.loop).toEqual([1, 16]);
         const sequence = trackId === "launch-ascent" ? "$base" : trackId;
         expect(snapState.slots.sequence).toBe(sequence);
-        for (const slot of [1, 2, 3] as const) {
+        for (const slot of [1, 2, 3, 4] as const) {
           const voice = snapState.slots.inst[slot]!;
           expect(voice.notes).toBe(sequence);
           patches[slot - 1].add(voice.patch);
@@ -2240,7 +2246,7 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     engine.updateFromSnapshot(reentryClearSnap);
     expect(rigMock.set).not.toHaveBeenCalled();
 
-    // Continuous milestone transition into SPLASHDOWN (`staged_coast` -> 2 bars):
+    // Continuous milestone transition into SPLASHDOWN (`arrival` -> 2 bars):
     // calls layer(high_thrust, false) BEFORE state("return-splashdown") and DEFERS milestone_bloom until 2 bars finish!
     callSequence.length = 0;
     rigMock.cue.mockClear();
@@ -2265,7 +2271,7 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     expect(rigMock.cue).not.toHaveBeenCalled();
     expect(engine.getState().activeRigLayers).toEqual([]);
 
-    // After 2 bars, deferred milestone_bloom fires ONCE cleanly without cancelling staged_coast!
+    // After 2 bars, deferred milestone_bloom fires ONCE cleanly without cancelling the hall transition!
     factoryOpts[0].onBar?.(3);
     expect(rigMock.cue).not.toHaveBeenCalled();
     fakeNowMs = 4000;

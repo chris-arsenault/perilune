@@ -549,7 +549,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Sound",
         paragraphs: [
-          "Perilune pairs a live real-time Voltaflora Dynamic Modular Rig—synthesizing 13 continuous mission states across all five Apollo 11 legs with staggered multi-bar transitions, reversible telemetry layers (High Thrust, 1202 Alarm, Lunar LOS, Comm Blackout), milestone blooms, and real-time macros over unbroken reverb and delay tails—with procedural Web Audio SFX: DSKY keypad tones, 1202/1201 caution warbles, F-1/J-2/SPS/DPS/APS engine shudders, RCS puffs, staging, docking latches, hypersonic plasma roar, S-band blackout static/AOS, drogue & main parachute blooms, and Pacific splashdown.",
+          "Voltaflora plays 14 live arrangements across the five legs of the mission. Listen for the launch melody in the lunar landing fanfare and again at splashdown. A quieter passage covers the parachute descent.",
+          "Thrust, computer alarms, lunar signal loss and reentry blackout change the instruments as you fly. Echoes and reverb carry across transitions. The music dips when a radio recording plays.",
+          "Procedural effects include DSKY keys, alarms, engine vibration, staging, radar lock, docking, plasma roar, blackout static, parachutes and splashdown.",
           "Browsers keep a page silent until you click or press something. After that you can toggle music (BGM) and effects (SFX) separately, or mute everything.",
         ],
       },

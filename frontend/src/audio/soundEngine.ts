@@ -1,14 +1,14 @@
 /**
  * Perilune Procedural Web Audio SFX & Live Voltaflora Dynamic Modular Rig Engine.
  *
- * - Synthesizes all 13 Apollo 11 mission soundtrack states live in real time from a
+ * - Synthesizes all 14 Apollo 11 mission soundtrack states live in real time from a
  *   single unified Voltaflora Dynamic Modular Rig (`apollo11-mission.vf.txt`) via
  *   `voltaflora/rig` (`createRig`), featuring:
  *   - 3-tier modular hierarchy: continuous Tier-1 macro glides (`rig.A`, `rig.B`,
  *     `2/bassRig.A`, `3/arpRig.A`), Tier-2 musical/pattern/tempo/mixer shifts, and
  *     Tier-3 Bench swaps of full 16-bar sketches, instruments and cue-specific
  *     echoes, with a shared shimmer reverb across transitions.
- *   - 13 continuous named states across all 5 Apollo 11 stages (`launch-ascent` through
+ *   - 14 continuous named states across all 5 Apollo 11 stages (`launch-ascent` through
  *     `return-splashdown`), orchestrated by multi-bar staggered Transition profiles.
  *   - 4 reversible stackable telemetry Layers (`high_thrust`, `program_alarm`,
  *     `lunar_los`, `comm_blackout`) plus orthogonal `milestone_bloom` Cue swells.
@@ -77,8 +77,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "LAUNCH_TLI",
     phases: ["PRE_LAUNCH", "S1C_BOOST"],
-    mood: "Heroic warm analog pulse — LC-39A liftoff & Max-Q",
-    bpm: 96,
+    mood: "Detuned brass, a rolling bass line and a deep filtered kick",
+    bpm: TRACK_RIG_BASELINES["launch-ascent"].bpm,
   },
   "launch-climb": {
     id: "launch-climb",
@@ -87,8 +87,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     primaryStage: "LAUNCH_TLI",
     phases: ["S2_BOOST", "S4B_BOOST", "TLI_BURN"],
     reusableFor: ["TLI"],
-    mood: "Soaring high-altitude shimmer — S-II & S-IVB vacuum climb",
-    bpm: 86,
+    mood: "Plucked wire and a rising harmony over the climb",
+    bpm: TRACK_RIG_BASELINES["launch-climb"].bpm,
   },
   "launch-orbit": {
     id: "launch-orbit",
@@ -96,8 +96,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "LAUNCH_TLI",
     phases: ["EARTH_ORBIT"],
-    mood: "Luminous weightless ambient — 185 km Earth Parking Orbit",
-    bpm: 68,
+    mood: "FM bells over a distant choir in Earth orbit",
+    bpm: TRACK_RIG_BASELINES["launch-orbit"].bpm,
   },
   "cislunar-coast": {
     id: "cislunar-coast",
@@ -113,8 +113,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
       "TRANSEARTH_COAST",
     ],
     reusableFor: ["TRANSEARTH_COAST"],
-    mood: "Deep-space cislunar drift — TD&E, 73h Translunar & 60h Transearth coasts",
-    bpm: 66,
+    mood: "Interlocking string plucks and drifting vowels",
+    bpm: TRACK_RIG_BASELINES["cislunar-coast"].bpm,
   },
   "cislunar-loi": {
     id: "cislunar-loi",
@@ -122,8 +122,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "CISLUNAR_LOI",
     phases: ["LOI_BURN", "LUNAR_ORBIT", "DOI_BURN"],
-    mood: "Focused retrograde lunar capture — LOI-1, Lunar Orbit & DOI",
-    bpm: 82,
+    mood: "Metallic retrograde pulse and a syncopated press",
+    bpm: TRACK_RIG_BASELINES["cislunar-loi"].bpm,
   },
   "descent-braking": {
     id: "descent-braking",
@@ -131,8 +131,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "POWERED_DESCENT",
     phases: ["PRE_PDI", "P63_BRAKING"],
-    mood: "Soothing deep-space braking drift — P63 Powered Descent",
-    bpm: 72,
+    mood: "Vowel swells and glassy ranging pulses",
+    bpm: TRACK_RIG_BASELINES["descent-braking"].bpm,
   },
   "descent-approach": {
     id: "descent-approach",
@@ -140,8 +140,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "POWERED_DESCENT",
     phases: ["P64_APPROACH"],
-    mood: "Steady focused pulse — P64 pitchover & visual approach",
-    bpm: 82,
+    mood: "Cross-rhythms under a plucked descent sequence",
+    bpm: TRACK_RIG_BASELINES["descent-approach"].bpm,
   },
   "descent-terminal": {
     id: "descent-terminal",
@@ -150,8 +150,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     primaryStage: "POWERED_DESCENT",
     phases: ["P65_AUTO_LAND", "P66_TERMINAL", "ABORT"],
     reusableFor: ["LAUNCH_TLI:ABORT"],
-    mood: "Focused tactile tension — P65/P66 final hover & cross-stage abort cue",
-    bpm: 92,
+    mood: "Short radar echoes over a pounding hover rhythm",
+    bpm: TRACK_RIG_BASELINES["descent-terminal"].bpm,
   },
   "descent-tranquility": {
     id: "descent-tranquility",
@@ -160,8 +160,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     primaryStage: "POWERED_DESCENT",
     phases: ["P68_LANDED", "SURFACE_STAY"],
     reusableFor: ["SURFACE_STAY"],
-    mood: "Serene luminous stillness — Sea of Tranquility touchdown & surface stay",
-    bpm: 64,
+    mood: "D-major landing fanfare answered by a choir",
+    bpm: TRACK_RIG_BASELINES["descent-tranquility"].bpm,
   },
   "ascent-liftoff": {
     id: "ascent-liftoff",
@@ -169,8 +169,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
     phases: ["ASCENT_BURN", "CSI_BURN", "CDH_BURN", "TPI_BURN"],
-    mood: "Propulsive lunar liftoff & rendezvous burns — P12 Ascent, CSI, CDH & 26.6° TPI",
-    bpm: 88,
+    mood: "Brass calls and bright plucks over a climbing pulse",
+    bpm: TRACK_RIG_BASELINES["ascent-liftoff"].bpm,
   },
   "ascent-rendezvous": {
     id: "ascent-rendezvous",
@@ -178,8 +178,8 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
     phases: ["ASCENT_ORBIT", "TPF_BRAKING", "LUNAR_DOCKING", "DOCKED_LUNAR_ORBIT"],
-    mood: "Weightless lunar-orbit closing shimmer — coelliptic coast, TPF & hard dock",
-    bpm: 70,
+    mood: "Transponder bells answered by a plucked string",
+    bpm: TRACK_RIG_BASELINES["ascent-rendezvous"].bpm,
   },
   "return-reentry": {
     id: "return-reentry",
@@ -187,17 +187,26 @@ export const SOUNDTRACK_TRACKS: Readonly<Record<SoundtrackTrackId, SoundtrackMet
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "TEI_REENTRY_SPLASHDOWN",
     phases: ["TEI_BURN", "MCC_RETURN_BURN", "SM_JETTISON", "ENTRY_INTERFACE", "ENTRY_PLASMA"],
-    mood: "Driving trans-earth escape & hypersonic plasma tension — TEI, SM Sep & Entry",
-    bpm: 84,
+    mood: "Folded bass and heavy industrial drums through entry",
+    bpm: TRACK_RIG_BASELINES["return-reentry"].bpm,
+  },
+  "return-canopy": {
+    id: "return-canopy",
+    title: "Under the Ringsails",
+    sourceDoc: "apollo11-mission.vf.txt",
+    primaryStage: "TEI_REENTRY_SPLASHDOWN",
+    phases: ["DROGUE_DEPLOY", "MAIN_CHUTES"],
+    mood: "Falling glass and distant voices as the parachutes open",
+    bpm: TRACK_RIG_BASELINES["return-canopy"].bpm,
   },
   "return-splashdown": {
     id: "return-splashdown",
     title: "Pacific Homecoming",
     sourceDoc: "apollo11-mission.vf.txt",
     primaryStage: "TEI_REENTRY_SPLASHDOWN",
-    phases: ["DROGUE_DEPLOY", "MAIN_CHUTES", "SPLASHDOWN"],
-    mood: "Warm triumphant Pacific recovery — drogues, 3× Ringsails & splashdown",
-    bpm: 66,
+    phases: ["SPLASHDOWN"],
+    mood: "Launch theme reprised in brass and bells over Pacific swells",
+    bpm: TRACK_RIG_BASELINES["return-splashdown"].bpm,
   },
 };
 

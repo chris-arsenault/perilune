@@ -142,7 +142,12 @@ BA_OFF_AXIS:
 BA_OFF_ABS:
         COM
 BA_OFF_CMP:
+        TS      I_TMP2                  # Skips on overflow: exactly 180 deg, stored as 0
+        TCF     BA_OFF_MAX
+        CA      BA_MOST
         TS      I_TMP2
+BA_OFF_MAX:
+        CA      I_TMP2
         SU      ATT_OFF
         BZMF    BA_OFF_NEXT
         CA      I_TMP2
@@ -279,6 +284,7 @@ BA_ONE:         DEC     1
 BA_TWO:         DEC     2
 BA_FOUR:        DEC     4
 BA_128:         DEC     128
+BA_MOST:        DEC     16383
 BA_90DEG:       DEC     8192
 BAM_90DEG:      DEC     -8192
 ${ship.constants}BA_FULL:        DEC     4096            # 45 deg, so that no sum overflows

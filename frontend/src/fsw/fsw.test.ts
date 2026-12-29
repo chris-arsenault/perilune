@@ -7,6 +7,7 @@ import {
   AgcChannelIds,
   type DskyKey,
   type ManeuverPad,
+  type Vec3,
 } from "../contracts";
 import {
   buildColossusCislunarRom,
@@ -1009,6 +1010,38 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     expect(Math.abs(pulses * 0.0585 - 5)).toBeLessThan(0.5);
     expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
   });
+
+  it("ignites only with every gimbal within 5 degrees of its keyed angle", () => {
+    const keyed = coasting(TIG_SEC - 200);
+    keyed.key(maneuverPadKeys(pad));
+    const loaded = [
+      ...[E.EXT_TIG_HI, E.EXT_TIG_LO, E.EXT_CDUX, E.EXT_CDUY, E.EXT_CDUZ, E.EXT_VG_HI, E.EXT_VG_LO],
+      ...[E.HAVE_TIG, E.HAVE_ATT, E.HAVE_VG, E.PROG_ID, E.SUBPHASE],
+    ];
+    /** Hold Columbia this far off from 2 s before ignition until it is 3 s too late. */
+    const wait = (offDeg: Vec3) => {
+      const c = coasting(TIG_SEC - 2);
+      for (const cell of loaded) c.e[cell] = keyed.e[cell];
+      offDeg.forEach((deg, i) => {
+        const counts = Math.round((deg * 32_768) / 360);
+        c.cpu.setInputCounter(AgcAddr.CDUX + i, (c.e[E.EXT_CDUX + i] + counts) & 0o77777);
+      });
+      for (let i = 0; i < 60 && !c.burning(); i++) c.seconds(0.1);
+      return [offDeg, c.burning(), c.e[E.LAST_ALARM]];
+    };
+    for (const deg of [6, -6, 180]) {
+      for (const offDeg of [
+        [deg, 0, 0],
+        [0, deg, 0],
+        [0, 0, deg],
+      ] as Vec3[]) {
+        expect(wait(offDeg)).toEqual([offDeg, false, 0o1703]);
+      }
+    }
+    for (const deg of [4.5, -4.5]) {
+      expect(wait([deg, deg, deg])).toEqual([[deg, deg, deg], true, 0]);
+    }
+  }, 30_000);
 
   it("does not ignite without all three loads", () => {
     const c = coasting(TIG_SEC - 40);

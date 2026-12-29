@@ -1,4 +1,4 @@
-/** An LGC on its own in lunar orbit, with a ship that is always turned the way it commands. */
+/** An LGC on its own in lunar orbit, with a ship turned the way it commands, or off by a fixed angle. */
 
 import { fromAgcDP, type AgcCpu } from "../agc";
 import type { DskyKey, LgcUplink, Vec3, VehicleState6Dof } from "../contracts";
@@ -44,6 +44,8 @@ export class LgcBench {
   readonly #vehicle: VehicleState6Dof;
   /** A landing probe has touched the ground. */
   contactLight = false;
+  /** How far the outer, inner and middle gimbals stay from where the LGC wants them (deg). */
+  gimbalOffDeg: Vec3 = [0, 0, 0];
 
   /** `orbit` gives the true state; the platform is aligned with the landing site at `alignSec`. */
   constructor(
@@ -96,7 +98,12 @@ export class LgcBench {
   sense(pipaPulses: Vec3 = [0, 0, 0]): void {
     const angle = (addr: number) => (this.memory[addr] * 2 * Math.PI) / 32_768;
     const { CDUX_CMD, CDUY_CMD, CDUZ_CMD } = FSW_ERASABLE;
-    const gimbalAnglesRad: Vec3 = [angle(CDUX_CMD), angle(CDUY_CMD), angle(CDUZ_CMD)];
+    const [offX, offY, offZ] = this.gimbalOffDeg.map((deg) => (deg * Math.PI) / 180);
+    const gimbalAnglesRad: Vec3 = [
+      angle(CDUX_CMD) + offX,
+      angle(CDUY_CMD) + offY,
+      angle(CDUZ_CMD) + offZ,
+    ];
     const { imu } = this.#vehicle;
     const { contactLight } = this;
     this.lgc.pushSensors(
@@ -142,10 +149,11 @@ export class LgcBench {
   checkpoint(): () => void {
     const cpu = saveFields(this.cpu);
     const memory = saveFields(this.cpu.memory);
-    const { contactLight } = this;
+    const { contactLight, gimbalOffDeg } = this;
     const { engineStop } = this.lgc.switches.input;
     return () => {
       this.contactLight = contactLight;
+      this.gimbalOffDeg = gimbalOffDeg;
       this.lgc.switches.input.engineStop = engineStop;
       restoreFields(this.cpu, cpu);
       restoreFields(this.cpu.memory, memory);

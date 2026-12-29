@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { fromAgc15 } from "../agc";
-import type { DskyKey, ManeuverPad } from "../contracts";
+import { AgcChannelIds, type DskyKey, type ManeuverPad, type Vec3 } from "../contracts";
 import {
   ignitionTimeKeys,
   maneuverPadKeys,
@@ -160,6 +160,76 @@ describe("the LGC and the descent engine around ignition", () => {
       expect(b.memory[ORBIT_NAV_ERASABLE.LANDED_OK]).not.toBe(0);
       expect(b.memory[FSW_ERASABLE.DSKY_OPRERR]).toBe(0);
       expect(b.engineOn).toBe(false);
+    },
+    TIMEOUT_MS
+  );
+});
+
+describe("the LGC lights the engine only when Eagle points the right way", () => {
+  /** Each gimbal in turn off by `deg`, the others on target. */
+  const oneOff = (deg: number): Vec3[] => [
+    [deg, 0, 0],
+    [0, deg, 0],
+    [0, 0, deg],
+  ];
+
+  it.each([
+    { program: 40, start: () => inP40(1.4) },
+    { program: 63, start: () => inP63(1.4) },
+  ])(
+    "to 5 degrees on every gimbal in P$program",
+    ({ program, start }) => {
+      const b = start();
+      const goBack = b.checkpoint();
+      /** Hold Eagle this far off until it is 3 s too late. Were the jets on at any time? */
+      const wait = (offDeg: Vec3): boolean => {
+        goBack();
+        b.gimbalOffDeg = offDeg;
+        let turning = false;
+        for (let i = 0; i < 52; i++) {
+          b.run(0.1);
+          turning ||= b.cpu.getChannel(AgcChannelIds.CHAN_PYJETS) !== 0;
+          turning ||= b.cpu.getChannel(AgcChannelIds.CHAN_ROLLJETS) !== 0;
+          if (b.engineOn) break;
+        }
+        return turning;
+      };
+      for (const offDeg of [
+        [4.5, 4.5, 4.5],
+        [-4.5, -4.5, -4.5],
+      ] as const) {
+        wait(offDeg);
+        expect([offDeg, b.engineOn]).toEqual([offDeg, true]);
+        expect(b.lgc.readProgramState().progId).toBe(program);
+      }
+      // 180 degrees is as far as an angle goes, and one count more than a word holds
+      for (const offDeg of [...oneOff(6), ...oneOff(-6), ...oneOff(180), [180, 180, 0] as Vec3]) {
+        const turning = wait(offDeg);
+        const { alarmCode } = b.lgc.readProgramState();
+        expect([offDeg, b.engineOn, alarmCode, turning]).toEqual([offDeg, false, 0o1703, true]);
+      }
+    },
+    TIMEOUT_MS
+  );
+});
+
+describe("the DSKY takes keys as fast as they come", () => {
+  it(
+    "whatever the computer is doing when the first one is pressed",
+    () => {
+      const b = new LgcBench(columbiaAt, 365_800, FLIGHT_PLAN.landingSec);
+      b.run(1);
+      const goBack = b.checkpoint();
+      const lost: number[] = [];
+      for (let offset = 0; offset < CYCLE_MCT; offset += SWEEP_STEP_MCT) {
+        goBack();
+        b.lgc.advanceMcts(offset + 1);
+        for (const key of ["VERB", "1", "6", "NOUN", "3", "2"] as const) b.lgc.pressDskyKey(key);
+        b.run(0.1);
+        const { DSKY_VERB, DSKY_NOUN } = FSW_ERASABLE;
+        if (b.memory[DSKY_VERB] !== 16 || b.memory[DSKY_NOUN] !== 32) lost.push(offset);
+      }
+      expect(lost).toEqual([]);
     },
     TIMEOUT_MS
   );

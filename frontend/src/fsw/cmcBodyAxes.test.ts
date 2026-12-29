@@ -87,4 +87,22 @@ describe("the CMC autopilot's errors and rates are about Columbia's own axes", (
     expect(coasting.left).toBe(8_192);
     expect(run(true, [0, 0, 0], [0, 0, 0], wanted).error[1]).toBe(4_096);
   });
+
+  it("takes a gimbal exactly 180 degrees off as the largest error, not as none", () => {
+    for (const axis of [0, 1, 2]) {
+      for (const from of [0, -180, 45]) {
+        const only = (deg: number): Vec3 => [
+          axis === 0 ? deg * DEG : 0,
+          axis === 1 ? deg * DEG : 0,
+          axis === 2 ? deg * DEG : 0,
+        ];
+        const now = only(from);
+        const wanted = only(from + 180);
+        const slow = run(false, now, now, wanted);
+        expect(slow.left, `gimbal ${axis} from ${from}`).toBe(16_383);
+        expect(Math.hypot(...slow.error), `gimbal ${axis} from ${from}`).toBeGreaterThan(1_536 - 5);
+        expect(Math.hypot(...run(true, now, now, wanted).error)).toBeGreaterThan(4_090);
+      }
+    }
+  });
 });

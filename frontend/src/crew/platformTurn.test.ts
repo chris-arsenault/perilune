@@ -29,11 +29,15 @@ it("marks nothing from a ship that never steadies, and keeps asking the CMC to h
   expect(did).toEqual(["HOLD", "HOLD", "HOLD", "HOLD"]);
 });
 
-it("sights again only when the turn is over, or at once if somebody else had the ship", () => {
+it("sights again only when the turn is over", () => {
   const turn = new PlatformTurn();
   run(turn, 0, 25, () => true);
+  expect(turn.isFirstSighting).toBe(true);
   turn.turnKeyed(25, 200);
+  expect(turn.isFirstSighting).toBe(false);
   expect(run(turn, 26, 224, () => true)).toEqual([]);
-  turn.lookAgain();
-  expect(run(turn, 100, 125, () => true)).toHaveLength(3);
+  expect(run(turn, 225, 250, () => true).map(([, step]) => step)).toEqual([
+    "FIRST_MARK",
+    "SECOND_MARK",
+  ]);
 });

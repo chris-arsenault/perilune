@@ -30,9 +30,16 @@ export class PadBook {
       this.#descent = message;
     } else if (message.kind === "ASCENT_PAD") {
       this.#ascent = message;
+    } else if (message.kind === "NO_DESCENT") {
+      this.#descent = null;
     } else if (message.kind === "ENTRY_PAD") {
       this.#entry = message;
     }
+  }
+
+  /** Another burn has changed the orbit the descent PAD was worked out for. */
+  public dropDescent(): void {
+    this.#descent = null;
   }
 
   public get descent(): DescentPad | null {

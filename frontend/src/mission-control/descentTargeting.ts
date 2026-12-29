@@ -3,6 +3,7 @@
 import {
   MOON_RADIUS,
   PDI_MAX_ALTITUDE_M,
+  PDI_MIN_ALTITUDE_M,
   type DescentPad,
   type LgcUplink,
   type NoDescentMessage,
@@ -45,9 +46,15 @@ function passingDistanceM(s: TrajectoryState): number {
   return Math.abs(positionEnuM[1] - (positionEnuM[0] * velocityEnuMps[1]) / velocityEnuMps[0]);
 }
 
-/** The next time the orbit brings the landing site within the ignition range. */
-function ignitionPoint(start: TrajectoryState): TrajectoryState | null {
+/**
+ * The next time the orbit brings the landing site within the ignition range, and the lowest it
+ * comes on the way there (m).
+ */
+function ignitionPoint(
+  start: TrajectoryState
+): { readonly point: TrajectoryState; readonly lowestM: number } | null {
   let before = start;
+  let lowestM = lunarAltitudeM(start);
   let rangeBefore = rangeToSiteM(start);
   for (let t = SEARCH_STEP_SEC; t <= SEARCH_SEC; t += SEARCH_STEP_SEC) {
     const after = coastTo(before, start.tSec + t);
@@ -62,8 +69,9 @@ function ignitionPoint(start: TrajectoryState): TrajectoryState | null {
         else hi = mid;
       }
       const point = coastTo(before, hi);
-      return passingDistanceM(point) <= MAX_PASSING_DISTANCE_M ? point : null;
+      return passingDistanceM(point) <= MAX_PASSING_DISTANCE_M ? { point, lowestM } : null;
     }
+    lowestM = Math.min(lowestM, lunarAltitudeM(after));
     before = after;
     rangeBefore = range;
   }
@@ -72,10 +80,13 @@ function ignitionPoint(start: TrajectoryState): TrajectoryState | null {
 
 /** The PAD for powered descent, or why this orbit does not lead to one. */
 export function descentPad(state: TrajectoryState): DescentPad | NoDescentMessage {
-  const start = ignitionPoint(state);
-  if (!start) return { kind: "NO_DESCENT", altitudeM: null };
+  const found = ignitionPoint(state);
+  if (!found) return { kind: "NO_DESCENT", altitudeM: null };
+  if (found.lowestM < 0) return { kind: "NO_DESCENT", altitudeM: found.lowestM };
+  const start = found.point;
   const altitudeM = lunarAltitudeM(start);
-  if (altitudeM > PDI_MAX_ALTITUDE_M) return { kind: "NO_DESCENT", altitudeM };
+  if (altitudeM > PDI_MAX_ALTITUDE_M || altitudeM < PDI_MIN_ALTITUDE_M)
+    return { kind: "NO_DESCENT", altitudeM };
   return {
     kind: "DESCENT_PAD",
     tIgnSec: start.tSec,

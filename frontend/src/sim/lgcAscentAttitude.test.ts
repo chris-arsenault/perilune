@@ -70,10 +70,12 @@ describe("the ascent stage's autopilot from any attitude", () => {
       const endSec = snap.simTimeSec + 1_300;
       let peakRateDeg = 0;
       for (let i = 1; !done && snap.simTimeSec < endSec; i++) {
+        const beforeSec = snap.simTimeSec;
         snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1);
         const { angularVelocityBodyRadPerSec } = snap.vehicle;
         peakRateDeg = Math.max(peakRateDeg, vecNorm(angularVelocityBodyRadPerSec) * RAD_TO_DEG);
         done = snap.events.some((e) => e.title === "TPI COMPLETE");
+        if (snap.simTimeSec === beforeSec) break; // Eagle has hit the Moon
         if (i % 30 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
       expect(done).toBe(true);

@@ -369,6 +369,8 @@ export const CISLUNAR_ERASABLE = {
   GTY_LO: 0o0321,
   GTZ_HI: 0o0322,
   GTZ_LO: 0o0323,
+  GTY_SEL: 0o0324, // GY_SEL of the last turn about Y and Z, for the sign. GY_SEL itself keeps X's
+  GTZ_SEL: 0o0325,
 
   // Sticks steering a burn: attitude offset built up from each axis (CDU counts)
   STK_X: 0o0330,
@@ -1370,21 +1372,21 @@ CG_N93_6:
 CG_N93_TURN:
         DCA     GTX_HI
         DXCH    M_TMP0
-        CA      GYX_SGN
+        CA      GY_SEL
         TS      M_TMP2
         CA      GM_THREE
         TC      CG_TORQUED
         TS      DSKY_R1
         DCA     GTY_HI
         DXCH    M_TMP0
-        CA      GYY_SGN
+        CA      GTY_SEL
         TS      M_TMP2
         CA      GM_ONE
         TC      CG_TORQUED
         TS      DSKY_R2
         DCA     GTZ_HI
         DXCH    M_TMP0
-        CA      GYZ_SGN
+        CA      GTZ_SEL
         TS      M_TMP2
         CA      GM_TWO
         TC      CG_TORQUED
@@ -1427,6 +1429,8 @@ CT_BEFORE:
 CT_LEFT:
         DCS     GY_HI                   # Take off what is still to come
         DAS     M_TMP0
+        CA      GY_SEL
+        TS      M_TMP2
 CG_SCALE:
         # 0.0171661 per pulse: 281.25 for the high word, and 4500 / 16 / 16384 for the low
         CA      M_TMP1
@@ -1445,6 +1449,7 @@ CG_SCALE:
         AD      L
         TS      M_TMP1
         CA      M_TMP2
+        MASK    G_MINUS
         BZF     CT_PLUS
         CS      M_TMP1
         RETURN
@@ -1454,6 +1459,7 @@ CT_PLUS:
 GM_TWO:         DEC     -2
 GM_THREE:       DEC     -3
 GM_N93:         DEC     -93
+G_MINUS:        OCT     00400           # The sign bit of a gyro command
 G_FOUR:         DEC     4
 G_EIGHT:        DEC     8
 G_281:          DEC     281
@@ -3204,12 +3210,12 @@ GY_SEND:
         TCF     GY_OUT
 
 GY_NEXT:
+        CCS     GY_STEP                 # The axis done, less one
         INCR    GY_STEP
-        CA      GY_STEP
-        AD      PM_TWO
         BZF     GY_LOAD_Z
         AD      PM_ONE
         BZF     GY_LOAD_X
+        NOOP                            # Takes the time that saving a sign takes the others
         CA      ZERO
         TS      GY_STEP
         CA      PYRO_CH14
@@ -3222,7 +3228,8 @@ GY_LOAD_Z:
         DXCH    GTZ_HI
         CA      GYZ_SGN
         AD      P_GY_Z
-        TS      GY_SEL
+        XCH     GY_SEL
+        TS      GTY_SEL
         TCF     GY_OUT
 GY_LOAD_X:
         DCA     GYX_HI
@@ -3231,7 +3238,8 @@ GY_LOAD_X:
         DXCH    GTX_HI
         CA      GYX_SGN
         AD      P_GY_X
-        TS      GY_SEL
+        XCH     GY_SEL
+        TS      GTZ_SEL
 GY_OUT:
         QXCH    M_RET1
         RETURN

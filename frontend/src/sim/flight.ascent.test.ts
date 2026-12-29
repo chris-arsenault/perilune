@@ -63,12 +63,14 @@ function start(preset: AscentScenarioPreset): Flight {
       let snap = sim.getSnapshot();
       const untilSec = snap.simTimeSec + forSec;
       for (let i = 1; !done(snap) && snap.simTimeSec < untilSec; i++) {
+        const beforeSec = snap.simTimeSec;
         snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1);
         phases.add(snap.phase);
         shown.programs.add(snap.agc.dsky.prog);
         shown.nouns.add(snap.agc.dsky.noun);
         if (snap.phase === "TPI_BURN") tpiElevationDeg ??= snap.ascent!.csmElevationDeg;
         for (const event of snap.events) events.set(event.title, event);
+        if (snap.simTimeSec === beforeSec) break; // Eagle has hit the Moon
         if (i % 30 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
       return snap;

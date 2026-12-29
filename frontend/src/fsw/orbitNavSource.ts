@@ -14,7 +14,7 @@ import {
   MOON_MU,
   MOON_OMEGA,
   MOON_RADIUS,
-  PDI_MAX_ALTITUDE_M,
+  P63_MAX_ALTITUDE_M,
   TRANQUILITY_LAT_DEG,
 } from "../contracts";
 
@@ -770,7 +770,7 @@ Q_MAX:          DEC     16383
 QM_AVG_G:       DEC     ${-AVERAGE_G_LEAD_SEC * 100}
 QM_MIN_LEAD:    DEC     ${-P63_MIN_LEAD_SEC * 100}
 QM_X_MIN:       DEC     ${-Math.round(300_000 / 32)}           # Ignition at least 300 km out
-QM_W_MAX:       DEC     ${-Math.round(squaredRadiusWord(PDI_MAX_ALTITUDE_M) * 16_384)}            # and no higher than this
+QM_W_MAX:       DEC     ${-Math.round(squaredRadiusWord(P63_MAX_ALTITUDE_M) * 16_384)}            # and no higher than this
 Q_LEAN8:        DEC     ${Math.round(OMEGA_UP_RATIO * 8 * 16_384)}            # tan(latitude) x 8
 QM_LEAN:        DEC     ${-Math.round(OMEGA_UP_RATIO * 16_384)}
 Q_MODE_MASK:    OCT     14

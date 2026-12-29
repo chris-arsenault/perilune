@@ -11,23 +11,25 @@ export type PlatformTurnStep = "HOLD" | "FIRST_MARK" | "SECOND_MARK";
  * The crew aligning the platform, as in P52: two star sightings from a steady ship tell them where
  * it points, whoever turned it last. They key the difference to the wanted alignment and sight
  * again. This class keeps the time; the sextant and the working are elsewhere.
+ *
+ * Whoever takes the ship back from somebody else starts a new one.
  */
 export class PlatformTurn {
   private held = false;
   private waitUntilSec = -Infinity;
   private markSec: number | null = null;
   private marked = false;
+  private keyed = false;
+
+  /** The crew does not know yet where the platform points: they have keyed no turn from a sighting. */
+  public get isFirstSighting(): boolean {
+    return !this.keyed;
+  }
 
   /** The turn has been keyed and takes `turnSec`. Sight again after it. */
   public turnKeyed(nowSec: number, turnSec: number): void {
     this.waitUntilSec = nowSec + turnSec;
-    this.startMarks();
-  }
-
-  /** Start with a new sighting now: somebody else has had the ship. */
-  public lookAgain(): void {
-    this.held = false;
-    this.waitUntilSec = -Infinity;
+    this.keyed = true;
     this.startMarks();
   }
 

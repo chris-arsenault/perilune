@@ -1098,9 +1098,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return this.lmOrbit ? this.descentComputer : this.cislunarComputer;
   }
 
-  /** Where a burn can be keyed in now: Eagle from undocking to powered descent, else Columbia. */
+  /** Where a burn can be keyed in now. Not for the entry, which no coasting ship comes with. */
   private get burnDeck() {
-    const eagle = this.activeLeg === "CISLUNAR" ? this.lmOrbit : null;
+    const eagle = this.lmOrbit;
     return eagle
       ? {
           computer: this.descentComputer,
@@ -2636,7 +2636,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   /** Whether the hand controllers are off centre on the ship being followed. */
   private isFlownByHand(): boolean {
-    const { input, translation } = this.burnDeck.computer.switches;
+    const { input, translation } = this.orbitComputer.switches;
     return (
       this.operationMode === "MANUAL" &&
       this.reentryStep === null &&
@@ -2663,8 +2663,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
    * autopilot out, so they wait until the engine is off and P40 has finished turning the ship.
    */
   private coastBeforeKeyedBurnSec(): number | null {
+    if (this.burnDeck.engineLit) return null;
     if (this.lmOrbit) return this.isBurnInHand() ? null : Infinity;
-    if (this.cislunarStep.cislunar.engineIgnited) return null;
     if (!this.isBurnInHand()) return Infinity;
     const { tIgnSec, armed } = this.cislunarComputer.readPendingBurn()!;
     if (tIgnSec === null || this.isHandWorkRecent()) return null;
@@ -2702,7 +2702,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { missionTimeSec, angularVelocityBodyRadPerSec } = this.cislunarStep.state;
     const typing = this.operationMode === "AUTO" && this.cislunarCrew.isTyping(missionTimeSec);
     const rollRate = angularVelocityBodyRadPerSec[2];
-    return typing || (this.cislunarComputer.isRollingForPtc() && rollRate < PTC_ESTABLISHED_RAD_S);
+    const startingPtc = this.isCmcSteering() && this.cislunarComputer.isRollingForPtc();
+    return typing || (startingPtc && rollRate < PTC_ESTABLISHED_RAD_S);
   }
 
   /** Injection time the LVDC is waiting for or flying, or `null` with no target aboard. */
@@ -3005,10 +3006,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
   }
 
-  /** The SPS is burning for something that is not on the crew's timetable. */
+  /** The ship's own engine is burning for something that is not on the crew's timetable. */
   private isUnscheduledBurnLit(): boolean {
-    const { engineIgnited, activeEngine } = this.cislunarStep.cislunar;
-    return !this.lmOrbit && engineIgnited && activeEngine === "SPS" && !this.keyedBurn?.lit;
+    if (this.keyedBurn?.lit) return false;
+    const onSaturn = !this.lmOrbit && this.cislunarStep.cislunar.activeEngine !== "SPS";
+    return this.burnDeck.engineLit && !onSaturn;
   }
 
   private reportUnscheduledIgnition(): void {
@@ -3549,6 +3551,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     this.handoffCount += 1;
     this.activeLeg = "DESCENT";
+    this.lmOrbit = null; // From here on Eagle is `lmVehicle`
     this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
     this.activeContinuousCallout = null;
     this.eventRecorder.resetHistoryOnly(this.lmVehicle.positionEnuM);

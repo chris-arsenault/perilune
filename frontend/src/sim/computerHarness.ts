@@ -16,6 +16,7 @@ import type {
   CislunarTelemetry,
   DapPhasePlaneState,
   DskyKey,
+  DskyState,
   FlightComputerId,
   GuidancePhase,
   KlumppState,
@@ -71,6 +72,7 @@ export interface FlightComputerHarness<
   stepSingleInstruction(): { mctCost: number };
   pressDskyKey(key: DskyKey): number;
   isProgLampLit(): boolean;
+  readDsky(): DskyState;
   syncDisplayAlarms(): ComputerProgramState;
   recordTelemetry(mctsAdvanced: number): void;
   readProgramState(): ComputerProgramState;
@@ -143,6 +145,11 @@ export abstract class BaseAgcHarness<
 
   public pressDskyKey(key: DskyKey): number {
     return this.io.pressDskyKey(key);
+  }
+
+  /** What the DSKY shows. */
+  public readDsky(): DskyState {
+    return this.cpu.dsky.getState();
   }
 
   public isProgLampLit(): boolean {

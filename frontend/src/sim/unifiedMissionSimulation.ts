@@ -182,6 +182,7 @@ import {
   type VehicleState6Dof,
   formatGet,
   type BurnId,
+  type EntryPad,
   type GroundMessage,
   type ManeuverPad,
   type CrewSwitchId,
@@ -192,6 +193,9 @@ import {
   AutomatedCrew,
   entryPadKeys,
   maneuverPadKeys,
+  MONITOR_N62_KEYS,
+  MONITOR_N93_KEYS,
+  PlatformTurn,
   platformTorqueKeys,
   PadBook,
   buildAscentCrewCallout,
@@ -316,6 +320,10 @@ const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
 
 /** Eagle against Columbia while docked: turned half round about the shared X axis. */
 const LM_DOCKED_ATTITUDE: Quat = [0, 1, 0, 0];
+
+/** How long the gyros take to torque the platform to an entry PAD (s). */
+const platformTurnSec = ({ gyroTorqueDeg }: EntryPad): number =>
+  gyroTorqueDeg.reduce((sum, deg) => sum + Math.abs(deg), 0) / GYRO_TORQUE_RATE_DPS;
 
 /** What the crew does next to prepare the entry. */
 type EntryCrewStep = "PLATFORM" | "P61" | "P62" | "SEPARATE" | "DONE";
@@ -1013,6 +1021,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private returnSpsThrustN = 0;
   private returnMccCompleted = false;
   private returnEntryStep: EntryCrewStep = "PLATFORM";
+  /** The crew at work on the entry PAD's platform angles, until they see that it has turned. */
+  private entryPlatformTurn: PlatformTurn | null = null;
+  private entryPlatformKeyed = false;
   private returnMccDeltaVMps: number | null = null;
   private returnPredEi: EntryInterfacePrediction | null = null;
   private returnCmRcsPropKg = CM_REENTRY_SPEC.cmRcsPropellantKg;
@@ -1691,6 +1702,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.activeLeg === "RETURN") {
       if (mode === "AUTO") {
         this.returnCrew.resumeDynamic(t);
+        this.entryPlatformTurn?.lookAgain();
       }
       return;
     }
@@ -5835,6 +5847,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnMccCompleted = false;
     this.returnMccDeltaVMps = null;
     this.returnEntryStep = "PLATFORM";
+    this.entryPlatformTurn = null;
+    this.entryPlatformKeyed = false;
     this.returnPredEi = null;
     this.returnCmRcsPropKg = CM_REENTRY_SPEC.cmRcsPropellantKg;
     this.returnCoastElapsedSec = 0;
@@ -6531,10 +6545,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       pad?.tSeparationSec ?? FLIGHT_PLAN.entryInterfaceSec - SEPARATION_BEFORE_ENTRY_SEC;
     switch (this.returnEntryStep) {
       case "PLATFORM": {
-        const turnDeg = (pad?.gyroTorqueDeg ?? ZERO_VEC3).reduce((a, deg) => a + Math.abs(deg), 0);
-        return (
-          separationSec - P61_LEAD_SEC - turnDeg / GYRO_TORQUE_RATE_DPS - PLATFORM_TORQUE_MARGIN_SEC
-        );
+        const turnSec = pad ? platformTurnSec(pad) : 0;
+        return separationSec - P61_LEAD_SEC - turnSec - PLATFORM_TORQUE_MARGIN_SEC;
       }
       case "P61":
         return separationSec - P61_LEAD_SEC;
@@ -6605,8 +6617,57 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.operationMode === "AUTO") this.workEntryPreparation();
   }
 
+  /** Turn the platform to the entry PAD, watch on the DSKY that it turns, and key it again if not. */
+  private workEntryPlatformTurn(turn: PlatformTurn, pad: EntryPad): void {
+    const now = this.returnTimeSec;
+    const schedule = (id: string, keys: readonly DskyKey[]) =>
+      this.returnCrew.scheduleProcedure({ id, missionTimeSec: now, keys });
+    const typing = this.returnCrew.isTyping(now);
+    switch (turn.step(now, this.cislunarComputer.readDsky(), typing)) {
+      case "LOOK":
+        schedule("return-entry-n93", MONITOR_N93_KEYS);
+        return;
+      case "TURNED":
+        this.entryPlatformTurn = null;
+        schedule("return-entry-n62", MONITOR_N62_KEYS);
+        return;
+      case "TURN": {
+        const again = this.entryPlatformKeyed;
+        if (now + platformTurnSec(pad) + PLATFORM_TORQUE_MARGIN_SEC > pad.tSeparationSec) {
+          this.entryPlatformTurn = null;
+          this.recordEvent(
+            "ALARM",
+            "warn",
+            "PLATFORM NOT TURNED FOR ENTRY",
+            "V16 N93 does not show the PAD's angles, and there is no time to turn the platform before separation. The CMC's attitude will be wrong in the entry."
+          );
+          return;
+        }
+        this.entryPlatformKeyed = true;
+        schedule("return-entry-platform", platformTorqueKeys(pad.gyroTorqueDeg));
+        turn.lookAgain();
+        this.recordEvent(
+          again ? "ALARM" : "PHASE",
+          again ? "warn" : "info",
+          again ? "THE PLATFORM DID NOT TURN" : "TURNING THE PLATFORM FOR ENTRY",
+          again
+            ? "V16 N93 does not show the PAD's angles. The crew keys them again."
+            : "Its Y axis goes square to the trajectory, clear of gimbal lock at every bank angle."
+        );
+      }
+    }
+  }
+
   /** The crew works through the entry PAD: turn the platform, `P61`, `P62`, separation. */
   private workEntryPreparation(): void {
+    const entryPad = this.crewPads.entryPad();
+    if (this.entryPlatformTurn && entryPad) {
+      this.workEntryPlatformTurn(this.entryPlatformTurn, entryPad);
+      // P61 waits for the platform, but the ship still has to turn before separation
+      if (this.entryPlatformTurn && this.returnTimeSec < entryPad.tSeparationSec - P62_LEAD_SEC) {
+        return;
+      }
+    }
     const dueSec = this.nextEntryStepSec();
     if (dueSec === null || this.returnTimeSec < dueSec) return;
     const pad = this.crewPads.entryPad();
@@ -6626,13 +6687,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           );
           return;
         }
-        schedule("return-entry-platform", platformTorqueKeys(pad.gyroTorqueDeg));
-        this.recordEvent(
-          "PHASE",
-          "info",
-          "TURNING THE PLATFORM FOR ENTRY",
-          "Its Y axis goes square to the trajectory, clear of gimbal lock at every bank angle."
-        );
+        this.entryPlatformTurn = new PlatformTurn(pad.gyroTorqueDeg);
         return;
       case "P61":
         this.returnEntryStep = "P62";
@@ -6656,6 +6711,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         return;
       case "SEPARATE":
         this.returnEntryStep = "DONE";
+        if (this.entryPlatformTurn) {
+          this.recordEvent(
+            "ALARM",
+            "warn",
+            "PLATFORM TURN NOT SEEN TO FINISH",
+            "At separation V16 N93 does not yet show the PAD's angles."
+          );
+        }
         schedule("return-cm-sm-sep", [], "SEPARATE_SM");
     }
   }

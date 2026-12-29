@@ -1408,7 +1408,9 @@ export class CislunarPhysicsEngine {
       return this.getSnapshot();
     }
 
-    // Ensure main engine and RCS are off during unpowered coast
+    if (this.engineIgnited) {
+      throw new Error(`stepCoast() has no thrust in it, and the ${this.activeEngine} is burning`);
+    }
     this.activeEngine = "NONE";
     this.engineIgnited = false;
     this.throttleCmd = 0;

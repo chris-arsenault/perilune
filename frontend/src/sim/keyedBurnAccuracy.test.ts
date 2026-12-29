@@ -13,7 +13,13 @@ import { CislunarComputerHarness } from "./cislunarComputerHarness";
 const DEG = 180 / Math.PI;
 
 /** One burn keyed in on the way to the Moon: what it gained, and the thrust in every step (N). */
-function fly(deltaVMps: number, spsPropellantKg: number, docked: boolean, rollOffDeg = 0) {
+function fly(
+  deltaVMps: number,
+  spsPropellantKg: number,
+  docked: boolean,
+  rollOffDeg = 0,
+  waitSec = 60
+) {
   const init = cislunarCheckpoint("LOI_BURN");
   const physics = new CislunarPhysicsEngine({
     ...init,
@@ -32,7 +38,7 @@ function fly(deltaVMps: number, spsPropellantKg: number, docked: boolean, rollOf
   const pad: ManeuverPad = {
     kind: "MANEUVER_PAD",
     burn: "MCC2",
-    tIgnSec: step.state.missionTimeSec + 60,
+    tIgnSec: step.state.missionTimeSec + waitSec,
     deltaVMps,
     gimbalDeg: [(outer + rollOffDeg) % 360, middle, inner],
     directionEci: [0, 0, 1],
@@ -90,13 +96,16 @@ describe("a burn keyed into P40 gives the velocity on its PAD", () => {
   ])(
     "neither long nor short on average, with $spsKg kg aboard, docked: $docked",
     ({ spsKg, docked }) => {
-      const burns = Array.from({ length: 16 }, (_, i) => fly(2 + 0.137 * i, spsKg, docked));
+      // Sizes that fall evenly between 2 and 4 m/s, and ignitions over the 0.1 s between passes
+      const burns = Array.from({ length: 24 }, (_, i) =>
+        fly(2 + 2 * ((0.618 * i) % 1), spsKg, docked, 0, 30 + 0.01 * (i % 10))
+      );
       const meanMps = burns.reduce((sum, { errorMps }) => sum + errorMps, 0) / burns.length;
-      // One burn scatters by 14 ms, so 16 average to within 7 ms of the true mean, which is 12 to
-      // 17 ms docked. Without its allowance the computer would cut off another 20 ms late.
-      expect(Math.abs(meanMps / burns[0].accelMps2)).toBeLessThan(0.025);
+      // Over 80 sizes the mean is 14 ms late docked and 6 ms late alone, and 24 sizes come within
+      // 5 ms of that. Without its allowance the computer would cut off another 20 ms late.
+      expect(Math.abs(meanMps / burns[0].accelMps2)).toBeLessThan(0.02);
     },
-    60_000
+    120_000
   );
 
   it("on the scale of a lunar orbit insertion", () => {

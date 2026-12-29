@@ -215,6 +215,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
           rcsTranslationCmdBodyN: ZERO_VEC3,
         });
       }
+      engine.step(dtTick, IDLE_CISLUNAR_ACTUATOR_COMMAND);
     };
 
     const mcc2 = targetLunarArrival(track(), plan.mcc2.tIgnSec, massKg());
@@ -414,6 +415,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     expect(Number.isFinite(afterBadCmd.cislunar.vgoMps)).toBe(true);
 
     // Non-finite PTC roll rate in stepCoast
+    engine.step(0.025, IDLE_CISLUNAR_ACTUATOR_COMMAND);
     const afterBadCoast = engine.stepCoast(10.0, {
       ptcRollActive: true,
       ptcRollRateRadPerSec: Number.NaN,
@@ -421,6 +423,15 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     assertAllFiniteVec3(afterBadCoast.state.positionEnuM);
     const q2 = afterBadCoast.state.attitude;
     expect(Math.hypot(q2[0], q2[1], q2[2], q2[3])).toBeCloseTo(1, 10);
+  });
+
+  it("will not coast with the engine burning, and leaves it burning", () => {
+    const engine = new CislunarPhysicsEngine(cislunarCheckpoint("TRANSLUNAR_COAST"));
+    engine.step(0.025, { ...IDLE_CISLUNAR_ACTUATOR_COMMAND, engineId: "SPS", ignited: true });
+    expect(() => engine.stepCoast(2)).toThrow(/SPS is burning/);
+    expect(engine.getSnapshot(false).cislunar.engineIgnited).toBe(true);
+    engine.step(0.025, IDLE_CISLUNAR_ACTUATOR_COMMAND);
+    expect(() => engine.stepCoast(2)).not.toThrow();
   });
 
   it("predicts Earth parking orbit arc cleanly when called pre-TLI", () => {

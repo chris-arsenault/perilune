@@ -7,7 +7,7 @@
  * `resetWithReturnUplink` for the return leg. Everything else here only reads its memory.
  */
 
-import { fromAgc15, toAgc15, type AgcCpu } from "../agc";
+import { AgcAddr, fromAgc15, toAgc15, type AgcCpu } from "../agc";
 import {
   AGC_MCT_SEC,
   AgcChannelIds,
@@ -127,6 +127,8 @@ export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
 
 /** Instructions run to start the program up, within the mission time it is started at. */
 const RETURN_BOOT_MCTS = 2_000;
+/** Gimbal error within which the ship has finished turning: the autopilot's deadband and a bit. */
+const BURN_ATTITUDE_RAD = 1.5 * DEG_TO_RAD;
 
 /** What a checkpoint finds in the computer besides the program. */
 export interface CislunarCheckpointOptions {
@@ -341,6 +343,29 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const hi = fromAgc15(e[CISLUNAR_ERASABLE.EXT_TIG_HI]);
     const lo = fromAgc15(e[CISLUNAR_ERASABLE.EXT_TIG_LO]);
     return { tIgnSec: (hi * 16_384 + lo) / 100, armed };
+  }
+
+  /** P40 has turned the ship to the keyed burn attitude and is waiting there for ignition. */
+  public isAtBurnAttitude(): boolean {
+    const e = this.cpu.memory.erasable;
+    if (e[CISLUNAR_ERASABLE.SUBPHASE] !== CISLUNAR_SUBPHASE.EXT_SLEW) return false;
+    const { EXT_CDUX, EXT_CDUY, EXT_CDUZ } = CISLUNAR_ERASABLE;
+    return (
+      [
+        [EXT_CDUX, AgcAddr.CDUX],
+        [EXT_CDUY, AgcAddr.CDUY],
+        [EXT_CDUZ, AgcAddr.CDUZ],
+      ] as const
+    ).every(([keyed, now]) => Math.abs(cduWordToRad(e[keyed] - e[now])) <= BURN_ATTITUDE_RAD);
+  }
+
+  /** Velocity to be gained that was keyed for the current or latest burn (m/s). */
+  public readKeyedDeltaVMps(): number {
+    const e = this.cpu.memory.erasable;
+    return cislunarPipaPulsesDPToMps(
+      fromAgc15(e[CISLUNAR_ERASABLE.EXT_VG_HI]),
+      fromAgc15(e[CISLUNAR_ERASABLE.EXT_VG_LO])
+    );
   }
 
   /** Velocity change the CMC has counted in the current or latest burn (m/s). */

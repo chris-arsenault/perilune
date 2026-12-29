@@ -84,10 +84,10 @@ type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
 function writePad(burn: BurnId, plan: Solution, platform: Mat3): ManeuverPad {
   const { tIgnSec, deltaVMps, directionEci, burnSec, onTarget, perilune } = plan;
-  const torque =
-    burn === "MCC2" || burn === "LOI1"
-      ? platformTorque(directionEci, referenceMission().loi1.directionEci, platform)
-      : null;
+  // Later burns are still flown by the simulator, which has no platform to turn.
+  const keyed = burn === "MCC2" || burn === "LOI1" || burn === "LOI2";
+  const next = burn === "LOI2" ? directionEci : referenceMission().loi1.directionEci;
+  const torque = keyed ? platformTorque(directionEci, next, platform) : null;
   const atBurn = torque ? torquePlatform(platform, torque) : platform;
   return {
     kind: "MANEUVER_PAD",
@@ -105,9 +105,9 @@ function writePad(burn: BurnId, plan: Solution, platform: Mat3): ManeuverPad {
 }
 
 /** A burn as printed in the flight plan the crew carried aboard before launch. */
-export function flightPlanPad(burn: "TLI" | "LOI1" | "DOI" | "TEI"): ManeuverPad {
-  const { tli, loi1, doi, tei } = referenceMission();
-  const plan = { TLI: tli, LOI1: loi1, DOI: doi, TEI: tei }[burn];
+export function flightPlanPad(burn: "TLI" | "LOI1" | "LOI2" | "DOI" | "TEI"): ManeuverPad {
+  const { tli, loi1, loi2, doi, tei } = referenceMission();
+  const plan = { TLI: tli, LOI1: loi1, LOI2: loi2, DOI: doi, TEI: tei }[burn];
   return writePad(burn, plan, CISLUNAR_CMC_REFSMMAT);
 }
 

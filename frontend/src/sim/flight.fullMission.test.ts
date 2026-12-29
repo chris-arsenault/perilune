@@ -106,9 +106,8 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
           sawLoi1 = true;
         }
         if (
-          snap.phase === "LOI_BURN" &&
           sawLoi1 &&
-          snap.events.some((e) => e.title.includes("LOI-2 CIRCULARIZATION"))
+          snap.events.some((e) => e.title === "LOI-2 CUTOFF" && e.detail.startsWith("CMC P40"))
         ) {
           sawLoi2 = true;
         }

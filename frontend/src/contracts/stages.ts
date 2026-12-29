@@ -160,7 +160,7 @@ export const TEI_REENTRY_SPLASHDOWN_STAGE: MissionStageDescriptor = {
   },
 };
 
-const STAGE_DESCRIPTORS: Readonly<Record<MissionStageId, MissionStageDescriptor>> = {
+export const STAGE_DESCRIPTORS: Readonly<Record<MissionStageId, MissionStageDescriptor>> = {
   LAUNCH_TLI: LAUNCH_TLI_STAGE,
   CISLUNAR_LOI: CISLUNAR_LOI_STAGE,
   POWERED_DESCENT: POWERED_DESCENT_STAGE,

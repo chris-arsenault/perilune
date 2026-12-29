@@ -13,8 +13,8 @@ diff --git a/src/audio/updates.ts b/src/audio/updates.ts
      groups,
      loops,
      locks,
-@@ -24,7 +25,7 @@
-   } = t;
+@@ -30,7 +31,7 @@
+   }
    a.nodes = t.nodes
      .map(
 -      ({ bundle, bundleName, closed, names, section, mini, text, wide, desc, comp, ...n }: any) => n
@@ -25,7 +25,7 @@ diff --git a/src/audio/updates.ts b/src/audio/updates.ts
 diff --git a/src/engine/transitions.ts b/src/engine/transitions.ts
 --- a/src/engine/transitions.ts
 +++ b/src/engine/transitions.ts
-@@ -243,5 +243,12 @@
+@@ -272,5 +272,12 @@
    queueMusical(engine: Ensemble, controls: readonly MusicalControl[]): void {
      for (const ctrl of controls) {
 +      // The rig sends the new beat first, then selects its pattern order.

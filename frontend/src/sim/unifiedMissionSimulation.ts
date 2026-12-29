@@ -1134,9 +1134,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const csm = this.returnCsm;
     if (!csm) return;
     const coasting = this.returnMode === "TRANSEARTH_COAST";
-    const phase = this.returnMccCompleted ? "ENTRY_APPROACH" : "TRANSEARTH_COAST";
     this.workGroundLoop(
-      coasting ? phase : null,
+      coasting ? "TRANSEARTH_COAST" : null,
       this.trackReturnCsm(),
       computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg
     );
@@ -6137,6 +6136,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.operationMode === "AUTO" && (this.returnLmJettisoned || !this.returnCompanion)) {
       this.workNextCoastBurn();
     }
+    if (
+      this.operationMode === "MANUAL" &&
+      this.coastBurns[0] === "MCC5" &&
+      this.returnTimeSec >= this.coastBurnTimeSec("MCC5") + BURN_WATCH_SEC
+    ) {
+      this.coastBurns.shift();
+      this.finishReturnMidcourse(false);
+    }
     if (this.operationMode === "AUTO") this.workEntryPreparation();
   }
 
@@ -6210,8 +6217,23 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return;
     }
     this.separateServiceModule(
-      `${by === "CREW" ? "The crew" : "You"} threw the CM/SM SEP switches. The CMC now flies the Command Module on its own jets.`
+      `${by === "CREW" ? "The crew" : "You"} threw the CM/SM SEP switches. ${this.describeEntryPilot()}`
     );
+  }
+
+  /** Who has the Command Module's jets now. */
+  private entryPilot(): "HAND" | "CMC" | "UNGUIDED" {
+    if (this.cislunarComputer.switches.controlMode === "MANUAL_DIRECT") return "HAND";
+    return this.cislunarComputer.hasEntryState() ? "CMC" : "UNGUIDED";
+  }
+
+  private describeEntryPilot(): string {
+    return {
+      HAND: "You have the Command Module's jets on the hand controller: the CMC does not steer.",
+      CMC: "The CMC flies the Command Module on its own jets.",
+      UNGUIDED:
+        "The CMC only stops the Command Module turning: it has no state vector to steer by.",
+    }[this.entryPilot()];
   }
 
   /** Cut the modules apart. The capsule keeps the exact motion the ship had. */
@@ -6298,14 +6320,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { progId } = this.cislunarComputer.readProgramState();
     if (progId === this.returnEntryProgId) return;
     this.returnEntryProgId = progId;
-    const meaning: Readonly<Record<number, string>> = {
-      63: "The CMC turns the heat shield into the flight path.",
-      64: "The CMC felt 0.05 g and holds lift up through the pull-out.",
-      65: "The CMC has pulled out and steers for the range the ship needs.",
-      67: "The CMC flies the final phase down its reference trajectory.",
+    const meaning: Readonly<Record<number, readonly [noticed: string, does: string]>> = {
+      63: ["Entry preparation.", "The CMC turns the heat shield into the flight path."],
+      64: ["The CMC felt 0.05 g.", "It holds lift up through the pull-out."],
+      65: ["The capsule has pulled out.", "The CMC steers for the range the ship needs."],
+      67: ["Final phase.", "The CMC flies down its reference trajectory."],
     };
     if (!(progId in meaning)) return;
-    this.recordEvent("PHASE", "info", `CMC PROGRAM ${progId}`, meaning[progId]);
+    const [noticed, does] = meaning[progId];
+    const detail = this.entryPilot() === "CMC" ? does : this.describeEntryPilot();
+    this.recordEvent("PHASE", "info", `CMC PROGRAM ${progId}`, `${noticed} ${detail}`);
     if (progId === 67) {
       this.returnCrew.scheduleProcedure({
         id: "return-n67",
@@ -6335,7 +6359,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "STAGE",
       "success",
       "HANDOFF — EARTH ENTRY INTERFACE (400,000 FT)",
-      `ECI -> Pacific Recovery ENU at alt ${(reentry.earthAltitudeM / 1_000).toFixed(2)} km, speed ${Math.round(reentry.earthSpeedMps)} m/s, FPA ${reentry.flightPathAngleDeg.toFixed(2)} deg. The CMC flies the entry.`
+      `ECI -> Pacific Recovery ENU at alt ${(reentry.earthAltitudeM / 1_000).toFixed(2)} km, speed ${Math.round(reentry.earthSpeedMps)} m/s, FPA ${reentry.flightPathAngleDeg.toFixed(2)} deg. ${this.describeEntryPilot()}`
     );
   }
 

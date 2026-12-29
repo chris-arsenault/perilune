@@ -604,6 +604,12 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     return this.io.readEntryJets();
   }
 
+  /** The CMC has a state vector to steer the entry by, as downlinked telemetry. */
+  public hasEntryState(): boolean {
+    const e = this.cpu.memory.erasable;
+    return e[ENTRY_ERASABLE.EN_STATE] !== 0 || e[ENTRY_ERASABLE.UL_READY] !== 0;
+  }
+
   /** Bank angle the CMC is flying to (deg, right positive), as downlinked telemetry. */
   public readCommandedBankDeg(): number {
     const e = this.cpu.memory.erasable;

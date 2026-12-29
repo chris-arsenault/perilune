@@ -56,6 +56,17 @@ describe("the guard on the LGC's memory", () => {
     }
   );
 
+  it("sees a counter written directly just before a permitted input", () => {
+    const { guard, cpu } = guarded();
+    cpu.memory.erasable[AgcAddr.PIPAX] ^= 1;
+    cpu.pulseInputCounter(AgcAddr.PIPAX, 5);
+    cpu.memory.erasable[AgcAddr.CDUX] ^= 1;
+    cpu.setInputCounter(AgcAddr.CDUX, 123);
+    cpu.advanceMcts(RUN_MCT);
+    expect(guard.outsideWrites).toContain(AgcAddr.PIPAX.toString(8));
+    expect(guard.outsideWrites).toContain(AgcAddr.CDUX.toString(8));
+  });
+
   it("sees an accelerometer counter set to a value instead of pulsed", () => {
     const { guard, cpu } = guarded();
     cpu.setInputCounter(AgcAddr.PIPAX, 7);

@@ -60,7 +60,7 @@ const REENTRY_CALLOUT_TEMPLATES: Readonly<
   },
   MCC_RETURN: {
     speaker: "LMP",
-    text: "Midcourse correction MCC-5 complete — Earth entry corridor locked on -6.48 degrees.",
+    text: "Midcourse correction MCC-5 complete. Next stop, Earth.",
     highlight: true,
   },
   SM_JETTISON: {

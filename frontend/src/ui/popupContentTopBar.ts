@@ -1547,7 +1547,7 @@ export function buildPresetPopup(
     },
     TRANSEARTH_COAST: {
       title: "TRANSEARTH COAST & MCC-5",
-      what: "Starts 20 hours into Transearth Coast after TEI with real remaining SPS propellant ready for return midcourse targeting and Earth approach.",
+      what: "Starts 15 hours into Transearth Coast after TEI with real remaining SPS propellant ready for return midcourse targeting and Earth approach.",
       read: "Monitor predicted Entry Interface flight-path angle (-6.48°) and Earth vacuum perigee altitude across cislunar return.",
       start: "GET 155:24 · Transearth Coast · Pre-MCC-5",
     },

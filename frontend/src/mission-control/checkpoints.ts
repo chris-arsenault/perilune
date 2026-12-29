@@ -45,7 +45,8 @@ const TLI_LEAD_SEC = 10;
 const LOI_LEAD_SEC = 300;
 const UNDOCK_BEFORE_DOI_SEC = 35;
 const LIFTOFF_LEAD_SEC = 120;
-const TEI_LEAD_SEC = 180;
+const TEI_LEAD_SEC = 330;
+const MCC5_LEAD_SEC = 330;
 const SM_JETTISON_LEAD_SEC = 900;
 /** Columbia's lead over the landing site at liftoff (deg). */
 const LIFTOFF_LEAD_PHASE_DEG = 14.5;
@@ -285,7 +286,7 @@ export function returnCheckpoint(preset: ReentryScenarioPreset): ReturnCheckpoin
     const back = correctedReturn();
     const s = separating
       ? coastTo(back.cutoff, back.entry.entry.tSec - SM_JETTISON_LEAD_SEC)
-      : coastTo(plan.tei.cutoff, FLIGHT_PLAN.mcc5Sec - 20);
+      : coastTo(plan.tei.cutoff, FLIGHT_PLAN.mcc5Sec - MCC5_LEAD_SEC);
     const massKg = separating ? back.massKg : massAfterSpsBurn(plan.csmKg, plan.tei.deltaVMps);
     return {
       frameId: "EARTH_INERTIAL",

@@ -273,7 +273,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(tdeSnap.cislunar!.stackConfig).toBe("CSM_LM_DOCKED");
   }, 30_000);
 
-  it("supports interactive DSKY V06 N40 / N62 / N81 / V37E, MANUAL_DIRECT stick override, and ENGINE_STOP with zero OPR ERR", () => {
+  it("supports interactive DSKY V06 N40 / N62 / N81 / V37E, MANUAL_DIRECT stick override, and ENGINE_STOP", () => {
     const sim = new UnifiedMissionSimulation("TLI_BURN");
     const init = sim.getSnapshot();
     expect(init.agc.dsky.prog).toBe("15");
@@ -323,12 +323,16 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(afterStop.cislunar!.engineIgnited).toBe(false);
     expect(afterStop.cislunar!.engineThrustN).toBe(0);
 
-    // V37 E 40 E switches program to P40 with zero OPR ERR
+    // V37 E 40 E is refused with no burn loaded; V37 E 30 E opens the burn load
     for (const key of ["VERB", "3", "7", "ENTR", "4", "0", "ENTR"] as const) {
       sim.handleCommand({ type: "DSKY_KEY", key });
     }
+    expect(sim.getSnapshot().agc.dsky.lamps.oprErr).toBe(true);
+    for (const key of ["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const) {
+      sim.handleCommand({ type: "DSKY_KEY", key });
+    }
     const afterV37 = sim.getSnapshot();
-    expect(afterV37.agc.dsky.prog).toBe("40");
+    expect(afterV37.agc.dsky.prog).toBe("30");
     expect(afterV37.agc.dsky.lamps.oprErr).toBe(false);
   });
 });

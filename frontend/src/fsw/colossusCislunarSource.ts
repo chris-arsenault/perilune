@@ -1,7 +1,7 @@
 /**
  * Clean-room Block II Apollo Guidance Computer (AGC) Cislunar & Lunar Orbit Insertion
  * Flight Software: `COLOSSUS-249-CISLUNAR` (Programs `P15` TLI, `P20` TD&E Docking,
- * `P00` Translunar Coast & PTC Monitor, and `P40` SPS LOI-1 Retrograde Capture,
+ * `P00` Translunar Coast & PTC Monitor, and `P40` SPS burns keyed in by the crew,
  * written in real Block II `.agc` assembly).
  *
  * Architecture & Bank Map:
@@ -20,7 +20,7 @@
  *   `P15` TLI pre-ignition ullage, J-2 ignition, prograde steering, vernier tail-off &
  *   automatic PIPA `VG` SECO-2 cutoff; `P20` TD&E SLA deploy, S-IVB sep, 180-deg flip,
  *   symmetrical zero-net-dV LM closure/capture/extraction; `P00` Translunar Coast & PTC
- *   barbecue roll monitor auto-transitioning to `P40`; `P40` LOI-1 retrograde slew,
+ *   barbecue roll monitor; `P40` slew,
  *   ullage, AJ10-137 SPS ignition, vernier tail-off & automatic PIPA `VG` cutoff into
  *   stable `P00` Lunar Orbit; plus DSKY `N40`/`N62`/`N81` register refresh).
  * - Switched Fixed Bank `0o06`: `CDAP` (10 Hz `T5RUPT` Unified TVC + 16-Jet SM RCS
@@ -122,8 +122,6 @@ export const CISLUNAR_MODE_BITS = {
   GIMBAL_LOCK: 0o00020,
   /** Bit 5: Dominant body discrete (`0 = MOON inside SOI`, `1 = EARTH`). */
   MOON_DOMINANT: 0o00040,
-  /** Bit 7: At/past TEI ignition time (`0 = ignite SPS`). Only the return leg still sends this. */
-  TEI_IGN_WIN: 0o00200,
   /** Bit 8: Far-side Earth LOS occlusion behind Moon (`0 = LOS`). */
   LOS_BEHIND_MOON: 0o00400,
   /** Bit 9: LM-5 Eagle hard-docked to CSM (`0 = docked`). */
@@ -157,9 +155,6 @@ export const CISLUNAR_SUBPHASE = {
   TDE_CLOSE: 4,
   TDE_EXTRACT: 5,
   COAST: 6,
-  /** P40 without keyed data: only the return leg (TEI) still uses 7 and 8. */
-  LOI_SLEW: 7,
-  LOI_BURN: 8,
   LUNAR_ORBIT: 9,
   ENTRY_PREP: 10,
   SM_SEP: 11,
@@ -194,7 +189,7 @@ export const CISLUNAR_DAP_LAW = {
  */
 export const CISLUNAR_ERASABLE = {
   // Flight program & sequencer state (SP)
-  PROG_ID: 0o0061, // 15=TLI, 20=TD&E, 0=Coast/Lunar Orbit, 40=LOI-1
+  PROG_ID: 0o0061, // 15=TLI, 20=TD&E, 0=Coast/Lunar Orbit, 40=SPS burn
   SUBPHASE: 0o0062, // CISLUNAR_SUBPHASE (0..9)
   PHASE_TICKS: 0o0063, // 10 Hz ticks elapsed in current subphase (0..16383)
   TGO_SEC: 0o0064, // Estimated TGO / TIG countdown (s) for DSKY N40 R1
@@ -216,8 +211,6 @@ export const CISLUNAR_ERASABLE = {
   // Uplinked burn target VG budgets (canonical DP pulse counts)
   TLI_VG_HI: 0o0101,
   TLI_VG_LO: 0o0102,
-  LOI_VG_HI: 0o0103,
-  LOI_VG_LO: 0o0104,
 
   // TD&E symmetrical closure / extraction pulse counter & reference bearing
   TDE_REF_PITCH: 0o0105, // Target 180-deg flipped pitch bearing for TD&E docking (CDU 2's comp)
@@ -961,9 +954,7 @@ CG_DISPATCH:
         AD      GM_ONE
         BZF     SP_COAST                # 6: P00 Translunar Coast & PTC Roll
         AD      GM_ONE
-        BZF     SP_LOI_SLEW             # 7: P40 Retrograde Slew & Ullage
-        AD      GM_ONE
-        BZF     SP_LOI_BURN             # 8: P40 AJ10-137 SPS LOI-1 Burn
+        AD      GM_ONE                  # 7, 8: not used
         AD      GM_ONE
         BZF     SP_LUNAR_ORBIT          # 9: P00 Captured Lunar Orbit
         AD      GM_ONE
@@ -1418,139 +1409,6 @@ COAST_IN_SOI:
         TCF     CG_UPDATE_DSKY
 
 # ------------------------------------------------------------------------------
-# SUBPHASE 7 (P40): LOI-1 Retrograde Attitude Slew & SPS Ullage Settling
-# ------------------------------------------------------------------------------
-        ROUTINE P40LOI
-SP_LOI_SLEW:
-        CA      G_P40
-        TS      PROG_ID
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_THROT
-        TS      PTC_FLG
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      G_TWO
-        TS      ENG_ID                  # Pre-select SPS
-        CA      SENS_OPTX               # Track Moon-relative retrograde pitch bearing
-        TS      CDUY_CMD
-        CA      SENS_TLOI_SEC
-        TS      TGO_SEC
-
-        # Check TEI_IGN_WIN discrete (CH30 bit 7 active-low == 0) -> Ignite SPS!
-        CA      SENS_CH30
-        MASK    G_BIT_LOIIGN
-        BZF     LOI_IGNITE
-
-        # Fire 4-jet +Z SM RCS ullage settling during final 5 s (SENS_TLOI_SEC <= 5)
-        CA      SENS_TLOI_SEC
-        AD      GM_FIVE
-        BZMF    LOI_ULLAGE_ON
-        CA      ZERO
-        TS      TRANS_CMD
-        TCF     CG_UPDATE_DSKY
-
-LOI_ULLAGE_ON:
-        CA      G_ULLAGE_CMD
-        TS      TRANS_CMD
-        TCF     CG_UPDATE_DSKY
-
-LOI_IGNITE:
-        CA      G_SP_LOI_BURN
-        TS      SUBPHASE
-        CA      G_TWO
-        TS      ENG_ID                  # 2 = SPS
-        CA      G_ONE
-        TS      ENG_IGN_FLG
-        CA      G_THROT_FULL
-        TS      ENG_THROT
-        CA      ZERO
-        TS      PHASE_TICKS
-        TS      TRANS_CMD
-        TS      DV_HI
-        TS      DV_LO
-        TS      GIMB_P_ACC
-        TS      GIMB_Y_ACC
-        # Ensure VG is loaded from uplinked LOI_VG budget
-        CA      LOI_VG_HI
-        TS      VG_HI
-        CA      LOI_VG_LO
-        TS      VG_LO
-        TCF     SP_LOI_BURN
-
-# ------------------------------------------------------------------------------
-# SUBPHASE 8 (P40): AJ10-137 SPS Retrograde LOI-1 Burn & PIPA VG Cutoff
-# ------------------------------------------------------------------------------
-SP_LOI_BURN:
-        CA      G_P40
-        TS      PROG_ID
-        CA      ZERO
-        TS      PTC_FLG
-        TS      TRANS_CMD
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      SENS_OPTX               # Continuously track Moon-relative retrograde bearing
-        TS      CDUY_CMD
-
-        # Check SPS propellant low discrete (CH33 bit 2 active-low)
-        CA      SENS_CH33
-        MASK    G_BIT_SPSLOW
-        BZF     LOI_SECO
-
-        # Check closed-loop PIPA VG remaining == 0 -> SPS SECO!
-        CA      VG_HI
-        BZMF    LOI_CHK_VGLO
-        CA      G_THROT_FULL
-        TS      ENG_THROT
-        TCF     LOI_EST_TGO
-LOI_CHK_VGLO:
-        CA      VG_LO
-        BZMF    LOI_SECO
-
-        # Fine vernier tail-off in final ~2 m/s (VG_LO <= 32 pulses)
-        CA      VG_LO
-        AD      GM_32
-        BZMF    LOI_TAIL_FINE
-        CA      G_THROT_FULL
-        TS      ENG_THROT
-        TCF     LOI_EST_TGO
-LOI_TAIL_FINE:
-        CA      G_THROT_16
-        TS      ENG_THROT
-
-LOI_EST_TGO:
-        CA      G_TWO
-        TS      ENG_ID                  # SPS
-        CA      G_ONE
-        TS      ENG_IGN_FLG
-        # Estimate TGO_SEC ~= VG_MPS * 0.43 (average SPS accel ~2.3 m/s^2)
-        CA      VG_MPS
-        MP      G_INV23
-        TS      TGO_SEC
-        TCF     CG_UPDATE_DSKY
-
-LOI_SECO:
-        # Automatic SPS cutoff! Immediately zero hardware engine channels
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_ID
-        TS      ENG_THROT
-        TS      TGO_SEC
-        TS      PHASE_TICKS
-        TS      GIMB_P_ACC
-        TS      GIMB_Y_ACC
-        INHINT
-        WRITE   CHAN_GIMBAL_CMD
-        WRITE   CHAN_RADAR_CTRL
-        RELINT
-        # Transition to Program P00 (Captured Lunar Orbit)
-        CA      ZERO
-        TS      PROG_ID
-        CA      G_SP_ORBIT
-        TS      SUBPHASE
-        TCF     CG_UPDATE_DSKY
-
-# ------------------------------------------------------------------------------
 # SUBPHASE 9 (P00): Captured Lunar Orbit Coast
 # ------------------------------------------------------------------------------
 SP_LUNAR_ORBIT:
@@ -1729,9 +1587,6 @@ G_SP_TDE_FLIP:  DEC     ${CISLUNAR_SUBPHASE.TDE_FLIP}
 G_SP_TDE_CLOSE: DEC     ${CISLUNAR_SUBPHASE.TDE_CLOSE}
 G_SP_TDE_EXT:   DEC     ${CISLUNAR_SUBPHASE.TDE_EXTRACT}
 G_SP_COAST:     DEC     ${CISLUNAR_SUBPHASE.COAST}
-G_SP_LOI_SLEW:  DEC     ${CISLUNAR_SUBPHASE.LOI_SLEW}
-G_SP_LOI_BURN:  DEC     ${CISLUNAR_SUBPHASE.LOI_BURN}
-G_SP_ORBIT:     DEC     ${CISLUNAR_SUBPHASE.LUNAR_ORBIT}
 G_THROT_FULL:   DEC     127
 G_THROT_32:     DEC     32
 G_THROT_16:     DEC     16
@@ -1744,7 +1599,6 @@ G_INV11:        DEC     1489            # (1/11) * 16384
 G_INV23:        DEC     7123            # (1/2.3) * 16384
 G_BIT_STOP:     OCT     00002
 G_BIT_MOONDOM:  OCT     00040
-G_BIT_LOIIGN:   OCT     00200
 G_BIT_LMDOCK:   OCT     01000
 G_BIT_DOCKCAP:  OCT     04000
 G_BIT_S4BLOW:   OCT     00002
@@ -1861,7 +1715,7 @@ CD_NOT_ENTRY:
         CA      ENG_IGN_FLG
         BZF     CD_RCS_MODE
 
-# ---- Powered TVC Mode (J-2 TLI & AJ10-137 SPS LOI-1) ----
+# ---- Powered TVC Mode (J-2 TLI & AJ10-137 SPS) ----
 CD_TVC_MODE:
         # Zero pitch/yaw RCS during powered TVC so SM RCS never fights gimbal
         CA      ZERO
@@ -1938,7 +1792,7 @@ CD_TVC_MODE:
         TS      DAP_FIRE_Z
         TCF     CD_PACK_OUT
 
-# ---- Unpowered 3-Axis SM RCS Phase-Plane Mode (TLI_PRE, P20 TD&E, P40 LOI_SLEW) ----
+# ---- Unpowered 3-Axis SM RCS Phase-Plane Mode (TLI_PRE, P20 TD&E, P40 slew) ----
 CD_RCS_MODE:
         CA      ZERO
         TS      GIMB_P_INT
@@ -2135,6 +1989,27 @@ PY_ACTIVE:
         CA      I_TMP0
         MP      D_K128
         TC      CD_CLAMP_28
+        TS      I_TMP2
+        BZF     PY_CREEP
+        TCF     PY_RATE_ERR
+PY_CREEP:
+        # Outside the deadband but under 1.4 deg: still close at one count (0.11 deg/s)
+        CA      I_TMP0
+        BZMF    PY_CREEP_NEG
+        AD      DM_32
+        BZMF    PY_RATE_ERR
+        CA      D_ONE
+        TS      I_TMP2
+        TCF     PY_RATE_ERR
+PY_CREEP_NEG:
+        AD      D_32
+        BZMF    PY_CREEP_M1
+        TCF     PY_RATE_ERR
+PY_CREEP_M1:
+        CS      D_ONE
+        TS      I_TMP2
+PY_RATE_ERR:
+        CA      I_TMP2
         SU      I_TMP1                  # rate_err = rate_cmd - rate
         TS      I_TMP2
         # Deadzone on tiny rate error if |err| <= 64 (~0.7 deg) and rate_err == 0
@@ -2912,15 +2787,18 @@ KP_P30_SEL:
         TS      SUBPHASE
         TCF     KP_PROG_OK
 KP_SET_P40:
-        CA      Y_P40
-        TS      PROG_ID
         CA      SUBPHASE
         AD      YM_EXTDV
         BZF     KP_P40_EXT              # From P30: fly the keyed burn
-        CA      Y_SP_LOI
-        TS      SUBPHASE
-        TCF     KP_PROG_OK
+        CA      Y_ONE
+        TS      DSKY_OPRERR             # P40 has nothing to fly without P30
+        CA      ZERO
+        TS      KEY_MODE
+        TS      DSKY_FLASH
+        TCF     KP_REFRESH
 KP_P40_EXT:
+        CA      Y_P40
+        TS      PROG_ID
         CA      Y_SP_EXTSLEW
         TS      SUBPHASE
         TCF     KP_PROG_OK
@@ -3061,7 +2939,6 @@ Y_P67:          DEC     67
 YM_P67:         DEC     -67
 Y_SP_TDE:       DEC     ${CISLUNAR_SUBPHASE.TDE_SEP}
 Y_SP_COAST:     DEC     ${CISLUNAR_SUBPHASE.COAST}
-Y_SP_LOI:       DEC     ${CISLUNAR_SUBPHASE.LOI_SLEW}
 Y_SP_P61:       DEC     ${CISLUNAR_SUBPHASE.ENTRY_PREP}
 Y_SP_P62:       DEC     ${CISLUNAR_SUBPHASE.SM_SEP}
 Y_SP_P63:       DEC     ${CISLUNAR_SUBPHASE.ENTRY_INIT}

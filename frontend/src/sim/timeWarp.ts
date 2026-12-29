@@ -265,6 +265,12 @@ export function computeReentryAutoTimeScale(
     return 1;
   }
 
+  if ((phase === "TEI_BURN" || phase === "MCC_RETURN_BURN") && !reentry.spsIgnited) {
+    // The crew keys the burn in, then the ship turns and waits for ignition.
+    if (timeToNextEventSec === null || timeToNextEventSec <= 30) return 1;
+    return timeToNextEventSec <= 120 ? 4 : 8;
+  }
+
   if (phase === "MCC_RETURN_BURN") {
     return 1;
   }

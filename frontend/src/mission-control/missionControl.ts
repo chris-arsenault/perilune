@@ -84,9 +84,10 @@ type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
 function writePad(burn: BurnId, plan: Solution, platform: Mat3): ManeuverPad {
   const { tIgnSec, deltaVMps, directionEci, burnSec, onTarget, perilune } = plan;
-  // Later burns are still flown by the simulator, which has no platform to turn.
-  const keyed = burn === "MCC2" || burn === "LOI1" || burn === "LOI2";
-  const next = burn === "LOI2" ? directionEci : referenceMission().loi1.directionEci;
+  // The Saturn flies TLI and the lunar module flies DOI, so neither uses this platform.
+  const keyed = burn !== "TLI" && burn !== "DOI";
+  const outbound = burn === "MCC2" || burn === "LOI1";
+  const next = outbound ? referenceMission().loi1.directionEci : directionEci;
   const torque = keyed ? platformTorque(directionEci, next, platform) : null;
   const atBurn = torque ? torquePlatform(platform, torque) : platform;
   return {

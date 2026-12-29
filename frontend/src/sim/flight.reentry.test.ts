@@ -192,7 +192,7 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     // Verify MANUAL & ENGINE_STOP safety during TEI_BURN and ENTRY_INTERFACE
     const stopSim = new UnifiedMissionSimulation("TEI_FULL");
     let stopSnap = stopSim.getSnapshot();
-    for (let s = 0; s < 260; s++) {
+    for (let s = 0; s < 400; s++) {
       stopSnap = stopSim.step(1.0);
       if (stopSnap.phase === "TEI_BURN" && stopSnap.reentry!.spsIgnited) break;
     }
@@ -319,7 +319,8 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
     resumeSim.step(0.5);
     resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
-    const afterResume = resumeSim.step(5.0);
+    // The crew starts keying the TEI PAD five minutes before ignition
+    const afterResume = resumeSim.step(75.0);
     expect(afterResume.crew.lastKeypress?.by).toBe("CREW");
     expect(afterResume.agc.dsky.prog).toBe("40");
     expect(afterResume.agc.dsky.noun).toBe("40");
@@ -328,14 +329,14 @@ describe("Apollo 11 Stage 5: Trans-Earth Injection (TEI), Atmospheric Reentry & 
     //    and breaks immediately at Entry Interface (altitude > 110 km) without skipping plasma!
     const warpSim = new UnifiedMissionSimulation("TRANSEARTH_COAST");
     let wSnap = warpSim.getSnapshot();
-    // Let MCC-5 lock the corridor in AUTO (~35 s sim time)
-    for (let s = 0; s < 45; s++) {
+    // Let the CMC fly MCC-5 in AUTO
+    for (let s = 0; s < 400; s++) {
       wSnap = warpSim.step(1.0);
       if (wSnap.mission!.mccReturnDeltaVMps !== null && wSnap.phase === "TRANSEARTH_COAST") {
         break;
       }
     }
-    // Let P61 coast hold settle (9 s), then engage manual 4096x warp all the way into Entry Interface!
+    // Let the coast hold settle (9 s), then engage manual 4096x warp all the way into Entry Interface!
     warpSim.step(9.0);
     warpSim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4096 });
     expect(warpSim.getSnapshot().autoTimeScale).toBe(false);

@@ -341,7 +341,6 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       readonly cislunar?: CislunarTelemetry;
       readonly countdownSec?: number | null;
       readonly isAtmosphericEntry?: boolean;
-      readonly spsIgnWin?: boolean;
     }
   ): void {
     const isEntry = options?.isAtmosphericEntry === true;
@@ -364,11 +363,6 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     }
 
     // 2. Hardware input counters (strictly hardware counter interface, zero erasable writes)
-    const targetPitchRad = options?.cislunar
-      ? computeCislunarTargetPitchRad(vehicle, options.cislunar)
-      : 0;
-    this.cpu.setInputCounter(AgcAddr.OPTX, radToCduWord(targetPitchRad));
-
     const gLoadTenths = Math.round(clamp(reentry.gLoad * 10, 0, 16_383));
     this.cpu.setInputCounter(AgcAddr.OPTY, toAgc15(gLoadTenths));
 
@@ -395,9 +389,6 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     }
     if (this.lastGimbalLockWarning) {
       ch30 &= ~CISLUNAR_MODE_BITS.GIMBAL_LOCK;
-    }
-    if (options?.spsIgnWin) {
-      ch30 &= ~CISLUNAR_MODE_BITS.TEI_IGN_WIN;
     }
     if (options?.cislunar?.losBehindMoon) {
       ch30 &= ~CISLUNAR_MODE_BITS.LOS_BEHIND_MOON;

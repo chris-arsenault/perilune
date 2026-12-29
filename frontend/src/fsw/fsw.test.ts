@@ -624,7 +624,7 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
       "P15TLI",
       "P20TDE",
       "P00COAST",
-      "P40LOI",
+      "P40EXTDV",
       "CDAP",
       "DSKYMON",
       "KEYPROC",
@@ -713,27 +713,36 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     expect(dsky.noun).toBe("40");
     expect(dsky.lamps.oprErr).toBe(false);
 
+    // Keys come 60 ms apart: closer together, one can overwrite the last before it is read.
     // Switch monitor to V06 N62 E
     for (const k of ["VERB", "0", "6", "NOUN", "6", "2", "ENTR"] as const) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(5_000);
     }
     expect(cpu.dsky.getState().verb).toBe("06");
     expect(cpu.dsky.getState().noun).toBe("62");
     expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
 
-    // Switch program via V37 E 40 E -> P40
+    // P40 needs a burn loaded in P30 first
     for (const k of ["VERB", "3", "7", "ENTR", "4", "0", "ENTR"] as const) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(5_000);
     }
-    expect(cpu.dsky.getState().prog).toBe("40");
+    expect(cpu.dsky.getState().prog).toBe("15");
+    expect(cpu.dsky.getState().lamps.oprErr).toBe(true);
+
+    // Switch program via V37 E 30 E -> P30
+    for (const k of ["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const) {
+      cpu.pressDskyKey(k);
+      cpu.advanceMcts(5_000);
+    }
+    expect(cpu.dsky.getState().prog).toBe("30");
     expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
 
     // Switch program via V37 E 00 E -> P00
     for (const k of ["VERB", "3", "7", "ENTR", "0", "0", "ENTR"] as const) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(5_000);
     }
     expect(cpu.dsky.getState().prog).toBe("00");
     expect(cpu.dsky.getState().lamps.oprErr).toBe(false);

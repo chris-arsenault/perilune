@@ -112,7 +112,6 @@ import {
   LUNAR_EQUATOR_FRAME,
 } from "../physics";
 import {
-  AGC_PIPA_PULSE_MPS,
   AgcChannelIds,
   CISLUNAR_LOI_STAGE,
   CM_REENTRY_SPEC,
@@ -302,7 +301,7 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
 /** Viewing hold in `DOCKED_LUNAR_ORBIT` before seamless `ASCENT -> RETURN` handoff (s). */
 const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
 
-type CoastBurnId = "MCC2" | "LOI1" | "LOI2";
+type CoastBurnId = "MCC2" | "LOI1" | "LOI2" | "TEI" | "MCC5";
 
 const FLOWN_BY_SIMULATOR = "Flown by the simulator, not yet by the flight computer.";
 const BURN_NAMES: Readonly<Record<BurnId, string>> = {
@@ -318,6 +317,8 @@ const BURN_NAMES: Readonly<Record<BurnId, string>> = {
 const PAD_ENTRY_LEAD_SEC = 300;
 /** Margin around torquing the platform, for the keys and for settling (s). */
 const PLATFORM_TORQUE_MARGIN_SEC = 30;
+/** How long before separating the Service Module the crew selects P61 (s). */
+const ENTRY_PREP_LEAD_SEC = 300;
 /** Event horizon while the platform turns in lunar orbit, which holds automatic warp at 8x (s). */
 const PLATFORM_WATCH_SEC = 200;
 /** How long the crew stays after cutoff, or waits for a late ignition, before moving on (s). */
@@ -348,9 +349,6 @@ const RETURN_HIGH_WARP_ORBIT_SUBSTEP_SEC = 2.0;
 
 /** Max CM-RCS rotational couple torque for manual stick authority during atmospheric entry (N*m). */
 const CM_RCS_MANUAL_MAX_TORQUE_NM = 2 * CM_REENTRY_SPEC.cmRcsJetThrustN * 1.65;
-
-/** AJ10-137 SPS vacuum mass flow rate (kg / s). */
-const RETURN_SPS_MDOT_KG_S = CSM_SPEC.spsThrustVacN / (CSM_SPEC.spsIspVacSec * STANDARD_G0);
 
 /** Idle Descent Propulsion System state enforced on every Stage 4 snapshot (Descent Stage left behind). */
 const IDLE_DPS_STATE: DpsState = {
@@ -949,16 +947,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private returnSmJettisoned = false;
   private returnSpsIgnited = false;
   private returnSpsThrustN = 0;
-  private returnTeiTargetDvMps = 0;
-  private returnTeiDvDoneMps = 0;
-  private returnTeiBurnElapsedSec = 0;
-  private returnPipaZAccumMps = 0;
-  private returnMccScheduledTimeSec: number | null = null;
   private returnMccCompleted = false;
+  private returnEntryPrepKeyed = false;
   private returnMccDeltaVMps: number | null = null;
-  private returnMccDirEci: Vec3 = ZERO_VEC3;
-  private returnMccTargetDvMps = 0;
-  private returnMccDvDoneMps = 0;
   private returnPredEi: EntryInterfacePrediction | null = null;
   private returnCmRcsPropKg = CM_REENTRY_SPEC.cmRcsPropellantKg;
   private returnCoastElapsedSec = 0;
@@ -966,8 +957,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private returnPredictAccumSec = 0;
   private returnCachedArc: readonly Vec3[] = [];
   private returnActiveCallout: CrewTapeEvent | null = null;
-  private returnEngineStopLogged = false;
-  private returnSpsDepletedLogged = false;
   private returnP64Scheduled = false;
   private returnP67Scheduled = false;
   private returnSawBlackout = false;
@@ -1121,6 +1110,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.resetTickAccumulators();
     this.handoffCount = 0;
     this.openMissionControl();
+    this.cislunarComputer.resetPlatform();
     this.coastBurns = [];
     this.keyedBurn = null;
     this.platformTurnedFor = null;
@@ -2523,7 +2513,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private coastBurnTimeSec(burn: CoastBurnId): number {
     const pad = this.crewPads.pad(burn);
     if (pad) return pad.tIgnSec;
-    return burn === "MCC2" ? FLIGHT_PLAN.mcc2Sec : flightPlanPad(burn).tIgnSec;
+    if (burn === "MCC2") return FLIGHT_PLAN.mcc2Sec;
+    if (burn === "MCC5") return FLIGHT_PLAN.mcc5Sec;
+    return flightPlanPad(burn).tIgnSec;
   }
 
   /** When the crew next has something to key in, or `null`. */
@@ -2550,6 +2542,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The crew turns the platform if the PAD says so, then keys the burn in. The CMC flies it. */
   private workNextCoastBurn(): void {
     const { missionTimeSec } = this.cislunarStep.state;
+    const crew = this.activeLeg === "RETURN" ? this.returnCrew : this.cislunarCrew;
     const burn = this.coastBurns[0];
     const startSec = this.nextCrewStartSec();
     if (!burn || startSec === null || missionTimeSec < startSec) return;
@@ -2557,7 +2550,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const pad = this.crewPads.pad(burn);
     if (pad?.gyroTorqueDeg && this.platformTurnedFor !== burn) {
       this.platformTurnedFor = burn;
-      this.cislunarCrew.scheduleProcedure({
+      crew.scheduleProcedure({
         id: `cont-${burn}-platform`,
         missionTimeSec,
         keys: platformTorqueKeys(pad.gyroTorqueDeg),
@@ -2573,9 +2566,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     this.coastBurns.shift();
     if (!pad) this.reportMissingPad(burn);
-    if (!pad) return;
+    if (!pad) {
+      if (burn === "MCC5") this.finishReturnMidcourse(false);
+      return;
+    }
     if (pad.deltaVMps <= MIN_SPS_BURN_MPS) {
       if (burn === "LOI2") this.enterLunarParkingOrbit();
+      if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
     }
     this.recordEvent(
@@ -2584,7 +2581,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       `KEYING IN ${BURN_NAMES[burn]}`,
       `The crew is entering the ${BURN_NAMES[burn]} PAD. The CMC turns the ship, ignites and cuts off.`
     );
-    this.cislunarCrew.scheduleProcedure({
+    crew.scheduleProcedure({
       id: `cont-${burn}-pad`,
       missionTimeSec,
       keys: maneuverPadKeys(pad),
@@ -2592,6 +2589,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.keyedBurn = { pad, lit: false, cutoffSec: null };
     if (burn === "LOI1") this.cislunarMode = "LOI1_AGC";
     else if (burn === "LOI2") this.cislunarMode = "LOI2_AGC";
+    else if (burn === "TEI") this.returnMode = "TEI_BURN";
+    else if (burn === "MCC5") this.returnMode = "MCC_RETURN_BURN";
     else this.triggerContinuousCallout("MCC2_BURN");
   }
 
@@ -5491,16 +5490,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnSmJettisoned = false;
     this.returnSpsIgnited = false;
     this.returnSpsThrustN = 0;
-    this.returnTeiTargetDvMps = 0;
-    this.returnTeiDvDoneMps = 0;
-    this.returnTeiBurnElapsedSec = 0;
-    this.returnPipaZAccumMps = 0;
-    this.returnMccScheduledTimeSec = null;
     this.returnMccCompleted = false;
     this.returnMccDeltaVMps = null;
-    this.returnMccDirEci = ZERO_VEC3;
-    this.returnMccTargetDvMps = 0;
-    this.returnMccDvDoneMps = 0;
+    this.returnEntryPrepKeyed = false;
     this.returnPredEi = null;
     this.returnCmRcsPropKg = CM_REENTRY_SPEC.cmRcsPropellantKg;
     this.returnCoastElapsedSec = 0;
@@ -5508,8 +5500,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnPredictAccumSec = 0;
     this.returnCachedArc = [];
     this.returnActiveCallout = null;
-    this.returnEngineStopLogged = false;
-    this.returnSpsDepletedLogged = false;
     this.returnP64Scheduled = false;
     this.returnP67Scheduled = false;
     this.returnSawBlackout = false;
@@ -5619,6 +5609,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     if (preset === "TEI_FULL") {
       this.returnMode = "LM_JETTISON";
+      this.coastBurns = ["TEI"];
       const fwd = quatRotateVec(init.attitude, [0, 0, 1]);
       this.returnCompanion = {
         posEci: vecAddScaled(init.positionM, fwd, 7.9),
@@ -5643,7 +5634,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         84 * 3600,
         this.perturbations
       );
-      this.returnMccScheduledTimeSec = FLIGHT_PLAN.mcc5Sec;
+      this.coastBurns = ["MCC5"];
       this.returnCachedArc = predictReturnEciArc(
         init.positionM,
         init.velocityMps,
@@ -5671,6 +5662,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       );
     }
 
+    if (preset !== "SM_JETTISON") this.flyReturnCsmFrom(this.returnCsm);
     const veh = this.buildReturnEciVehicleState();
     const cis = this.buildReturnEciCislunarTelemetry();
     const reentry = this.buildReturnEciReentryTelemetry();
@@ -5685,21 +5677,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             ? CISLUNAR_SUBPHASE.COAST
             : CISLUNAR_SUBPHASE.LUNAR_ORBIT,
       dispVerb: 16,
-      dispNoun: preset === "TEI_FULL" ? 40 : 62,
-      teiVgMps: this.returnTeiPlan?.deltaVMps ?? 0,
-      countdownSec,
+      dispNoun: 62,
       isAtmosphericEntry: false,
       cislunar: cis,
     });
 
     this.returnCrew.resetDynamic(init.missionTimeSec);
-    if (preset === "TEI_FULL") {
-      this.returnCrew.scheduleProcedure({
-        id: "return-tei-p40",
-        missionTimeSec: init.missionTimeSec + 1.0,
-        keys: REENTRY_MILESTONE_KEYS.TEI_P40_SELECT,
-      });
-    } else if (preset === "SM_JETTISON") {
+    if (preset === "SM_JETTISON") {
       this.returnCrew.scheduleProcedure({
         id: "return-p62-smsep",
         missionTimeSec: init.missionTimeSec + 1.0,
@@ -5715,7 +5699,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       preset === "TEI_FULL"
         ? `CSM-107 Columbia in 110 km retrograde lunar orbit (${Math.round(this.propTree.spsPropKg)} kg SPS prop); LM jettison & far-side TEI ignition in ${Math.round(countdownSec)} s.`
         : preset === "TRANSEARTH_COAST"
-          ? `CSM-107 Columbia 20 hours into Transearth Coast (${Math.round(reentry.earthDistanceM / 1_000)} km from Earth); MCC-5 return trim pending.`
+          ? `CSM-107 Columbia 15 hours into Transearth Coast (${Math.round(reentry.earthDistanceM / 1_000)} km from Earth); MCC-5 return trim pending.`
           : "CSM-107 Columbia approaching Earth Entry Interface (EI - 15 min) — preparing P62 Service Module jettison."
     );
   }
@@ -5779,29 +5763,22 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarComputer.resetSwitches(
       TEI_REENTRY_SPLASHDOWN_STAGE.defaultControlMode[this.operationMode]
     );
-    const veh = this.buildReturnEciVehicleState();
-    const cis = this.buildReturnEciCislunarTelemetry();
-    const reentry = this.buildReturnEciReentryTelemetry();
-    const teiVgMps = teiPlan?.deltaVMps ?? 0;
-    const countdownSec = teiPlan ? Math.max(0, teiPlan.tIgnSec - tCur) : 0;
-
-    this.cislunarComputer.resetWithReturnUplink(veh, [0, 0, 0], reentry, {
-      progId: 0,
-      subphase: CISLUNAR_SUBPHASE.LUNAR_ORBIT,
-      dispVerb: 16,
-      dispNoun: 40,
-      teiVgMps,
-      countdownSec,
-      isAtmosphericEntry: false,
-      cislunar: cis,
-    });
-
+    this.coastBurns = ["TEI"];
+    this.flyReturnCsmFrom(this.returnCsm);
+    this.cislunarComputer.resetWithReturnUplink(
+      this.buildReturnEciVehicleState(),
+      [0, 0, 0],
+      this.buildReturnEciReentryTelemetry(),
+      {
+        progId: 0,
+        subphase: CISLUNAR_SUBPHASE.LUNAR_ORBIT,
+        dispVerb: 16,
+        dispNoun: 62,
+        isAtmosphericEntry: false,
+        cislunar: this.buildReturnEciCislunarTelemetry(),
+      }
+    );
     this.returnCrew.resetDynamic(tCur);
-    this.returnCrew.scheduleProcedure({
-      id: "cont-return-tei-p40",
-      missionTimeSec: tCur + 1.0,
-      keys: REENTRY_MILESTONE_KEYS.TEI_P40_SELECT,
-    });
 
     this.eventRecorder.resetHistoryOnly(csmPosEci);
     this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
@@ -5809,7 +5786,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "STAGE",
       "success",
       "HANDOFF — MCI -> ECI RETURN & TEI PREP",
-      `Zero-reset MCI -> ECI handoff complete (${Math.round(this.propTree.spsPropKg)} kg SPS prop carried). Far-side TEI solved: dV ${teiVgMps.toFixed(1)} m/s in ${Math.round(countdownSec)} s.`
+      `Zero-reset MCI -> ECI handoff complete (${Math.round(this.propTree.spsPropKg)} kg SPS prop carried). ${teiPlan ? `TEI is ${teiPlan.deltaVMps.toFixed(1)} m/s in ${Math.round(teiPlan.tIgnSec - tCur)} s.` : "The crew has no TEI PAD."}`
     );
   }
 
@@ -5821,29 +5798,26 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (!this.returnCsm) return null;
     if (this.returnCoastElapsedSec < 8.0) return null;
 
-    if (this.returnMode === "LM_JETTISON" && this.returnLmJettisoned && this.returnTeiPlan) {
-      const dist = this.returnTeiPlan.tIgnSec - 30.0 - this.returnTimeSec;
-      if (dist > 1e-6) {
-        return {
-          budgetSec: Math.min(remaining, dist),
-          maxSubstepSec: RETURN_HIGH_WARP_ORBIT_SUBSTEP_SEC,
-        };
-      }
-      return null;
+    if (this.isTurningPlatform()) return null;
+    const crewStartSec = this.nextCrewStartSec();
+    const beforeCrew =
+      crewStartSec === null
+        ? remaining
+        : crewStartSec - COAST_EXIT_BEFORE_CREW_SEC - this.returnTimeSec;
+    if (beforeCrew <= 1e-6) return null;
+
+    if (this.returnMode === "LM_JETTISON" && this.returnLmJettisoned) {
+      return {
+        budgetSec: Math.min(remaining, beforeCrew),
+        maxSubstepSec: RETURN_HIGH_WARP_ORBIT_SUBSTEP_SEC,
+      };
     }
 
     if (this.returnMode === "TRANSEARTH_COAST") {
       if (vecNorm(this.returnCsm.posEci) <= EARTH_RADIUS + 2_500_000) return null;
-      let maxBeforeEvent = remaining;
-      if (!this.returnMccCompleted && this.returnMccScheduledTimeSec !== null) {
-        const distMcc = this.returnMccScheduledTimeSec - 30.0 - this.returnTimeSec;
-        if (distMcc <= 1e-6) return null;
-        if (distMcc < maxBeforeEvent) maxBeforeEvent = distMcc;
-      }
-
+      let maxBeforeEvent = Math.min(remaining, beforeCrew);
       if (this.returnPredEi && this.returnPredEi.entryTimeSec !== null) {
-        const distSmJet =
-          this.returnPredEi.entryTimeSec - SM_JETTISON_BEFORE_EI_SEC - 30.0 - this.returnTimeSec;
+        const distSmJet = this.returnPrepSec()! - 30.0 - this.returnTimeSec;
         if (distSmJet <= 1e-6) return null;
         if (distSmJet < maxBeforeEvent) maxBeforeEvent = distSmJet;
       }
@@ -5871,40 +5845,17 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private stepReturnHighWarpSubstep(hSec: number): number {
-    const csm = this.returnCsm!;
-    const next = stepReturn3BodyEci(
-      csm.posEci,
-      csm.velEci,
-      this.returnTimeSec,
-      hSec,
-      this.perturbations
+    const tBefore = this.returnTimeSec;
+    const farFromMoon = this.cislunarStep.cislunar.moonDistanceM > LUNAR_SOI_RADIUS_M;
+    this.followReturnCsm(
+      this.cislunarPhysics.stepCoast(hSec, {
+        ptcRollActive: this.returnMode === "TRANSEARTH_COAST" && farFromMoon,
+      })
     );
-    csm.posEci = next.pos;
-    csm.velEci = next.vel;
-
-    if (this.returnCompanion) {
-      const nextComp = stepReturn3BodyEci(
-        this.returnCompanion.posEci,
-        this.returnCompanion.velEci,
-        this.returnTimeSec,
-        hSec,
-        this.perturbations
-      );
-      this.returnCompanion.posEci = nextComp.pos;
-      this.returnCompanion.velEci = nextComp.vel;
-    }
-
-    this.returnTimeSec += hSec;
-    this.returnGetSec += hSec;
+    this.stepReturnCompanion(tBefore, hSec);
+    const csm = this.returnCsm!;
     this.returnCoastElapsedSec += hSec;
     this.returnGroundLoop();
-
-    // Keep attitude aligned cleanly in high-warp coast
-    if (this.returnMode === "LM_JETTISON") {
-      csm.attitude = buildCislunarAttitude(this.teiDirection(csm), LUNAR_EQUATOR_FRAME.basisZ);
-    } else {
-      csm.attitude = buildCislunarAttitude(vecNormalize(csm.velEci), LUNAR_EQUATOR_FRAME.basisZ);
-    }
 
     // Refresh predicted Entry Interface & trajectory arc periodically
     this.returnPredictAccumSec += hSec;
@@ -5934,19 +5885,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnCoastAgcAccumSec += hSec;
     if (this.returnCoastAgcAccumSec >= COAST_AGC_MONITOR_INTERVAL_SEC - 1e-9) {
       this.returnCoastAgcAccumSec = 0;
-      const veh = this.buildReturnEciVehicleState();
-      const cis = this.buildReturnEciCislunarTelemetry();
-      const reentry = this.buildReturnEciReentryTelemetry();
-      this.cislunarComputer.pushReentrySensors(veh, [0, 0, 0], reentry, {
-        cislunar: cis,
-        countdownSec: this.estimateReturnNextEventEtaSec(),
-        isAtmosphericEntry: false,
-        spsIgnWin: false,
-      });
+      const { state, cislunar } = this.cislunarStep;
+      this.cislunarComputer.pushSensors(state, [0, 0, 0], cislunar);
       mctsAdvanced = this.cislunarComputer.advanceMcts(COAST_AGC_MONITOR_MCTS).mctsAdvanced;
       this.cislunarComputer.syncDisplayAlarms();
       this.cislunarComputer.recordTelemetry(mctsAdvanced);
     }
+
+    this.cislunarComputer.runClockOnly(hSec - (mctsAdvanced * 3) / 256_000);
 
     this.eventRecorder.recordPosition(csm.posEci);
     return mctsAdvanced;
@@ -5977,298 +5923,53 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     ]);
   }
 
-  /** Burn attitude for transearth injection, or the current heading without a target. */
-  private teiDirection(csm: { readonly velEci: Vec3 }): Vec3 {
-    return this.returnTeiPlan?.directionEci ?? vecNormalize(csm.velEci);
+  /** The spacecraft still has its Service Module and is flown by the CMC. */
+  private isReturnCsm(): boolean {
+    return this.returnMode !== "SM_JETTISON" && this.returnMode !== "ATMOSPHERIC_ENTRY";
   }
 
-  private stepReturnEciTick(dtSec: number): number {
-    const csm = this.returnCsm!;
-    const tBefore = this.returnTimeSec;
-    this.returnGroundLoop();
-
-    // 1. AutomatedCrew acts ONLY in AUTO mode and presses genuine DSKY keys
-    if (this.operationMode === "AUTO") {
-      const seen = {
-        missionTimeSec: tBefore,
-        progLampLit: this.cislunarComputer.isProgLampLit(),
-      };
-      for (const action of this.returnCrew.step(seen)) {
-        this.executeCommand(action, "CREW");
-      }
-    }
-
-    const engineStop = this.cislunarComputer.switches.input.engineStop;
-    const { input } = this.cislunarComputer.switches;
-    const moonBefore = getMoonStateEci(tBefore);
-    const altBeforeM = vecNorm(csm.posEci) - EARTH_RADIUS;
-
-    let pipaZPulses = 0;
-    let spsIgnWin = false;
-    let thrustAccelFn: ((p: Vec3, v: Vec3, tEval: number) => Vec3) | undefined;
-
-    // 2. Mode-specific attitude, staging, and real finite-thrust AJ10-137 SPS propulsion
-    if (this.returnMode === "LM_JETTISON") {
-      this.returnSpsIgnited = false;
-      this.returnSpsThrustN = 0;
-      this.returnCoastElapsedSec += dtSec;
-
-      if (!this.returnLmJettisoned && this.returnCoastElapsedSec >= 2.0 - 1e-9) {
-        this.returnLmJettisoned = true;
-        if (this.returnCompanion) {
-          const uRadMoon = vecNormalize(
-            vecSub(csm.posEci, moonBefore.positionEciM),
-            LUNAR_EQUATOR_FRAME.basisX
-          );
-          // Gentle pyro separation pulse pushing empty Eagle ascent stage away from Columbia
-          this.returnCompanion.velEci = vecAddScaled(this.returnCompanion.velEci, uRadMoon, -0.4);
-          this.returnCompanion.omegaBody = [0.02, -0.015, 0.01];
-        }
-        this.triggerReturnCallout("LM_JETTISON", this.returnTimeSec, this.returnGetSec);
-        this.recordEvent(
-          "STAGE",
-          "success",
-          "LM-5 ASCENT STAGE JETTISONED",
-          "Empty Eagle ascent stage separated in lunar orbit; CM/SM-107 Columbia solo for Trans-Earth Injection."
-        );
-      }
-
-      if (this.operationMode === "MANUAL") {
-        this.integrateReturnManualAttitude(csm, dtSec);
-      } else {
-        csm.attitude = buildCislunarAttitude(this.teiDirection(csm), LUNAR_EQUATOR_FRAME.basisZ);
-        csm.omegaBody = ZERO_VEC3;
-      }
-
-      // Trigger far-side TEI ignition at solved window (AUTO mode only)
-      if (
-        this.operationMode === "AUTO" &&
-        this.returnLmJettisoned &&
-        this.returnTeiPlan &&
-        this.returnTimeSec >= this.returnTeiPlan.tIgnSec - 1e-6 &&
-        !engineStop &&
-        this.propTree.spsPropKg > 10
-      ) {
-        this.returnMode = "TEI_BURN";
-        this.returnTeiTargetDvMps = this.returnTeiPlan.deltaVMps;
-        this.returnTeiDvDoneMps = 0;
-        this.returnTeiBurnElapsedSec = 0;
-        this.returnPipaZAccumMps = 0;
-        this.returnSpsIgnited = true;
-        this.returnCoastElapsedSec = 0;
-        this.returnEngineStopLogged = false;
-        this.returnSpsDepletedLogged = false;
-        this.triggerReturnCallout("TEI_IGNITION", this.returnTimeSec, this.returnGetSec);
-        this.recordEvent(
-          "PROP",
-          "success",
-          "TEI IGNITION — AJ10-137 SPS BURN",
-          `Far-side Trans-Earth Injection ignited: target dV ${this.returnTeiTargetDvMps.toFixed(1)} m/s (${Math.round(this.propTree.spsPropKg)} kg SPS prop). ${FLOWN_BY_SIMULATOR}`
-        );
-      }
-    } else if (this.returnMode === "TEI_BURN") {
-      if (engineStop) {
-        this.returnSpsIgnited = false;
-        this.returnSpsThrustN = 0;
-        if (!this.returnEngineStopLogged) {
-          this.returnEngineStopLogged = true;
-          this.recordEvent(
-            "PROP",
-            "warn",
-            "TEI ENGINE STOP",
-            "Crew ENGINE STOP discrete cut AJ10-137 SPS thrust immediately."
-          );
-        }
-        if (this.operationMode === "MANUAL") {
-          this.integrateReturnManualAttitude(csm, dtSec);
-        }
-      } else if (this.propTree.spsPropKg <= 1e-6) {
-        this.returnSpsIgnited = false;
-        this.returnSpsThrustN = 0;
-        if (!this.returnSpsDepletedLogged) {
-          this.returnSpsDepletedLogged = true;
-          this.recordEvent(
-            "PROP",
-            "warn",
-            "SPS PROPELLANT DEPLETED",
-            "AJ10-137 SPS propellant exhausted — thrust zeroed."
-          );
-        }
-      } else {
-        if (this.operationMode === "MANUAL") {
-          this.integrateReturnManualAttitude(csm, dtSec);
-        } else {
-          csm.attitude = buildCislunarAttitude(this.teiDirection(csm), LUNAR_EQUATOR_FRAME.basisZ);
-          csm.omegaBody = ZERO_VEC3;
-        }
-
-        const mBefore =
-          computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg;
-        const dvRem = Math.max(0, this.returnTeiTargetDvMps - this.returnTeiDvDoneMps);
-        const aMax = CSM_SPEC.spsThrustVacN / Math.max(mBefore, 1_000);
-        const throttle =
-          this.operationMode === "MANUAL"
-            ? input.throttleOverride !== null
-              ? clamp(input.throttleOverride, 0, 1)
-              : 0
-            : clamp(dvRem / (aMax * dtSec), 0.05, 1.0);
-
-        if (throttle > 0.01 && (this.operationMode === "MANUAL" || dvRem > 1e-4)) {
-          const dm = Math.min(this.propTree.spsPropKg, RETURN_SPS_MDOT_KG_S * throttle * dtSec);
-          const massMid = mBefore - 0.5 * dm;
-          const thrustN = (dm / dtSec) * CSM_SPEC.spsIspVacSec * STANDARD_G0;
-          const accelMid = thrustN / Math.max(massMid, 1_000);
-          this.returnSpsIgnited = true;
-          this.returnSpsThrustN = thrustN;
-          this.returnTeiBurnElapsedSec += dtSec;
-          spsIgnWin = true;
-
-          const thrustDir = quatRotateVec(csm.attitude, [0, 0, 1]);
-          thrustAccelFn = () => vecScale(thrustDir, accelMid);
-
-          this.propTree.spsPropKg = Math.max(0, this.propTree.spsPropKg - dm);
-          const dvStep =
-            CSM_SPEC.spsIspVacSec * STANDARD_G0 * Math.log(mBefore / Math.max(1, mBefore - dm));
-          this.returnTeiDvDoneMps += dvStep;
-          this.returnPipaZAccumMps += dvStep;
-          const pulses = Math.trunc(this.returnPipaZAccumMps / AGC_PIPA_PULSE_MPS);
-          this.returnPipaZAccumMps -= pulses * AGC_PIPA_PULSE_MPS;
-          pipaZPulses = pulses;
-        } else {
-          this.returnSpsIgnited = false;
-          this.returnSpsThrustN = 0;
-        }
-      }
-    } else if (this.returnMode === "MCC_RETURN_BURN") {
-      if (engineStop) {
-        this.returnSpsIgnited = false;
-        this.returnSpsThrustN = 0;
-        this.returnMccCompleted = true;
-        this.returnMode = "TRANSEARTH_COAST";
-        this.returnCoastElapsedSec = 0;
-        this.recordEvent(
-          "PROP",
-          "warn",
-          "MCC-5 ABORTED — ENGINE STOP",
-          "Crew ENGINE STOP terminated return midcourse correction."
-        );
-      } else if (this.propTree.spsPropKg <= 1e-6) {
-        this.returnSpsIgnited = false;
-        this.returnSpsThrustN = 0;
-        this.returnMccCompleted = true;
-        this.returnMode = "TRANSEARTH_COAST";
-        this.returnCoastElapsedSec = 0;
-      } else {
-        if (this.operationMode === "MANUAL") {
-          this.integrateReturnManualAttitude(csm, dtSec);
-        } else {
-          csm.attitude = buildCislunarAttitude(this.returnMccDirEci, LUNAR_EQUATOR_FRAME.basisZ);
-          csm.omegaBody = ZERO_VEC3;
-        }
-        const mBefore =
-          computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg;
-        const dvRem = Math.max(0, this.returnMccTargetDvMps - this.returnMccDvDoneMps);
-        const aMax = CSM_SPEC.spsThrustVacN / Math.max(mBefore, 1_000);
-        const throttle =
-          this.operationMode === "MANUAL"
-            ? input.throttleOverride !== null
-              ? clamp(input.throttleOverride, 0, 1)
-              : 0
-            : clamp(dvRem / (aMax * dtSec), 0.05, 1.0);
-
-        if (throttle > 0.01 && (this.operationMode === "MANUAL" || dvRem > 1e-4)) {
-          const dm = Math.min(this.propTree.spsPropKg, RETURN_SPS_MDOT_KG_S * throttle * dtSec);
-          const massMid = mBefore - 0.5 * dm;
-          const thrustN = (dm / dtSec) * CSM_SPEC.spsIspVacSec * STANDARD_G0;
-          const accelMid = thrustN / Math.max(massMid, 1_000);
-          const burnDir =
-            this.operationMode === "MANUAL"
-              ? quatRotateVec(csm.attitude, [0, 0, 1])
-              : this.returnMccDirEci;
-          this.returnSpsIgnited = true;
-          this.returnSpsThrustN = thrustN;
-          thrustAccelFn = () => vecScale(burnDir, accelMid);
-
-          this.propTree.spsPropKg = Math.max(0, this.propTree.spsPropKg - dm);
-          const dvStep =
-            CSM_SPEC.spsIspVacSec * STANDARD_G0 * Math.log(mBefore / Math.max(1, mBefore - dm));
-          this.returnMccDvDoneMps += dvStep;
-          this.returnPipaZAccumMps += dvStep;
-          const pulses = Math.trunc(this.returnPipaZAccumMps / AGC_PIPA_PULSE_MPS);
-          this.returnPipaZAccumMps -= pulses * AGC_PIPA_PULSE_MPS;
-          pipaZPulses = pulses;
-        } else {
-          this.returnSpsIgnited = false;
-          this.returnSpsThrustN = 0;
-        }
-      }
-    } else if (this.returnMode === "SM_JETTISON") {
-      this.returnSpsIgnited = false;
-      this.returnSpsThrustN = 0;
-      this.returnCoastElapsedSec += dtSec;
-
-      if (!this.returnSmJettisoned && this.returnCoastElapsedSec >= 3.5 - 1e-9) {
-        this.returnSmJettisoned = true;
-        this.propTree.smJettisoned = true;
-        const bodyZ = quatRotateVec(csm.attitude, [0, 0, 1]);
-        const uRadE = vecNormalize(csm.posEci, [0, 0, 1]);
-        const side = vecNormalize(vecCross(uRadE, bodyZ), LUNAR_EQUATOR_FRAME.basisZ);
-        // Service Module separates aft along -bodyZ cleanly behind CM-107 heat shield
-        this.returnCompanion = {
-          posEci: vecAddScaled(csm.posEci, bodyZ, -4.0),
-          velEci: vecAdd(vecAddScaled(csm.velEci, bodyZ, -0.9), vecScale(side, 0.25)),
-          attitude: csm.attitude,
-          omegaBody: [0.04, 0.03, -0.02],
-        };
-        this.returnCompanionKind = "SM";
-        this.triggerReturnCallout("SM_JETTISON", this.returnTimeSec, this.returnGetSec);
-        this.recordEvent(
-          "STAGE",
-          "success",
-          "SM-107 SERVICE MODULE JETTISONED",
-          "Umbilical guillotine severed and SM separated — CM-107 Columbia solo, orienting AVCOAT heat shield forward for Entry Interface."
-        );
-      }
-
-      if (this.operationMode === "MANUAL") {
-        this.integrateReturnManualAttitude(csm, dtSec);
-      } else {
-        // Align CM-107 heat shield (-Z) into velocity vector at 22 deg offset-CG trim AoA (+X lift-up)
-        const vHat = vecNormalize(csm.velEci, [1, 0, 0]);
-        const uRad = vecNormalize(csm.posEci, [0, 0, 1]);
-        const lUp = vecNormalize(vecAddScaled(uRad, vHat, -vecDot(uRad, vHat)), uRad);
-        const alpha = CM_REENTRY_SPEC.trimAngleOfAttackDeg * DEG_TO_RAD;
-        const zBody = vecNormalize(
-          vecAdd(vecScale(vHat, -Math.cos(alpha)), vecScale(lUp, Math.sin(alpha)))
-        );
-        csm.attitude = buildCislunarAttitude(zBody, lUp);
-        csm.omegaBody = ZERO_VEC3;
-      }
-    } else {
-      // TRANSEARTH_COAST at 40 Hz
-      this.returnSpsIgnited = false;
-      this.returnSpsThrustN = 0;
-      this.returnCoastElapsedSec += dtSec;
-      if (this.operationMode === "MANUAL") {
-        this.integrateReturnManualAttitude(csm, dtSec);
-      } else {
-        csm.attitude = buildCislunarAttitude(vecNormalize(csm.velEci), LUNAR_EQUATOR_FRAME.basisZ);
-        csm.omegaBody = ZERO_VEC3;
-      }
-    }
-
-    // 3. Advance 3-body RK4 state of CM/SM-107 & active companion (jettisoned LM or SM)
-    const nextCsm = stepReturn3BodyEci(
-      csm.posEci,
-      csm.velEci,
-      tBefore,
-      dtSec,
-      this.perturbations,
-      thrustAccelFn
+  /** Put Columbia, alone, into the same vehicle model that flew the outbound leg. */
+  private flyReturnCsmFrom(csm: FreeBodyEciState): void {
+    this.prevCislunarIgnited = false;
+    this.followReturnCsm(
+      this.cislunarPhysics.resetFromExactEciState({
+        missionTimeSec: this.returnTimeSec,
+        getSec: this.returnGetSec,
+        positionEciM: csm.posEci,
+        velocityEciMps: csm.velEci,
+        attitude: csm.attitude,
+        angularVelocityBodyRadPerSec: csm.omegaBody,
+        stackConfig: "CSM_FREE_TDE",
+        activeEngine: "NONE",
+        engineIgnited: false,
+        s4bPropellantKg: 0,
+        spsPropellantKg: this.propTree.spsPropKg,
+        smRcsPropellantKg: this.propTree.smRcsPropKg,
+        slaPanelsDeployed: true,
+        lmDocked: false,
+        ptcRollActive: false,
+      })
     );
-    csm.posEci = nextCsm.pos;
-    csm.velEci = nextCsm.vel;
+  }
 
+  private followReturnCsm(result: CislunarStepResult): void {
+    const { state, cislunar } = result;
+    this.cislunarStep = result;
+    this.returnCsm = {
+      posEci: state.positionEnuM,
+      velEci: state.velocityEnuMps,
+      attitude: state.attitude,
+      omegaBody: state.angularVelocityBodyRadPerSec,
+    };
+    this.returnTimeSec = state.missionTimeSec;
+    this.returnGetSec = state.getSec;
+    this.propTree.spsPropKg = cislunar.spsPropellantKg;
+    this.propTree.smRcsPropKg = cislunar.smRcsPropellantKg;
+    this.returnSpsIgnited = cislunar.engineIgnited;
+    this.returnSpsThrustN = cislunar.engineThrustN;
+  }
+
+  private stepReturnCompanion(tBefore: number, dtSec: number): void {
     if (this.returnCompanion) {
       const nextComp = stepReturn3BodyEci(
         this.returnCompanion.posEci,
@@ -6289,189 +5990,47 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         ]);
       }
     }
+  }
 
-    this.returnTimeSec += dtSec;
-    this.returnGetSec += dtSec;
+  private refreshReturnPrediction(): void {
+    const { posEci, velEci } = this.returnCsm!;
+    this.returnPredEi = predictEntryInterfaceEci(
+      posEci,
+      velEci,
+      this.returnTimeSec,
+      84 * 3600,
+      this.perturbations
+    );
+    this.returnCachedArc = predictReturnEciArc(
+      posEci,
+      velEci,
+      this.returnTimeSec,
+      this.perturbations,
+      this.returnMode === "LM_JETTISON"
+    );
+  }
 
-    // 4. Check burn cutoffs & phase transitions
-    if (
-      this.returnMode === "TEI_BURN" &&
-      this.operationMode === "AUTO" &&
-      !engineStop &&
-      (this.returnTeiDvDoneMps >= this.returnTeiTargetDvMps - 0.02 ||
-        this.propTree.spsPropKg <= 1e-3)
-    ) {
-      this.returnSpsIgnited = false;
-      this.returnSpsThrustN = 0;
-      this.returnCompanion = null;
-      this.returnCompanionKind = null;
-      this.returnMode = "TRANSEARTH_COAST";
-      this.returnCoastElapsedSec = 0;
+  private stepReturnEciTick(dtSec: number): number {
+    const altBeforeM = vecNorm(this.returnCsm!.posEci) - EARTH_RADIUS;
+    this.returnGroundLoop();
 
-      this.returnPredEi = predictEntryInterfaceEci(
-        csm.posEci,
-        csm.velEci,
-        this.returnTimeSec,
-        84 * 3600,
-        this.perturbations
-      );
-      this.returnMccScheduledTimeSec = FLIGHT_PLAN.mcc5Sec;
-      this.returnCachedArc = predictReturnEciArc(
-        csm.posEci,
-        csm.velEci,
-        this.returnTimeSec,
-        this.perturbations,
-        false
-      );
-
-      // Transition CMC cleanly from P40/N40 to P00/N62 coast monitor inside the 8 s 1x coast hold
-      this.returnCrew.scheduleProcedure({
-        id: "return-post-tei-p00-n62",
-        missionTimeSec: this.returnTimeSec + 1.0,
-        keys: REENTRY_MILESTONE_KEYS.P00_COAST_MONITOR,
-      });
-
-      this.triggerReturnCallout("TEI_CUTOFF", this.returnTimeSec, this.returnGetSec);
-      this.recordEvent(
-        "PROP",
-        "success",
-        "TEI CUTOFF — TRANSEARTH COAST INITIATED",
-        `AJ10-137 SPS cutoff after ${this.returnTeiDvDoneMps.toFixed(1)} m/s (${Math.round(this.propTree.spsPropKg)} kg SPS prop remaining). Predicted EI gamma ${this.returnPredEi.entryGammaDeg?.toFixed(2) ?? "N/A"} deg.`
-      );
-    } else if (
-      this.returnMode === "MCC_RETURN_BURN" &&
-      this.operationMode === "AUTO" &&
-      !engineStop &&
-      (this.returnMccDvDoneMps >= this.returnMccTargetDvMps - 0.015 ||
-        this.propTree.spsPropKg <= 1e-3)
-    ) {
-      this.returnSpsIgnited = false;
-      this.returnSpsThrustN = 0;
-      this.returnMccCompleted = true;
-      this.returnMode = "TRANSEARTH_COAST";
-      this.returnCoastElapsedSec = 0;
-
-      this.returnPredEi = predictEntryInterfaceEci(
-        csm.posEci,
-        csm.velEci,
-        this.returnTimeSec,
-        84 * 3600,
-        this.perturbations
-      );
-      this.returnCachedArc = predictReturnEciArc(
-        csm.posEci,
-        csm.velEci,
-        this.returnTimeSec,
-        this.perturbations,
-        false
-      );
-
-      // Schedule CMC P61 (Entry Prep) via genuine DSKY keystrokes!
-      this.returnCrew.scheduleProcedure({
-        id: "return-p61-prep",
-        missionTimeSec: this.returnTimeSec + 1.0,
-        keys: REENTRY_MILESTONE_KEYS.P61_ENTRY_PREP,
-      });
-
-      this.triggerReturnCallout("MCC_RETURN", this.returnTimeSec, this.returnGetSec);
-      this.recordEvent(
-        "PROP",
-        "success",
-        "MCC-5 COMPLETE — EARTH ENTRY CORRIDOR LOCKED",
-        `Transearth midcourse burn complete (${this.returnMccDvDoneMps.toFixed(2)} m/s; predicted EI gamma ${this.returnPredEi.entryGammaDeg?.toFixed(2) ?? "N/A"} deg).`
-      );
-    } else if (this.returnMode === "TRANSEARTH_COAST") {
-      // Evaluate scheduled MCC-5 return midcourse trim (AUTO mode only)
-      if (
-        this.operationMode === "AUTO" &&
-        !this.returnMccCompleted &&
-        this.returnMccScheduledTimeSec !== null &&
-        this.returnTimeSec >= this.returnMccScheduledTimeSec
-      ) {
-        const mcc = this.crewPads.pad("MCC5");
-        this.returnMccDeltaVMps = mcc?.deltaVMps ?? null;
-        if (!mcc) this.reportMissingPad("MCC5");
-        if (mcc && mcc.deltaVMps >= 0.02 && this.propTree.spsPropKg > 2 && !engineStop) {
-          this.returnMode = "MCC_RETURN_BURN";
-          this.returnMccTargetDvMps = mcc.deltaVMps;
-          this.returnMccDvDoneMps = 0;
-          this.returnPipaZAccumMps = 0;
-          this.returnMccDirEci = mcc.directionEci;
-          this.returnSpsIgnited = true;
-          this.returnCoastElapsedSec = 0;
-          this.returnCrew.scheduleProcedure({
-            id: "return-mcc-p40",
-            missionTimeSec: this.returnTimeSec + 0.5,
-            keys: REENTRY_MILESTONE_KEYS.MCC_P40_SELECT,
-          });
-          this.recordEvent(
-            "PROP",
-            "info",
-            "MCC-5 RETURN MIDCOURSE BURN INITIATED",
-            `Targeting -6.48 deg Entry Interface corridor with ${mcc.deltaVMps.toFixed(2)} m/s AJ10-137 SPS trim. ${FLOWN_BY_SIMULATOR}`
-          );
-        } else {
-          this.returnMccCompleted = true;
-          this.returnCoastElapsedSec = 0;
-          this.returnPredEi = predictEntryInterfaceEci(
-            csm.posEci,
-            csm.velEci,
-            this.returnTimeSec,
-            84 * 3600,
-            this.perturbations
-          );
-          this.returnCrew.scheduleProcedure({
-            id: "return-p61-prep",
-            missionTimeSec: this.returnTimeSec + 1.0,
-            keys: REENTRY_MILESTONE_KEYS.P61_ENTRY_PREP,
-          });
-          this.triggerReturnCallout("MCC_RETURN", this.returnTimeSec, this.returnGetSec);
-          this.recordEvent(
-            "PHASE",
-            "info",
-            mcc ? "MCC-5 NOT REQUIRED" : "CONTINUING WITHOUT MCC-5",
-            `Predicted entry angle ${this.returnPredEi.entryGammaDeg?.toFixed(2) ?? "N/A"} deg; proceeding to P61 Entry Prep.`
-          );
-        }
-      } else if (this.returnMccCompleted) {
-        const tToEi =
-          this.returnPredEi && this.returnPredEi.entryTimeSec !== null
-            ? this.returnPredEi.entryTimeSec - this.returnTimeSec
-            : null;
-        if (tToEi !== null && tToEi <= SM_JETTISON_BEFORE_EI_SEC) {
-          this.returnMode = "SM_JETTISON";
-          this.returnCoastElapsedSec = 0;
-          this.returnCrew.scheduleProcedure({
-            id: "return-p62-smsep",
-            missionTimeSec: this.returnTimeSec + 1.0,
-            keys: REENTRY_MILESTONE_KEYS.P62_SM_SEP,
-          });
-          this.recordEvent(
-            "PHASE",
-            "info",
-            "PROGRAM 62 — CM/SM SEPARATION PREP",
-            `${Math.max(1, Math.round(tToEi / 60))} minutes (${Math.round(tToEi)} s) to Earth Entry Interface (alt ${Math.round((vecNorm(csm.posEci) - EARTH_RADIUS) / 1_000)} km); preparing Service Module jettison.`
-          );
-        }
+    // AutomatedCrew acts ONLY in AUTO mode and presses genuine DSKY keys
+    if (this.operationMode === "AUTO") {
+      const seen = {
+        missionTimeSec: this.returnTimeSec,
+        progLampLit: this.cislunarComputer.isProgLampLit(),
+      };
+      for (const action of this.returnCrew.step(seen)) {
+        this.executeCommand(action, "CREW");
       }
     }
 
-    // 5. Push hardware sensors to Block II CMC & advance 40 Hz AGC tick
-    const veh = this.buildReturnEciVehicleState();
-    const cis = this.buildReturnEciCislunarTelemetry();
-    const reentry = this.buildReturnEciReentryTelemetry();
-    this.cislunarComputer.pushReentrySensors(veh, [0, 0, pipaZPulses], reentry, {
-      cislunar: cis,
-      countdownSec: this.estimateReturnNextEventEtaSec(),
-      isAtmosphericEntry: false,
-      spsIgnWin,
-    });
-    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
-    this.cislunarComputer.syncDisplayAlarms();
-    this.cislunarComputer.recordTelemetry(mctsAdvanced);
-    this.eventRecorder.recordPosition(csm.posEci);
+    const mctsAdvanced = this.isReturnCsm()
+      ? this.stepReturnCsmTick(dtSec)
+      : this.stepSmJettisonTick(dtSec);
+    const csm = this.returnCsm!;
 
-    // 6. Detect exact downward crossing of 121.92 km Entry Interface -> Zero-Reset Handoff!
+    // Detect exact downward crossing of 121.92 km Entry Interface -> Zero-Reset Handoff!
     const altAfterM = vecNorm(csm.posEci) - EARTH_RADIUS;
     if (
       (this.returnMode === "SM_JETTISON" || this.returnMode === "TRANSEARTH_COAST") &&
@@ -6481,6 +6040,272 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.performHandoffEntryInterface();
     }
 
+    return mctsAdvanced;
+  }
+
+  /** Columbia with its Service Module: the CMC commands every jet and the engine. */
+  private stepReturnCsmTick(dtSec: number): number {
+    const tBefore = this.returnTimeSec;
+    this.returnCoastElapsedSec += dtSec;
+    if (this.returnMode === "LM_JETTISON") this.jettisonLmAscentStage();
+
+    const result = this.cislunarPhysics.step(dtSec, this.cislunarComputer.readActuators());
+    this.followReturnCsm(result);
+    this.stepReturnCompanion(tBefore, dtSec);
+    this.cislunarComputer.pushSensors(result.state, result.pipaDeltaPulses, result.cislunar);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.cislunarComputer.syncDisplayAlarms();
+    this.cislunarComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(result.state.positionEnuM);
+
+    this.observeReturnEngine();
+    this.workReturnBurns();
+    return mctsAdvanced;
+  }
+
+  private jettisonLmAscentStage(): void {
+    const moonBefore = getMoonStateEci(this.returnTimeSec);
+    const csm = this.returnCsm!;
+    if (!this.returnLmJettisoned && this.returnCoastElapsedSec >= 2.0 - 1e-9) {
+      this.returnLmJettisoned = true;
+      if (this.returnCompanion) {
+        const uRadMoon = vecNormalize(
+          vecSub(csm.posEci, moonBefore.positionEciM),
+          LUNAR_EQUATOR_FRAME.basisX
+        );
+        // Gentle pyro separation pulse pushing empty Eagle ascent stage away from Columbia
+        this.returnCompanion.velEci = vecAddScaled(this.returnCompanion.velEci, uRadMoon, -0.4);
+        this.returnCompanion.omegaBody = [0.02, -0.015, 0.01];
+      }
+      this.triggerReturnCallout("LM_JETTISON", this.returnTimeSec, this.returnGetSec);
+      this.recordEvent(
+        "STAGE",
+        "success",
+        "LM-5 ASCENT STAGE JETTISONED",
+        "Empty Eagle ascent stage separated in lunar orbit; CM/SM-107 Columbia solo for Trans-Earth Injection."
+      );
+    }
+  }
+
+  /** Report the engine lighting and cutting off, whoever keyed the burn. */
+  private observeReturnEngine(): void {
+    const { engineIgnited } = this.cislunarStep.cislunar;
+    if (engineIgnited === this.prevCislunarIgnited) return;
+    this.prevCislunarIgnited = engineIgnited;
+
+    if (engineIgnited) {
+      const leavingMoon = this.returnMode === "LM_JETTISON" || this.returnMode === "TEI_BURN";
+      this.returnMode = leavingMoon ? "TEI_BURN" : "MCC_RETURN_BURN";
+      if (this.keyedBurn) this.keyedBurn.lit = true;
+      // Keyed in by hand at the page: it still uses up the burn.
+      else this.coastBurns.shift();
+      if (leavingMoon) {
+        this.triggerReturnCallout("TEI_IGNITION", this.returnTimeSec, this.returnGetSec);
+      }
+      this.recordEvent(
+        "PROP",
+        "success",
+        `${leavingMoon ? "TEI" : "MCC-5"} IGNITION — AJ10-137 SPS`,
+        `CMC P40 lit the engine with ${Math.round(this.propTree.spsPropKg)} kg of SPS propellant aboard.`
+      );
+      return;
+    }
+
+    this.keyedBurn = null;
+    if (this.returnMode === "TEI_BURN") this.finishTransearthInjection();
+    else this.finishReturnMidcourse(true);
+  }
+
+  private keyReturnCoastMonitor(id: string): void {
+    this.returnCrew.scheduleProcedure({
+      id,
+      missionTimeSec: this.returnTimeSec + 1.0,
+      keys: REENTRY_MILESTONE_KEYS.P00_COAST_MONITOR,
+    });
+  }
+
+  private finishTransearthInjection(): void {
+    const { positionEnuM, velocityEnuMps, missionTimeSec } = this.cislunarStep.state;
+    const gained = `CMC P40 cut off after ${this.cislunarComputer.readAccumulatedDeltaVMps().toFixed(1)} m/s on its accelerometers (${Math.round(this.propTree.spsPropKg)} kg SPS prop remaining).`;
+    this.returnCoastElapsedSec = 0;
+    this.keyReturnCoastMonitor("return-post-tei-p00-n62");
+    this.triggerReturnCallout("TEI_CUTOFF", this.returnTimeSec, this.returnGetSec);
+
+    if (computeLunarOrbitElements(positionEnuM, velocityEnuMps, missionTimeSec).isClosedOrbit) {
+      this.returnMode = "LM_JETTISON";
+      this.refreshReturnPrediction();
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "TEI CUTOFF — STILL IN LUNAR ORBIT",
+        `${gained} Too little to leave the Moon.`
+      );
+      return;
+    }
+    this.returnCompanion = null;
+    this.returnCompanionKind = null;
+    this.returnMode = "TRANSEARTH_COAST";
+    this.coastBurns = ["MCC5"];
+    this.refreshReturnPrediction();
+    this.recordEvent(
+      "PROP",
+      "success",
+      "TEI CUTOFF — TRANSEARTH COAST INITIATED",
+      `${gained} ${this.describeEntryAngle()}`
+    );
+  }
+
+  private describeEntryAngle(): string {
+    const gammaDeg = this.returnPredEi?.entryGammaDeg;
+    return gammaDeg === null || gammaDeg === undefined
+      ? "This path does not reach the Earth's atmosphere."
+      : `Predicted entry angle ${gammaDeg.toFixed(2)} deg.`;
+  }
+
+  /** The midcourse correction is over, flown or not: coast on to entry. */
+  private finishReturnMidcourse(flown: boolean): void {
+    this.returnMode = "TRANSEARTH_COAST";
+    this.returnCoastElapsedSec = 0;
+    this.returnMccCompleted = true;
+    this.refreshReturnPrediction();
+    this.keyReturnCoastMonitor("return-post-mcc-p00-n62");
+    if (flown) {
+      this.returnMccDeltaVMps = this.cislunarComputer.readAccumulatedDeltaVMps();
+      this.triggerReturnCallout("MCC_RETURN", this.returnTimeSec, this.returnGetSec);
+    }
+    this.recordEvent(
+      flown ? "PROP" : "PHASE",
+      flown ? "success" : "info",
+      flown ? "MCC-5 COMPLETE" : "CONTINUING WITHOUT MCC-5",
+      `${flown ? `CMC P40 cut off after ${this.returnMccDeltaVMps!.toFixed(2)} m/s on its accelerometers. ` : ""}${this.describeEntryAngle()}`
+    );
+  }
+
+  /** When the crew selects P61, or separates the Service Module once P61 is running. */
+  private returnPrepSec(): number | null {
+    const entrySec = this.returnPredEi?.entryTimeSec ?? null;
+    if (entrySec === null) return null;
+    const separationSec = entrySec - SM_JETTISON_BEFORE_EI_SEC;
+    return this.returnEntryPrepKeyed ? separationSec : separationSec - ENTRY_PREP_LEAD_SEC;
+  }
+
+  private workReturnBurns(): void {
+    if (this.keyedBurn) {
+      const { pad, lit } = this.keyedBurn;
+      if (lit || this.returnTimeSec < pad.tIgnSec + BURN_WATCH_SEC) return;
+      this.keyedBurn = null;
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        `${BURN_NAMES[pad.burn]} NOT FLOWN`,
+        "The ignition time passed and the engine did not light."
+      );
+      if (pad.burn === "TEI") this.returnMode = "LM_JETTISON";
+      else this.finishReturnMidcourse(false);
+      return;
+    }
+    if (this.returnSpsIgnited) return;
+    // In MANUAL the person at the page keys the burn in.
+    if (this.operationMode === "AUTO" && (this.returnLmJettisoned || !this.returnCompanion)) {
+      this.workNextCoastBurn();
+    }
+    if (this.returnMode !== "TRANSEARTH_COAST" || !this.returnMccCompleted) return;
+
+    const prepSec = this.returnPrepSec();
+    if (prepSec === null || this.returnTimeSec < prepSec) return;
+    if (!this.returnEntryPrepKeyed) {
+      this.returnEntryPrepKeyed = true;
+      this.returnCrew.scheduleProcedure({
+        id: "return-p61-prep",
+        missionTimeSec: this.returnTimeSec,
+        keys: REENTRY_MILESTONE_KEYS.P61_ENTRY_PREP,
+      });
+      return;
+    }
+    const csm = this.returnCsm!;
+    const tToEi = this.returnPredEi!.entryTimeSec! - this.returnTimeSec;
+    this.returnMode = "SM_JETTISON";
+    this.returnCoastElapsedSec = 0;
+    this.returnCrew.scheduleProcedure({
+      id: "return-p62-smsep",
+      missionTimeSec: this.returnTimeSec + 1.0,
+      keys: REENTRY_MILESTONE_KEYS.P62_SM_SEP,
+    });
+    this.recordEvent(
+      "PHASE",
+      "info",
+      "PROGRAM 62 — CM/SM SEPARATION PREP",
+      `${Math.max(1, Math.round(tToEi / 60))} minutes (${Math.round(tToEi)} s) to Earth Entry Interface (alt ${Math.round((vecNorm(csm.posEci) - EARTH_RADIUS) / 1_000)} km); preparing Service Module jettison.`
+    );
+  }
+
+  /** The capsule around separation from the Service Module: still steered by the simulator. */
+  private stepSmJettisonTick(dtSec: number): number {
+    const csm = this.returnCsm!;
+    const tBefore = this.returnTimeSec;
+    this.returnSpsIgnited = false;
+    this.returnSpsThrustN = 0;
+    this.returnCoastElapsedSec += dtSec;
+
+    if (!this.returnSmJettisoned && this.returnCoastElapsedSec >= 3.5 - 1e-9) {
+      this.returnSmJettisoned = true;
+      this.propTree.smJettisoned = true;
+      const bodyZ = quatRotateVec(csm.attitude, [0, 0, 1]);
+      const uRadE = vecNormalize(csm.posEci, [0, 0, 1]);
+      const side = vecNormalize(vecCross(uRadE, bodyZ), LUNAR_EQUATOR_FRAME.basisZ);
+      // Service Module separates aft along -bodyZ cleanly behind CM-107 heat shield
+      this.returnCompanion = {
+        posEci: vecAddScaled(csm.posEci, bodyZ, -4.0),
+        velEci: vecAdd(vecAddScaled(csm.velEci, bodyZ, -0.9), vecScale(side, 0.25)),
+        attitude: csm.attitude,
+        omegaBody: [0.04, 0.03, -0.02],
+      };
+      this.returnCompanionKind = "SM";
+      this.triggerReturnCallout("SM_JETTISON", this.returnTimeSec, this.returnGetSec);
+      this.recordEvent(
+        "STAGE",
+        "success",
+        "SM-107 SERVICE MODULE JETTISONED",
+        "Umbilical guillotine severed and SM separated — CM-107 Columbia solo, orienting AVCOAT heat shield forward for Entry Interface."
+      );
+    }
+
+    if (this.operationMode === "MANUAL") {
+      this.integrateReturnManualAttitude(csm, dtSec);
+    } else {
+      // Align CM-107 heat shield (-Z) into velocity vector at 22 deg offset-CG trim AoA (+X lift-up)
+      const vHat = vecNormalize(csm.velEci, [1, 0, 0]);
+      const uRad = vecNormalize(csm.posEci, [0, 0, 1]);
+      const lUp = vecNormalize(vecAddScaled(uRad, vHat, -vecDot(uRad, vHat)), uRad);
+      const alpha = CM_REENTRY_SPEC.trimAngleOfAttackDeg * DEG_TO_RAD;
+      const zBody = vecNormalize(
+        vecAdd(vecScale(vHat, -Math.cos(alpha)), vecScale(lUp, Math.sin(alpha)))
+      );
+      csm.attitude = buildCislunarAttitude(zBody, lUp);
+      csm.omegaBody = ZERO_VEC3;
+    }
+
+    const next = stepReturn3BodyEci(csm.posEci, csm.velEci, tBefore, dtSec, this.perturbations);
+    csm.posEci = next.pos;
+    csm.velEci = next.vel;
+    this.stepReturnCompanion(tBefore, dtSec);
+    this.returnTimeSec += dtSec;
+    this.returnGetSec += dtSec;
+
+    this.cislunarComputer.pushReentrySensors(
+      this.buildReturnEciVehicleState(),
+      [0, 0, 0],
+      this.buildReturnEciReentryTelemetry(),
+      {
+        cislunar: this.buildReturnEciCislunarTelemetry(),
+        countdownSec: this.estimateReturnNextEventEtaSec(),
+        isAtmosphericEntry: false,
+      }
+    );
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.cislunarComputer.syncDisplayAlarms();
+    this.cislunarComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(csm.posEci);
     return mctsAdvanced;
   }
 
@@ -6673,7 +6498,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarComputer.pushReentrySensors(res.state, res.pipaDeltaPulses, res.reentry, {
       countdownSec: 0,
       isAtmosphericEntry: true,
-      spsIgnWin: false,
     });
     const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
     this.cislunarComputer.syncDisplayAlarms();
@@ -6711,32 +6535,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private estimateReturnNextEventEtaSec(): number | null {
-    if (this.returnMode === "LM_JETTISON" && this.returnTeiPlan) {
-      return Math.max(0, this.returnTeiPlan.tIgnSec - this.returnTimeSec);
+    const sinceNow = (tSec: number) => Math.max(0, tSec - this.returnTimeSec);
+    if (this.returnMode === "TEI_BURN" || this.returnMode === "MCC_RETURN_BURN") {
+      if (this.keyedBurn && !this.keyedBurn.lit) return sinceNow(this.keyedBurn.pad.tIgnSec);
+      const { state, cislunar } = this.cislunarStep;
+      return (cislunar.vgoMps * state.mass.totalMassKg) / CSM_SPEC.spsThrustVacN;
     }
-    if (this.returnMode === "TEI_BURN") {
-      const dvRem = Math.max(0, this.returnTeiTargetDvMps - this.returnTeiDvDoneMps);
-      const massNow = computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg;
-      const accel = CSM_SPEC.spsThrustVacN / Math.max(massNow, 1_000);
-      return dvRem / Math.max(accel, 0.5);
-    }
-    if (this.returnMode === "MCC_RETURN_BURN") {
-      const dvRem = Math.max(0, this.returnMccTargetDvMps - this.returnMccDvDoneMps);
-      const massNow = computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg;
-      const accel = CSM_SPEC.spsThrustVacN / Math.max(massNow, 1_000);
-      return dvRem / Math.max(accel, 0.5);
-    }
-    if (this.returnMode === "TRANSEARTH_COAST") {
-      if (!this.returnMccCompleted && this.returnMccScheduledTimeSec !== null) {
-        return Math.max(0, this.returnMccScheduledTimeSec - this.returnTimeSec);
-      }
-      if (this.returnPredEi && this.returnPredEi.entryTimeSec !== null) {
-        return Math.max(
-          0,
-          this.returnPredEi.entryTimeSec - SM_JETTISON_BEFORE_EI_SEC - this.returnTimeSec
-        );
-      }
-      return null;
+    if (this.returnMode === "LM_JETTISON" || this.returnMode === "TRANSEARTH_COAST") {
+      if (this.isTurningPlatform()) return PLATFORM_WATCH_SEC;
+      const crewStartSec = this.nextCrewStartSec();
+      // Counted to ignition, which keeps automatic warp up until the crew starts keying.
+      if (crewStartSec !== null) return sinceNow(crewStartSec + PAD_ENTRY_LEAD_SEC);
+      const prepSec = this.returnMode === "TRANSEARTH_COAST" ? this.returnPrepSec() : null;
+      return prepSec === null ? null : sinceNow(prepSec);
     }
     if (this.returnMode === "SM_JETTISON") {
       if (this.returnPredEi && this.returnPredEi.entryTimeSec !== null) {
@@ -6861,12 +6672,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const moonDistM = vecNorm(relMoonPos);
     const dominantBody: CelestialBodyId = moonDistM < LUNAR_SOI_RADIUS_M ? "MOON" : "EARTH";
 
-    const vgoMps =
-      this.returnMode === "TEI_BURN"
-        ? Math.max(0, this.returnTeiTargetDvMps - this.returnTeiDvDoneMps)
-        : this.returnMode === "MCC_RETURN_BURN"
-          ? Math.max(0, this.returnMccTargetDvMps - this.returnMccDvDoneMps)
-          : 0;
+    const flown = this.isReturnCsm() ? this.cislunarStep.cislunar : null;
 
     return {
       stackConfig: "CSM_FREE_TDE",
@@ -6874,8 +6680,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       engineIgnited: this.returnSpsIgnited,
       engineThrustN: this.returnSpsThrustN,
       engineIspSec: this.returnSpsIgnited ? CSM_SPEC.spsIspVacSec : 0,
-      gimbalPitchRad: 0,
-      gimbalYawRad: 0,
+      gimbalPitchRad: flown?.gimbalPitchRad ?? 0,
+      gimbalYawRad: flown?.gimbalYawRad ?? 0,
       s4bPropellantKg: 0,
       s4bPropellantInitialKg: SIVB_TLI_SPEC.initialPropellantKg,
       spsPropellantKg: this.returnSmJettisoned ? 0 : this.propTree.spsPropKg,
@@ -6899,9 +6705,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         ? vecDistance(csm.posEci, this.returnCompanion.posEci)
         : 0,
       dockingClosureMps: 0,
-      vgoMps,
-      burnDurationSec: this.returnTeiBurnElapsedSec,
-      ptcRollActive: this.returnMode === "TRANSEARTH_COAST",
+      vgoMps: flown?.vgoMps ?? 0,
+      burnDurationSec: flown?.burnDurationSec ?? 0,
+      ptcRollActive: flown?.ptcRollActive ?? false,
       coastIntegratorActive: this.timeScale > 16,
     };
   }
@@ -6914,18 +6720,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       rE > 1 && vE > 1
         ? Math.asin(clamp(vecDot(csm.posEci, csm.velEci) / (rE * vE), -1, 1)) * RAD_TO_DEG
         : 0;
-    const teiVgoMps =
-      this.returnMode === "TEI_BURN"
-        ? Math.max(0, this.returnTeiTargetDvMps - this.returnTeiDvDoneMps)
-        : this.returnMode === "LM_JETTISON" && this.returnTeiPlan
-          ? this.returnTeiPlan.deltaVMps
-          : this.returnMode === "MCC_RETURN_BURN"
-            ? Math.max(0, this.returnMccTargetDvMps - this.returnMccDvDoneMps)
-            : 0;
-    const teiBurnTimeRemSec =
-      this.returnMode === "TEI_BURN" || this.returnMode === "MCC_RETURN_BURN"
-        ? (this.estimateReturnNextEventEtaSec() ?? 0)
+    const burning = this.returnMode === "TEI_BURN" || this.returnMode === "MCC_RETURN_BURN";
+    const teiVgoMps = burning
+      ? this.cislunarStep.cislunar.vgoMps
+      : this.returnMode === "LM_JETTISON" && this.returnTeiPlan
+        ? this.returnTeiPlan.deltaVMps
         : 0;
+    const teiBurnTimeRemSec =
+      burning && this.returnSpsIgnited ? (this.estimateReturnNextEventEtaSec() ?? 0) : 0;
 
     return {
       lmJettisoned: this.returnLmJettisoned,

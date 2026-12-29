@@ -33,12 +33,11 @@ import {
   PROCEED_KEYS,
   REENTRY_CREW_TAPE,
   REENTRY_MILESTONE_KEYS,
-  REENTRY_PROCEDURES,
   SELECT_P12_KEYS,
   SELECT_P32_KEYS,
   SELECT_P34_KEYS,
   SELECT_P35_KEYS,
-  SELECT_P40_KEYS,
+  SELECT_P00_KEYS,
   SELECT_P61_KEYS,
   SELECT_P62_KEYS,
   SELECT_P63_KEYS,
@@ -237,14 +236,13 @@ describe("AutomatedCrew", () => {
     ]);
   });
 
-  it("executes Stage 5 REENTRY_PROCEDURES and dynamic REENTRY_MILESTONE_KEYS (P40/N40 -> P61 -> P62 -> P63/N64 -> P64/N64 -> P67/N67)", () => {
-    expect(REENTRY_PROCEDURES.length).toBe(6);
+  it("executes the dynamic REENTRY_MILESTONE_KEYS (P00/N62 -> P61 -> P62 -> P63/N64 -> P64/N64 -> P67/N67)", () => {
     const crew = new AutomatedCrew([]);
     crew.resetDynamic(100);
     crew.scheduleProcedure({
-      id: "reentry-tei",
+      id: "reentry-coast",
       missionTimeSec: 101,
-      keys: REENTRY_MILESTONE_KEYS.TEI_P40_SELECT,
+      keys: REENTRY_MILESTONE_KEYS.P00_COAST_MONITOR,
     });
     crew.scheduleProcedure({
       id: "reentry-p61",
@@ -274,8 +272,8 @@ describe("AutomatedCrew", () => {
 
     const keys = run(crew, 100, 150);
     expect(keys.map((k) => k.key)).toEqual([
-      ...SELECT_P40_KEYS,
-      ...MONITOR_N40_KEYS,
+      ...SELECT_P00_KEYS,
+      ...MONITOR_N62_KEYS,
       ...SELECT_P61_KEYS,
       ...SELECT_P62_KEYS,
       ...SELECT_P63_KEYS,

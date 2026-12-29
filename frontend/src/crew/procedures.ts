@@ -149,9 +149,7 @@ export const ASCENT_PROCEDURES: readonly CrewProcedure[] = [
  * Typed through real Block II CH15 / CH32 DSKY keystrokes by `AutomatedCrew` in `AUTO`.
  */
 export const REENTRY_MILESTONE_KEYS = {
-  TEI_P40_SELECT: [...SELECT_P40_KEYS, ...MONITOR_N40_KEYS] as readonly DskyKey[],
   P00_COAST_MONITOR: [...SELECT_P00_KEYS, ...MONITOR_N62_KEYS] as readonly DskyKey[],
-  MCC_P40_SELECT: [...SELECT_P40_KEYS, ...MONITOR_N40_KEYS] as readonly DskyKey[],
   P61_ENTRY_PREP: SELECT_P61_KEYS,
   P62_SM_SEP: SELECT_P62_KEYS,
   P63_ENTRY_INIT: [...SELECT_P63_KEYS, ...MONITOR_N64_KEYS] as readonly DskyKey[],
@@ -162,23 +160,6 @@ export const REENTRY_MILESTONE_KEYS = {
   PROCEED: PROCEED_KEYS,
   KEY_REL: KEY_REL_KEYS,
 } as const;
-
-/**
- * Standard Apollo 11 Stage 5 TEI, Reentry & Splashdown crew DSKY procedures for nominal
- * timeline reference (CMC `P40` -> `P61` -> `P62` -> `P63` -> `P64` -> `P67`).
- */
-export const REENTRY_PROCEDURES: readonly CrewProcedure[] = [
-  { id: "reentry-p40-tei", missionTimeSec: 487_244, keys: REENTRY_MILESTONE_KEYS.TEI_P40_SELECT },
-  { id: "reentry-p61-prep", missionTimeSec: 552_230, keys: REENTRY_MILESTONE_KEYS.P61_ENTRY_PREP },
-  { id: "reentry-p62-smsep", missionTimeSec: 701_286, keys: REENTRY_MILESTONE_KEYS.P62_SM_SEP },
-  { id: "reentry-p63-ei", missionTimeSec: 702_186, keys: REENTRY_MILESTONE_KEYS.P63_ENTRY_INIT },
-  { id: "reentry-p64-guid", missionTimeSec: 702_210, keys: REENTRY_MILESTONE_KEYS.P64_ENTRY_GUID },
-  {
-    id: "reentry-p67-chutes",
-    missionTimeSec: 702_691,
-    keys: REENTRY_MILESTONE_KEYS.P67_FINAL_CHUTES,
-  },
-];
 
 /** Three five-digit registers keyed in with `V25`. */
 function loadKeys(noun: string, values: readonly number[]): DskyKey[] {

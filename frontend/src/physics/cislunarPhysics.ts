@@ -1695,7 +1695,9 @@ export class CislunarPhysicsEngine {
     }
 
     // Dock CSM with LM-5 Eagle and extract from S-IVB
-    if (cmd.dockLm && this.stackConfig !== "CSM_LM_DOCKED") {
+    const lmWithinReach =
+      this.stackConfig === "SIVB_STACK" || this.companions.some((c) => c.id === "lm-eagle-stowed");
+    if (cmd.dockLm && this.stackConfig !== "CSM_LM_DOCKED" && lmWithinReach) {
       const wasSivb = this.stackConfig === "SIVB_STACK";
       this.stackConfig = "CSM_LM_DOCKED";
       this.slaPanelsDeployed = true;

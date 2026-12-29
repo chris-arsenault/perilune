@@ -105,9 +105,6 @@ export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
       return "TDE_DOCKING";
     case CISLUNAR_SUBPHASE.COAST:
       return "TRANSLUNAR_COAST";
-    case CISLUNAR_SUBPHASE.LOI_SLEW:
-    case CISLUNAR_SUBPHASE.LOI_BURN:
-      return "LOI_BURN";
     case CISLUNAR_SUBPHASE.LUNAR_ORBIT:
       return "LUNAR_ORBIT";
     case CISLUNAR_SUBPHASE.ENTRY_PREP:
@@ -135,7 +132,6 @@ export interface ReturnUplinkOptions {
   readonly subphase?: number;
   readonly dispVerb?: number;
   readonly dispNoun?: number;
-  readonly teiVgMps?: number;
   readonly countdownSec?: number;
   readonly isAtmosphericEntry?: boolean;
   readonly cislunar?: CislunarTelemetry;
@@ -406,7 +402,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     options?: CislunarUplinkOptions
   ): ComputerProgramState {
     this.latchedRestartCount = 0;
-    this.io.resetPlatform();
     this.cpu.loadRom(this.rom);
     uplinkCislunarInitialState(
       this.cpu,
@@ -427,6 +422,11 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     this.cpu.advanceMcts(2_000); // Execute GOJAM + full initial DSKYMON + RELINT into EXEC_START
     this.resetTelemetryMonitors();
     return this.readProgramState();
+  }
+
+  /** Set the platform to its launch alignment, before a new flight. */
+  public resetPlatform(): void {
+    this.io.resetPlatform();
   }
 
   /** Alignment of the CMC's platform (REF -> ECI), as downlinked telemetry. */
@@ -514,25 +514,19 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const subphase = options?.subphase ?? CISLUNAR_SUBPHASE.LUNAR_ORBIT;
     const dispVerb = options?.dispVerb ?? 16;
     const dispNoun = options?.dispNoun ?? (isEntry ? 64 : 40);
-    const teiVgMps = options?.teiVgMps ?? 0;
     const countdownSec = Math.round(clamp(options?.countdownSec ?? 0, 0, 16_383));
 
     this.latchedRestartCount = 0;
-    this.io.resetPlatform();
     this.cpu.loadRom(this.rom);
 
     const e = this.cpu.memory.erasable;
-    const [vgHi, vgLo] = cislunarMpsToPipaPulsesDP(teiVgMps);
     e[CISLUNAR_ERASABLE.TLI_VG_HI] = 0;
     e[CISLUNAR_ERASABLE.TLI_VG_LO] = 0;
-    e[CISLUNAR_ERASABLE.LOI_VG_HI] = vgHi;
-    e[CISLUNAR_ERASABLE.LOI_VG_LO] = vgLo;
-    e[CISLUNAR_ERASABLE.VG_HI] = vgHi;
-    e[CISLUNAR_ERASABLE.VG_LO] = vgLo;
+    e[CISLUNAR_ERASABLE.VG_HI] = 0;
+    e[CISLUNAR_ERASABLE.VG_LO] = 0;
     e[CISLUNAR_ERASABLE.DV_HI] = toAgc15(0);
     e[CISLUNAR_ERASABLE.DV_LO] = toAgc15(0);
-    const vgMpsWord = toAgc15(Math.round(clamp(teiVgMps, 0, 16_383)));
-    e[CISLUNAR_ERASABLE.VG_MPS] = vgMpsWord;
+    e[CISLUNAR_ERASABLE.VG_MPS] = 0;
     e[CISLUNAR_ERASABLE.DV_MPS] = toAgc15(0);
 
     e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(progId);
@@ -591,7 +585,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
       e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(rangeKm);
     } else {
       e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(countdownSec);
-      e[CISLUNAR_ERASABLE.DSKY_R2] = vgMpsWord;
+      e[CISLUNAR_ERASABLE.DSKY_R2] = 0;
       e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(0);
     }
 
@@ -599,11 +593,11 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_CTRL, 0);
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, 0);
 
+    this.cpu.runClockOnly(vehicle.missionTimeSec); // Set the mission clock
     this.io.pushReentrySensors(vehicle, initialDeltaPulses, reentry, {
       cislunar: options?.cislunar,
       countdownSec,
       isAtmosphericEntry: isEntry,
-      spsIgnWin: false,
     });
     this.cpu.advanceMcts(2_000);
     this.resetTelemetryMonitors();
@@ -618,7 +612,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
       readonly cislunar?: CislunarTelemetry;
       readonly countdownSec?: number | null;
       readonly isAtmosphericEntry?: boolean;
-      readonly spsIgnWin?: boolean;
     }
   ): void {
     this.io.pushReentrySensors(vehicle, pipaDeltaPulses, reentry, options);

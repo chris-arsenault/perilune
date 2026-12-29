@@ -2380,6 +2380,35 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     engine.dispose();
   });
 
+  it("restarts a crashed processor once in the current cue with its live layers", () => {
+    const audio = installMockWindowAudioContext();
+    const mock = makeMockRig();
+    let status!: NonNullable<RigOptions["onStatusChange"]>;
+    const engine = new PeriluneSoundEngine({
+      rigFactory: (options) => {
+        status = options.onStatusChange!;
+        return mock.rig;
+      },
+    });
+    engine.unlock();
+    status(true, null);
+    engine.updateFromSnapshot(makeAudioTestSnapshot(164, "S2_BOOST", makeLaunchAudioState(2)));
+    expect(mock.state).toHaveBeenCalledWith("launch-climb", { keepLayers: true });
+    mock.layer.mockClear();
+    status(false, "Audio processor stopped unexpectedly.");
+    expect(mock.play).toHaveBeenLastCalledWith("launch-climb", { fade: 0.45 });
+    expect(mock.layer).toHaveBeenCalledWith("high_thrust", true);
+    expect(audio.raw.close).not.toHaveBeenCalled();
+
+    status(true, null);
+    status(false, "Audio processor stopped unexpectedly.");
+    expect(mock.play).toHaveBeenCalledTimes(2);
+    engine.setMusicEnabled(false);
+    engine.setMusicEnabled(true);
+    expect(mock.play).toHaveBeenCalledTimes(3);
+    engine.dispose();
+  });
+
   it("falls back gracefully when AudioWorklet/createRig fails, stops retry storms, and guards post-dispose resume()", async () => {
     const audioMock = installMockWindowAudioContext();
 
@@ -2417,6 +2446,12 @@ describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation
     const oscBefore2 = audioMock.raw.createOscillator.mock.calls.length;
     expect(() => engine2.playDskyKey("PRO")).not.toThrow();
     expect(audioMock.raw.createOscillator.mock.calls.length).toBeGreaterThan(oscBefore2);
+    // Deliberately switching music back on allows a fresh attempt after a boot failure.
+    const freshRig = makeMockRig();
+    failingFactory.mockReturnValueOnce(freshRig.rig);
+    engine2.setMusicEnabled(false);
+    engine2.setMusicEnabled(true);
+    expect(freshRig.play).toHaveBeenCalledTimes(1);
     engine2.dispose();
 
     // Case 3: dispose() while suspended AudioContext.resume() is pending does not boot rig

@@ -456,7 +456,7 @@ const ADAPTIVE_MACRO_FADE_SEC = 0.45;
 const ADAPTIVE_MOD_INTERVAL_MS = 250;
 const MACRO_CHANGE_THRESHOLD = 0.015;
 const STAGGER_FALLBACK_MS = 8000;
-const MUSIC_BASE_GAIN = 0.44;
+const MUSIC_BASE_GAIN = 0.15;
 const SFX_BASE_GAIN = 0.56;
 
 /** Pitch map for crisp retro-telemetry DSKY keypad boops (Hz). */
@@ -523,6 +523,7 @@ export class PeriluneSoundEngine {
   private readonly rigFactory: RigFactory;
   private rig: Rig | null = null;
   private rigFailed = false;
+  private retriedProcessor = false;
   private activeRigState: SoundtrackTrackId | null = null;
   private activeRigLayers: RigLayerId[] = [];
   private appliedRigLayers = new Set<RigLayerId>();
@@ -753,15 +754,23 @@ export class PeriluneSoundEngine {
     if (this.rig) return this.rig;
 
     try {
+      let running = false;
       const rig = this.rigFactory({
         document: APOLLO11_MISSION_RIG_DOCUMENT,
         context: this.ctx,
         destination: this.musicGain,
         onBar: () => this.handleRigBar(),
-        onStatusChange: (_running, error) => {
-          if (error) {
-            this.musicPlaying = false;
-          }
+        onStatusChange: (nextRunning, error) => {
+          const lostProcessor = running && !nextRunning && error;
+          running = nextRunning;
+          if (!lostProcessor || this.disposed || !this.musicPlaying) return;
+
+          // Voltaflora has detached the dead worklet. play() builds a new one on
+          // our existing context. Retry once per cue, never on every snapshot.
+          this.musicPlaying = false;
+          if (this.retriedProcessor) return;
+          this.retriedProcessor = true;
+          this.syncSoundtrackPlayback();
         },
       });
       this.rig = rig;
@@ -1004,6 +1013,10 @@ export class PeriluneSoundEngine {
   }
 
   public setMusicEnabled(enabled: boolean): void {
+    if (enabled && !this.musicEnabled) {
+      this.rigFailed = false;
+      this.retriedProcessor = false;
+    }
     this.musicEnabled = enabled;
     if (enabled) {
       this.unlock();
@@ -1944,6 +1957,7 @@ export class PeriluneSoundEngine {
 
     if (stageTrackChanged) {
       this.activeStage = desiredStage;
+      this.retriedProcessor = false;
     }
     if (layersChanged) {
       this.activeRigLayers = [...desiredLayers];

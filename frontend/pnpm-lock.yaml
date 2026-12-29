@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  voltaflora:
+    hash: 808a96ef51ddbaf8b70b01e7b15dcf2a6dbf4eeb2f701cc1dabf4e04e0fcd011
+    path: patches/voltaflora.patch
+
 importers:
 
   .:
@@ -19,7 +24,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       voltaflora:
         specifier: github:chris-arsenault/voltaflora#main&path:/frontend
-        version: https://codeload.github.com/chris-arsenault/voltaflora/tar.gz/c82f018b38d54228607042dc538885e00bdc03d3#path:/frontend(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: https://codeload.github.com/chris-arsenault/voltaflora/tar.gz/c82f018b38d54228607042dc538885e00bdc03d3#path:/frontend(patch_hash=808a96ef51ddbaf8b70b01e7b15dcf2a6dbf4eeb2f701cc1dabf4e04e0fcd011)(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     devDependencies:
       '@eslint/js':
         specifier: ^9.25.0
@@ -2696,7 +2701,7 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  voltaflora@https://codeload.github.com/chris-arsenault/voltaflora/tar.gz/c82f018b38d54228607042dc538885e00bdc03d3#path:/frontend(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  voltaflora@https://codeload.github.com/chris-arsenault/voltaflora/tar.gz/c82f018b38d54228607042dc538885e00bdc03d3#path:/frontend(patch_hash=808a96ef51ddbaf8b70b01e7b15dcf2a6dbf4eeb2f701cc1dabf4e04e0fcd011)(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       '@tanstack/react-query': 5.109.0(@types/react@19.3.4)(react@19.3.1)
       esbuild: 0.25.12

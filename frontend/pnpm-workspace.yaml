@@ -1,0 +1,2 @@
+patchedDependencies:
+  voltaflora: patches/voltaflora.patch

@@ -1,0 +1,40 @@
+diff --git a/src/audio/updates.ts b/src/audio/updates.ts
+--- a/src/audio/updates.ts
++++ b/src/audio/updates.ts
+@@ -1,9 +1,10 @@
+ import type { Session, ModuleNode, Mapping, Lane } from "../engine/model";
+ // Only DSP data crosses the UI/worklet boundary. Node order belongs to the editor.
++// Live setPattern needs the pattern bank. Send effects need their section
++// so compilation and instrument replacement agree on the console graph.
+ function instrument(t: any) {
+   const {
+     layers,
+-    patterns,
+     groups,
+     loops,
+     locks,
+@@ -24,7 +25,7 @@
+   } = t;
+   a.nodes = t.nodes
+     .map(
+-      ({ bundle, bundleName, closed, names, section, mini, text, wide, desc, comp, ...n }: any) => n
++      ({ bundle, bundleName, closed, names, mini, text, wide, desc, comp, ...n }: any) => n
+     )
+     .sort((a: any, b: any) => a.id.localeCompare(b.id));
+   return a;
+diff --git a/src/engine/transitions.ts b/src/engine/transitions.ts
+--- a/src/engine/transitions.ts
++++ b/src/engine/transitions.ts
+@@ -243,5 +243,12 @@
+   queueMusical(engine: Ensemble, controls: readonly MusicalControl[]): void {
+     for (const ctrl of controls) {
++      // The rig sends the new beat first, then selects its pattern order.
++      // The swap may still be fading when the next bar consumes the control.
++      if (ctrl.kind === "drumPattern" && ctrl.order) {
++        const swap = this.pendingSwaps.get("drums");
++        const bank = swap?.payload.drums?.drumPatterns;
++        if (bank && swap?.phase !== "fadeIn") bank.order = [...ctrl.order];
++      }
+       if (!engine.running || (ctrl.quantize ?? "immediate") === "immediate") {
+         applyMusicalControl(engine, ctrl);
+         continue;

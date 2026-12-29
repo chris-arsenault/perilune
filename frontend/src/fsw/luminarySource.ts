@@ -4714,6 +4714,12 @@ KP_NOT_P63:
         BZF     KP_SET_PROG
         CA      KEY_BUF
         AD      YM_P68
+        BZF     KP_CHK_CONTACT
+        TCF     KP_ERROR
+KP_CHK_CONTACT:
+        # P68 confirms a landing, so a probe must have touched the ground (active-low)
+        READ    CHAN_MODE_FLAGS
+        MASK    Y_BIT0
         BZF     KP_SET_PROG
         TCF     KP_ERROR
 KP_ORBIT_PROG:

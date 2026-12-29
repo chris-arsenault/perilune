@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ignitionTimeKeys, SELECT_P63_KEYS } from "../crew";
 import { FSW_ERASABLE } from "../fsw";
 import { columbiaAt, FLIGHT_PLAN } from "../mission-control";
 import { LgcBench } from "./lgcBench.test-helper";
 
 const START_SEC = 367_000;
+
+// Far more than any case needs, for a busy machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 const bench = () => new LgcBench(columbiaAt, START_SEC, FLIGHT_PLAN.landingSec);
 

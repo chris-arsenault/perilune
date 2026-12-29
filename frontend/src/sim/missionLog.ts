@@ -14,6 +14,9 @@ import { FlightRecorder } from "./flightRecorder";
 
 type ProgramState = ReturnType<typeof readProgramState>;
 
+/** Near the edge of its range the radar drops and regains lock many times a second (s). */
+const RADAR_LOCK_SETTLED_SEC = 2;
+
 export class MissionLog {
   private readonly recorder = new FlightRecorder({
     idPrefix: "evt",
@@ -29,7 +32,9 @@ export class MissionLog {
   private prevPhase: GuidancePhase = "P63_BRAKING";
   private prevAlarmCode: number | null = null;
   private prevRestartCount = 0;
-  private prevRadarDataGood = false;
+  private radarLockLogged = false;
+  /** When the radar's lock came to differ from the one logged. */
+  private radarChangedSec: number | null = null;
   private prevLowFuel = false;
   private prevContactLight = false;
   private prevTouchdownStatus: VehicleState6Dof["touchdownStatus"] = "IN_FLIGHT";
@@ -40,7 +45,8 @@ export class MissionLog {
     this.prevPhase = phase;
     this.prevAlarmCode = null;
     this.prevRestartCount = 0;
-    this.prevRadarDataGood = vehicle.radar.dataGood;
+    this.radarLockLogged = vehicle.radar.dataGood;
+    this.radarChangedSec = null;
     this.prevLowFuel = vehicle.propellant.lowLevelLight;
     this.prevContactLight = vehicle.contactLight;
     this.prevTouchdownStatus = vehicle.touchdownStatus;
@@ -93,15 +99,7 @@ export class MissionLog {
       this.prevPhase = phase;
     }
 
-    if (v.radar.dataGood && !this.prevRadarDataGood) {
-      this.add(
-        "RADAR",
-        "success",
-        "Landing Radar Lock",
-        `4-beam LR converged at alt ${Math.round(v.altitudeM)} m (Pos ${v.radar.antennaPosition}).`
-      );
-    }
-    this.prevRadarDataGood = v.radar.dataGood;
+    this.observeRadarLock(v);
 
     if (v.propellant.lowLevelLight && !this.prevLowFuel) {
       this.add(
@@ -152,5 +150,24 @@ export class MissionLog {
 
   public recordPosition(vehicle: VehicleState6Dof): void {
     this.recorder.recordPosition(vehicle.positionEnuM);
+  }
+
+  /** One line each time lock is gained or lost and stays that way. */
+  private observeRadarLock(v: VehicleState6Dof): void {
+    const { dataGood, antennaPosition } = v.radar;
+    if (dataGood === this.radarLockLogged || v.touchdownStatus !== "IN_FLIGHT") {
+      this.radarChangedSec = null;
+      return;
+    }
+    this.radarChangedSec ??= v.missionTimeSec;
+    if (v.missionTimeSec - this.radarChangedSec < RADAR_LOCK_SETTLED_SEC) return;
+    this.radarLockLogged = dataGood;
+    this.radarChangedSec = null;
+    const where = `at alt ${Math.round(v.altitudeM)} m (Pos ${antennaPosition}).`;
+    if (dataGood) {
+      this.add("RADAR", "success", "Landing Radar Lock", `4-beam LR converged ${where}`);
+    } else {
+      this.add("RADAR", "warn", "Landing Radar Lock Lost", `Range or velocity data gone ${where}`);
+    }
   }
 }

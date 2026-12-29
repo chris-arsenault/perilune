@@ -827,8 +827,11 @@ ISR_T5:
         XCH     ARUPT
         LXCH    LRUPT
         QXCH    QRUPT
-        # Reload TIME5 for next 100 ms (10 Hz) DAP tick
-        CA      K_T5_INIT
+        # Reload TIME5 for next 100 ms (10 Hz) DAP tick. Counts since it ran out, while another
+        # interrupt or an INHINT held this one off, still count (see T3RUPT)
+        CA      TIME5
+        AD      K_RAN_OUT
+        AD      K_T5_INIT
         TS      TIME5
         # Switch FB to Bank 06 and execute 3-axis Phase-Plane DAP + Trim Gimbal
         CA      BB_BANK06
@@ -843,8 +846,12 @@ ISR_T5:
 ISR_T3:
         XCH     ARUPT
         LXCH    LRUPT
-        # Reload TIME3 for next 200 ms WAITLIST SERVICER tick
-        CA      K_T3_INIT
+        # Reload TIME3 for next 200 ms WAITLIST SERVICER tick. The navigation takes every pass to be
+        # 200 ms, so a late start must not put off the next one: each 10 ms is 17 m of track at PDI.
+        # The timer runs out to -16383 and counts on from there
+        CA      TIME3
+        AD      K_RAN_OUT
+        AD      K_T3_INIT
         TS      TIME3
         # FINDVAC: SERVICER needs a VAC area and a core set
         CA      VAC_USED
@@ -976,6 +983,7 @@ KM_CORE_LIM:    DEC     ${1 - EXEC_LIMITS.CORE_SETS}
 KM_V16:         DEC     -16
 K_T3_INIT:      OCT     37754           # Exact 200 ms (19 + 1 = 20 x 10 ms)
 K_T4_INIT:      OCT     37754           # Exact 200 ms (19 + 1 = 20 x 10 ms)
+K_RAN_OUT:      DEC     16383           # -> 10 ms counts since a timer ran out
 K_T5_INIT:      OCT     37766           # Exact 100 ms (9 + 1 = 10 x 10 ms)
 K_ALM_1202:     OCT     01202           # Executive Overflow: No Core Sets
 K_ALM_1201:     OCT     01201           # Executive Overflow: No VAC Areas

@@ -278,6 +278,24 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(Math.min(...passes)).toBe(IDLE_LOOP_MCT);
   });
 
+  it("keeps 200 ms between navigation passes when one starts late", () => {
+    const cpu = new AgcCpu();
+    cpu.loadRom(buildLuminaryRom());
+    cpu.advanceMcts(22_000);
+    const e = cpu.memory.erasable;
+    for (const [timer, interrupt, reload] of [
+      [AgcAddr.TIME3, "T3RUPT", 16_364],
+      [AgcAddr.TIME5, "T5RUPT", 16_374],
+    ] as const) {
+      const ranOut = 0o40000;
+      const lateCounts = 2; // 20 ms
+      e[timer] = ranOut + lateCounts;
+      cpu.requestInterrupt(interrupt);
+      for (let i = 0; i < 200 && e[timer] >= ranOut; i++) cpu.stepInstruction();
+      expect(e[timer]).toBe(reload + lateCounts);
+    }
+  });
+
   it("gates DAPEXEC TIME6 fine pulsing strictly to the tight attitude-hold zone (|e|<=1.8 deg, |w|<=1.5 deg/s)", () => {
     const rom = buildLuminaryRom();
     const cpu = new AgcCpu();

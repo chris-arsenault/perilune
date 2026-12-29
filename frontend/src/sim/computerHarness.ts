@@ -35,8 +35,10 @@ import {
   readNavigation,
   readOrbitBurn,
   readOrbitGuidance,
+  readPendingBurn,
   readProgramState,
   readWaitlist,
+  type PendingBurn,
 } from "./agcDownlink";
 import type { AgcDapRecorder, AgcExecutiveMonitor } from "./agcDownlinkBase";
 import { AgcVehicleInterface, type AscentAgcSensorInputs } from "./agcInterface";
@@ -275,6 +277,10 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
 
   public readDescentPreparation(): ReturnType<typeof readDescentPreparation> {
     return readDescentPreparation(this.cpu);
+  }
+
+  public readPendingBurn(): PendingBurn | null {
+    return readPendingBurn(this.cpu);
   }
 
   public readOrbitBurn(): ReturnType<typeof readOrbitBurn> {

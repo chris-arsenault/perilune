@@ -305,6 +305,21 @@ describe("Mission Control", () => {
     expect(message.altitudeM).toBeGreaterThan(80_000);
   });
 
+  it("sends no descent PAD to a perilune the LGC's altitude word cannot hold", () => {
+    // The same transfer orbit turned west: over the ignition point it is not yet at perilune
+    const from = (lateSec: number) => {
+      const start = coastTo(plan.loi2.cutoff, plan.doi.tIgnSec + lateSec);
+      const v = relativeToMoon(start).velMciMps;
+      const slowed = vecAddScaled(start.velEciMps, vecNormalize(v), -plan.doi.deltaVMps);
+      return descentPad({ ...start, velEciMps: slowed });
+    };
+    expect(from(100)).toMatchObject({ kind: "DESCENT_PAD" });
+    const late = from(300);
+    if (late.kind !== "NO_DESCENT") throw new Error(`sent ${late.kind}`);
+    expect(late.altitudeM).toBeGreaterThan(16_384);
+    expect(late.altitudeM).toBeLessThan(20_000);
+  });
+
   it("does not blame altitude when the orbit never comes to the landing site", () => {
     // Turned 60 degrees about the Moon's centre, the ground track stays far from the site.
     const s = plan.doi.cutoff;

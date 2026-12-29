@@ -42,6 +42,7 @@ import {
   computeLmAscentMassProperties,
   computeLunarLiftoffWindowSec,
   computeLunarOrbitElements,
+  predictCislunarTrajectoryEci,
   computeLunarOrbitalElementsMci,
   computeMidcourseRendezvousTrimMci,
   computeP12AscentSteering,
@@ -366,6 +367,8 @@ const SM_RCS_EMPTY_KG = 1e-6;
 const HAND_WORK_SEC = 300;
 /** Ignition time that never comes (s). */
 const NEVER_SEC = 1e9;
+/** In orbit with nothing scheduled, automatic warp goes as if the next event were this far off (s). */
+const NOTHING_DUE_SEC = 7_200;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
 /** Largest gap between perilune and apolune in an orbit called circular (m). */
 const CIRCULAR_ORBIT_SPREAD_M = 30_000;
@@ -427,6 +430,8 @@ const PTC_ESTABLISHED_RAD_S = (0.2 * Math.PI) / 180;
  * in both configurations, and a long step leaves out the rest of that cycle.
  */
 const HELD_RAD_S = (0.15 * Math.PI) / 180;
+/** Eagle turning no faster than this is held (rad/s). */
+const EAGLE_HELD_RAD_S = (0.5 * Math.PI) / 180;
 /** Rate across the roll axis that the CMC goes on taking out in PTC: 3 of its counts (rad/s). */
 const PTC_WOBBLE_RAD_S = (0.33 * Math.PI) / 180;
 /** Lead time before the crew or the LVDC next acts at which EPO coast returns to 40 Hz ticks (s). */
@@ -967,6 +972,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private gearLockedLogged = false;
   private doiBurnDurationSec = 0;
   private doiMissed = false;
+  /** The descent engine has lit for DOI. */
+  private doiFlown = false;
   private pdiEstimatedTimeSec: number | null = null;
 
   // Dynamic continuous callout tracker (used during Leg 2 dynamic flight)
@@ -1089,6 +1096,22 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The computer flying this leg: Columbia's, then Eagle's own from undocking. */
   private get orbitComputer(): CislunarComputerHarness | LuminaryLgcHarness {
     return this.lmOrbit ? this.descentComputer : this.cislunarComputer;
+  }
+
+  /** Where a burn can be keyed in now: Eagle from undocking to powered descent, else Columbia. */
+  private get burnDeck() {
+    const eagle = this.activeLeg === "CISLUNAR" ? this.lmOrbit : null;
+    return eagle
+      ? {
+          computer: this.descentComputer,
+          nowSec: eagle.state.missionTimeSec,
+          engineLit: eagle.state.dps.thrustN > 0,
+        }
+      : {
+          computer: this.cislunarComputer,
+          nowSec: this.cislunarStep.state.missionTimeSec,
+          engineLit: this.cislunarStep.cislunar.engineIgnited,
+        };
   }
 
   private isAscentInMciOrbit(): boolean {
@@ -1339,6 +1362,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.csmOrbital = null;
     this.doiBurnDurationSec = 0;
     this.doiMissed = false;
+    this.doiFlown = false;
     this.pdiEstimatedTimeSec = null;
     this.hasLiveCsmCompanion = false;
     this.cachedCsmCompanionEnu = null;
@@ -1824,7 +1848,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         timeToNextEventSec: this.estimateTimeToNextCislunarEventSec(),
         doiBurnActive: this.keyedBurn?.lit ?? false,
       });
-      if (this.isColumbiaFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
+      if (this.isFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
       else if (alarmCode === null) this.timeScale = this.paceBurnInHand(this.timeScale);
       if (!this.lmOrbit && this.cislunarMode !== "EPO_COAST") this.waitForCmc();
       return;
@@ -1865,7 +1889,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         returnCoastElapsedSec: this.returnCoastElapsedSec,
         timeToNextEventSec: this.estimateReturnNextEventEtaSec(),
       });
-      if (this.isColumbiaFlownByHand() || (!this.reentryStep && this.isUnscheduledBurnLit())) {
+      if (this.isFlownByHand() || (!this.reentryStep && this.isUnscheduledBurnLit())) {
         this.timeScale = Math.min(this.timeScale, 1);
       }
       if (this.returnMode === "LM_JETTISON" || this.returnMode === "TRANSEARTH_COAST") {
@@ -2368,9 +2392,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     readonly maxSubstepSec: number;
   } | null {
     // Long steps do not carry the CMC's attitude loop, which the stick works through
-    if (this.timeScale <= 16 || this.isColumbiaFlownByHand()) return null;
+    if (this.timeScale <= 16 || this.isFlownByHand()) return null;
     // Nor the keyboard, nor P40 turning the ship and burning the engine
-    const beforeBurnSec = this.lmOrbit ? Infinity : this.coastBeforeKeyedBurnSec();
+    const beforeBurnSec = this.coastBeforeKeyedBurnSec();
     if (beforeBurnSec === null) return null;
     remaining = Math.min(remaining, beforeBurnSec);
     const awaitingBurn = beforeBurnSec < Infinity;
@@ -2610,9 +2634,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return mctsAdvanced;
   }
 
-  /** Whether the hand controllers are off centre on the coasting ship. */
-  private isColumbiaFlownByHand(): boolean {
-    const { input, translation } = this.cislunarComputer.switches;
+  /** Whether the hand controllers are off centre on the ship being followed. */
+  private isFlownByHand(): boolean {
+    const { input, translation } = this.burnDeck.computer.switches;
     return (
       this.operationMode === "MANUAL" &&
       this.reentryStep === null &&
@@ -2639,6 +2663,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
    * autopilot out, so they wait until the engine is off and P40 has finished turning the ship.
    */
   private coastBeforeKeyedBurnSec(): number | null {
+    if (this.lmOrbit) return this.isBurnInHand() ? null : Infinity;
     if (this.cislunarStep.cislunar.engineIgnited) return null;
     if (!this.isBurnInHand()) return Infinity;
     const { tIgnSec, armed } = this.cislunarComputer.readPendingBurn()!;
@@ -2936,12 +2961,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (burn.lit || missionTimeSec < burn.pad.tIgnSec + BURN_WATCH_SEC) return;
       // Somebody may be keying it for later than the PAD says, or P40 waiting for that time.
       if (this.isTurningPlatform() || this.isHandWorkRecent() || this.isBurnInHand()) return;
-      this.recordEvent(
-        "ALARM",
-        "warn",
-        `${BURN_NAMES[id]} NOT FLOWN`,
-        "The ignition time passed and the engine did not light."
-      );
+      this.reportBurnNotFlown(id);
       this.cislunarMode = id === "LOI2" ? "LOI2_COAST" : "AGC_TLI_TDE_COAST";
       this.burnLeftUndone = id === "LOI1" || id === "LOI2" ? id : "MCC2";
     }
@@ -2988,7 +3008,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The SPS is burning for something that is not on the crew's timetable. */
   private isUnscheduledBurnLit(): boolean {
     const { engineIgnited, activeEngine } = this.cislunarStep.cislunar;
-    return engineIgnited && activeEngine === "SPS" && !this.keyedBurn?.lit;
+    return !this.lmOrbit && engineIgnited && activeEngine === "SPS" && !this.keyedBurn?.lit;
   }
 
   private reportUnscheduledIgnition(): void {
@@ -3069,6 +3089,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       `Cutoff at T+${this.cislunarStep.state.missionTimeSec.toFixed(1)} s, ${earthSpeedMps.toFixed(1)} m/s.`
     );
     this.missionControl.trackInjection(this.trackSpacecraft());
+  }
+
+  private reportBurnNotFlown(burn: BurnId): void {
+    this.recordEvent(
+      "ALARM",
+      "warn",
+      `${BURN_NAMES[burn]} NOT FLOWN`,
+      "The ignition time passed and the engine did not light."
+    );
   }
 
   /** A burn whose PAD never reached the crew is not flown. */
@@ -3208,6 +3237,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.descentComputer.recordTelemetry(mctsAdvanced);
     this.eventRecorder.recordPosition(lm.state.positionEciM);
 
+    if (lm.state.dps.thrustN > 0) this.takeUpHandKeyedDoi();
     if (this.cislunarMode === "LM_UNDOCKING") this.keyInDoi();
     else if (this.cislunarMode === "DOI_BURN") this.watchDoi(lm, dtSec);
     else this.watchLmOrbit(dtSec);
@@ -3251,6 +3281,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
   }
 
+  /** The engine lit for DOI ahead of the crew's timetable, or after DOI was given up: follow it. */
+  private takeUpHandKeyedDoi(): void {
+    const pad = this.doiPlan;
+    if (this.keyedBurn || this.doiFlown || !pad) return;
+    this.keyedBurn = { pad, lit: false, cutoffSec: null };
+    this.cislunarMode = "DOI_BURN";
+  }
+
   /** See DOI through from ignition to cutoff, or give it up if the engine never lights. */
   private watchDoi(lm: LmOrbitPhysicsEngine, dtSec: number): void {
     const burn = this.keyedBurn;
@@ -3260,6 +3298,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.doiBurnDurationSec += dtSec;
       if (burn.lit) return;
       burn.lit = true;
+      this.doiFlown = true;
       this.doiWindowSec = missionTimeSec;
       this.triggerContinuousCallout("DOI_IGNITION");
       this.recordEvent(
@@ -3272,6 +3311,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
     if (!burn.lit) {
       if (missionTimeSec < burn.pad.tIgnSec + BURN_WATCH_SEC) return;
+      // Somebody may be keying it for later than the PAD says, or P40 waiting for that time.
+      if (this.isHandWorkRecent() || this.isBurnInHand()) return;
       this.recordEvent(
         "ALARM",
         "warn",
@@ -3284,7 +3325,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     this.keyedBurn = null;
-    this.pdiEstimatedTimeSec = burn.pad.perilune?.tSec ?? missionTimeSec + 3_420;
+    this.pdiEstimatedTimeSec = this.expectedPeriluneSec(burn.pad, lm);
     this.cislunarMode = "DOI_COAST_TO_PDI";
     this.refreshLmArc();
     const { periluneAltM } = computeLunarOrbitElements(
@@ -3300,6 +3341,20 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       stopped ? "DOI ABORTED — ENGINE STOP" : "DOI CUTOFF — DESCENT TRANSFER ORBIT",
       `LGC P40 cut off after ${this.descentComputer.readOrbitBurn().gainedMps.toFixed(1)} m/s on its accelerometers. Perilune ${(periluneAltM / 1000).toFixed(2)} km, ${Math.round(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg)} kg of descent propellant left.`
     );
+  }
+
+  /** Perilune after DOI: the PAD's, or worked out afresh if the burn was not made at its time. */
+  private expectedPeriluneSec(pad: ManeuverPad, lm: LmOrbitPhysicsEngine): number {
+    const { positionEciM, velocityEciMps, missionTimeSec } = lm.state;
+    const litSec = this.doiWindowSec ?? pad.tIgnSec;
+    if (pad.perilune && Math.abs(litSec - pad.tIgnSec) < BURN_WATCH_SEC) return pad.perilune.tSec;
+    const { timeToPeriluneSec } = predictCislunarTrajectoryEci(
+      positionEciM,
+      velocityEciMps,
+      missionTimeSec,
+      this.perturbations
+    );
+    return missionTimeSec + (timeToPeriluneSec ?? 3_420);
   }
 
   /** Coast without running the autopilot, holding attitude. */
@@ -3735,20 +3790,18 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.isCmcSettling()) this.timeScale = Math.min(this.timeScale, 8);
   }
 
-  /** Automatic warp that lets the CMC keep up with the keys, and stops for the keyed ignition. */
+  /** Automatic warp that lets the computer keep up with the keys, and stops for the ignition. */
   private paceBurnInHand(timeScale: number): number {
-    const { state, cislunar } = this.cislunarStep;
-    if (this.lmOrbit) return timeScale;
+    const { computer, nowSec, engineLit } = this.burnDeck;
     // A scheduled burn runs at the pace of its phase
     if (this.isUnscheduledBurnLit()) return Math.min(timeScale, 1);
-    if (cislunar.engineIgnited) return timeScale;
+    if (engineLit) return timeScale;
     const key = this.lastKeypress;
-    const typing =
-      key?.by === "USER" && state.missionTimeSec - key.missionTimeSec < TYPING_PAUSE_SEC;
+    const typing = key?.by === "USER" && nowSec - key.missionTimeSec < TYPING_PAUSE_SEC;
     if (!this.isBurnInHand()) return typing ? Math.min(timeScale, 8) : timeScale;
-    const { tIgnSec, armed } = this.cislunarComputer.readPendingBurn()!;
+    const { tIgnSec, armed } = computer.readPendingBurn()!;
     if (tIgnSec === null || (!armed && this.isHandWorkRecent())) return Math.min(timeScale, 8);
-    const waitSec = tIgnSec - state.missionTimeSec;
+    const waitSec = tIgnSec - nowSec;
     if (waitSec > PAD_ENTRY_LEAD_SEC) return 64;
     return Math.min(timeScale, waitSec > 60 ? 8 : 1);
   }
@@ -3769,9 +3822,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         : Math.max(0, crewStartSec + PAD_ENTRY_LEAD_SEC - this.cislunarStep.state.missionTimeSec);
     }
     if (this.cislunarMode === "LOI2_COAST") {
-      return this.isTurningPlatform() ? PLATFORM_WATCH_SEC : this.estimateTimeToCrewStartSec();
+      if (this.isTurningPlatform()) return PLATFORM_WATCH_SEC;
+      return this.estimateTimeToCrewStartSec() ?? NOTHING_DUE_SEC;
     }
     if (this.cislunarMode === "CIRCULAR_ORBIT") {
+      if (!this.doiPlan && (this.doiMissed || this.crewPads.hasAnswer("DOI"))) {
+        return NOTHING_DUE_SEC;
+      }
       return this.estimateTimeToUndockingSec();
     }
     if (this.cislunarMode === "LM_UNDOCKING" && this.doiPlan && this.gearLockedLogged) {
@@ -3779,7 +3836,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
     if (this.cislunarMode === "DOI_BURN" && this.keyedBurn) {
       // Kept within the 8x band: the autopilot is flying.
-      return clamp(this.keyedBurn.pad.tIgnSec - this.lmOrbitalTimeSec, 0, PLATFORM_WATCH_SEC);
+      return clamp(this.timeToDoiSec(this.keyedBurn.pad), 0, PLATFORM_WATCH_SEC);
     }
     if (this.lmOrbit) {
       const { inP63, tIgnSec } = this.descentComputer.readDescentPreparation();
@@ -3795,7 +3852,22 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           : (pad?.tIgnSec ?? this.pdiEstimatedTimeSec);
       return Math.max(0, nextSec - now);
     }
+    if (this.cislunarMode === "LM_ORBIT") {
+      // A long step stops Eagle turning, so the autopilot has to have done that first.
+      const turning = Math.hypot(...this.lmOrbit!.state.angularVelocityBodyRadPerSec);
+      return turning > EAGLE_HELD_RAD_S ? PLATFORM_WATCH_SEC : NOTHING_DUE_SEC;
+    }
     return null;
+  }
+
+  /** Time to DOI's ignition: the PAD's, or in MANUAL the one keyed in, if there is one (s). */
+  private timeToDoiSec(pad: ManeuverPad): number {
+    const now = this.lmOrbitalTimeSec;
+    if (this.operationMode === "AUTO") return pad.tIgnSec - now;
+    const keyedSec = this.descentComputer.readPendingBurn()?.tIgnSec ?? null;
+    if (keyedSec !== null && now < keyedSec + BURN_WATCH_SEC) return keyedSec - now;
+    // Past the PAD's time, somebody is still at the keys.
+    return now < pad.tIgnSec ? pad.tIgnSec - now : PLATFORM_WATCH_SEC;
   }
 
   private estimateTimeToCrewStartSec(): number | null {
@@ -6249,7 +6321,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     readonly budgetSec: number;
     readonly maxSubstepSec: number;
   } | null {
-    if (this.timeScale <= 16 || this.isColumbiaFlownByHand()) return null;
+    if (this.timeScale <= 16 || this.isFlownByHand()) return null;
     if (!this.returnCsm) return null;
     if (this.returnCoastElapsedSec < 8.0) return null;
 
@@ -6689,16 +6761,40 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   /**
    * P40 has a burn whose time has not gone by, or somebody at the page is keying one in: P30 is
-   * open, and either the whole PAD is in and its time has not gone by, or a key was just pressed.
+   * open, and either the whole PAD is in for a time that can still be meant, or a key was just
+   * pressed.
    */
   private isBurnInHand(): boolean {
-    const burn = this.cislunarComputer.readPendingBurn();
+    const { computer, nowSec } = this.burnDeck;
+    const burn = computer.readPendingBurn();
     if (!burn) return false;
-    const { missionTimeSec } = this.cislunarStep.state;
-    if (burn.tIgnSec !== null && missionTimeSec < burn.tIgnSec + BURN_WATCH_SEC) {
-      return burn.armed || this.operationMode === "MANUAL";
+    const isAhead = burn.tIgnSec !== null && nowSec < burn.tIgnSec + BURN_WATCH_SEC;
+    if (burn.armed) return isAhead;
+    if (isAhead && this.operationMode === "MANUAL" && burn.tIgnSec! <= this.latestBurnSec()) {
+      return true;
     }
-    return !burn.armed && this.isHandWorkRecent();
+    return this.isHandWorkRecent();
+  }
+
+  /** The next thing the flight cannot put off. A later ignition left in P30 holds nothing up. */
+  private latestBurnSec(): number {
+    if (this.activeLeg === "RETURN") {
+      if (this.returnMode !== "TRANSEARTH_COAST" && this.returnMode !== "MCC_RETURN_BURN") {
+        return Infinity;
+      }
+      const entrySec = this.crewPads.entryPad()?.tEntryInterfaceSec;
+      return entrySec ?? this.returnPredEi?.entryTimeSec ?? FLIGHT_PLAN.entryInterfaceSec;
+    }
+    if (this.lmOrbit) {
+      const pdiSec = this.crewPads.descent?.tIgnSec ?? this.pdiEstimatedTimeSec;
+      return pdiSec ?? this.doiPlan?.perilune?.tSec ?? Infinity;
+    }
+    if (this.cislunarMode !== "AGC_TLI_TDE_COAST" && this.cislunarMode !== "LOI1_AGC") {
+      return Infinity;
+    }
+    // LOI-1 itself may be keyed late, while the ship is still passing the Moon.
+    const loiSec = this.coastBurnTimeSec("LOI1");
+    return this.coastBurns.includes("LOI1") ? loiSec : loiSec + HAND_KEYED_EARLY_SEC;
   }
 
   /** In MANUAL, a key was just pressed or the platform has just been turned. */
@@ -6706,7 +6802,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.operationMode !== "MANUAL") return false;
     const lastKeySec = this.lastKeypress?.missionTimeSec ?? -Infinity;
     const lastSec = Math.max(lastKeySec, this.platformLastTurningSec);
-    return this.cislunarStep.state.missionTimeSec < lastSec + HAND_WORK_SEC;
+    return this.burnDeck.nowSec < lastSec + HAND_WORK_SEC;
   }
 
   private workReturnBurns(): void {
@@ -6718,12 +6814,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       // Somebody may have keyed a later time since: P40 is still waiting for it.
       if (this.isBurnInHand()) return;
       this.keyedBurn = null;
-      this.recordEvent(
-        "ALARM",
-        "warn",
-        `${BURN_NAMES[pad.burn]} NOT FLOWN`,
-        "The ignition time passed and the engine did not light."
-      );
+      this.reportBurnNotFlown(pad.burn);
       this.burnLeftUndone = pad.burn === "TEI" ? "TEI" : "MCC5";
       if (pad.burn === "TEI") this.returnMode = "LM_JETTISON";
       else this.finishReturnMidcourse(false);
@@ -6734,17 +6825,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.operationMode === "AUTO" && (this.returnLmJettisoned || !this.returnCompanion)) {
       this.workNextCoastBurn();
     }
+    const due = this.coastBurns[0];
     if (
       this.operationMode === "MANUAL" &&
-      this.coastBurns[0] === "MCC5" &&
-      this.returnTimeSec >= this.coastBurnTimeSec("MCC5") + BURN_WATCH_SEC &&
+      (due === "MCC5" || due === "TEI") &&
+      this.returnTimeSec >= this.coastBurnTimeSec(due) + BURN_WATCH_SEC &&
       // Whatever the PAD said, the burn is not off while somebody is working on it.
       !this.isHandWorkRecent() &&
       !this.isBurnInHand()
     ) {
       this.coastBurns.shift();
-      this.burnLeftUndone = "MCC5";
-      this.finishReturnMidcourse(false);
+      this.burnLeftUndone = due;
+      if (due === "TEI") this.reportBurnNotFlown(due);
+      else this.finishReturnMidcourse(false);
     }
     if (this.operationMode === "AUTO") this.workEntryPreparation();
   }
@@ -7143,7 +7236,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       // Counted to ignition, which keeps automatic warp up until the crew starts keying.
       if (crewStartSec !== null) return sinceNow(crewStartSec + PAD_ENTRY_LEAD_SEC);
       const entryStepSec = this.nextEntryStepSec();
-      return entryStepSec === null ? null : sinceNow(entryStepSec);
+      if (entryStepSec !== null) return sinceNow(entryStepSec);
+      if (this.returnMode !== "LM_JETTISON") return null;
+      return this.isHandWorkRecent() ? PLATFORM_WATCH_SEC : NOTHING_DUE_SEC;
     }
     if (this.returnMode === "SM_JETTISON") {
       if (!this.returnSmJettisoned) {

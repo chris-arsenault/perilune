@@ -155,6 +155,95 @@ describe("a trim that is on nobody's timetable", () => {
   }, 60_000);
 });
 
+describe("a trim of 4 m/s before an MCC-5 of 7.4 m/s", () => {
+  it("leaves MCC-5 on the list", () => {
+    const sim = byHand("TRANSEARTH_COAST");
+    const { crewPads } = insides(sim);
+    flyWhile(sim, () => !crewPads.pad("MCC5"));
+    const pad = { ...crewPads.pad("MCC5")!, deltaVMps: 7.4 };
+    crewPads.copy(pad);
+    const tIgnSec = Math.round(nowSec(sim)) + 90;
+    expect(pad.tIgnSec - tIgnSec).toBeGreaterThan(60);
+    keyBurn(sim, tIgnSec, 4);
+    const seen = flyWhile(sim, (t) => t < tIgnSec + 10);
+    expect(seen).toContain("UNSCHEDULED BURN CUTOFF");
+    expect(seen).not.toContain("MCC-5 COMPLETE");
+    expect(insides(sim).coastBurns).toEqual(["MCC5"]);
+  }, 60_000);
+});
+
+describe("a burn keyed over the one the crew had keyed", () => {
+  /** LOI-1 keyed by the crew, and then a burn by hand, lit this long before or after its time. */
+  const keyOverLoi1 = (afterSec: number, deltaVMps: number) => {
+    const sim = new UnifiedMissionSimulation("LOI_BURN");
+    const pad = insides(sim).crewPads.pad("LOI1")!;
+    flyWhile(sim, (t) => t < pad.tIgnSec - 240);
+    takeOver(sim);
+    keyBurn(sim, Math.round(pad.tIgnSec) + afterSec, deltaVMps);
+    sim.handleCommand({ type: "SET_AUTO_TIME_SCALE", enabled: true });
+    return { sim, pad };
+  };
+  const detailOf = (sim: UnifiedMissionSimulation, title: string) =>
+    sim.getSnapshot().events.find((e) => e.title === title)?.detail;
+  const toAuto = (sim: UnifiedMissionSimulation) =>
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+
+  it.each([
+    ["before it lights", true],
+    ["after its cutoff", false],
+  ])(
+    "leaves the crew to key LOI-1 again, given the ship back %s",
+    (_, early) => {
+      const { sim, pad } = keyOverLoi1(-150, 3);
+      if (early) toAuto(sim);
+      flyWhile(sim, (t) => t < pad.tIgnSec - 140);
+      expect(detailOf(sim, "UNSCHEDULED BURN CUTOFF")).toContain(
+        early ? "The crew keys that in again." : "That has to be keyed in again."
+      );
+      if (!early) toAuto(sim);
+      const seen = flyWhile(sim, (t) => t < pad.tIgnSec + pad.burnSec + 60);
+      expect(seen).toContain("LOI-1 IGNITION — AJ10-137 SPS");
+      expect(seen).toContain("LUNAR ORBIT ACHIEVED");
+      expect(seen).not.toContain("LOI-1 NOT FLOWN");
+    },
+    120_000
+  );
+
+  it("is not needed for that: LOI-1 half keyed by the crew is keyed from the start", () => {
+    const sim = new UnifiedMissionSimulation("LOI_BURN");
+    const pad = insides(sim).crewPads.pad("LOI1")!;
+    sim.step(5);
+    takeOver(sim);
+    sim.step(20);
+    expect(insides(sim).cislunarComputer.readPendingBurn()?.armed).not.toBe(true);
+    toAuto(sim);
+    const seen = flyWhile(sim, (t) => t < pad.tIgnSec + 5);
+    expect(seen).toContain("LOI-1 IGNITION — AJ10-137 SPS");
+  }, 60_000);
+
+  it("says so when it is too late for that", () => {
+    const { sim, pad } = keyOverLoi1(-36, 30);
+    toAuto(sim);
+    const seen = flyWhile(sim, (t) => t < pad.tIgnSec);
+    expect(seen).toContain("UNSCHEDULED BURN CUTOFF");
+    expect(detailOf(sim, "UNSCHEDULED BURN CUTOFF")).toContain("too late to key that in again");
+    expect(flyWhile(sim, (t) => t < pad.tIgnSec + 40)).toContain("LOI-1 NOT FLOWN");
+  }, 60_000);
+
+  it("is not logged as LOI-1 not flown while its engine runs, 120 s late", () => {
+    const { sim, pad } = keyOverLoi1(120, 100);
+    const lit = () => sim.getSnapshot().cislunar!.engineIgnited;
+    flyWhile(sim, (t) => !lit() && t < pad.tIgnSec + 130);
+    expect(lit()).toBe(true);
+    for (let i = 0; i < 200 && lit(); i++) {
+      expect(detailOf(sim, "LOI-1 NOT FLOWN")).toBeUndefined();
+      sim.step(0.5);
+    }
+    expect(detailOf(sim, "UNSCHEDULED BURN CUTOFF")).toBeDefined();
+    expect(flyWhile(sim, (t) => t < pad.tIgnSec + 200)).toContain("LOI-1 NOT FLOWN");
+  }, 60_000);
+});
+
 describe("a burn keyed hours ahead", () => {
   it.each<[string, SimScenarioPreset]>([
     ["out", "TRANSLUNAR_COAST"],
@@ -223,5 +312,34 @@ describe("a ship the CMC cannot steady", () => {
     expect(sim.getSnapshot().timeScale).toBeGreaterThan(16);
     const after = sim.getSnapshot().vehicle.angularVelocityBodyRadPerSec;
     expect(Math.abs(after[1]) * DEG).toBeGreaterThan(0.4);
+  });
+
+  it.each([
+    ["in CMC FREE", false],
+    ["with no RCS propellant", true],
+  ])("takes long steps %s though PTC is on and the ship hardly rolls", (_, rcsEmpty) => {
+    const sim = byHand("TRANSLUNAR_COAST");
+    sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "MANUAL_DIRECT" });
+    const rollDegPerSec = () => sim.getSnapshot().vehicle.angularVelocityBodyRadPerSec[2] * DEG;
+    sim.handleCommand({ type: "SET_AUTO_TIME_SCALE", enabled: false });
+    sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 1 });
+    sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { rollRateCmd: -1 } });
+    for (let i = 0; i < 400 && rollDegPerSec() > 0.1; i++) sim.step(0.1);
+    sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { rollRateCmd: 0 } });
+    if (rcsEmpty) {
+      const physics = insides(sim).cislunarPhysics as unknown as { smRcsPropKg: number };
+      physics.smRcsPropKg = 0;
+      sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
+    }
+    for (const key of START_PTC_KEYS) {
+      sim.handleCommand({ type: "DSKY_KEY", key });
+      sim.step(0.3);
+    }
+    expect(insides(sim).cislunarComputer.isRollingForPtc()).toBe(true);
+    expect(rollDegPerSec()).toBeLessThan(0.2);
+    const ticks = vi.spyOn(insides(sim).cislunarPhysics, "step");
+    const t0 = nowSec(sim);
+    flyWhile(sim, (t) => t < t0 + 1_000, 4_096);
+    expect(ticks.mock.calls.length).toBeLessThan(1_000);
   });
 });

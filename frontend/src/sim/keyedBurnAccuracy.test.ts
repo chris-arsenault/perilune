@@ -96,14 +96,15 @@ describe("a burn keyed into P40 gives the velocity on its PAD", () => {
   ])(
     "neither long nor short on average, with $spsKg kg aboard, docked: $docked",
     ({ spsKg, docked }) => {
-      // Sizes that fall evenly between 2 and 4 m/s, and ignitions over the 0.1 s between passes
+      // Sizes that fall evenly between 2 and 4 m/s. How long P40 has held the ship before ignition
+      // moves the mean by 15 ms, so that varies too.
       const burns = Array.from({ length: 24 }, (_, i) =>
-        fly(2 + 2 * ((0.618 * i) % 1), spsKg, docked, 0, 30 + 0.01 * (i % 10))
+        fly(2 + 2 * ((0.618 * i) % 1), spsKg, docked, 0, 30 + 15 * (i % 3) + 0.01 * (i % 10))
       );
       const meanMps = burns.reduce((sum, { errorMps }) => sum + errorMps, 0) / burns.length;
-      // Over 80 sizes the mean is 14 ms late docked and 6 ms late alone, and 24 sizes come within
-      // 5 ms of that. Without its allowance the computer would cut off another 20 ms late.
-      expect(Math.abs(meanMps / burns[0].accelMps2)).toBeLessThan(0.02);
+      // The means are 12 ms late docked and 6 ms late alone. Without the computer's allowance they
+      // would be 29 and 23 ms.
+      expect(Math.abs(meanMps / burns[0].accelMps2)).toBeLessThan(0.017);
     },
     120_000
   );

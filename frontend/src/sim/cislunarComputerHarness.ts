@@ -318,18 +318,20 @@ export class CislunarComputerHarness extends BaseAgcHarness<
 
   /**
    * A burn somebody is working on, as downlinked: its PAD going into P30, or P40 flying it.
-   * `tIgnSec` is the ignition time P40 has. P40 leaves by itself if it cannot light.
+   * `tIgnSec` is the ignition time, once the CMC has the whole PAD. When `armed`, P40 has the burn
+   * and leaves by itself if it cannot light it; P30 stays open until somebody closes it.
    */
-  public readPendingBurn(): { readonly tIgnSec: number | null } | null {
+  public readPendingBurn(): { readonly tIgnSec: number | null; readonly armed: boolean } | null {
     const e = this.cpu.memory.erasable;
     const subphase = e[CISLUNAR_ERASABLE.SUBPHASE];
-    if (subphase === CISLUNAR_SUBPHASE.EXT_DV) return { tIgnSec: null };
-    if (subphase !== CISLUNAR_SUBPHASE.EXT_SLEW && subphase !== CISLUNAR_SUBPHASE.EXT_BURN) {
-      return null;
-    }
+    const armed =
+      subphase === CISLUNAR_SUBPHASE.EXT_SLEW || subphase === CISLUNAR_SUBPHASE.EXT_BURN;
+    if (!armed && subphase !== CISLUNAR_SUBPHASE.EXT_DV) return null;
+    const { HAVE_TIG, HAVE_ATT, HAVE_VG } = CISLUNAR_ERASABLE;
+    if (!armed && !(e[HAVE_TIG] && e[HAVE_ATT] && e[HAVE_VG])) return { tIgnSec: null, armed };
     const hi = fromAgc15(e[CISLUNAR_ERASABLE.EXT_TIG_HI]);
     const lo = fromAgc15(e[CISLUNAR_ERASABLE.EXT_TIG_LO]);
-    return { tIgnSec: (hi * 16_384 + lo) / 100 };
+    return { tIgnSec: (hi * 16_384 + lo) / 100, armed };
   }
 
   /** Velocity change the CMC has counted in the current or latest burn (m/s). */

@@ -98,6 +98,8 @@ export const ORBIT_NAV_ERASABLE = {
   ON_RET4: 0o0541,
   TGO_CS: 0o0567, // Time to ignition (cs), saturated at 163 s
   P63_ALT: 0o0570, // Height at the predicted ignition (128 m)
+  QUIT_RQ: 0o0571, // The crew asked to leave P63 for P00
+  LANDED_OK: 0o0572, // The crew keyed V37E68E: the ship is on the surface
 
   // Uplink (UPRUPT)
   UP_ST: 0o0542, // Where in the message the next key belongs
@@ -396,51 +398,45 @@ PREGUID_ENTRY:
         DXCH    ON_NOW
 ${copyDp("ON_NOW", "ON_TD")}        TC      SITE_TURN
         CA      P63_PH
-        BZF     PG_DONE
+        BZF     ON_DONE
         # Waiting for ignition
         READ    CHAN_MODE_FLAGS
         MASK    Q_BIT_STOP
-        BZF     PG_QUIT
+        BZF     P63_QUIT
         TC      TIME_TO_GO
         CA      TGO_CS
         BZMF    PG_AT_TIG
-        TCF     PG_DONE
+        TCF     ON_DONE
 PG_AT_TIG:
         AD      Q_300
-        BZMF    PG_REFUSE               # 3 s late and still not pointed
+        BZMF    P63_REFUSE_T            # 3 s late and still not pointed
         READ    CHAN_MODE_FLAGS         # Only PGNS AUTO turns the ship to where guidance wants
         MASK    Q_MODE_MASK
         BZF     PG_CHK_ROLL
-        TCF     PG_DONE
+        TCF     ON_DONE
 PG_CHK_ROLL:
         CA      DAP_ERR_X
         TC      ON_ABS
         AD      QM_455
         BZMF    PG_CHK_PITCH
-        TCF     PG_DONE
+        TCF     ON_DONE
 PG_CHK_PITCH:
         CA      DAP_ERR_Y
         TC      ON_ABS
         AD      QM_455
         BZMF    PG_IGNITE
-        TCF     PG_DONE
+        TCF     ON_DONE
 PG_IGNITE:
+        INHINT                          # Too late to quit from here on
+        CA      QUIT_RQ
+        BZF     PG_LIGHT
+        RELINT
+        TCF     ON_DONE
+PG_LIGHT:
         CA      ZERO                    # Guidance now commands the engine too
         TS      P63_PH
-        TCF     PG_DONE
-PG_REFUSE:
-        CA      Q_ALM_1703
-        TS      LAST_ALARM
-PG_QUIT:
-        CA      ZERO
-        TS      P63_PH
-        TS      HAVE_TIG
-        TS      TGO_WORD
-        TS      PROG_ID
-PG_DONE:
-        QXCH    ON_RET0
-        RETURN
-
+        RELINT
+        TCF     ON_DONE
 ON_ABS: BZMF    ON_ABS_NEG
         RETURN
 ON_ABS_NEG:

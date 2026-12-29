@@ -214,6 +214,7 @@ export class MissionSimulation extends BaseStageSimulation {
       const seen = {
         missionTimeSec: this.latestVehicle.missionTimeSec,
         progLampLit: this.computer.isProgLampLit(),
+        onSurface: this.latestVehicle.touchdownStatus.startsWith("LANDED"),
       };
       for (const action of this.crew.step(seen)) {
         this.executeCommand(action, "CREW");

@@ -111,6 +111,8 @@ import {
   LUNAR_EQUATOR_FRAME,
 } from "../physics";
 import {
+  formatAlarmCode,
+  programAlarmMeaning,
   AgcChannelIds,
   CISLUNAR_LOI_STAGE,
   CM_REENTRY_SPEC,
@@ -395,6 +397,8 @@ const COAST_EXIT_BEFORE_CREW_SEC = 30;
 /** Lead time before dynamic TLI ignition at which EPO coast hands off to 40 Hz pre-TLI countdown (s). */
 const EPO_COAST_EXIT_BEFORE_TLI_SEC = 30.0;
 
+/** Time needed to key in the DOI PAD (s). */
+const DOI_PAD_ENTRY_SEC = 30.0;
 /** Pause between the end of the uplink and the crew's first key for powered descent (s). */
 const AFTER_UPLINK_SEC = 2.0;
 /** Time allowed for keying in the descent ignition time (s). */
@@ -865,6 +869,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private eagleUplink = new UplinkReceiver();
   /** When the crew has finished keying in the descent ignition time, once they have started. */
   private descentPadKeyedSec: number | null = null;
+  /** P63 was running in orbit when last seen, on its way to ignition. */
+  private eagleInP63 = false;
+  /** Last LGC alarm logged in orbit, with the restart count then. */
+  private eagleAlarm: { readonly code: number; readonly restarts: number } | null = null;
   /** Powered descent has a scheduled ignition that has not happened yet. */
   private awaitingPdi = false;
   /** Burns still ahead that the crew keys into the CMC on this coast. */
@@ -1059,6 +1067,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.eagleUplink = new UplinkReceiver();
     this.descentPadKeyedSec = null;
     this.awaitingPdi = false;
+    this.eagleInP63 = false;
+    this.eagleAlarm = null;
   }
 
   /** Let Mission Control follow the flight, and hand the crew whatever has reached them. */
@@ -1111,7 +1121,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       );
     } else if (message.kind === "NO_DESCENT") {
       this.giveUpDescent(
-        `Mission Control: this orbit does not come low enough on the way to the landing site. ${delay}`
+        `Mission Control: ${
+          message.altitudeM === null
+            ? "this orbit does not come over the landing site from the east."
+            : `Eagle would be ${(message.altitudeM / 1000).toFixed(1)} km up where descent has to start, too high.`
+        } ${delay}`
       );
     } else {
       const { speedErrorMps } = message;
@@ -1151,7 +1165,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
     const pad = this.crewPads.descent;
     if (!pad || this.eagleUplink.busy || this.descentPadKeyedSec !== null) return;
-    this.descentPadKeyedSec = tSec + DESCENT_PAD_ENTRY_SEC;
+    this.descentPadKeyedSec = tSec + AFTER_UPLINK_SEC + DESCENT_PAD_ENTRY_SEC;
     this.cislunarCrew.scheduleProcedure({
       id: "cont-PDI-tig",
       missionTimeSec: tSec + AFTER_UPLINK_SEC,
@@ -1159,9 +1173,32 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     });
     this.cislunarCrew.scheduleProcedure({
       id: "cont-PDI-p63",
-      missionTimeSec: pad.selectP63Sec,
+      missionTimeSec: Math.max(pad.selectP63Sec, this.descentPadKeyedSec),
       keys: SELECT_P63_KEYS,
     });
+  }
+
+  /**
+   * Back from MANUAL: keys the crew was in the middle of, or missed meanwhile, are typed again
+   * from the start, unless the LGC is past needing them or no time is left.
+   */
+  private resumeEagleKeys(tSec: number): void {
+    const burn = this.keyedBurn;
+    if (this.cislunarMode === "DOI_BURN" && burn && !burn.lit) {
+      const { progId } = this.descentComputer.readProgramState();
+      if (progId === 40 || tSec + DOI_PAD_ENTRY_SEC > burn.pad.tIgnSec) return;
+      this.cislunarCrew.scheduleProcedure({
+        id: "cont-DOI-pad",
+        missionTimeSec: tSec,
+        keys: maneuverPadKeys(burn.pad),
+      });
+    } else if (this.cislunarMode === "DOI_COAST_TO_PDI") {
+      const pad = this.crewPads.descent;
+      if (!pad || this.descentPadKeyedSec === null || tSec > pad.tIgnSec) return;
+      if (this.descentComputer.readDescentPreparation().inP63) return;
+      this.cislunarCrew.cancelProcedure("cont-PDI-p63");
+      this.descentPadKeyedSec = null;
+    }
   }
 
   private returnGroundLoop(): void {
@@ -1519,6 +1556,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         } else {
           this.cislunarCrew.takeOver(t);
         }
+        if (this.lmOrbit) this.resumeEagleKeys(t);
       }
       if (!this.lmOrbital && this.cislunarStep.cislunar.stackConfig === "SIVB_STACK") {
         if (mode === "AUTO") {
@@ -2315,6 +2353,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return null;
     }
 
+    // The LGC has to run without gaps from P63 selection to ignition.
+    if (this.lmOrbit && this.descentComputer.readDescentPreparation().inP63) return null;
+
     if (this.cislunarMode === "LM_ORBIT") {
       return { budgetSec: remaining, maxSubstepSec: HIGH_WARP_ORBIT_SUBSTEP_SEC };
     }
@@ -2851,7 +2892,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const uplinkWord = this.eagleUplink.step(dtSec);
     if (uplinkWord !== null) this.descentComputer.receiveUplinkWord(uplinkWord);
     const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
-    this.descentComputer.syncDisplayAlarms();
+    this.observeEagleAlarm();
     this.descentComputer.recordTelemetry(mctsAdvanced);
     this.eventRecorder.recordPosition(lm.state.positionEciM);
 
@@ -2963,6 +3004,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
     this.descentComputer.runClockOnly(hSec - (mctsAdvanced * 3) / 256_000);
     this.eventRecorder.recordPosition(lm.state.positionEciM);
+    this.observeEagleAlarm();
     this.watchLmOrbit(hSec);
     return mctsAdvanced;
   }
@@ -3006,6 +3048,34 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
   }
 
+  /** Show an LGC alarm raised in orbit on the panel and in the log. */
+  private observeEagleAlarm(): void {
+    const { alarmCode, restartCount } = this.descentComputer.syncDisplayAlarms();
+    const last = this.eagleAlarm;
+    this.eagleAlarm = alarmCode === null ? null : { code: alarmCode, restarts: restartCount };
+    if (alarmCode === null) return;
+    if (last?.code === alarmCode && last.restarts === restartCount) return;
+    const { name, detail } = programAlarmMeaning(alarmCode);
+    this.recordEvent(
+      "ALARM",
+      "critical",
+      `PROGRAM ALARM ${formatAlarmCode(alarmCode)}`,
+      `${name}. ${detail}`
+    );
+  }
+
+  /** Why P63 stopped before ignition, from what the panel shows. */
+  private p63EndReason(): string {
+    const { alarmCode } = this.descentComputer.readProgramState();
+    if (alarmCode !== null) {
+      const { name, detail } = programAlarmMeaning(alarmCode);
+      return `The LGC gave up P63 with alarm ${formatAlarmCode(alarmCode)}: ${name}. ${detail}`;
+    }
+    return this.descentComputer.switches.input.engineStop
+      ? "ENGINE STOP ended P63 before ignition."
+      : "P63 was left for P00 before ignition.";
+  }
+
   /** Watch Eagle's orbit, and follow it into powered descent once P63 is flying. */
   private watchLmOrbit(dtSec: number): void {
     const lm = this.lmOrbit!;
@@ -3019,14 +3089,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.recordEvent("ALARM", "critical", "EAGLE HIT THE MOON", "The orbit met the surface.");
       return;
     }
-    if (this.cislunarMode !== "DOI_COAST_TO_PDI") return;
-
-    this.eagleGroundLoop(lm);
+    // Go by what the LGC is doing, whatever time was keyed in and whatever was expected of it.
     const lgc = this.descentComputer.readDescentPreparation();
     if (lgc.averageG) {
       this.performHandoff2CislunarToDescent(lm);
       return;
     }
+    if (this.cislunarMode !== "DOI_COAST_TO_PDI") return;
+
+    this.eagleGroundLoop(lm);
+    if (this.eagleInP63 && !lgc.inP63) this.giveUpDescent(this.p63EndReason());
+    this.eagleInP63 = lgc.inP63;
+    if (lgc.inP63 || this.cislunarMode !== "DOI_COAST_TO_PDI") return;
+
     const pad = this.crewPads.descent;
     const lastChanceSec =
       (pad?.tIgnSec ?? this.pdiEstimatedTimeSec ?? missionTimeSec) + BURN_WATCH_SEC;
@@ -3035,7 +3110,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       !pad
         ? "No descent PAD reached Eagle."
         : lgc.hasStateVector && lgc.hasLandingSite
-          ? "The ignition time passed without P63 running."
+          ? "The ignition time passed and P63 was not running."
           : "The LGC has no state vector and landing site from Mission Control, so it cannot run P63."
     );
   }
@@ -3079,7 +3154,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       platform: LM_PLATFORM,
       carried: orbiting.carried,
     });
-    const tIgnSec = this.crewPads.descent?.tIgnSec ?? tCur;
+    const { tIgnSec } = this.descentComputer.readDescentPreparation();
     this.pdiStartTimeSec = tIgnSec;
     this.awaitingPdi = true;
     this.hasLiveCsmCompanion = true;
@@ -3116,8 +3191,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "PDI — POWERED DESCENT IGNITION",
         `LGC P63 lit the descent engine at T+${missionTimeSec.toFixed(1)} s, ${(altitudeM / 1000).toFixed(2)} km up.`
       );
-    } else if (missionTimeSec > this.pdiStartTimeSec + BURN_WATCH_SEC) {
-      this.giveUpDescent("The ignition time passed and the LGC did not light the descent engine.");
+      return;
+    }
+    // P63 stays the program from average-G to ignition, unless it is given up.
+    if (this.descentComputer.readProgramState().progId !== 63) {
+      this.giveUpDescent(this.p63EndReason());
     }
   }
 
@@ -3325,6 +3403,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       // Kept within the 8x band: the autopilot is flying.
       return clamp(this.keyedBurn.pad.tIgnSec - this.lmOrbitalTimeSec, 0, PLATFORM_WATCH_SEC);
     }
+    if (this.lmOrbit) {
+      const { inP63, tIgnSec } = this.descentComputer.readDescentPreparation();
+      if (inP63) return Math.max(0, tIgnSec - this.lmOrbitalTimeSec);
+    }
     if (this.cislunarMode === "DOI_COAST_TO_PDI" && this.pdiEstimatedTimeSec !== null) {
       if (this.isEagleBusy()) return EAGLE_BUSY_EVENT_SEC;
       const now = this.lmOrbitalTimeSec;
@@ -3368,6 +3450,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       const seen = {
         missionTimeSec: descentElapsedSec,
         progLampLit: this.descentComputer.isProgLampLit(),
+        onSurface: this.lmVehicle.touchdownStatus.startsWith("LANDED"),
       };
       for (const action of this.descentCrew.step(seen)) {
         this.executeCommand(action, "CREW");

@@ -228,13 +228,6 @@ export class AgcVehicleInterface extends BaseAgcHardwareInterface {
     if (vehicle.imu.gimbalLockWarning) {
       modeWord &= ~MODE_FLAG_BITS.GIMBAL_LOCK;
     }
-    if (
-      vehicle.touchdownStatus === "LANDED_NOMINAL" ||
-      vehicle.touchdownStatus === "LANDED_HARD" ||
-      vehicle.touchdownStatus === "CRASHED"
-    ) {
-      modeWord &= ~MODE_FLAG_BITS.LANDED;
-    }
 
     const modeCode = this.encodeControlModeBits();
     modeWord = (modeWord & ~MODE_FLAG_BITS.MODE_MASK) | (modeCode << MODE_FLAG_BITS.MODE_SHIFT);

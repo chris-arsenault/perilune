@@ -55,6 +55,8 @@ export interface DescentPad {
 /** Eagle's orbit does not lead to a place powered descent can start from. */
 export interface NoDescentMessage {
   readonly kind: "NO_DESCENT";
+  /** Height where descent would have to start (m), or `null` if the orbit never gets there. */
+  readonly altitudeM: number | null;
 }
 
 /** Data for the lunar module's computer, on the axes of its platform. */

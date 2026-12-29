@@ -42,10 +42,11 @@ describe("from the pad to translunar coast", () => {
     const guard = guardCmcMemory();
     onTestFinished(guard.remove);
     const sim = new UnifiedMissionSimulation("FULL_MISSION");
+    guard.startOver(); // The launch data are in: hands off from here
     const { snap, log } = fly(sim, (s) => s.phase === "TRANSLUNAR_COAST", 11_500);
 
     expect([...guard.outsideWrites]).toEqual([]);
-    expect(guard.powerUps).toBe(1);
+    expect(guard.powerUps).toBe(0);
     expect(snap.phase).toBe("TRANSLUNAR_COAST");
     expect(snap.cislunar?.stackConfig).toBe("CSM_LM_DOCKED");
     expect(snap.agc.restartCount).toBe(0);

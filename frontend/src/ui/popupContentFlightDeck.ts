@@ -1,4 +1,5 @@
 import {
+  programAlarmMeaning,
   RAD_TO_DEG,
   type ControlMode,
   type DpsState,
@@ -166,8 +167,9 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
   } else if (dsky.alarmCode === 0o1201) {
     codeExplain =
       "Alarm 1201 = Executive Overflow (no vacant VAC areas). Same RR cycle-stealing root cause; guidance remains GO.";
-  } else if (hasAlarm) {
-    codeExplain = `Program alarm ${codeOct} active — AGC triggered protective restart protection.`;
+  } else if (dsky.alarmCode !== null) {
+    const { name, detail } = programAlarmMeaning(dsky.alarmCode);
+    codeExplain = `Alarm ${codeOct} = ${name}. ${detail}`;
   }
   return {
     category: "DSKY",
@@ -178,7 +180,7 @@ export function buildDskyAlarmBadgePopup(dsky: DskyState): PopupContent {
     },
     what: "Reports the active 4-digit octal Apollo Program Alarm code and cumulative restart/alarm count from the AGC Executive.",
     howToRead:
-      "1202 = Core Set overflow, 1201 = VAC overflow. In AUTO mode, the crew presses KEY REL ~1.6 s later; in MANUAL, press KEY REL or RSET.",
+      "1202 = Core Set overflow, 1201 = VAC overflow, 1410 = no guidance solution, 1703 = ignition time unusable. In AUTO mode, the crew presses KEY REL ~1.6 s later; in MANUAL, press KEY REL or RSET.",
     now: hasAlarm
       ? `ACTIVE ALARM ${codeOct} (TOTAL #${dsky.alarmCount})`
       : `NOMINAL (TOTAL #${dsky.alarmCount})`,

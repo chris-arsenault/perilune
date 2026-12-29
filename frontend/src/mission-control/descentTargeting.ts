@@ -2,6 +2,7 @@
 
 import {
   MOON_RADIUS,
+  PDI_MAX_ALTITUDE_M,
   type DescentPad,
   type LgcUplink,
   type NoDescentMessage,
@@ -18,11 +19,6 @@ import { coastTo, lunarAltitudeM, relativeToMoon, type TrajectoryState } from ".
 
 /** Ground distance to the landing site at which powered descent starts (m). */
 const PDI_RANGE_M = 480_000;
-/**
- * Highest altitude from which powered descent can start (m). The LGC holds altitude in one word,
- * in metres, which overflows at 16,384.
- */
-const PDI_MAX_ALTITUDE_M = 16_300;
 /** An orbit whose ground track passes the site farther off than this does not come over it (m). */
 const MAX_PASSING_DISTANCE_M = 50_000;
 /** How far ahead to look for the ignition point (s): a little over one revolution. */

@@ -313,7 +313,7 @@ describe("Mission Control", () => {
       const slowed = vecAddScaled(start.velEciMps, vecNormalize(v), -plan.doi.deltaVMps);
       return descentPad({ ...start, velEciMps: slowed });
     };
-    expect(from(100)).toMatchObject({ kind: "DESCENT_PAD" });
+    expect(from(50)).toMatchObject({ kind: "DESCENT_PAD" });
     const late = from(300);
     if (late.kind !== "NO_DESCENT") throw new Error(`sent ${late.kind}`);
     expect(late.altitudeM).toBeGreaterThan(16_384);

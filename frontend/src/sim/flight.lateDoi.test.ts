@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { DskyKey, ManeuverPad } from "../contracts";
+import { PDI_MAX_ALTITUDE_M, type DskyKey, type ManeuverPad } from "../contracts";
 import { maneuverPadKeys, type PadBook } from "../crew";
+import { FSW_ERASABLE } from "../fsw";
 import type { LuminaryLgcHarness } from "./computerHarness";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
@@ -53,29 +54,44 @@ const laterKeys = (pad: ManeuverPad, lateSec: number) =>
   maneuverPadKeys({ ...pad, tIgnSec: pad.tIgnSec + lateSec });
 
 describe("DOI keyed for another time than the PAD says", () => {
-  it("flies 100 s late, and descent follows from the orbit it leaves", () => {
-    const { sim, pad } = takeOver();
-    flyWhile(sim, (t) => t < pad.tIgnSec - 200);
-    press(sim, laterKeys(pad, 100));
-    const burn = flyWhile(sim, (t) => t < pad.tIgnSec + 200);
-    expect(burn.all(NOT_FLOWN)).toEqual([]);
-    expect(burn.all(IGNITION)[0].tSec).toBeCloseTo(pad.tIgnSec + 100, -1);
-    expect(burn.all(CUTOFF)).toHaveLength(1);
-    // Perilune is where this burn put it, not where the PAD had it
-    const lateSec = insides(sim).pdiEstimatedTimeSec! - pad.perilune!.tSec;
-    expect(lateSec).toBeGreaterThan(50);
-    expect(lateSec).toBeLessThan(150);
+  it.each([
+    ["70 s late, before its perilune", 70, 200],
+    ["175 s early, climbing from its perilune", -175, 450],
+  ])(
+    "flies %s, and descent lands from just under the highest start",
+    (_, offSec, keyedSec) => {
+      const { sim, pad } = takeOver();
+      flyWhile(sim, (t) => t < pad.tIgnSec - keyedSec);
+      press(sim, laterKeys(pad, offSec));
+      const burn = flyWhile(sim, (t) => t < pad.tIgnSec + 200);
+      expect(burn.all(NOT_FLOWN)).toEqual([]);
+      expect(burn.all(IGNITION)[0].tSec).toBeCloseTo(pad.tIgnSec + offSec, -1);
+      expect(burn.all(CUTOFF)).toHaveLength(1);
+      // Perilune is where this burn put it, not where the PAD had it
+      const laterSec = insides(sim).pdiEstimatedTimeSec! - pad.perilune!.tSec;
+      expect(laterSec / offSec).toBeGreaterThan(0.3);
+      expect(laterSec / offSec).toBeLessThan(1.5);
 
-    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
-    const { snap } = flyWhile(
-      sim,
-      (t) =>
-        t < pad.tIgnSec + 6_000 &&
-        !sim.getSnapshot().vehicle.touchdownStatus.startsWith("LANDED") &&
-        sim.getSnapshot().vehicle.touchdownStatus !== "CRASHED"
-    );
-    expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
-  }, 180_000);
+      sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+      let highestWord = 0;
+      const { snap } = flyWhile(sim, (t) => {
+        const { mission, vehicle } = sim.getSnapshot();
+        if (mission!.activeLeg === "DESCENT") {
+          const word = insides(sim).descentComputer.cpu.memory.erasable[FSW_ERASABLE.NAV_ALT];
+          highestWord = Math.max(highestWord, word);
+        }
+        const down = /LANDED|CRASHED/.test(vehicle.touchdownStatus);
+        return !down && t < pad.tIgnSec + 6_000;
+      });
+      const startM = insides(sim).crewPads.descent!.altitudeM;
+      expect(startM).toBeLessThan(PDI_MAX_ALTITUDE_M);
+      expect(startM).toBeGreaterThan(PDI_MAX_ALTITUDE_M - 150);
+      expect(highestWord).toBeGreaterThan(15_000);
+      expect(highestWord).toBeLessThan(16_384 - 400); // It overflows at 16,384
+      expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
+    },
+    180_000
+  );
 
   it("flies 200 s late, and is told that descent would start too high", () => {
     const { sim, pad } = takeOver();

@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { LM5_DPS_FUEL_INITIAL_KG, LM5_DPS_OXIDIZER_INITIAL_KG } from "../physics";
+import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio Tranquillitatis Touchdown)", () => {
   it("flies FULL_MISSION completely hands-off in AUTO from LC-39A T+0 through Launch, EPO, LVDC TLI, TD&E, Translunar Coast, MCC-2, LOI-1/2, LM Undocking, DOI, and LGC Powered Descent to LANDED_NOMINAL with ZERO resets", async () => {
+    const guard = guardLgcMemory();
+    onTestFinished(() => guard.remove());
     const sim = new UnifiedMissionSimulation("FULL_MISSION");
     let snap = sim.getSnapshot();
 
@@ -216,6 +219,10 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.vehicle.touchdownHorizontalSpeedMps ?? 99).toBeLessThan(1.5);
     expect(finalLmDpsKg).toBeGreaterThan(100);
     expect(getAtHandoff2).toBeGreaterThan(getAtHandoff1);
+
+    // One LGC from undocking to touchdown, and nothing but its own program wrote its memory.
+    expect(guard.powerUps).toBe(1);
+    expect([...guard.outsideWrites]).toEqual([]);
 
     // Then home, on the trajectory this flight made for itself.
     const titles = new Set<string>();

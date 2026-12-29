@@ -16,7 +16,7 @@ import {
 } from "../contracts";
 import { computeCislunarGravityEci } from "./cislunarPhysics";
 import { rk4StepRigid6Dof, type Rigid6DofDerivative, type Rigid6DofState } from "./integrator";
-import { SLOSH_AUX_ADAPTER, type LmActuatorCommand } from "./lmPhysics";
+import { SLOSH_AUX_ADAPTER, type LmActuatorCommand, type LmCarriedState } from "./lmPhysics";
 import {
   buildInertiaAndInverse,
   computeLmMassProperties,
@@ -99,6 +99,12 @@ export class LmOrbitPhysicsEngine {
 
   public get state(): LmOrbitState {
     return this.#state;
+  }
+
+  /** The machinery's state, for flight to continue on other axes. */
+  public get carried(): LmCarriedState {
+    const { slosh, dps, rcsJets, imu } = this.#state;
+    return { slosh, dps, rcsJets, imu, rcsMinImpulseCreditSec: this.#minImpulseCreditSec };
   }
 
   /** Fly `dtSec` under these commands and return the accelerometer pulses it gave. */

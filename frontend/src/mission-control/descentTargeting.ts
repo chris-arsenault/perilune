@@ -1,0 +1,88 @@
+/** What Eagle needs before powered descent: ignition time, state vector and landing site. */
+
+import { MOON_RADIUS, type DescentPad, type LgcUplink, type Vec3 } from "../contracts";
+import {
+  getTranquilityBasisMci,
+  landingSitePlatform,
+  mat3MulVec,
+  moonInertialToTranquilityEnu,
+} from "../physics";
+import { FLIGHT_PLAN } from "./flightPlan";
+import { coastTo, lunarAltitudeM, relativeToMoon, type TrajectoryState } from "./propagation";
+
+/** Ground distance to the landing site at which powered descent starts (m). */
+const PDI_RANGE_M = 480_000;
+/** Highest altitude from which powered descent can start (m). */
+const PDI_MAX_ALTITUDE_M = 30_000;
+/** How far ahead to look for the ignition point (s): under half a revolution. */
+const SEARCH_SEC = 3_300;
+const SEARCH_STEP_SEC = 60;
+/** The crew selects P63 this long before ignition, for the turn to ignition attitude (s). */
+const P63_LEAD_SEC = 180;
+
+/** Distance along the ground to the landing site, positive to its east (m). */
+function rangeToSiteM(s: TrajectoryState): number {
+  const { posMciM, velMciMps } = relativeToMoon(s);
+  const { positionEnuM } = moonInertialToTranquilityEnu(posMciM, velMciMps, [1, 0, 0, 0], s.tSec);
+  return MOON_RADIUS * Math.atan2(positionEnuM[0], positionEnuM[2] + MOON_RADIUS);
+}
+
+/** The next time the orbit brings the landing site within the ignition range. */
+function ignitionPoint(start: TrajectoryState): TrajectoryState | null {
+  let before = start;
+  let rangeBefore = rangeToSiteM(start);
+  for (let t = SEARCH_STEP_SEC; t <= SEARCH_SEC; t += SEARCH_STEP_SEC) {
+    const after = coastTo(before, start.tSec + t);
+    const range = rangeToSiteM(after);
+    // The angle jumps from -180 to 180 degrees behind the Moon; only a real approach counts.
+    if (rangeBefore > PDI_RANGE_M && range <= PDI_RANGE_M && range > 0) {
+      let lo = before.tSec;
+      let hi = after.tSec;
+      while (hi - lo > 1e-3) {
+        const mid = 0.5 * (lo + hi);
+        if (rangeToSiteM(coastTo(before, mid)) > PDI_RANGE_M) lo = mid;
+        else hi = mid;
+      }
+      return coastTo(before, hi);
+    }
+    before = after;
+    rangeBefore = range;
+  }
+  return null;
+}
+
+/** The PAD for powered descent, or `null` if the orbit does not come low enough near the site. */
+export function descentPad(state: TrajectoryState): DescentPad | null {
+  const start = ignitionPoint(state);
+  if (!start) return null;
+  const altitudeM = lunarAltitudeM(start);
+  if (altitudeM > PDI_MAX_ALTITUDE_M) return null;
+  return {
+    kind: "DESCENT_PAD",
+    tIgnSec: start.tSec,
+    selectP63Sec: start.tSec - P63_LEAD_SEC,
+    altitudeM,
+  };
+}
+
+/** The digital uplink for the LGC. The computer keeps time in centiseconds, so the tag does too. */
+export function lgcUplink(state: TrajectoryState, lmMassKg: number): LgcUplink {
+  const alignSec = FLIGHT_PLAN.landingSec;
+  const platform = landingSitePlatform(alignSec);
+  const tagged = coastTo(state, Math.ceil(state.tSec * 100) / 100);
+  const { posMciM, velMciMps } = relativeToMoon(tagged);
+  const onPlatform = (v: Vec3): Vec3 => mat3MulVec(platform, v);
+  return {
+    kind: "LGC_UPLINK",
+    stateVector: {
+      tSec: Math.ceil(state.tSec * 100) / 100,
+      posM: onPlatform(posMciM),
+      velMps: onPlatform(velMciMps),
+    },
+    landingSite: {
+      alignSec,
+      posM: onPlatform(getTranquilityBasisMci(alignSec).originMciM),
+      lmMassKg,
+    },
+  };
+}

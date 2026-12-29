@@ -82,7 +82,7 @@ export class MissionSimulation extends BaseStageSimulation {
     this.rendezvousRadar.reset(vehicle.missionTimeSec);
     this.crew.takeOver(vehicle.missionTimeSec);
 
-    const { progId, phase } = this.computer.resetWithUplink(preset, vehicle, [0, 0, 0]);
+    const { progId, phase } = this.computer.loadCheckpoint(preset, vehicle, [0, 0, 0]);
     this.log.reset(vehicle, phase);
     this.log.add(
       "PHASE",

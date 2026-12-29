@@ -24,6 +24,8 @@ import {
   FSW_ERASABLE,
   FSW_SCALES,
   IDLE_LOOP_MCT,
+  ORBIT_NAV_ERASABLE,
+  P63_STAGE,
   RADAR_CTRL_BITS,
 } from "../fsw";
 import {
@@ -297,6 +299,21 @@ export function readOrbitBurn(cpu: AgcCpu): { vgoMps: number; gainedMps: number 
   return {
     vgoMps: Math.max(0, vgo * AGC_PIPA_PULSE_MPS),
     gainedMps: fromAgc15(e[FSW_ERASABLE.BURN_DV]) * AGC_PIPA_PULSE_MPS,
+  };
+}
+
+/** How far the LGC has got towards powered descent. */
+export function readDescentPreparation(cpu: AgcCpu): {
+  readonly hasStateVector: boolean;
+  readonly hasLandingSite: boolean;
+  /** Average-G navigation is running and P63 is counting down to ignition. */
+  readonly averageG: boolean;
+} {
+  const e = cpu.memory.erasable;
+  return {
+    hasStateVector: e[ORBIT_NAV_ERASABLE.HAVE_SV] !== 0,
+    hasLandingSite: e[ORBIT_NAV_ERASABLE.HAVE_LS] !== 0,
+    averageG: e[ORBIT_NAV_ERASABLE.P63_PH] === P63_STAGE.AVERAGE_G,
   };
 }
 

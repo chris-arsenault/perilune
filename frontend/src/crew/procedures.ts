@@ -50,7 +50,7 @@ export const SELECT_P61_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6
 /** `V37E 62E`: select CMC Program P62 (CM/SM Separation). */
 export const SELECT_P62_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "2", "ENTR"];
 
-/** `V37E 63E`: select CMC Program P63 (Entry Initialization). */
+/** `V37E 63E`: select P63 (Entry Initialization in the CMC, Braking Phase in the LGC). */
 export const SELECT_P63_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "3", "ENTR"];
 
 /** `V37E 64E`: select CMC Program P64 (Post-0.05G Entry Guidance). */
@@ -177,18 +177,22 @@ export function platformTorqueKeys(anglesDeg: Vec3): readonly DskyKey[] {
 
 const FEET_PER_METRE = 1 / 0.3048;
 
+/** Select P30 and load the ignition time: `V37E30E`, then `V25 N33` (h, min, s x 100). */
+export function ignitionTimeKeys(tIgnSec: number): readonly DskyKey[] {
+  const cs = Math.round(tIgnSec * 100);
+  const time = [Math.floor(cs / 360_000), Math.floor(cs / 6_000) % 60, cs % 6_000];
+  return [...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const), ...loadKeys("33", time)];
+}
+
 /**
  * Key a maneuver PAD into the CMC or LGC and hand the burn to it: `V37E30E`, then ignition time
  * (`N33`: h, min, s x 100), gimbal angles (`N22`: 0.01 deg) and velocity to be gained
  * (`N81`: 0.1 ft/s along the thrust axis), then `V37E40E` with the `N40` burn monitor.
  */
 export function maneuverPadKeys(pad: ManeuverPad): readonly DskyKey[] {
-  const cs = Math.round(pad.tIgnSec * 100);
-  const time = [Math.floor(cs / 360_000), Math.floor(cs / 6_000) % 60, cs % 6_000];
   const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
   return [
-    ...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const),
-    ...loadKeys("33", time),
+    ...ignitionTimeKeys(pad.tIgnSec),
     ...loadKeys("22", angles),
     ...loadKeys("81", [pad.deltaVMps * FEET_PER_METRE * 10, 0, 0]),
     ...MONITOR_N40_KEYS,

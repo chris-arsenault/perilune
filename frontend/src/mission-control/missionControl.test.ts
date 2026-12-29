@@ -11,6 +11,8 @@ import {
 } from "../contracts";
 import {
   computeRendezvousGeometryMci,
+  getMoonStateEci,
+  isOccultedByMoon,
   LUNAR_EQUATOR_FRAME,
   vecAdd,
   vecCross,
@@ -225,5 +227,34 @@ describe("Mission Control", () => {
     expect(sent).toHaveLength(0);
     ground.track("TRANSLUNAR_COAST", at(1_200), 46_000);
     expect(sent).toMatchObject([{ burn: "MCC2", tIgnSec: FLIGHT_PLAN.mcc2Sec }]);
+  });
+
+  it("sends Eagle its descent data once, and only in line of sight", () => {
+    const sent: { message: GroundMessage; sentSec: number }[] = [];
+    const ground = new MissionControl((message, sentSec) => sent.push({ message, sentSec }));
+    const { cutoff, perilune } = plan.doi;
+    for (let t = cutoff.tSec; t < perilune.tSec - 300; t += 60) {
+      ground.track("DESCENT_ORBIT", coastTo(cutoff, t), 15_000);
+    }
+    expect(sent.map((s) => s.message.kind)).toEqual(["LGC_UPLINK", "DESCENT_PAD"]);
+    const { sentSec } = sent[0];
+    const at = coastTo(cutoff, sentSec);
+    expect(isOccultedByMoon(at.posEciM, getMoonStateEci(sentSec).positionEciM)).toBe(false);
+    expect(perilune.tSec - sentSec).toBeGreaterThan(600);
+    const pad = sent[1].message;
+    if (pad.kind !== "DESCENT_PAD") throw new Error("no PAD");
+    expect(Math.abs(pad.tIgnSec - perilune.tSec)).toBeLessThan(60);
+    expect(pad.selectP63Sec).toBeLessThan(pad.tIgnSec);
+    expect(pad.altitudeM).toBeLessThan(16_000);
+  });
+
+  it("sends no descent PAD to an orbit that stays high", () => {
+    const sent: GroundMessage[] = [];
+    const ground = new MissionControl((message) => sent.push(message));
+    const start = plan.loi2.cutoff;
+    for (let t = 60; t < 7_200 && sent.length === 0; t += 60) {
+      ground.track("DESCENT_ORBIT", coastTo(start, start.tSec + t), 15_000);
+    }
+    expect(sent).toEqual([{ kind: "NO_DESCENT" }]);
   });
 });

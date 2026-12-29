@@ -58,6 +58,12 @@ export class AgcVehicleInterface extends BaseAgcHardwareInterface {
     });
   }
 
+  /** A word from the digital uplink arrives in `INLINK` and interrupts the program. */
+  public receiveUplinkWord(word: number): void {
+    this.cpu.setInputCounter(AgcAddr.INLINK, word);
+    this.cpu.requestInterrupt("UPRUPT");
+  }
+
   /** Decode actuator commands strictly from Block II AGC output channels `0o5`, `0o6`, `0o12`, `0o13`, `0o14`. */
   public readActuators(): LmActuatorCommand {
     const ch5 = this.cpu.getChannel(AgcChannelIds.CHAN_PYJETS) & 0o377;

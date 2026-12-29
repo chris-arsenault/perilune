@@ -6435,10 +6435,20 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
   }
 
+  /** Somebody at the page is keying a burn in, or P40 has one whose time has not gone by. */
+  private isBurnInHand(): boolean {
+    const burn = this.cislunarComputer.readPendingBurn();
+    if (!burn) return false;
+    if (burn.tIgnSec === null) return this.operationMode === "MANUAL";
+    return this.returnTimeSec < burn.tIgnSec + BURN_WATCH_SEC;
+  }
+
   private workReturnBurns(): void {
     if (this.keyedBurn) {
       const { pad, lit } = this.keyedBurn;
       if (lit || this.returnTimeSec < pad.tIgnSec + BURN_WATCH_SEC) return;
+      // Somebody may have keyed a later time since: P40 is still waiting for it.
+      if (this.isBurnInHand()) return;
       this.keyedBurn = null;
       this.recordEvent(
         "ALARM",
@@ -6458,7 +6468,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (
       this.operationMode === "MANUAL" &&
       this.coastBurns[0] === "MCC5" &&
-      this.returnTimeSec >= this.coastBurnTimeSec("MCC5") + BURN_WATCH_SEC
+      this.returnTimeSec >= this.coastBurnTimeSec("MCC5") + BURN_WATCH_SEC &&
+      // Whatever the PAD said, the burn is not off while somebody is working on it.
+      !this.isTurningPlatform() &&
+      !this.isBurnInHand()
     ) {
       this.coastBurns.shift();
       this.finishReturnMidcourse(false);
@@ -6790,6 +6803,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private estimateReturnNextEventEtaSec(): number | null {
     const sinceNow = (tSec: number) => Math.max(0, tSec - this.returnTimeSec);
+    if (!this.returnSmJettisoned && !this.returnSpsIgnited && this.isBurnInHand()) {
+      // While it is being keyed the CMC has to keep up with the keys.
+      const { tIgnSec } = this.cislunarComputer.readPendingBurn()!;
+      return tIgnSec === null ? PLATFORM_WATCH_SEC : sinceNow(tIgnSec);
+    }
     if (this.returnMode === "TEI_BURN" || this.returnMode === "MCC_RETURN_BURN") {
       if (this.keyedBurn && !this.keyedBurn.lit) return sinceNow(this.keyedBurn.pad.tIgnSec);
       const { state, cislunar } = this.cislunarStep;

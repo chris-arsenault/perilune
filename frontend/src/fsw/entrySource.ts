@@ -539,8 +539,11 @@ const ENTRY_LAW = {
   /** P65 becomes P67 when the capsule sinks again below this speed. */
   loftSpeedMps: 6_200,
   gain: 6,
+  /** Above this load lift is always up; from half of it on, as soon as the sink rate needs it. */
   gLimitMps2: 8 * STANDARD_G0,
-  gLimitRateMps: -60,
+  /** What the load limiter expects of the air and of the capsule. */
+  scaleHeightM: 8_687,
+  liftToDrag: 0.3,
   crossMinM: 1_500,
   crossPerSpeedSq: 12_000 / 7_800 ** 2,
 } as const;
@@ -563,6 +566,8 @@ function commandBank(): string {
     const error = cell("EN_T1", 27);
     const limit = cell("EN_T2", 24);
     const sided = cell("EN_T3", 24);
+    const perSpeed = cell("EN_T1", 16);
+    const margin = cell("EN_T2", 24);
     bank.raw(`        CA      EN_PHASE
         BZF     NC_PRE
         AD      NC_MONE
@@ -641,8 +646,30 @@ NC_LAW:`);
       .ifNotPositive(sum(2, num(1), cell("EN_T2", 2)), "NC_LIMIT")
       .set(COS_BANK, cell("EN_T2", 2))
       .raw("NC_LIMIT:")
-      .ifNotPositive(sum(8, DRAG, num(-L.gLimitMps2)), "NC_SIDE")
-      .ifNotPositive(sum(14, num(L.gLimitRateMps), minus(RDOT)), "NC_SIDE");
+      .ifNotPositive(sum(8, DRAG, num(-L.gLimitMps2 / 2)), "NC_SIDE")
+      .ifNotPositive(sum(8, num(L.gLimitMps2), minus(DRAG)), "NC_LIFT")
+      // Lift up from here can stop this sink rate before the load limit
+      .set(perSpeed, over(num(2 * L.scaleHeightM * L.gLimitMps2), SPEED, 16))
+      .set(
+        margin,
+        times(
+          times(num(2 * L.scaleHeightM), sum(8, num(L.gLimitMps2), minus(DRAG))),
+          sum(
+            1,
+            num(L.liftToDrag - STANDARD_G0 / L.gLimitMps2),
+            times(
+              times(SPEED, SPEED),
+              num((STANDARD_G0 / L.gLimitMps2) * (EARTH_RADIUS / EARTH_MU))
+            )
+          )
+        )
+      )
+      .ifNotPositive(minus(RDOT), "NC_SIDE")
+      .ifNotPositive(
+        sum(32, times(RDOT, RDOT), minus(times(perSpeed, perSpeed)), minus(margin)),
+        "NC_SIDE"
+      )
+      .raw("NC_LIFT:");
     flat(1, COS_BANK);
     // Bank to the other side once the crossrange on the wrong side passes a limit
     bank

@@ -316,6 +316,22 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     return e[CISLUNAR_ERASABLE.GY_REQ] !== 0 || e[CISLUNAR_ERASABLE.GY_STEP] !== 0;
   }
 
+  /**
+   * A burn somebody is working on, as downlinked: its PAD going into P30, or P40 flying it.
+   * `tIgnSec` is the ignition time P40 has. P40 leaves by itself if it cannot light.
+   */
+  public readPendingBurn(): { readonly tIgnSec: number | null } | null {
+    const e = this.cpu.memory.erasable;
+    const subphase = e[CISLUNAR_ERASABLE.SUBPHASE];
+    if (subphase === CISLUNAR_SUBPHASE.EXT_DV) return { tIgnSec: null };
+    if (subphase !== CISLUNAR_SUBPHASE.EXT_SLEW && subphase !== CISLUNAR_SUBPHASE.EXT_BURN) {
+      return null;
+    }
+    const hi = fromAgc15(e[CISLUNAR_ERASABLE.EXT_TIG_HI]);
+    const lo = fromAgc15(e[CISLUNAR_ERASABLE.EXT_TIG_LO]);
+    return { tIgnSec: (hi * 16_384 + lo) / 100 };
+  }
+
   /** Velocity change the CMC has counted in the current or latest burn (m/s). */
   public readAccumulatedDeltaVMps(): number {
     const e = this.cpu.memory.erasable;

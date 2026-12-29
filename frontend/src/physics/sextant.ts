@@ -77,14 +77,28 @@ export function alignmentFromMarks(
   );
 }
 
-/** Torquing angles (deg about X, Y, Z) that take the platform from one alignment to another. */
+/** With Z this near to 90 degrees, X and Y turn about the same axis and X can do it all (rad). */
+const SAME_AXIS_RAD = 1e-4;
+
+const halfTurnFrom = (rad: number) => (rad > 0 ? rad - Math.PI : rad + Math.PI);
+
+/**
+ * Torquing angles (deg about X, Y, Z) that take the platform from one alignment to another. Two
+ * sets of angles do it, one with Z beyond 90 degrees: these are the ones that turn less in all.
+ */
 export function torqueToAlignment(from: Mat3, to: Mat3): Vec3 {
   // The CMC torques about Y, then Z, then X
   const turn = mat3Mul(transpose(from), to);
-  const y = Math.atan2(-turn[6], turn[0]);
-  const z = Math.asin(clamp(turn[3], -1, 1));
+  const cosZ = Math.hypot(turn[0], turn[6]);
+  const z = Math.atan2(turn[3], cosZ);
+  const inDeg = (angles: Vec3) => angles.map((rad) => rad * RAD_TO_DEG) as unknown as Vec3;
+  if (cosZ < SAME_AXIS_RAD) return inDeg([Math.atan2(turn[7], turn[8]), 0, z]);
   const x = Math.atan2(-turn[5], turn[4]);
-  return [x * RAD_TO_DEG, y * RAD_TO_DEG, z * RAD_TO_DEG];
+  const y = Math.atan2(-turn[6], turn[0]);
+  const near: Vec3 = [x, y, z];
+  const far: Vec3 = [halfTurnFrom(x), halfTurnFrom(y), (z < 0 ? -Math.PI : Math.PI) - z];
+  const total = (angles: Vec3) => angles.reduce((sum, rad) => sum + Math.abs(rad), 0);
+  return inDeg(total(far) < total(near) ? far : near);
 }
 
 /** The angle between two alignments (deg). */

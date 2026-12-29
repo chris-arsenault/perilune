@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DskyKey, EntryPad, ManeuverPad, Mat3 } from "../contracts";
+import type { DskyKey, EntryPad, ManeuverPad, Mat3, Vec3 } from "../contracts";
 import {
   maneuverPadKeys,
   MONITOR_N93_KEYS,
@@ -83,6 +83,7 @@ const separate = (sim: UnifiedMissionSimulation, pad: EntryPad) =>
 const STILL_OFF = "PLATFORM STILL NOT ALIGNED";
 const NOT_ALIGNED = "PLATFORM NOT ALIGNED FOR ENTRY";
 const SIGHTING = "STAR SIGHTING";
+const P62 = "PROGRAM 62 — CM/SM SEPARATION PREP";
 const TURNING = "TURNING THE PLATFORM FOR ENTRY";
 const count = (titles: string[], title: string) => titles.filter((t) => t === title).length;
 
@@ -158,13 +159,50 @@ describe("turning the platform for entry", () => {
     expect(count(titles, NOT_ALIGNED)).toBe(1);
     expect(count(titles, STILL_OFF)).toBe(1);
     expect(count(titles, SIGHTING)).toBe(2);
-    expect(titles).toContain("PROGRAM 62 — CM/SM SEPARATION PREP");
+    expect(titles).toContain(P62);
     expect(offDeg()).toBeGreaterThan(30);
   }, 180_000);
 
   it("is still made if the crew only gets the ship back after P61 was due", () => {
     const { sim, pad, offDeg } = coastToEntryPad(() => undefined);
     until(sim, pad.tSeparationSec - P61_DUE_SEC + 60);
+    setMode(sim, "AUTO");
+    separate(sim, pad);
+    expect(offDeg()).toBeLessThan(0.02);
+  }, 180_000);
+
+  it.each([
+    [250, [0, 0, 0]],
+    [200, [0, 0, 0]],
+    [140, [0, 0, 0]],
+    [900, [0, 0, 60]],
+  ] as [number, Vec3][])(
+    "is sighted before P62 turns the ship, and separation is on time: %i s to go, turned %j by hand",
+    (leadSec, byHand) => {
+      const { sim, pad, offDeg } = coastToEntryPad(() => undefined);
+      press(sim, platformTorqueKeys(byHand));
+      until(sim, pad.tSeparationSec - leadSec);
+      expect(offDeg()).toBeGreaterThan(30);
+      setMode(sim, "AUTO");
+      const titles = separate(sim, pad);
+      expect(offDeg()).toBeLessThan(0.02);
+      expect(titles.indexOf(SIGHTING)).toBeLessThan(titles.indexOf(P62));
+      expect(titles).not.toContain(NOT_ALIGNED);
+      expect(sim.getSnapshot().reentry?.smJettisoned).toBe(true);
+    },
+    180_000
+  );
+
+  it("is sighted again if somebody had the ship after the crew had found it aligned", () => {
+    const { sim, pad, offDeg } = coastToEntryPad(() => undefined);
+    press(sim, platformTorqueKeys(pad.gyroTorqueDeg));
+    while (cmc(sim).isTorquingPlatform()) sim.step(1);
+    setMode(sim, "AUTO");
+    until(sim, pad.tSeparationSec - P61_DUE_SEC + 20);
+    setMode(sim, "MANUAL");
+    press(sim, platformTorqueKeys([0, 0, 10]));
+    while (cmc(sim).isTorquingPlatform()) sim.step(1);
+    expect(offDeg()).toBeGreaterThan(9);
     setMode(sim, "AUTO");
     separate(sim, pad);
     expect(offDeg()).toBeLessThan(0.02);

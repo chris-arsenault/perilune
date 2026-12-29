@@ -332,8 +332,8 @@ const NEVER_SEC = 1e9;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
 /** Largest gap between perilune and apolune in an orbit called circular (m). */
 const CIRCULAR_ORBIT_SPREAD_M = 30_000;
-/** Smallest correction worth lighting the SPS for (m/s). */
-const MIN_SPS_BURN_MPS = 0.1;
+/** Shortest SPS burn P40 can time (s): it needs one 0.1 s pass to feel the thrust and one to cut off. */
+const MIN_SPS_BURN_SEC = 0.2;
 /** Highest perilune from which powered descent can start (m). */
 const PDI_MAX_ALTITUDE_M = 30_000;
 /** The landing-site alignment Eagle's platform is given before undocking. */
@@ -2645,7 +2645,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
     }
-    if (pad.deltaVMps <= MIN_SPS_BURN_MPS) {
+    const smallestMps =
+      (MIN_SPS_BURN_SEC * CSM_SPEC.spsThrustVacN) / this.cislunarStep.state.mass.totalMassKg;
+    if (pad.deltaVMps < smallestMps) {
+      this.recordEvent(
+        "PHASE",
+        "info",
+        `${BURN_NAMES[burn]} NOT FLOWN — TOO SMALL FOR THE SPS`,
+        `${pad.deltaVMps.toFixed(2)} m/s is wanted. The SPS cannot time less than ${smallestMps.toFixed(2)} m/s at this weight.`
+      );
       if (burn === "LOI2") this.enterLunarParkingOrbit();
       if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
@@ -3160,7 +3168,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "PROP",
         "success",
         label,
-        `${c.activeEngine} ignited at T+${v.missionTimeSec.toFixed(1)} s (${(c.engineThrustN / 1000).toFixed(1)} kN thrust).`
+        `${c.activeEngine} ignited at T+${v.missionTimeSec.toFixed(1)} s.`
       );
     } else if (c.engineIgnited) {
       this.prevCislunarEngine = c.activeEngine;

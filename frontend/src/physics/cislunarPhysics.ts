@@ -173,8 +173,10 @@ const EMPTY_CISLUNAR_RADAR: LandingRadarState = {
 export interface CislunarActuatorCommand {
   readonly engineId: CislunarEngineId;
   readonly ignited: boolean;
-  /** Optional throttle fraction in `[0, 1]` (defaults to `1` when ignited). */
+  /** J-2 thrust setting in `[0, 1]` (defaults to `1` when ignited). The SPS cannot throttle. */
   readonly throttleCmd?: number;
+  /** Part of this step for which the SPS valves are open (defaults to all of it). */
+  readonly spsOnFraction?: number;
   /** Engine TVC pitch gimbal deflection about body `+Y` (rad, clamped to engine limit). */
   readonly gimbalPitchRad: number;
   /** Engine TVC yaw gimbal deflection about body `+X` (rad, clamped to engine limit). */
@@ -1896,7 +1898,8 @@ export class CislunarPhysicsEngine {
   private evaluateMainPropulsion(
     engineId: CislunarEngineId,
     ignited: boolean,
-    throttleCmd: number
+    throttleCmd: number,
+    spsOnFraction = 1
   ): {
     readonly thrustN: number;
     readonly massFlowKgPerSec: number;
@@ -1909,7 +1912,8 @@ export class CislunarPhysicsEngine {
       this.burnDurationSec = 0;
     }
 
-    const throttle = ignited ? clamp(finiteOrZero(throttleCmd), 0, 1) : 0;
+    const setting = engineId === "SPS" ? 1 : clamp(finiteOrZero(throttleCmd), 0, 1);
+    const throttle = ignited ? setting : 0;
     this.throttleCmd = throttle;
 
     if (!ignited || throttle <= 0 || engineId === "NONE") {
@@ -1955,7 +1959,8 @@ export class CislunarPhysicsEngine {
       this.engineIspSec = 0;
       return { thrustN: 0, massFlowKgPerSec: 0, ispSec: 0, gimbalMaxRad: CSM_SPEC.spsGimbalMaxRad };
     }
-    const thrustN = CSM_SPEC.spsThrustVacN * throttle;
+    // Full thrust or none. A step in which the valves open or close gets its share of the impulse.
+    const thrustN = CSM_SPEC.spsThrustVacN * clamp(finiteOrZero(spsOnFraction), 0, 1);
     const massFlowKgPerSec = thrustN / (CSM_SPEC.spsIspVacSec * STANDARD_G0);
     this.engineIgnited = true;
     this.engineThrustN = thrustN;
@@ -1984,7 +1989,12 @@ export class CislunarPhysicsEngine {
 
     // 3. Evaluate main propulsion (J-2 or SPS)
     const throttle = cmd.throttleCmd ?? (cmd.ignited ? 1 : 0);
-    const prop = this.evaluateMainPropulsion(cmd.engineId, cmd.ignited, throttle);
+    const prop = this.evaluateMainPropulsion(
+      cmd.engineId,
+      cmd.ignited,
+      throttle,
+      cmd.spsOnFraction
+    );
 
     // 4. Evaluate TVC gimbal force & torque about current CG
     const gp =

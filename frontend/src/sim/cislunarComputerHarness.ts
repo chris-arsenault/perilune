@@ -523,11 +523,12 @@ export class CislunarComputerHarness extends BaseAgcHarness<
       this.io.readPlatform()
     );
 
-    const commandedThrottle = clamp(
-      fromAgc15(e[CISLUNAR_ERASABLE.ENG_THROT]) / CISLUNAR_SCALES.THROT_MAX_INT,
-      0,
-      1
-    );
+    // The SPS has no thrust setting: it is on or off
+    const spsLit =
+      e[CISLUNAR_ERASABLE.ENG_ID] === 2 && fromAgc15(e[CISLUNAR_ERASABLE.ENG_IGN_FLG]) !== 0;
+    const commandedThrottle = spsLit
+      ? 1
+      : clamp(fromAgc15(e[CISLUNAR_ERASABLE.ENG_THROT]) / CISLUNAR_SCALES.THROT_MAX_INT, 0, 1);
     const thrustDirEci = quatRotateVec(commandedAttitude, [0, 0, 1]);
     const commandedThrustEnuN = vecScale(thrustDirEci, cislunar.engineThrustN);
     const invMass = 1 / Math.max(vehicle.mass.totalMassKg, 1);

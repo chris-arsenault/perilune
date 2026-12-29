@@ -50,7 +50,7 @@ export const CISLUNAR_SCALES = {
   GIMBAL_MAX_INT: 63,
   /** Channel `0o05`/`0o06` 7-bit signed SM RCS torque/translation full-scale integer (`+/-63`). */
   RCS_MAX_INT: 63,
-  /** Channel `0o13` 7-bit unsigned main-engine throttle/tail-off integer (`127 = 100%`). */
+  /** Channel `0o13` 7-bit unsigned J-2 thrust setting (`127 = 100%`). */
   THROT_MAX_INT: 127,
 } as const;
 
@@ -70,11 +70,11 @@ export const CISLUNAR_CH12_BITS = {
   PTC_ACTIVE_BIT: 0o02000,
 } as const;
 
-/** Channel `0o13` (`CHAN_RADAR_CTRL`) yaw TVC gimbal & 7-bit throttle/tail-off bit layout. */
+/** Channel `0o13` (`CHAN_RADAR_CTRL`) yaw TVC gimbal & 7-bit J-2 thrust bit layout. */
 export const CISLUNAR_CH13_BITS = {
   /** Bits 6..0: 7-bit signed 2's-comp yaw TVC gimbal command (`-63..+63`). */
   GIMB_YAW_MASK: 0o00177,
-  /** Bits 13..7: 7-bit unsigned engine throttle/tail-off (`0..127 -> 0..1`). */
+  /** Bits 13..7: 7-bit unsigned J-2 thrust setting (`0..127 -> 0..1`). */
   THROT_MASK: 0o37600,
   THROT_SHIFT: 7,
 } as const;
@@ -180,7 +180,7 @@ export const CISLUNAR_ERASABLE = {
   TGO_SEC: 0o0064, // Estimated TGO / TIG countdown (s) for DSKY N40 R1
   ENG_ID: 0o0065, // 0=NONE, 1=J2_TLI, 2=SPS
   ENG_IGN_FLG: 0o0066, // 1=ignited, 0=cutoff
-  ENG_THROT: 0o0067, // 0..127 main engine throttle / vernier tail-off
+  ENG_THROT: 0o0067, // 0..127 J-2 thrust setting; the SPS has none
   PTC_FLG: 0o0070, // 1=PTC barbecue roll active in coast
   PYRO_CH14: 0o0071, // Latched Channel 0o14 pyro/docking discrete word
   TRANS_CMD: 0o0072, // Commanded axial SM RCS translation (-63..+63)
@@ -192,6 +192,13 @@ export const CISLUNAR_ERASABLE = {
   DV_LO: 0o0076, // Active burn accumulated PIPA delta-V low word
   VG_MPS: 0o0077, // Scalar VG remaining (1 m/s LSB) for DSKY N40 R2 / N81 R1
   DV_MPS: 0o0100, // Scalar accumulated delta-V (1 m/s LSB) for DSKY N40 R3 / N81 R2
+
+  // P40's cutoff timer, and the thrust it is set from
+  PX_CUT: 0o0101, // 1 = TIME3 set to stop the engine, 2 = it has
+  PX_REARM: 0o0102, // What puts TIME3 back on its 100 ms cycle after that
+  PX_SUM: 0o0105, // PIPA pulses gained over the last PX_N passes
+  PX_N: 0o0106,
+  HOLD_ON: 0o0107, // The DAP is holding the attitude the crew left
 
   LAST_PIPAZ: 0o0110, // Most recent 10 Hz PIPA Z pulse delta (for TGO estimation)
 
@@ -522,6 +529,7 @@ GOJAM_INIT:
         TS      SERV_PEND
         TS      MON_PEND
         TS      OVF_CODE
+        TS      PX_CUT
         TS      IDLE_CNT
         TS      VAC_USED
         CA      K_ONE
@@ -723,6 +731,9 @@ T5_DONE:
 ISR_T3:
         XCH     ARUPT
         LXCH    LRUPT
+        CA      PX_CUT
+        AD      KM_ONE
+        BZF     T3_CUTOFF
         CA      K_T3_INIT
         TS      TIME3
         CA      VAC_USED
@@ -742,6 +753,15 @@ T3_ENQ:
         INCR    SERV_PEND
         INCR    VAC_USED
         INCR    CORE_SETS
+        TCF     T3_DONE
+T3_CUTOFF:
+        CA      PX_REARM                # P40's time to go ran out between two passes
+        TS      TIME3
+        INCR    PX_CUT
+        CA      K_NOT_IGN
+        WAND    CHAN_GIMBAL_CMD
+        CA      ZERO
+        TS      ENG_IGN_FLG
 T3_DONE:
         LXCH    LRUPT
         XCH     ARUPT
@@ -828,6 +848,7 @@ K_T5_INIT:      OCT     37766           # 10 x 10 ms = 100 ms (10 Hz CDAP)
 K_ALM_1202:     OCT     01202
 K_ALM_1201:     OCT     01201
 K_BIT14:        OCT     20000
+K_NOT_IGN:      OCT     76777           # Channel 0o12 less the ignition bit
 K_R12_ALM:      OCT     61400
 K_CH11_ALM:     OCT     00262
 
@@ -890,9 +911,7 @@ CNAVINT_ENTRY:
         CA      ZERO
         XCH     PIPAZ
         TS      M_PZ
-        BZF     CNAV_SAMPLE
-        TS      LAST_PIPAZ              # Which way the thrust axis last counted
-CNAV_SAMPLE:
+        TS      LAST_PIPAZ
 
         # 2. Sample optical / navigation hardware input counters & discrete channels
         CA      OPTX
@@ -912,8 +931,9 @@ CNAV_SAMPLE:
         READ    CHAN_RADAR_DATA
         TS      SENS_CH33
 
-        # 3. Integrate axial PIPA delta-V during active main-engine burns (ENG_IGN_FLG != 0)
+        # 3. Integrate axial PIPA delta-V during main-engine burns, and once more after a timed cutoff
         CA      ENG_IGN_FLG
+        AD      PX_CUT
         BZF     CNAV_CONV_MPS
 
         CA      M_PZ
@@ -2878,13 +2898,18 @@ P40X_ENTRY:
         BZF     PX_SLEW
         AD      PM_ONE
         BZF     PX_BURN
+        CA      ZERO
+        TS      PX_CUT
         QXCH    M_RET1
         RETURN
 
 PX_SLEW:
         CA      ZERO
         TS      ENG_IGN_FLG
-        TS      ENG_THROT
+        TS      ENG_THROT               # The SPS has none: it is on or off
+        TS      PX_CUT
+        TS      PX_SUM
+        TS      PX_N
         TS      TRANS_CMD
         TS      PTC_FLG
         TS      DV_HI
@@ -2925,17 +2950,9 @@ ${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
         TS      ENG_IGN_FLG
         CA      P_SP_BURN
         TS      SUBPHASE
-        # An accelerometer that last counted backwards moves up to two pulses before it counts one
-        # forwards, against up to one otherwise: gain a pulse less to come out the same
-        CA      LAST_PIPAZ
-        BZF     PX_BURN
-        BZMF    PX_IGN_BACK
-        TCF     PX_BURN
-PX_IGN_BACK:
-        CA      VG_LO
-        AD      PM_ONE
-        TS      VG_LO
-        # Fall in to set the throttle: a small burn must not start at full thrust
+        CA      P_SPS_ON
+        WOR     CHAN_GIMBAL_CMD         # Light it now, not at the DAP's next pass
+        TCF     PX_TGO
 
 PX_BURN:
         CA      SENS_CH30
@@ -2944,25 +2961,71 @@ PX_BURN:
         CA      SENS_CH33
         MASK    P_BIT_SPSLOW
         BZF     PX_END
-        CA      P_FULL
-        TS      ENG_THROT
+        CA      PX_CUT
+        BZF     PX_MEASURE
+        TCF     PX_END                  # The timer stopped the engine
+PX_MEASURE:
+        # Pulses gained over the last PX_N passes: what the thrust is doing
+        CA      M_PZ
+        ADS     PX_SUM
+        INCR    PX_N
         CA      VG_HI
         BZMF    PX_CHK_LO
-        TCF     PX_TGO
+        TCF     PX_WINDOW
 PX_CHK_LO:
-        # Cut off at whichever 0.1 s pass comes nearest: with less to gain than half the last pass
-        CA      M_PZ
-        MP      P_8192                  # x 1/2
-        COM
-        AD      VG_LO
-        BZMF    PX_END
         CA      VG_LO
-        AD      PM_32
-        BZMF    PX_FINE
+        AD      PM_40                   # More than any pass can gain
+        BZMF    PX_TIME
+        TCF     PX_WINDOW
+PX_TIME:
+        # Time to go (cs) = pulses to gain x 10 x PX_N / PX_SUM, to the nearest
+        CA      PX_SUM
+        BZMF    PX_TGO                  # No thrust felt yet
+        CA      PX_N
+        MP      P_TEN
+        LXCH    M_TMP0
+        CA      M_TMP0
+        MP      VG_LO
+        LXCH    M_TMP1
+        CA      PX_SUM
+        MP      P_8192                  # x 1/2
+        ADS     M_TMP1
+        CA      ZERO
+        LXCH    M_TMP1
+        DV      PX_SUM
+        TS      M_TMP0
+        BZMF    PX_END                  # Nothing left to gain
+        # Stop the engine by TIME3 if that comes before the next pass. The SPS model has no
+        # tail-off, so there is none to allow for.
+        INHINT
+        CA      TIME3
+        AD      M_TMP0
+        AD      PM_MAX
+        BZMF    PX_ARM
+        RELINT
+        TCF     PX_WINDOW
+PX_ARM:
+        CA      TIME3
+        AD      M_TMP0
+        TS      PX_REARM
+        CS      M_TMP0
+        AD      P_MAX
+        AD      P_ONE
+        TS      TIME3
+        CA      P_ONE
+        TS      PX_CUT
+        RELINT
         TCF     PX_TGO
-PX_FINE:
-        CA      P_16
-        TS      ENG_THROT
+PX_WINDOW:
+        # At 16 passes count each for half: the average then follows the falling mass
+        CA      PX_N
+        AD      PM_15
+        BZMF    PX_TGO
+        CA      PX_SUM
+        MP      P_8192
+        TS      PX_SUM
+        CA      P_EIGHT
+        TS      PX_N
 PX_TGO:
         CA      VG_MPS
         MP      P_INV23
@@ -2976,7 +3039,7 @@ PX_END:
         CA      ZERO
         TS      ENG_IGN_FLG
         TS      ENG_ID
-        TS      ENG_THROT
+        TS      PX_CUT
         TS      TGO_SEC
         TS      PHASE_TICKS
         TS      GIMB_P_ACC
@@ -2995,10 +3058,13 @@ PX_EXIT:
         QXCH    M_RET1
         RETURN
 
-${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}P_16:           DEC     16
-PM_16:          DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
+${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}PM_16:          DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
 P_SP_BURN:      DEC     ${CISLUNAR_SUBPHASE.EXT_BURN}
-PM_32:          DEC     -32
+PM_15:          DEC     -15
+PM_40:          DEC     -40
+PM_MAX:         DEC     -16383
+P_EIGHT:        DEC     8
+P_SPS_ON:       OCT     01400           # SPS selected, ignition
 PM_N93:         DEC     -93
 PM_N95:         DEC     -95
 P_521:          DEC     521
@@ -3014,7 +3080,6 @@ P_GY_MINUS:     OCT     00400
 P_GY_X:         OCT     01100
 P_GY_Y:         OCT     01200
 P_GY_Z:         OCT     01300
-P_FULL:         DEC     127
 P_INV23:        DEC     7123            # (1/2.3) x 16384
 P_BIT_STOP:     OCT     00002
 P_BIT_SPSLOW:   OCT     00004

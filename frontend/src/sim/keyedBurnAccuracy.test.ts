@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGC_MCT_SEC, type ManeuverPad } from "../contracts";
+import { AGC_MCT_SEC, CSM_SPEC, type ManeuverPad } from "../contracts";
 import { maneuverPadKeys } from "../crew";
 import { cislunarCheckpoint } from "../mission-control";
 import {
@@ -12,8 +12,8 @@ import { CislunarComputerHarness } from "./cislunarComputerHarness";
 
 const DEG = 180 / Math.PI;
 
-/** True velocity gained (m/s) beyond what the crew keyed, for one burn from lunar approach. */
-function burnError(deltaVMps: number, spsPropellantKg: number, docked: boolean): number {
+/** One burn keyed in on the way to the Moon: what it gained, and the thrust in every step (N). */
+function fly(deltaVMps: number, spsPropellantKg: number, docked: boolean) {
   const init = cislunarCheckpoint("LOI_BURN");
   const physics = new CislunarPhysicsEngine({
     ...init,
@@ -40,6 +40,8 @@ function burnError(deltaVMps: number, spsPropellantKg: number, docked: boolean):
     onTarget: true,
   };
   const keys = [...maneuverPadKeys(pad)];
+  const { totalMassKg } = step.state.mass;
+  const thrustN: number[] = [];
   let gained = 0;
   let lit = false;
   let after = 0;
@@ -47,33 +49,64 @@ function burnError(deltaVMps: number, spsPropellantKg: number, docked: boolean):
     if (keys.length > 0 && i % 6 === 0) cmc.pressDskyKey(keys.shift()!);
     step = physics.step(FIXED_TICK_SEC, cmc.readActuators());
     gained += step.state.imu.sensedAccelBodyMps2[2] * FIXED_TICK_SEC;
+    if (step.cislunar.engineIgnited) thrustN.push(step.cislunar.engineThrustN);
     if (step.cislunar.engineIgnited) lit = true;
     else if (lit) after++;
     cmc.pushSensors(step.state, step.pipaDeltaPulses, step.cislunar);
     cmc.advanceMcts(FIXED_TICK_SEC / AGC_MCT_SEC);
   }
   expect(lit).toBe(true);
-  return gained - deltaVMps;
+  const accelMps2 = CSM_SPEC.spsThrustVacN / totalMassKg;
+  return { errorMps: gained - deltaVMps, thrustN, accelMps2 };
 }
+
+/**
+ * How far off one burn may be (m/s). The accelerometers count whole pulses, so up to one is lost at
+ * each end. The computer times the cutoff to 10 ms, from a count that reaches it every 25 ms.
+ */
+const PULSE_MPS = 0.0585;
+const CUTOFF_TIMING_SEC = 0.01 + FIXED_TICK_SEC;
+const allowedMps = (accelMps2: number) => 2 * PULSE_MPS + CUTOFF_TIMING_SEC * accelMps2;
 
 describe("a burn keyed into P40 gives the velocity on its PAD", () => {
   it.each([
     { spsKg: 18_000, docked: true },
+    { spsKg: 4_500, docked: false },
     { spsKg: 1_500, docked: false },
   ])(
-    "whatever its size, with $spsKg kg aboard, docked: $docked",
+    "to the grain of its pulses and timer, with $spsKg kg aboard, docked: $docked",
     ({ spsKg, docked }) => {
-      const errors = [0.1, 0.3, 1.05, 2.37, 10.2, 43.4].map((mps) => burnError(mps, spsKg, docked));
-      // The computer looks at its pulses (0.0585 m/s each) every 0.1 s, so single burns scatter by
-      // a couple of them. The scatter has to centre on nothing.
-      for (const e of errors) expect(Math.abs(e)).toBeLessThan(0.15);
-      const mean = errors.reduce((sum, e) => sum + e, 0) / errors.length;
-      expect(Math.abs(mean)).toBeLessThan(0.05);
+      for (const mps of [1.5, 2.37, 4.4, 10.2, 43.4]) {
+        const { errorMps, accelMps2 } = fly(mps, spsKg, docked);
+        expect(Math.abs(errorMps), `${mps} m/s`).toBeLessThan(allowedMps(accelMps2));
+      }
     },
     60_000
   );
 
   it("on the scale of a lunar orbit insertion", () => {
-    expect(Math.abs(burnError(203, 18_000, true))).toBeLessThan(0.08);
+    const { errorMps, accelMps2 } = fly(203, 18_000, true);
+    expect(Math.abs(errorMps)).toBeLessThan(allowedMps(accelMps2));
+  }, 60_000);
+
+  it("with an engine that is only ever on or off", () => {
+    const { thrustN } = fly(2.37, 1_500, false);
+    // The first and last steps hold the instants the valves moved
+    const between = thrustN.slice(1, -1);
+    expect(between.length).toBeGreaterThan(5);
+    for (const n of between) expect(n).toBe(CSM_SPEC.spsThrustVacN);
+  });
+
+  it("stopping it between two looks at the accelerometers", () => {
+    // Whole 0.1 s passes could only give steps of 0.68 m/s here
+    const burnSec = [2.0, 2.2, 2.4, 2.6].map(
+      (mps) =>
+        (fly(mps, 1_500, false).thrustN.reduce((sum, n) => sum + n, 0) * FIXED_TICK_SEC) /
+        CSM_SPEC.spsThrustVacN
+    );
+    for (let i = 1; i < burnSec.length; i++) {
+      expect(burnSec[i] - burnSec[i - 1]).toBeGreaterThan(0.01);
+      expect(burnSec[i] - burnSec[i - 1]).toBeLessThan(0.06);
+    }
   }, 60_000);
 });

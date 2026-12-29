@@ -55,8 +55,8 @@ const laterKeys = (pad: ManeuverPad, lateSec: number) =>
 
 describe("DOI keyed for another time than the PAD says", () => {
   it.each([
-    ["70 s late, before its perilune", 70, 200],
-    ["175 s early, climbing from its perilune", -175, 450],
+    ["45 s late, before its perilune", 45, 200],
+    ["190 s early, climbing from its perilune", -190, 480],
   ])(
     "flies %s, and descent lands from just under the highest start",
     (_, offSec, keyedSec) => {
@@ -168,6 +168,7 @@ describe("DOI begun and then left", () => {
       0,
       200 * 3600,
     ],
+    ["P40 armed for 200 h ahead", (keys: DskyKey[]) => keys, 0, 200 * 3600],
   ])(
     "is given up once, and the flight goes on in orbit: %s",
     (_, part, keyedLateSec, lateSec = 200) => {
@@ -181,7 +182,9 @@ describe("DOI begun and then left", () => {
       expect(missed[0].tSec).toBeLessThan(pad.tIgnSec + 300);
       expect(all(IGNITION)).toEqual([]);
       expect(insides(sim).cislunarMode).toBe("LM_ORBIT");
-      expect(fastest).toBe(128);
+      const armed = insides(sim).descentComputer.readPendingBurn()?.armed ?? false;
+      expect(fastest).toBe(armed ? 64 : 128); // P40 has to be kept running
+      expect(missed[0].detail).toMatch(armed ? /P40 is holding for ignition at/ : /did not light/);
     },
     120_000
   );

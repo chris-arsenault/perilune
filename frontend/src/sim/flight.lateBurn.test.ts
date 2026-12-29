@@ -263,4 +263,26 @@ describe("a burn begun and then left", () => {
     expect(seen.has("TEI NOT FLOWN")).toBe(true);
     expect(insides(sim).returnMode).toBe("LM_JETTISON");
   }, 180_000);
+
+  it("reports TEI not flown at its time when the PAD in P30 is for 200 h later", () => {
+    const sim = start("TEI_FULL");
+    const pad = waitForPad(sim, "TEI");
+    const keys = maneuverPadKeys({ ...pad, tIgnSec: pad.tIgnSec + 200 * 3600 });
+    press(sim, keys.slice(0, keys.lastIndexOf("VERB")));
+    const seen = flyUntil(sim, pad.tIgnSec + 600);
+    expect(seen.get("TEI NOT FLOWN")! - pad.tIgnSec).toBeLessThan(400);
+  }, 180_000);
+
+  it("does not key TEI in when the crew takes over after its time", () => {
+    const sim = start("TEI_FULL");
+    const pad = waitForPad(sim, "TEI");
+    flyUntil(sim, pad.tIgnSec - 20);
+    press(sim, ["VERB"]); // Still at the keys, so the burn is not given up yet
+    flyUntil(sim, pad.tIgnSec + 100);
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    const seen = flyUntil(sim, pad.tIgnSec + 200);
+    expect(seen.has("TEI NOT FLOWN")).toBe(true);
+    expect(seen.has("KEYING IN TEI")).toBe(false);
+    expect(sim.getSnapshot().events.filter((e) => e.title === "TEI NOT FLOWN")).toHaveLength(1);
+  }, 180_000);
 });

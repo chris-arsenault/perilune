@@ -52,9 +52,21 @@ export interface InjectionReport {
 /**
  * Highest altitude from which powered descent can start (m). The LGC holds altitude in one word,
  * in metres, which overflows at 16,384, and a ship past its perilune climbs about 500 m more after
- * ignition. Mission Control plans by this limit, and P63 refuses to start above it.
+ * ignition. Mission Control plans by this limit.
  */
 export const PDI_MAX_ALTITUDE_M = 15_700;
+
+/**
+ * P63 refuses to start above this height by its own reckoning (m). That is off by up to some
+ * 300 m when the state vector it was sent is a few hundred metres out.
+ */
+export const P63_MAX_ALTITUDE_M = PDI_MAX_ALTITUDE_M + 300;
+
+/**
+ * Lowest altitude from which powered descent can start (m). The engine idles for half a minute
+ * first. Coming down at 17 m/s, the steepest tried, Eagle lands from 900 m and crashes from 300 m.
+ */
+export const PDI_MIN_ALTITUDE_M = 1_000;
 
 /** What the crew is told about powered descent. */
 export interface DescentPad {
@@ -70,7 +82,10 @@ export interface DescentPad {
 /** Eagle's orbit does not lead to a place powered descent can start from. */
 export interface NoDescentMessage {
   readonly kind: "NO_DESCENT";
-  /** Height where descent would have to start (m), or `null` if the orbit never gets there. */
+  /**
+   * Height where descent would have to start (m), negative if the orbit meets the surface first,
+   * or `null` if it never comes over the site.
+   */
   readonly altitudeM: number | null;
 }
 

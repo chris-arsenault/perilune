@@ -17,9 +17,13 @@ import {
   buildCislunarAttitude,
   CISLUNAR_CMC_REFSMMAT,
   computeCislunarCmcGimbalAngles,
+  computeLmMassProperties,
   getMoonStateEci,
   isOccultedByMoon,
   landingSitePlatform,
+  LM5_DPS_FUEL_INITIAL_KG,
+  LM5_DPS_OXIDIZER_INITIAL_KG,
+  LM5_RCS_PROP_INITIAL_KG,
   lmBurnAttitude,
   lmGimbalAngles,
   platformAxes,
@@ -87,10 +91,16 @@ function gimbalAnglesDeg(directionEci: Vec3, platform: Mat3): ManeuverPad["gimba
   return [degrees(roll), degrees(pitch), degrees(yaw)];
 }
 
-/** The same for the lunar module, whose platform is aligned with the landing site. */
+/** The same for the lunar module with full tanks. Its platform is aligned with the landing site. */
 function lmGimbalAnglesDeg(directionEci: Vec3): ManeuverPad["gimbalDeg"] {
   const platform = landingSitePlatform(FLIGHT_PLAN.landingSec);
-  const [roll, pitch, yaw] = lmGimbalAngles(lmBurnAttitude(directionEci, platform), platform);
+  const { cgBodyM } = computeLmMassProperties(
+    LM5_DPS_FUEL_INITIAL_KG,
+    LM5_DPS_OXIDIZER_INITIAL_KG,
+    LM5_RCS_PROP_INITIAL_KG
+  );
+  const attitude = lmBurnAttitude(directionEci, platform, cgBodyM);
+  const [roll, pitch, yaw] = lmGimbalAngles(attitude, platform);
   return [degrees(roll), degrees(pitch), degrees(yaw)];
 }
 
@@ -235,6 +245,11 @@ export class MissionControl {
       { kind: "INJECTION_REPORT", speedErrorMps: speedAt(state) - speedAt(target) },
       state.tSec
     );
+  }
+
+  /** Eagle has burned again, so what was sent for powered descent is out of date. */
+  public trackDescentOrbitChange(): void {
+    this.#descentAnswered = false;
   }
 
   /** Once Eagle comes round the Moon on the descent orbit: a fresh state vector and the PAD. */

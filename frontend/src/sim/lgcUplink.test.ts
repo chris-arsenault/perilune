@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ignitionTimeKeys, SELECT_P63_KEYS } from "../crew";
-import { PDI_MAX_ALTITUDE_M } from "../contracts";
+import { P63_MAX_ALTITUDE_M } from "../contracts";
 import { FSW_ERASABLE } from "../fsw";
 import { columbiaAt, FLIGHT_PLAN } from "../mission-control";
 import { descentPad } from "../mission-control/descentTargeting";
@@ -72,7 +72,7 @@ describe("the LGC's digital uplink and orbital navigation", () => {
     const nominal = coastTo(cutoff, startSec - 10);
     const { positionEciM } = getMoonStateEci(nominal.tSec);
     const up = vecNormalize(vecSub(nominal.posEciM, positionEciM));
-    const highestM = PDI_MAX_ALTITUDE_M + offM;
+    const highestM = P63_MAX_ALTITUDE_M + offM;
     let start = nominal;
     for (let i = 0; i < 4; i++) {
       const missingM = highestM - lunarAltitudeM(coastTo(start, tIgnSec));

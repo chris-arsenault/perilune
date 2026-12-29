@@ -115,6 +115,7 @@ import {
   LUNAR_EQUATOR_FRAME,
 } from "../physics";
 import {
+  PDI_MAX_ALTITUDE_M,
   formatAlarmCode,
   P63_REFUSAL_ALARMS,
   programAlarmMeaning,
@@ -354,6 +355,16 @@ const CAPSULE_MAX_ALTITUDE_M = 10_000_000;
 const PLATFORM_WATCH_SEC = 200;
 /** How long the crew stays after cutoff, or waits for a late ignition, before moving on (s). */
 const BURN_WATCH_SEC = 30;
+/** One revolution of a low lunar orbit (s). In orbit, a burn can always be put off by one. */
+const LUNAR_REVOLUTION_SEC = 7_100;
+
+/** Why Mission Control sees no way down from an orbit, given the height descent would start at. */
+function noDescentReason(altitudeM: number | null): string {
+  if (altitudeM === null) return "this orbit does not come over the landing site from the east.";
+  if (altitudeM < 0) return "this orbit meets the surface before descent can start, too low.";
+  const verdict = altitudeM > PDI_MAX_ALTITUDE_M ? "too high" : "too low";
+  return `Eagle would be ${(altitudeM / 1000).toFixed(1)} km up where descent has to start, ${verdict}.`;
+}
 /** Automatic warp stays low for this long after somebody at the page presses a DSKY key (s). */
 const TYPING_PAUSE_SEC = 60;
 /** A burn keyed by hand may light this far ahead of its PAD and still be that burn (s). */
@@ -974,6 +985,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private doiMissed = false;
   /** The descent engine has lit for DOI. */
   private doiFlown = false;
+  /** Eagle is making a burn that is not DOI, and when it last finished one (s). */
+  private eagleExtraBurnLit = false;
+  private eagleExtraBurnSec: number | null = null;
   private pdiEstimatedTimeSec: number | null = null;
 
   // Dynamic continuous callout tracker (used during Leg 2 dynamic flight)
@@ -1220,13 +1234,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         `Mission Control is loading Eagle's computer: position and velocity at ${formatGet(message.stateVector.tSec)}, the landing site and a mass of ${Math.round(message.landingSite.lmMassKg)} kg. ${delay}`
       );
     } else if (message.kind === "NO_DESCENT") {
-      this.giveUpDescent(
-        `Mission Control: ${
-          message.altitudeM === null
-            ? "this orbit does not come over the landing site from the east."
-            : `Eagle would be ${(message.altitudeM / 1000).toFixed(1)} km up where descent has to start, too high.`
-        } ${delay}`
-      );
+      this.giveUpDescent(`Mission Control: ${noDescentReason(message.altitudeM)} ${delay}`);
     } else if (message.kind === "LVDC_INJECTION_COMMAND") {
       this.recordEvent(
         accepted ? "PHASE" : "ALARM",
@@ -1363,6 +1371,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.doiBurnDurationSec = 0;
     this.doiMissed = false;
     this.doiFlown = false;
+    this.eagleExtraBurnLit = false;
+    this.eagleExtraBurnSec = null;
     this.pdiEstimatedTimeSec = null;
     this.hasLiveCsmCompanion = false;
     this.cachedCsmCompanionEnu = null;
@@ -3014,6 +3024,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private reportUnscheduledIgnition(): void {
+    if (this.lmOrbit) {
+      const { vgoMps, gainedMps } = this.descentComputer.readOrbitBurn();
+      this.recordEvent(
+        "PROP",
+        "info",
+        "UNSCHEDULED BURN IGNITION — LM-5 EAGLE DPS",
+        `LGC P40 lit the engine for ${(vgoMps + gainedMps).toFixed(1)} m/s keyed in by hand. It changes the orbit that descent was planned from.`
+      );
+      return;
+    }
     this.recordEvent(
       "PROP",
       "info",
@@ -3023,6 +3043,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private reportUnscheduledCutoff(): void {
+    if (this.lmOrbit) {
+      this.recordEvent(
+        "PROP",
+        "info",
+        "UNSCHEDULED BURN CUTOFF",
+        `The engine stopped after ${this.descentComputer.readOrbitBurn().gainedMps.toFixed(1)} m/s on the LGC's accelerometers. Perilune ${this.periluneAhead().text}. Mission Control will look at the new orbit.`
+      );
+      return;
+    }
     this.recordEvent(
       "PROP",
       "info",
@@ -3189,6 +3218,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       omegaBody: ZERO_VEC3,
     };
     this.keyedBurn = null;
+    const leftInP40 = this.cislunarComputer.readPendingBurn();
+    if (leftInP40?.armed && leftInP40.tIgnSec !== null) {
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "COLUMBIA'S BURN WILL NOT BE FLOWN",
+        `Columbia's P40 was holding for ignition at ${formatGet(leftInP40.tIgnSec)}. From undocking on this simulation follows Eagle's computer, and Columbia only coasts.`
+      );
+    }
     this.descentComputer.resetSwitches(this.defaultControlMode(this.operationMode));
     this.descentComputer.powerUpInOrbit(this.buildLmOrbitalVehicleState());
     this.cislunarMode = "LM_UNDOCKING";
@@ -3240,6 +3278,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.eventRecorder.recordPosition(lm.state.positionEciM);
 
     if (lm.state.dps.thrustN > 0) this.takeUpHandKeyedDoi();
+    this.watchEagleExtraBurn();
     if (this.cislunarMode === "LM_UNDOCKING") this.keyInDoi();
     else if (this.cislunarMode === "DOI_BURN") this.watchDoi(lm, dtSec);
     else this.watchLmOrbit(dtSec);
@@ -3291,11 +3330,34 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarMode = "DOI_BURN";
   }
 
+  /** Eagle burning again after DOI: log it, and have Mission Control look at the new orbit. */
+  private watchEagleExtraBurn(): void {
+    if (!this.keyedBurn && this.isUnscheduledBurnLit()) {
+      if (!this.eagleExtraBurnLit) this.reportUnscheduledIgnition();
+      this.eagleExtraBurnLit = true;
+      return;
+    }
+    if (!this.eagleExtraBurnLit) return;
+    this.eagleExtraBurnLit = false;
+    this.eagleExtraBurnSec = this.lmOrbitalTimeSec;
+    this.reportUnscheduledCutoff();
+    // The PAD aboard and the keys planned from it belong to the old orbit
+    this.crewPads.dropDescent();
+    this.cislunarCrew.cancelProcedure("cont-PDI-tig");
+    this.cislunarCrew.cancelProcedure("cont-PDI-p63");
+    this.descentPadKeyedSec = null;
+    this.p63Ended = null;
+    this.missionControl.trackDescentOrbitChange();
+    this.pdiEstimatedTimeSec = this.periluneAhead().tSec;
+    this.cislunarMode = "DOI_COAST_TO_PDI";
+    this.refreshLmArc();
+  }
+
   /** See DOI through from ignition to cutoff, or give it up if the engine never lights. */
   private watchDoi(lm: LmOrbitPhysicsEngine, dtSec: number): void {
     const burn = this.keyedBurn;
     if (!burn) return;
-    const { missionTimeSec, dps, positionEciM, velocityEciMps } = lm.state;
+    const { missionTimeSec, dps } = lm.state;
     if (dps.thrustN > 0) {
       this.doiBurnDurationSec += dtSec;
       if (burn.lit) return;
@@ -3314,12 +3376,17 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (!burn.lit) {
       if (missionTimeSec < burn.pad.tIgnSec + BURN_WATCH_SEC) return;
       // Somebody may be keying it for later than the PAD says, or P40 waiting for that time.
-      if (this.isHandWorkRecent() || this.isBurnInHand()) return;
+      if (this.isHandWorkRecent()) return;
+      const waiting = this.descentComputer.readPendingBurn();
+      const tooLate = waiting?.armed && (waiting.tIgnSec ?? 0) > this.latestBurnSec();
+      if (this.isBurnInHand() && !tooLate) return;
       this.recordEvent(
         "ALARM",
         "warn",
         "DOI NOT FLOWN",
-        "The ignition time passed and the descent engine did not light. Eagle stays in orbit."
+        tooLate
+          ? `P40 is holding for ignition at ${formatGet(waiting.tIgnSec!)}, after descent should have started. Eagle stays in orbit until then.`
+          : "The ignition time passed and the descent engine did not light. Eagle stays in orbit."
       );
       this.keyedBurn = null;
       this.cislunarMode = "LM_ORBIT";
@@ -3327,36 +3394,33 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     this.keyedBurn = null;
-    this.pdiEstimatedTimeSec = this.expectedPeriluneSec(burn.pad, lm);
+    const perilune = this.periluneAhead();
+    this.pdiEstimatedTimeSec = perilune.tSec;
     this.cislunarMode = "DOI_COAST_TO_PDI";
     this.refreshLmArc();
-    const { periluneAltM } = computeLunarOrbitElements(
-      positionEciM,
-      velocityEciMps,
-      missionTimeSec
-    );
     const stopped = this.descentComputer.switches.input.engineStop;
     if (!stopped) this.triggerContinuousCallout("DOI_COAST");
     this.recordEvent(
       "PROP",
       stopped ? "warn" : "success",
       stopped ? "DOI ABORTED — ENGINE STOP" : "DOI CUTOFF — DESCENT TRANSFER ORBIT",
-      `LGC P40 cut off after ${this.descentComputer.readOrbitBurn().gainedMps.toFixed(1)} m/s on its accelerometers. Perilune ${(periluneAltM / 1000).toFixed(2)} km, ${Math.round(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg)} kg of descent propellant left.`
+      `LGC P40 cut off after ${this.descentComputer.readOrbitBurn().gainedMps.toFixed(1)} m/s on its accelerometers. Perilune ${perilune.text}, ${Math.round(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg)} kg of descent propellant left.`
     );
   }
 
-  /** Perilune after DOI: the PAD's, or worked out afresh if the burn was not made at its time. */
-  private expectedPeriluneSec(pad: ManeuverPad, lm: LmOrbitPhysicsEngine): number {
-    const { positionEciM, velocityEciMps, missionTimeSec } = lm.state;
-    const litSec = this.doiWindowSec ?? pad.tIgnSec;
-    if (pad.perilune && Math.abs(litSec - pad.tIgnSec) < BURN_WATCH_SEC) return pad.perilune.tSec;
-    const { timeToPeriluneSec } = predictCislunarTrajectoryEci(
+  /** Where Eagle's orbit next comes closest to the Moon. */
+  private periluneAhead(): { readonly tSec: number; readonly text: string } {
+    const { positionEciM, velocityEciMps, missionTimeSec } = this.lmOrbit!.state;
+    const { timeToPeriluneSec, lunarPeriluneAltM } = predictCislunarTrajectoryEci(
       positionEciM,
       velocityEciMps,
       missionTimeSec,
       this.perturbations
     );
-    return missionTimeSec + (timeToPeriluneSec ?? 3_420);
+    return {
+      tSec: missionTimeSec + (timeToPeriluneSec ?? LUNAR_REVOLUTION_SEC / 2),
+      text: lunarPeriluneAltM === null ? "unknown" : `${(lunarPeriluneAltM / 1000).toFixed(2)} km`,
+    };
   }
 
   /** Coast without running the autopilot, holding attitude. */
@@ -3486,8 +3550,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (lgc.inP63 || this.cislunarMode !== "DOI_COAST_TO_PDI") return;
 
     const pad = this.crewPads.descent;
-    const lastChanceSec =
-      (pad?.tIgnSec ?? this.pdiEstimatedTimeSec ?? missionTimeSec) + BURN_WATCH_SEC;
+    // After another burn the next approach may be a revolution away, and contact half of one
+    const expectedSec = this.eagleExtraBurnSec
+      ? this.eagleExtraBurnSec + LUNAR_REVOLUTION_SEC
+      : (this.pdiEstimatedTimeSec ?? missionTimeSec);
+    const lastChanceSec = (pad?.tIgnSec ?? expectedSec) + BURN_WATCH_SEC;
     if (missionTimeSec < lastChanceSec) return;
     this.giveUpDescent(
       this.p63Ended ??
@@ -6783,17 +6850,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private latestBurnSec(): number {
     if (this.activeLeg === "RETURN") {
       if (this.returnMode !== "TRANSEARTH_COAST" && this.returnMode !== "MCC_RETURN_BURN") {
-        return Infinity;
+        return this.returnTimeSec + LUNAR_REVOLUTION_SEC;
       }
       const entrySec = this.crewPads.entryPad()?.tEntryInterfaceSec;
       return entrySec ?? this.returnPredEi?.entryTimeSec ?? FLIGHT_PLAN.entryInterfaceSec;
     }
     if (this.lmOrbit) {
       const pdiSec = this.crewPads.descent?.tIgnSec ?? this.pdiEstimatedTimeSec;
-      return pdiSec ?? this.doiPlan?.perilune?.tSec ?? Infinity;
+      const doiEndSec = this.doiFlown ? null : this.doiPlan?.perilune?.tSec;
+      return pdiSec ?? doiEndSec ?? this.lmOrbitalTimeSec + LUNAR_REVOLUTION_SEC;
+    }
+    if (this.cislunarMode === "CIRCULAR_ORBIT" && this.doiPlan) {
+      return this.doiPlan.tIgnSec - FLIGHT_PLAN.undockBeforeDoiSec;
     }
     if (this.cislunarMode !== "AGC_TLI_TDE_COAST" && this.cislunarMode !== "LOI1_AGC") {
-      return Infinity;
+      return this.cislunarStep.state.missionTimeSec + LUNAR_REVOLUTION_SEC;
     }
     // LOI-1 itself may be keyed late, while the ship is still passing the Moon.
     const loiSec = this.coastBurnTimeSec("LOI1");
@@ -6824,25 +6895,38 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return;
     }
     if (this.returnSpsIgnited) return;
+    const due = this.coastBurns[0];
+    const isDueNow = due === "MCC5" || due === "TEI";
+    if (this.operationMode === "AUTO" && isDueNow && this.crewPads.pad(due)) {
+      // Back from MANUAL with the time gone, the crew leaves the burn unless P40 already has it.
+      const lateSec = this.returnTimeSec - this.coastBurnTimeSec(due);
+      if (lateSec > 0) {
+        if (!this.isBurnInHand()) this.dropReturnBurn(due);
+        return;
+      }
+    }
     // In MANUAL the person at the page keys the burn in.
     if (this.operationMode === "AUTO" && (this.returnLmJettisoned || !this.returnCompanion)) {
       this.workNextCoastBurn();
     }
-    const due = this.coastBurns[0];
     if (
       this.operationMode === "MANUAL" &&
-      (due === "MCC5" || due === "TEI") &&
+      isDueNow &&
       this.returnTimeSec >= this.coastBurnTimeSec(due) + BURN_WATCH_SEC &&
       // Whatever the PAD said, the burn is not off while somebody is working on it.
       !this.isHandWorkRecent() &&
       !this.isBurnInHand()
     ) {
-      this.coastBurns.shift();
-      this.burnLeftUndone = due;
-      if (due === "TEI") this.reportBurnNotFlown(due);
-      else this.finishReturnMidcourse(false);
+      this.dropReturnBurn(due);
     }
     if (this.operationMode === "AUTO") this.workEntryPreparation();
+  }
+
+  private dropReturnBurn(burn: "TEI" | "MCC5"): void {
+    this.coastBurns.shift();
+    this.burnLeftUndone = burn;
+    if (burn === "TEI") this.reportBurnNotFlown(burn);
+    else this.finishReturnMidcourse(false);
   }
 
   /** Turn the platform to the entry PAD, watch on the DSKY that it turns, and key it again if not. */

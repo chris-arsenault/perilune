@@ -3,6 +3,7 @@ import {
   CM_REENTRY_SPEC,
   DEG_TO_RAD,
   MOON_RADIUS,
+  PDI_MIN_ALTITUDE_M,
   TRANQUILITY_TERRAIN_META,
   type AscentScenarioPreset,
   type GroundMessage,
@@ -305,12 +306,16 @@ describe("Mission Control", () => {
     expect(message.altitudeM).toBeGreaterThan(80_000);
   });
 
-  it("sends no descent PAD to a perilune the LGC's altitude word cannot hold", () => {
+  it("sends no descent PAD to a start too high for the LGC or too low to fly", () => {
     // The same transfer orbit turned west: over the ignition point it is not yet at perilune
-    const from = (lateSec: number) => {
+    const from = (lateSec: number, extraMps = 0) => {
       const start = coastTo(plan.loi2.cutoff, plan.doi.tIgnSec + lateSec);
       const v = relativeToMoon(start).velMciMps;
-      const slowed = vecAddScaled(start.velEciMps, vecNormalize(v), -plan.doi.deltaVMps);
+      const slowed = vecAddScaled(
+        start.velEciMps,
+        vecNormalize(v),
+        -(plan.doi.deltaVMps + extraMps)
+      );
       return descentPad({ ...start, velEciMps: slowed });
     };
     expect(from(50)).toMatchObject({ kind: "DESCENT_PAD" });
@@ -318,6 +323,14 @@ describe("Mission Control", () => {
     if (late.kind !== "NO_DESCENT") throw new Error(`sent ${late.kind}`);
     expect(late.altitudeM).toBeGreaterThan(16_384);
     expect(late.altitudeM).toBeLessThan(20_000);
+    // Slowed too much, it is too low there, or meets the surface on the way
+    expect(from(0, 3)).toMatchObject({ kind: "DESCENT_PAD" });
+    const low = from(0, 3.5);
+    if (low.kind !== "NO_DESCENT") throw new Error(`sent ${low.kind}`);
+    expect(low.altitudeM).toBeGreaterThan(0);
+    expect(low.altitudeM).toBeLessThan(PDI_MIN_ALTITUDE_M);
+    const crash = from(300, 9);
+    expect(crash.kind === "NO_DESCENT" && crash.altitudeM).toBeLessThan(0);
   });
 
   it("does not blame altitude when the orbit never comes to the landing site", () => {

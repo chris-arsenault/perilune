@@ -5,6 +5,8 @@ import { quatConj, quatMul } from "../physics";
 import { ALSO_TUMBLED, ONCE_TUMBLED } from "./lgcAttitude.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
+const CUTOFF = "DOI CUTOFF — DESCENT TRANSFER ORBIT";
+
 /** Fly from undocking until powered descent starts or `endSec` after undocking. */
 function flyDoi(endSec: number, manual = false) {
   const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
@@ -56,9 +58,9 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
 
   it("reaches a 15 km perilune with the right PAD", () => {
     const { seen, snap } = flyDoi(5_000);
-    expect(seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT")).toMatch(
-      /LGC P40 cut off after 2\d\.\d/
-    );
+    expect(seen.get(CUTOFF)).toMatch(/LGC P40 cut off after 2\d\.\d/);
+    const periluneKm = Number(/Perilune ([\d.]+) km/.exec(seen.get(CUTOFF) ?? "")?.[1]);
+    expect(Math.abs(periluneKm - 15.24)).toBeLessThan(0.15);
     expect(snap.mission!.activeLeg).toBe("DESCENT");
     expect(snap.vehicle.altitudeM).toBeGreaterThan(14_500);
     expect(snap.vehicle.altitudeM).toBeLessThan(16_000);
@@ -74,9 +76,7 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
       const { seen, lit, peakRateDegPerSec } = flyDoi(700);
       expect(peakRateDegPerSec).toBeLessThan(6);
       expect(lit).toBe(true);
-      expect(seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT")).toMatch(
-        /LGC P40 cut off after 2\d\.\d/
-      );
+      expect(seen.get(CUTOFF)).toMatch(/LGC P40 cut off after 2\d\.\d/);
     },
     120_000
   );
@@ -84,7 +84,7 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
   it("does not start down after a burn that is too small", () => {
     alterDoiPad({ deltaVMps: 5 });
     const { seen, snap } = flyDoi(5_000);
-    const cutoff = seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT") ?? "";
+    const cutoff = seen.get(CUTOFF) ?? "";
     expect(Math.abs(Number(/after ([\d.]+) m\/s/.exec(cutoff)?.[1]) - 5)).toBeLessThan(0.15);
     expect(seen.has("NO POWERED DESCENT")).toBe(true);
     expect(snap.mission!.activeLeg).toBe("CISLUNAR");

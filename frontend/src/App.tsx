@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { PeriluneSoundEngine, type SoundEngineState } from "./audio";
 import {
@@ -171,6 +171,8 @@ function InspectorTabBar({
   );
 }
 
+const LazyMissionWhiteboardModal = lazy(() => import("./ui/learning/MissionWhiteboardModal"));
+
 const DEFAULT_STAGE_META = getStageUiMeta(DEFAULT_STAGE_ID);
 
 const STAGE_DESCRIPTOR_LIST = [
@@ -237,7 +239,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
   const phone = usePhoneLayout();
   const [phonePanel, setPhonePanel] = useState<PhonePanel | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("AGC");
-  const [dialog, setDialog] = useState<"SPLASH" | "HELP" | null>(() =>
+  const [dialog, setDialog] = useState<"SPLASH" | "HELP" | "LEARN" | null>(() =>
     isIntroHidden() ? null : "SPLASH"
   );
   const [tour, setTour] = useState<TourSession | null>(null);
@@ -537,6 +539,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     setDialog(null);
   };
   const openHelp = () => setDialog("HELP");
+  const openLearn = () => setDialog("LEARN");
 
   const startTour = () => {
     setDialog(null);
@@ -1004,6 +1007,17 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       {dialog === "HELP" && (
         <HelpModal phone={phone} onClose={closeDialog} onTakeTour={startTour} />
       )}
+      {dialog === "LEARN" && (
+        <Suspense
+          fallback={
+            <div className="obs-whiteboard-loading" role="status">
+              LOADING MISSION WHITEBOARD…
+            </div>
+          }
+        >
+          <LazyMissionWhiteboardModal snapshot={snapshot} phone={phone} onClose={closeDialog} />
+        </Suspense>
+      )}
     </>
   );
 
@@ -1030,6 +1044,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             openPanel={phonePanel}
             onOpenPanel={setPhonePanel}
             onDismissError={() => setWorkerError(null)}
+            onOpenLearn={openLearn}
             onOpenHelp={openHelp}
             onCommand={sendCommand}
             onSelectStage={handleSelectStage}
@@ -1092,6 +1107,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             onSelectGraphicsPreset={handleSelectGraphicsPreset}
             onToggleLeftDock={() => setLeftDockOpen((prev) => !prev)}
             onToggleRightDock={() => setRightDockOpen((prev) => !prev)}
+            onOpenLearn={openLearn}
             onOpenHelp={openHelp}
           />
 

@@ -3729,6 +3729,33 @@ body,
    Splash Screen, Help & Guided Tour
    =========================== */
 
+.obs-btn--learn {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent-emerald);
+  border-color: rgba(50, 245, 154, 0.5);
+  background: rgba(50, 245, 154, 0.08);
+}
+
+.obs-btn--learn:hover {
+  border-color: var(--accent-emerald);
+  background: rgba(50, 245, 154, 0.16);
+}
+
+.obs-whiteboard-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 4, 10, 0.78);
+  color: var(--accent-cyan);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.14em;
+}
+
 .obs-btn--help {
   min-width: 30px;
   font-weight: 700;
@@ -4214,6 +4241,19 @@ body,
   color: var(--accent-cyan);
   border-top-color: var(--accent-cyan);
   background: rgba(56, 232, 255, 0.09);
+}
+
+.obs-phone-learn-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.obs-phone-learn-btn,
+.obs-phone-help-btn {
+  width: 100%;
+  min-height: 44px;
 }
 
 .obs-phone-choices {

@@ -109,6 +109,22 @@ export function buildHelpButtonPopup(): PopupContent {
   };
 }
 
+export function buildLearnButtonPopup(stageId: MissionStageId = "LAUNCH_TLI"): PopupContent {
+  const stageMeta = getStageUiMeta(stageId);
+  return {
+    category: "MISSION",
+    title: "LEARN · MISSION WHITEBOARD",
+    badge: { label: "INTERACTIVE", tone: "emerald" },
+    what: "Opens the live dark-blueprint Apollo 11 Mission Whiteboard with real-time stage reduction, a 7-step mission walkthrough, and interactive Rocket Equation & Launch/TLI Window calculators.",
+    howToRead:
+      "Click any sequence block, Saturn V stage, or physics card to inspect it, follow the live mission marker, or open the interactive math labs.",
+    now: `LIVE SYNC · ${stageMeta.descriptor.shortLabel}`,
+    means:
+      "Explore why Apollo 11 uses Earth Parking Orbit, staging, launch windows, and Lunar Orbit Rendezvous while telemetry updates live.",
+    tone: "emerald",
+  };
+}
+
 export function buildRomBadgePopup(
   romName: string | null,
   romVersion: string | null,

@@ -74,6 +74,7 @@ export interface PhoneShellProps {
   openPanel: PhonePanel | null;
   onOpenPanel: (panel: PhonePanel | null) => void;
   onDismissError: () => void;
+  onOpenLearn: () => void;
   onOpenHelp: () => void;
   onCommand: (command: SimCommand) => void;
   onSelectStage: (stageId: MissionStageId) => void;
@@ -573,6 +574,8 @@ function MenuPanel({
   overlays,
   graphics,
   onOpenPanel,
+  onOpenLearn,
+  onOpenHelp,
   onCommand,
   onSelectStage,
   onSelectPreset,
@@ -606,6 +609,32 @@ function MenuPanel({
 
   return (
     <div className="obs-phone-menu" data-testid="phone-menu-panel">
+      <h2 className="obs-subhead">LEARN &amp; GUIDE</h2>
+      <div className="obs-phone-learn-group">
+        <button
+          type="button"
+          className="obs-btn obs-btn--learn obs-phone-learn-btn"
+          onClick={() => {
+            onOpenPanel(null);
+            onOpenLearn();
+          }}
+          data-testid="phone-learn"
+        >
+          LEARN · MISSION WHITEBOARD
+        </button>
+        <button
+          type="button"
+          className="obs-btn obs-btn--help obs-phone-help-btn"
+          onClick={() => {
+            onOpenPanel(null);
+            onOpenHelp();
+          }}
+          data-testid="phone-menu-help"
+        >
+          HELP
+        </button>
+      </div>
+
       <h2 className="obs-subhead">MISSION STAGE</h2>
       {mission && (
         <div className="obs-phone-choices">

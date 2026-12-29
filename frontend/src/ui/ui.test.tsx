@@ -5926,6 +5926,7 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
               onSelectGraphicsPreset={onSelectGraphicsPreset}
               onToggleLeftDock={vi.fn()}
               onToggleRightDock={vi.fn()}
+              onOpenLearn={vi.fn()}
               onOpenHelp={vi.fn()}
             />
           </ObservatoryPopupProvider>
@@ -6125,6 +6126,7 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
               openPanel="MORE"
               onOpenPanel={vi.fn()}
               onDismissError={vi.fn()}
+              onOpenLearn={vi.fn()}
               onOpenHelp={vi.fn()}
               onCommand={vi.fn()}
               onSelectStage={vi.fn()}

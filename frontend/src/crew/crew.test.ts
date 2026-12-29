@@ -11,7 +11,6 @@ import {
   buildReentryCrewCallout,
   CISLUNAR_CREW_TAPE,
   CISLUNAR_PROCEDURES,
-  CONTINUOUS_MILESTONE_KEYS,
   CREW_TAPE,
   DISPLAY_N62_KEYS,
   getActiveAscentCrewCallout,
@@ -154,7 +153,7 @@ describe("AutomatedCrew", () => {
     crew.scheduleProcedure({
       id: "cont-undock",
       missionTimeSec: 363_005,
-      keys: CONTINUOUS_MILESTONE_KEYS.LM_UNDOCKING,
+      keys: MONITOR_N81_KEYS,
     });
     // Duplicate ID is ignored cleanly
     crew.scheduleProcedure({
@@ -165,7 +164,7 @@ describe("AutomatedCrew", () => {
     crew.scheduleProcedure({
       id: "cont-doi",
       missionTimeSec: 363_035,
-      keys: CONTINUOUS_MILESTONE_KEYS.DOI_BURN,
+      keys: MONITOR_N40_KEYS,
     });
 
     const keys = run(crew, 363_000, 363_045);

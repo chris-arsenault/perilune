@@ -495,11 +495,28 @@ export function targetEntryCorridor(
   massKg: number
 ): (TargetedManeuver & { readonly entry: EntryPrediction }) | null {
   const start = coastTo(tracked, tIgnSec);
+  const cutoffFor = (x: readonly number[]) =>
+    burnVector(start, SPS_ENGINE, massKg, x as unknown as Vec3);
+  let guess: readonly number[] = [0.01, 0, 0];
+  if (!predictEntry(cutoffFor(guess))) {
+    // The path passes above the atmosphere: bring its perigee down before refining.
+    const horizon = 130 * 3600;
+    const approach = solveNewton({
+      start: [0.01, 0, 0],
+      scale: [1, 1, 1],
+      residuals: (x) => {
+        const p = coastToPerigee(cutoffFor(x), horizon);
+        return p && [(vecNorm(p.posEciM) - ENTRY_PERIGEE_RADIUS_M) / 20_000];
+      },
+      maxIterations: 40,
+    });
+    if (!approach) return null;
+    guess = approach.x;
+  }
   const result = solveNewton({
-    start: [0.01, 0, 0],
+    start: [...guess],
     scale: [1, 1, 1],
-    residuals: (x) =>
-      entryResiduals(predictEntry(burnVector(start, SPS_ENGINE, massKg, x as unknown as Vec3))),
+    residuals: (x) => entryResiduals(predictEntry(cutoffFor(x))),
   });
   if (!result) return null;
   const maneuver = describe(start, SPS_ENGINE, massKg, result.x as unknown as Vec3, result);

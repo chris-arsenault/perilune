@@ -438,8 +438,12 @@ export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInp
     return 64;
   }
 
-  if (phase === "TDE_DOCKING" || phase === "MCC_BURN" || phase === "LM_UNDOCKING") {
+  if (phase === "TDE_DOCKING" || phase === "MCC_BURN") {
     return 1;
+  }
+
+  if (phase === "LM_UNDOCKING") {
+    return tEvent === null || tEvent <= 20 ? 1 : 8;
   }
 
   if (phase === "DOI_BURN") {

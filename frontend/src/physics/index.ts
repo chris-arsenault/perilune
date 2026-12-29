@@ -13,6 +13,8 @@ export * from "./ephemeris";
 export * from "./gravity";
 export * from "./integrator";
 export * from "./landingGear";
+export * from "./lgcPlatform";
+export * from "./lmOrbitPhysics";
 export * from "./lmPhysics";
 export * from "./massProperties";
 export * from "./propulsion";

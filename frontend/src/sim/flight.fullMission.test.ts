@@ -216,7 +216,20 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.vehicle.touchdownHorizontalSpeedMps ?? 99).toBeLessThan(1.5);
     expect(finalLmDpsKg).toBeGreaterThan(100);
     expect(getAtHandoff2).toBeGreaterThan(getAtHandoff1);
-  }, 360_000);
+
+    // Then home, on the trajectory this flight made for itself.
+    const titles = new Set<string>();
+    for (let iter = 0; iter < 60_000 && !snap.reentry?.splashedDown; iter++) {
+      snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1.0);
+      for (const e of snap.events) titles.add(e.title);
+      if ((iter + 1) % 40 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (titles.has("MCC-5 NOT FLOWN")) break;
+    }
+    expect(titles.has("MCC-5 COMPLETE")).toBe(true);
+    expect(snap.phase).toBe("SPLASHDOWN");
+    expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11);
+    expect(snap.reentry!.peakGLoad).toBeLessThan(10);
+  }, 600_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
@@ -227,8 +240,8 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     const afterNan = sim.step(Number.NaN);
     expect(Number.isFinite(afterNan.simTimeSec)).toBe(true);
 
-    // Step through LM_UNDOCKING (~35 s) until active DOI_BURN ignites LM DPS
-    for (let s = 0; s < 50; s++) {
+    // Step from undocking until the LGC lights the descent engine
+    for (let s = 0; s < 650; s++) {
       snap = sim.step(1.0);
       if (snap.phase === "DOI_BURN" && snap.vehicle.dps.ignited) {
         break;
@@ -239,9 +252,9 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(snap.cislunar!.engineIgnited).toBe(false);
     expect(snap.cislunar!.activeEngine).toBe("NONE");
 
-    // Crew ENGINE_STOP immediately terminates DOI DPS burn cleanly
+    // The LGC cuts off on ENGINE STOP, and the chamber takes a moment to empty
     sim.handleCommand({ type: "ENGINE_STOP" });
-    const afterStop = sim.step(0.1);
+    const afterStop = sim.step(5);
     expect(afterStop.vehicle.dps.ignited).toBe(false);
     expect(afterStop.vehicle.dps.thrustN).toBe(0);
     expect(afterStop.cislunar!.vgoMps).toBe(0);
@@ -258,5 +271,5 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     // LC-39A full-mission presets report continuousMission === true
     expect(sim.loadPreset("FULL_MISSION").mission!.continuousMission).toBe(true);
     expect(sim.loadPreset("LAUNCH_FULL").mission!.continuousMission).toBe(true);
-  });
+  }, 60_000);
 });

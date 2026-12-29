@@ -1,7 +1,13 @@
 import { maneuverPadKeys, platformTorqueKeys, SELECT_P40_KEYS } from "../crew";
 import { describe, expect, it } from "vitest";
-import { AgcAddr, AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac } from "../agc";
-import { AGC_FIXED_WORDS, AgcChannelIds, type DskyKey, type ManeuverPad } from "../contracts";
+import { AgcAddr, AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac, toAgcDP } from "../agc";
+import {
+  AGC_FIXED_WORDS,
+  AGC_PIPA_PULSE_MPS,
+  AgcChannelIds,
+  type DskyKey,
+  type ManeuverPad,
+} from "../contracts";
 import {
   buildColossusCislunarRom,
   buildColossusLaunchRom,
@@ -1062,5 +1068,121 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     c.key(load);
     expect(c.word(E.DSKY_OPRERR)).toBe(1);
     expect(c.word(E.HAVE_TIG)).toBe(0);
+  });
+});
+
+describe("LUMINARY keyed burn (V25 loads, P30, P40)", () => {
+  const E = FSW_ERASABLE;
+  const TIG_SEC = 365_823;
+  const pad: ManeuverPad = {
+    kind: "MANEUVER_PAD",
+    burn: "DOI",
+    tIgnSec: TIG_SEC,
+    deltaVMps: 21.8,
+    directionEci: [1, 0, 0],
+    burnSec: 21,
+    gimbalDeg: [354, 70.5, 0],
+    onTarget: true,
+  };
+
+  /** An LGC idling in lunar orbit with its clock at `nowSec`. */
+  function orbiting(nowSec: number) {
+    const cpu = new AgcCpu();
+    cpu.loadRom(buildLuminaryRom());
+    cpu.runClockOnly(nowSec);
+    cpu.advanceMcts(2_000);
+    const e = cpu.memory.erasable;
+    const seconds = (s: number) => cpu.advanceMcts(Math.round((s * 256_000) / 3));
+    const key = (keys: readonly DskyKey[]) => {
+      for (const k of keys) {
+        cpu.pressDskyKey(k);
+        seconds(0.2);
+      }
+    };
+    const point = () => {
+      cpu.setInputCounter(AgcAddr.CDUX, e[E.CDUX_CMD]);
+      cpu.setInputCounter(AgcAddr.CDUY, e[E.CDUY_CMD]);
+      cpu.setInputCounter(AgcAddr.CDUZ, e[E.CDUZ_CMD]);
+    };
+    const word = (a: number) => fromAgc15(e[a]);
+    const throttle = () => cpu.getChannel(0o14);
+    const burning = () => (throttle() & 0o10000) !== 0;
+    return { cpu, e, seconds, key, point, word, throttle, burning };
+  }
+
+  it("ignites at the keyed time and cuts off on its own accelerometer count", () => {
+    const c = orbiting(TIG_SEC - 60);
+    c.key(maneuverPadKeys(pad));
+    expect(c.word(E.PROG_ID)).toBe(40);
+    expect(c.word(E.DSKY_OPRERR)).toBe(0);
+    c.point();
+    while (
+      c.cpu.memory.erasable[AgcAddr.TIME2] * 16_384 + c.e[AgcAddr.TIME1] <
+      TIG_SEC * 100 - 50
+    ) {
+      expect(c.burning()).toBe(false);
+      c.seconds(0.2);
+    }
+    c.seconds(1);
+    expect(c.burning()).toBe(true);
+    expect((c.throttle() & 0o7777) / 4095).toBeCloseTo(0.4, 2);
+
+    let pulses = 0;
+    while (c.burning() && pulses < 1_000) {
+      c.cpu.setInputCounter(AgcAddr.PIPAZ, toAgc15(4));
+      pulses += 4;
+      c.seconds(0.2);
+    }
+    expect(Math.abs(pulses * AGC_PIPA_PULSE_MPS - pad.deltaVMps)).toBeLessThan(0.6);
+    expect(c.word(E.PROG_ID)).toBe(0);
+  });
+
+  it("never mistakes the low clock word turning over for the ignition time", () => {
+    const turnover = 163.84;
+    /** P40 selected with all data aboard, `offsetSec` after the ignition time. */
+    const inP40 = (offsetSec: number) => {
+      const c = orbiting(TIG_SEC + offsetSec);
+      [c.e[E.EXT_TIG_HI], c.e[E.EXT_TIG_LO]] = toAgcDP(TIG_SEC * 100);
+      c.e[E.EXT_VG_LO] = toAgc15(370);
+      for (const flag of [E.HAVE_TIG, E.HAVE_ATT, E.HAVE_VG]) c.e[flag] = toAgc15(1);
+      c.e[E.PROG_ID] = toAgc15(40);
+      return c;
+    };
+    // The countdown is sampled every 0.2 s: slide the clock through every hundredth of that.
+    for (let i = 0; i < 20; i++) {
+      const early = inP40(-turnover - 0.5 + i / 100);
+      const late = inP40(turnover - 0.5 + i / 100);
+      for (const c of [early, late]) {
+        c.seconds(1);
+        expect(c.burning()).toBe(false);
+      }
+      expect(early.word(E.PROG_ID)).toBe(40);
+      expect(late.e[E.LAST_ALARM]).toBe(0o1703);
+    }
+  }, 30_000);
+
+  it("refuses P40 without the data, or after the ignition time", () => {
+    const without = orbiting(TIG_SEC - 60);
+    without.key(["VERB", "3", "7", "ENTR", "3", "0", "ENTR", ...SELECT_P40_KEYS]);
+    without.seconds(1);
+    expect(without.e[E.LAST_ALARM]).toBe(0o1703);
+    const late = orbiting(TIG_SEC + 60);
+    late.key(maneuverPadKeys(pad));
+    late.seconds(1);
+    expect(late.e[E.LAST_ALARM]).toBe(0o1703);
+    expect(without.burning() || late.burning()).toBe(false);
+  });
+
+  it("takes no burn data and no landing program while idling in orbit", () => {
+    for (const keys of [
+      ["VERB", "2", "5", "NOUN", "3", "3", "ENTR"],
+      ["VERB", "3", "7", "ENTR", "6", "3", "ENTR"],
+      SELECT_P40_KEYS,
+    ] as const) {
+      const c = orbiting(1_000);
+      c.key(keys);
+      expect(c.word(E.DSKY_OPRERR)).toBe(1);
+      expect(c.word(E.PROG_ID)).toBe(0);
+    }
   });
 });

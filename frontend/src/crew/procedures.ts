@@ -115,8 +115,6 @@ export const CISLUNAR_PROCEDURES: readonly CrewProcedure[] = [
 export const CONTINUOUS_MILESTONE_KEYS = {
   EPO_TLI_PREP: MONITOR_N40_KEYS,
   TDE_DOCKING: MONITOR_N62_KEYS,
-  LM_UNDOCKING: MONITOR_N81_KEYS,
-  DOI_BURN: MONITOR_N40_KEYS,
 } as const;
 
 /**
@@ -180,7 +178,7 @@ export function platformTorqueKeys(anglesDeg: Vec3): readonly DskyKey[] {
 const FEET_PER_METRE = 1 / 0.3048;
 
 /**
- * Key a maneuver PAD into the CMC and hand the burn to it: `V37E30E`, then ignition time
+ * Key a maneuver PAD into the CMC or LGC and hand the burn to it: `V37E30E`, then ignition time
  * (`N33`: h, min, s x 100), gimbal angles (`N22`: 0.01 deg) and velocity to be gained
  * (`N81`: 0.1 ft/s along the thrust axis), then `V37E40E` with the `N40` burn monitor.
  */

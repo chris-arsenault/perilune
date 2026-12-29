@@ -124,7 +124,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "LUNAR DOI",
-            text: "Jump-in checkpoint in 110 km lunar orbit: watch Eagle undock from Columbia, deploy and lock its four landing legs, fire Descent Orbit Insertion, and transition straight into Powered Descent.",
+            text: "Jump-in checkpoint in 110 km lunar orbit: watch Eagle undock from Columbia and lock its four landing legs. Ten minutes later its own computer flies the Descent Orbit Insertion burn that the crew keyed in, and Powered Descent follows.",
           },
         ],
       },

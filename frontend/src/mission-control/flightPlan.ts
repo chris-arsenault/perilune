@@ -10,6 +10,8 @@ export const FLIGHT_PLAN = {
   lunarArrivalSec: get(75, 53),
   /** Second orbit-insertion burn, two revolutions after the first. */
   loi2Sec: get(80, 11, 37),
+  /** Undocking, early enough for the crew to key in the DOI PAD. */
+  undockBeforeDoiSec: 600,
   descentOrbitInsertionSec: get(101, 36, 14),
   poweredDescentSec: get(102, 33, 5),
   landingSec: get(102, 45, 40),

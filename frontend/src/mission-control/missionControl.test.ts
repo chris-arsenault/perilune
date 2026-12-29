@@ -17,6 +17,7 @@ import {
   vecDistance,
   vecDot,
   vecNorm,
+  vecAddScaled,
   vecNormalize,
   vecScale,
 } from "../physics";
@@ -33,6 +34,7 @@ import { coastTo, lunarAltitudeM, relativeToMoon } from "./propagation";
 import { DOI_ENGINE, massAfterSpsBurn, referenceMission } from "./referenceMission";
 import {
   lunarOrbit,
+  predictEntry,
   targetCircularization,
   targetDescentOrbit,
   targetEntryCorridor,
@@ -124,6 +126,21 @@ describe("targeting from an orbit nobody planned", () => {
     for (const burn of [tli, mcc2, loi1, loi2, doi, tei, mcc5]) expect(burn.onTarget).toBe(true);
     // A different path means different burns: nothing is played back.
     expect(tli.deltaVMps).not.toBeCloseTo(referenceMission().tli.deltaVMps, 3);
+  });
+
+  it("brings a return that would miss the atmosphere back to the corridor", () => {
+    const { cutoff } = referenceMission().tei;
+    const paths = [-4, -2, 2, 4].map((mps) => ({
+      ...cutoff,
+      velEciMps: vecAddScaled(cutoff.velEciMps, vecNormalize(cutoff.velEciMps), mps),
+    }));
+    const missing = paths.filter((path) => !predictEntry(path));
+    expect(missing.length).toBeGreaterThan(0);
+    for (const path of missing) {
+      const mcc5 = targetEntryCorridor(path, FLIGHT_PLAN.mcc5Sec, 12_500);
+      expect(mcc5?.onTarget).toBe(true);
+      expect(mcc5!.deltaVMps).toBeLessThan(40);
+    }
   });
 });
 

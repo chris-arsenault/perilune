@@ -27,6 +27,9 @@ import {
   buildCislunarAttitude,
   CislunarPhysicsEngine,
   clamp,
+  landingSitePlatform,
+  LmOrbitPhysicsEngine,
+  quatMul,
   CmReentryPhysicsEngine,
   composeRcsChannelWords,
   computeAscentRcsChannelWords,
@@ -36,7 +39,6 @@ import {
   computeCsiBurnPlanMci,
   computeEarthGravityEnu,
   computeLmAscentMassProperties,
-  computeLmMassProperties,
   computeLunarLiftoffWindowSec,
   computeLunarOrbitElements,
   computeLunarOrbitalElementsMci,
@@ -56,8 +58,6 @@ import {
   createInitialRcsJets,
   createInitialSmRcsJets,
   createSaturnVPresetInitialCondition,
-  DPS_ISP_MAX_SEC,
-  DPS_MAX_THRUST_N,
   getEarthAltitudeM,
   getMoonStateEci,
   GYRO_TORQUE_RATE_DPS,
@@ -67,7 +67,6 @@ import {
   LM_RCS_4JET_TRANSLATION_THRUST_N,
   LM5_APS_PROP_INITIAL_KG,
   LM5_DPS_FUEL_INITIAL_KG,
-  LM5_DPS_OF_RATIO,
   LM5_DPS_OXIDIZER_INITIAL_KG,
   LM5_DRY_PLUS_ASCENT_KG,
   LM5_RCS_PROP_INITIAL_KG,
@@ -301,6 +300,9 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
 /** Viewing hold in `DOCKED_LUNAR_ORBIT` before seamless `ASCENT -> RETURN` handoff (s). */
 const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
 
+/** Eagle against Columbia while docked: turned half round about the shared X axis. */
+const LM_DOCKED_ATTITUDE: Quat = [0, 1, 0, 0];
+
 type CoastBurnId = "MCC2" | "LOI1" | "LOI2" | "TEI" | "MCC5";
 
 const FLOWN_BY_SIMULATOR = "Flown by the simulator, not yet by the flight computer.";
@@ -330,7 +332,10 @@ const NEVER_SEC = 1e9;
 const CIRCULAR_ORBIT_SPREAD_M = 30_000;
 /** Smallest correction worth lighting the SPS for (m/s). */
 const MIN_SPS_BURN_MPS = 0.1;
-const UNDOCK_BEFORE_DOI_SEC = 40;
+/** Highest perilune from which powered descent can start (m). */
+const PDI_MAX_ALTITUDE_M = 30_000;
+/** The landing-site alignment Eagle's platform is given before undocking. */
+const LM_PLATFORM = landingSitePlatform(FLIGHT_PLAN.landingSec);
 /** S-IVB propellant left when the J-2 can no longer run (kg). */
 const S4B_DEPLETED_KG = 30;
 /** Farthest splashdown from the ship that still counts as on target (m). */
@@ -395,9 +400,6 @@ const DOI_COAST_EXIT_BEFORE_PDI_SEC = 90.0;
 /** Landing gear deployment duration during LM_UNDOCKING (s). */
 const LM_GEAR_DEPLOY_DURATION_SEC = 25.0;
 
-/** Authentic Apollo 11 DOI DPS throttle (~40% = 18 kN, ~18 s burn). */
-const DOI_DPS_THROTTLE = 0.4;
-
 /** Coast time between lightweight AGC monitor updates during high-warp coast (s). */
 const COAST_AGC_MONITOR_INTERVAL_SEC = 60.0;
 const COAST_AGC_MONITOR_MCTS = 1_000;
@@ -419,7 +421,9 @@ type CislunarSubMode =
   | "CIRCULAR_ORBIT"
   | "LM_UNDOCKING"
   | "DOI_BURN"
-  | "DOI_COAST_TO_PDI";
+  | "DOI_COAST_TO_PDI"
+  | "LM_ORBIT"
+  | "LM_LOST";
 
 type AscentSubMode =
   | "SURFACE_STAY"
@@ -874,21 +878,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private prevLosBehindMoon = false;
 
   // Free-flying LM-5 Eagle & CSM-107 Columbia state during LM_UNDOCKING / DOI / DESCENT
-  private lmOrbital: FreeBodyEciState | null = null;
+  private lmOrbit: LmOrbitPhysicsEngine | null = null;
   private csmOrbital: FreeBodyEciState | null = null;
-  private lmOrbitalTimeSec = 0;
-  private lmOrbitalGetSec = 0;
   private gearDeployElapsedSec = 0;
   private gearLockedLogged = false;
-  private undockElapsedSec = 0;
-  private doiBurnDirMci: Vec3 = ZERO_VEC3;
-  private doiTargetDvMps = 0;
-  private doiDvDoneMps = 0;
-  private doiDpsIgnited = false;
-  private doiDpsThrottle = 0;
-  private doiDpsThrustN = 0;
   private doiBurnDurationSec = 0;
-  private doiCoastElapsedSec = 0;
+  private doiMissed = false;
   private doiCoastPrevVr = Number.POSITIVE_INFINITY;
   private pdiEstimatedTimeSec: number | null = null;
 
@@ -997,15 +992,19 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** Active Block II AGC ROM dynamically reflecting the active onboard computer. */
   public get rom(): AgcRomImage {
     if (this.activeLeg === "LAUNCH") return this.launchComputer.rom;
-    if (this.activeLeg === "CISLUNAR" || this.activeLeg === "RETURN") {
-      return this.cislunarComputer.rom;
-    }
+    if (this.activeLeg === "CISLUNAR") return this.orbitComputer.rom;
+    if (this.activeLeg === "RETURN") return this.cislunarComputer.rom;
     return this.descentComputer.rom;
   }
 
   /** Current active mission leg (`LAUNCH`, `CISLUNAR`, `DESCENT`, or `ASCENT`). */
   public getActiveLeg(): MissionLegId {
     return this.activeLeg;
+  }
+
+  /** The computer flying this leg: Columbia's, then Eagle's own from undocking. */
+  private get orbitComputer(): CislunarComputerHarness | LuminaryLgcHarness {
+    return this.lmOrbit ? this.descentComputer : this.cislunarComputer;
   }
 
   private isAscentInMciOrbit(): boolean {
@@ -1018,6 +1017,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
   private get doiPlan(): ManeuverPad | null {
     return this.crewPads.pad("DOI");
+  }
+  /** Eagle in free flight, or `null` while it is docked. */
+  private get lmOrbital(): FreeBodyEciState | null {
+    const s = this.lmOrbit?.state;
+    return s
+      ? {
+          posEci: s.positionEciM,
+          velEci: s.velocityEciMps,
+          attitude: s.attitude,
+          omegaBody: s.angularVelocityBodyRadPerSec,
+        }
+      : null;
+  }
+  private get lmOrbitalTimeSec(): number {
+    return this.lmOrbit?.state.missionTimeSec ?? 0;
   }
   private get returnTeiPlan(): ManeuverPad | null {
     return this.crewPads.pad("TEI");
@@ -1117,13 +1131,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.mcc2DeltaVMps = null;
     this.epoCoastElapsedSec = 0;
     this.doiWindowSec = null;
-    this.lmOrbital = null;
+    this.lmOrbit = null;
     this.csmOrbital = null;
-    this.doiDpsIgnited = false;
-    this.doiDpsThrottle = 0;
-    this.doiDpsThrustN = 0;
     this.doiBurnDurationSec = 0;
-    this.doiCoastElapsedSec = 0;
+    this.doiMissed = false;
     this.doiCoastPrevVr = Number.POSITIVE_INFINITY;
     this.pdiEstimatedTimeSec = null;
     this.hasLiveCsmCompanion = false;
@@ -1374,9 +1385,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   protected getComputer(): StageComputerHandle {
     if (this.activeLeg === "LAUNCH") return this.launchComputer;
-    if (this.activeLeg === "CISLUNAR" || this.activeLeg === "RETURN") {
-      return this.cislunarComputer;
-    }
+    if (this.activeLeg === "CISLUNAR") return this.orbitComputer;
+    if (this.activeLeg === "RETURN") return this.cislunarComputer;
     return this.descentComputer;
   }
 
@@ -1582,7 +1592,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     if (this.activeLeg === "CISLUNAR") {
-      const { alarmCode } = this.cislunarComputer.readProgramState();
+      const { alarmCode } = this.orbitComputer.readProgramState();
       const phase = this.getEffectiveCislunarPhase();
       const cislunar = this.lmOrbital
         ? this.buildLmOrbitalCislunarTelemetry()
@@ -1597,7 +1607,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         alarmCode,
         epoCoastElapsedSec: this.epoCoastElapsedSec,
         timeToNextEventSec: this.estimateTimeToNextCislunarEventSec(),
-        doiBurnActive: this.cislunarMode === "DOI_BURN" || this.doiDpsIgnited,
+        doiBurnActive: this.keyedBurn?.lit ?? false,
       });
       return;
     }
@@ -2249,6 +2259,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return null;
     }
 
+    if (this.cislunarMode === "LM_ORBIT") {
+      return { budgetSec: remaining, maxSubstepSec: HIGH_WARP_ORBIT_SUBSTEP_SEC };
+    }
+
     if (this.cislunarMode === "DOI_COAST_TO_PDI" && this.pdiEstimatedTimeSec !== null) {
       const dist = this.pdiEstimatedTimeSec - DOI_COAST_EXIT_BEFORE_PDI_SEC - this.lmOrbitalTimeSec;
       if (dist > 1e-6) {
@@ -2264,9 +2278,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private stepCislunarHighWarpSubstep(hSec: number): number {
-    if (this.cislunarMode === "DOI_COAST_TO_PDI") {
-      return this.stepDoiCoastSubstep(hSec);
-    }
+    if (this.lmOrbit) return this.coastLm(this.lmOrbit, hSec);
 
     const isEpo = this.cislunarMode === "EPO_COAST";
     const isLunarOrb = this.cislunarMode === "LOI2_COAST" || this.cislunarMode === "CIRCULAR_ORBIT";
@@ -2367,7 +2379,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       const tCrew = this.lmOrbital ? this.lmOrbitalTimeSec : this.cislunarStep.state.missionTimeSec;
       const seen = {
         missionTimeSec: tCrew,
-        progLampLit: this.cislunarComputer.isProgLampLit(),
+        progLampLit: this.orbitComputer.isProgLampLit(),
       };
       for (const action of this.cislunarCrew.step(seen)) {
         this.executeCommand(action, "CREW");
@@ -2375,13 +2387,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     // 2. Dispatch active Cislunar sub-mode
-    if (
-      this.cislunarMode === "LM_UNDOCKING" ||
-      this.cislunarMode === "DOI_BURN" ||
-      this.cislunarMode === "DOI_COAST_TO_PDI"
-    ) {
-      return this.stepLmOrbitalTick(dtSec);
-    }
+    if (this.lmOrbit) return this.stepLmOrbitalTick(dtSec);
 
     // Standard 40 Hz closed-loop LVDC + COLOSSUS-249-CISLUNAR stepping
     const isEpoCoast = this.cislunarMode === "EPO_COAST";
@@ -2684,7 +2690,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarMode = "CIRCULAR_ORBIT";
     const tToUndock = this.estimateTimeToUndockingSec();
     this.doiWindowSec =
-      tToUndock !== null ? missionTimeSec + tToUndock + UNDOCK_BEFORE_DOI_SEC : null;
+      tToUndock !== null ? missionTimeSec + tToUndock + FLIGHT_PLAN.undockBeforeDoiSec : null;
     const orbit = `${Math.round(periluneAltM / 1000)} x ${Math.round(apoluneAltM / 1000)} km`;
     const circular = apoluneAltM - periluneAltM < CIRCULAR_ORBIT_SPREAD_M;
     this.recordEvent(
@@ -2698,10 +2704,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private checkCircularOrbitUndockingWindow(): void {
+    if (!this.doiPlan) {
+      const late = this.cislunarStep.state.missionTimeSec > flightPlanPad("DOI").tIgnSec;
+      if (late && !this.doiMissed) this.reportMissingPad("DOI");
+      this.doiMissed ||= late;
+      return;
+    }
     const tToUndock = this.estimateTimeToUndockingSec();
     if (tToUndock !== null) {
       this.doiWindowSec =
-        this.cislunarStep.state.missionTimeSec + tToUndock + UNDOCK_BEFORE_DOI_SEC;
+        this.cislunarStep.state.missionTimeSec + tToUndock + FLIGHT_PLAN.undockBeforeDoiSec;
       if (tToUndock <= 0) {
         this.beginLmUndocking();
       }
@@ -2714,25 +2726,28 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const rRel = vecSub(state.positionEnuM, moon.positionEciM);
     const vRel = vecSub(state.velocityEnuMps, moon.velocityEciMps);
     const uR = vecNormalize(rRel, LUNAR_EQUATOR_FRAME.basisX);
-    const lmAtt = buildCislunarAttitude(
-      vecScale(vRel, -1),
-      vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
-    );
     const csmAtt = buildCislunarAttitude(vRel, LUNAR_EQUATOR_FRAME.basisZ);
 
     this.propTree.lmUndocked = true;
     this.propTree.lmGearDeployFrac = 0;
     this.gearDeployElapsedSec = 0;
     this.gearLockedLogged = false;
-    this.undockElapsedSec = 0;
 
-    // LM-5 Eagle begins free flight from exact orbital state (zero velocity/position discontinuity!)
-    this.lmOrbital = {
-      posEci: state.positionEnuM,
-      velEci: state.velocityEnuMps,
-      attitude: lmAtt,
-      omegaBody: ZERO_VEC3,
-    };
+    // Eagle leaves with the attitude it had while docked, top to Columbia's nose.
+    const { lmDpsFuelKg, lmDpsOxKg, lmRcsPropKg } = this.propTree;
+    this.lmOrbit = new LmOrbitPhysicsEngine(
+      {
+        missionTimeSec: state.missionTimeSec,
+        positionEciM: state.positionEnuM,
+        velocityEciMps: state.velocityEnuMps,
+        attitude: quatMul(state.attitude, LM_DOCKED_ATTITUDE),
+        dpsFuelKg: lmDpsFuelKg,
+        dpsOxidizerKg: lmDpsOxKg,
+        rcsPropellantKg: lmRcsPropKg,
+        platform: LM_PLATFORM,
+      },
+      this.perturbations
+    );
     // CSM-107 Columbia separates gently upward (+3 m, +0.12 m/s radial) and continues in ~110 km orbit
     this.csmOrbital = {
       posEci: vecAddScaled(state.positionEnuM, uR, 3.0),
@@ -2740,321 +2755,228 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       attitude: csmAtt,
       omegaBody: ZERO_VEC3,
     };
-    this.lmOrbitalTimeSec = state.missionTimeSec;
-    this.lmOrbitalGetSec = state.getSec;
+    this.keyedBurn = null;
+    this.descentComputer.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
+    this.descentComputer.powerUpInOrbit(this.buildLmOrbitalVehicleState());
     this.cislunarMode = "LM_UNDOCKING";
     this.hasLiveCsmCompanion = true;
     this.cachedPredictedArc = predictOrbitalLunarArcEci(
-      this.lmOrbital.posEci,
-      this.lmOrbital.velEci,
-      this.lmOrbitalTimeSec,
+      state.positionEnuM,
+      state.velocityEnuMps,
+      state.missionTimeSec,
       3_600,
       this.perturbations
     );
 
-    this.cislunarCrew.scheduleProcedure({
-      id: "cont-undock-n81",
-      missionTimeSec: this.lmOrbitalTimeSec + 1.0,
-      keys: CONTINUOUS_MILESTONE_KEYS.LM_UNDOCKING,
-    });
     this.triggerContinuousCallout("LM_UNDOCKING");
     this.recordEvent(
       "STAGE",
       "success",
       "LM-5 EAGLE UNDOCKING — COLUMBIA & EAGLE SEPARATE",
-      `LM-5 Eagle undocked from CSM-107 Columbia at alt ${(this.cislunarStep.cislunar.moonAltitudeM / 1000).toFixed(1)} km; unfolding landing gear.`
+      `LM-5 Eagle undocked from CSM-107 Columbia at alt ${(this.cislunarStep.cislunar.moonAltitudeM / 1000).toFixed(1)} km; unfolding landing gear. Eagle's own computer is in control, idling in P00.`
     );
   }
 
+  /** Eagle under its own computer, from undocking to powered descent. */
   private stepLmOrbitalTick(dtSec: number): number {
-    const lm = this.lmOrbital!;
-    const csm = this.csmOrbital!;
+    const lm = this.lmOrbit;
+    if (!lm || this.cislunarMode === "LM_LOST") return 0;
 
-    if (this.cislunarMode === "LM_UNDOCKING") {
-      this.undockElapsedSec += dtSec;
-      this.gearDeployElapsedSec += dtSec;
-      this.propTree.lmGearDeployFrac = clamp(
-        this.gearDeployElapsedSec / LM_GEAR_DEPLOY_DURATION_SEC,
-        0,
-        1
-      );
+    if (this.cislunarMode === "LM_UNDOCKING") this.unfoldLandingGear(dtSec);
+    const pulses = lm.step(dtSec, this.descentComputer.readActuators(), this.perturbations);
+    this.propTree.lmDpsFuelKg = lm.state.dpsFuelKg;
+    this.propTree.lmDpsOxKg = lm.state.dpsOxidizerKg;
+    this.propTree.lmRcsPropKg = lm.state.rcsPropellantKg;
+    this.coastColumbia(dtSec);
 
-      if (!this.gearLockedLogged && this.propTree.lmGearDeployFrac >= 1.0) {
-        this.gearLockedLogged = true;
-        this.triggerContinuousCallout("GEAR_DEPLOYED");
-        this.recordEvent(
-          "STAGE",
-          "success",
-          "LANDING GEAR DEPLOYED & LOCKED",
-          "LM-5 Eagle four-leg landing gear unfolded (100%) and locked; armed for DOI burn."
-        );
-      }
+    this.descentComputer.pushSensors(this.buildLmOrbitalVehicleState(), pulses);
+    const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
+    this.descentComputer.syncDisplayAlarms();
+    this.descentComputer.recordTelemetry(mctsAdvanced);
+    this.eventRecorder.recordPosition(lm.state.positionEciM);
 
-      const nextLm = rk4Step3BodyPointMass(
-        lm.posEci,
-        lm.velEci,
-        this.lmOrbitalTimeSec,
-        dtSec,
-        this.perturbations
-      );
-      const nextCsm = rk4Step3BodyPointMass(
-        csm.posEci,
-        csm.velEci,
-        this.lmOrbitalTimeSec,
-        dtSec,
-        this.perturbations
-      );
-      this.lmOrbitalTimeSec += dtSec;
-      this.lmOrbitalGetSec += dtSec;
-      lm.posEci = nextLm.pos;
-      lm.velEci = nextLm.vel;
-      csm.posEci = nextCsm.pos;
-      csm.velEci = nextCsm.vel;
-
-      const moon = getMoonStateEci(this.lmOrbitalTimeSec);
-      const vRel = vecSub(lm.velEci, moon.velocityEciMps);
-      lm.attitude = buildCislunarAttitude(
-        vecScale(vRel, -1),
-        vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
-      );
-      csm.attitude = buildCislunarAttitude(
-        vecSub(csm.velEci, moon.velocityEciMps),
-        LUNAR_EQUATOR_FRAME.basisZ
-      );
-
-      // Trigger DOI burn automatically in AUTO at the targeted ignition time once the gear is down
-      if (
-        this.propTree.lmGearDeployFrac >= 1.0 &&
-        this.operationMode === "AUTO" &&
-        !this.cislunarComputer.switches.input.engineStop
-      ) {
-        const { doiPlan } = this;
-        if (doiPlan && this.lmOrbitalTimeSec >= doiPlan.tIgnSec - 0.5 * dtSec) {
-          this.doiBurnDirMci = doiPlan.directionEci;
-          this.doiTargetDvMps = doiPlan.deltaVMps;
-          this.doiDvDoneMps = 0;
-          this.doiBurnDurationSec = 0;
-          this.doiDpsIgnited = true;
-          this.doiDpsThrottle = DOI_DPS_THROTTLE;
-          this.doiDpsThrustN = DOI_DPS_THROTTLE * DPS_MAX_THRUST_N;
-          this.doiWindowSec = this.lmOrbitalTimeSec;
-          this.cislunarMode = "DOI_BURN";
-
-          this.cislunarCrew.scheduleProcedure({
-            id: "cont-doi-n40",
-            missionTimeSec: this.lmOrbitalTimeSec + 0.5,
-            keys: CONTINUOUS_MILESTONE_KEYS.DOI_BURN,
-          });
-          this.triggerContinuousCallout("DOI_IGNITION");
-          this.recordEvent(
-            "PROP",
-            "success",
-            "DOI IGNITION — LM-5 EAGLE DPS",
-            `Descent Orbit Insertion retrograde burn (${doiPlan.deltaVMps.toFixed(2)} m/s) lowering perilune to ${((doiPlan.perilune?.altitudeM ?? 0) / 1000).toFixed(2)} km. ${FLOWN_BY_SIMULATOR}`
-          );
-        }
-      }
-    } else if (this.cislunarMode === "DOI_BURN") {
-      // Real finite LM-5 Eagle DPS retrograde burn consuming carried lmDpsFuelKg / lmDpsOxKg
-      const dpsPropAvailKg = this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg;
-      const engineStop = this.cislunarComputer.switches.input.engineStop;
-      const manualThrottleOverride = this.cislunarComputer.switches.input.throttleOverride;
-      const lmMassBefore = LM5_DRY_PLUS_ASCENT_KG + dpsPropAvailKg + this.propTree.lmRcsPropKg;
-      const dvRem = Math.max(0, this.doiTargetDvMps - this.doiDvDoneMps);
-      const aMax = DPS_MAX_THRUST_N / Math.max(lmMassBefore, 2_000);
-
-      let throttle = 0;
-      let ignited = false;
-      if (!engineStop && dpsPropAvailKg > 1e-6) {
-        if (this.operationMode === "MANUAL") {
-          throttle = manualThrottleOverride !== null ? clamp(manualThrottleOverride, 0, 1) : 0;
-          ignited = throttle > 0.01;
-        } else {
-          throttle = clamp(Math.min(DOI_DPS_THROTTLE, dvRem / (aMax * dtSec)), 0.05, 1.0);
-          ignited = true;
-        }
-      }
-
-      const thrustN = ignited ? DPS_MAX_THRUST_N * throttle : 0;
-      const mdot = ignited ? thrustN / (DPS_ISP_MAX_SEC * STANDARD_G0) : 0;
-      const thrustAccel = ignited
-        ? vecScale(this.doiBurnDirMci, thrustN / Math.max(lmMassBefore, 2_000))
-        : ZERO_VEC3;
-
-      this.doiDpsIgnited = ignited;
-      this.doiDpsThrottle = ignited ? throttle : 0;
-      this.doiDpsThrustN = thrustN;
-      if (ignited) {
-        this.doiBurnDurationSec += dtSec;
-      }
-
-      const nextLm = rk4Step3BodyPointMass(
-        lm.posEci,
-        lm.velEci,
-        this.lmOrbitalTimeSec,
-        dtSec,
-        this.perturbations,
-        thrustAccel
-      );
-      const nextCsm = rk4Step3BodyPointMass(
-        csm.posEci,
-        csm.velEci,
-        this.lmOrbitalTimeSec,
-        dtSec,
-        this.perturbations
-      );
-      this.lmOrbitalTimeSec += dtSec;
-      this.lmOrbitalGetSec += dtSec;
-      lm.posEci = nextLm.pos;
-      lm.velEci = nextLm.vel;
-      csm.posEci = nextCsm.pos;
-      csm.velEci = nextCsm.vel;
-
-      // Consume exact Aerozine-50 fuel and N2O4 oxidizer at O/F = 1.60
-      if (ignited && mdot > 0) {
-        const dm = Math.min(dpsPropAvailKg, mdot * dtSec);
-        const dFuel = dm / (1 + LM5_DPS_OF_RATIO);
-        const dOx = dm - dFuel;
-        this.propTree.lmDpsFuelKg = Math.max(0, this.propTree.lmDpsFuelKg - dFuel);
-        this.propTree.lmDpsOxKg = Math.max(0, this.propTree.lmDpsOxKg - dOx);
-
-        const lmMassAfter =
-          LM5_DRY_PLUS_ASCENT_KG +
-          this.propTree.lmDpsFuelKg +
-          this.propTree.lmDpsOxKg +
-          this.propTree.lmRcsPropKg;
-        if (lmMassAfter < lmMassBefore) {
-          this.doiDvDoneMps += DPS_ISP_MAX_SEC * STANDARD_G0 * Math.log(lmMassBefore / lmMassAfter);
-        }
-      }
-
-      const moon = getMoonStateEci(this.lmOrbitalTimeSec);
-      lm.attitude = buildCislunarAttitude(
-        this.doiBurnDirMci,
-        vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
-      );
-      csm.attitude = buildCislunarAttitude(
-        vecSub(csm.velEci, moon.velocityEciMps),
-        LUNAR_EQUATOR_FRAME.basisZ
-      );
-
-      const dpsRemainingKg = this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg;
-      if (engineStop || dpsRemainingKg <= 1e-6 || this.doiDvDoneMps >= this.doiTargetDvMps - 0.01) {
-        this.doiDpsIgnited = false;
-        this.doiDpsThrottle = 0;
-        this.doiDpsThrustN = 0;
-        this.doiCoastElapsedSec = 0;
-        this.doiCoastPrevVr = Number.POSITIVE_INFINITY;
-        this.pdiEstimatedTimeSec = this.doiPlan?.perilune?.tSec ?? this.lmOrbitalTimeSec + 3_420;
-        this.cislunarMode = "DOI_COAST_TO_PDI";
-
-        const postElems = computeLunarOrbitElements(lm.posEci, lm.velEci, this.lmOrbitalTimeSec);
-        this.cachedPredictedArc = predictOrbitalLunarArcEci(
-          lm.posEci,
-          lm.velEci,
-          this.lmOrbitalTimeSec,
-          this.pdiEstimatedTimeSec - this.lmOrbitalTimeSec,
-          this.perturbations
-        );
-        this.triggerContinuousCallout("DOI_COAST");
-        this.recordEvent(
-          "PROP",
-          engineStop || dpsRemainingKg <= 1e-6 ? "warn" : "success",
-          engineStop ? "DOI ABORTED — ENGINE STOP" : "DOI CUTOFF — DESCENT TRANSFER ORBIT",
-          `DPS burned ${this.doiDvDoneMps.toFixed(2)} m/s -> perilune ${(postElems.periluneAltM / 1000).toFixed(2)} km (${Math.round(dpsRemainingKg)} kg DPS prop remaining).`
-        );
-      }
-    } else if (this.cislunarMode === "DOI_COAST_TO_PDI") {
-      this.stepDoiCoastSubstep(dtSec);
-    }
-
-    // Keep CMC AGC monitor ticking cleanly over hardware channels while still in Leg 2
-    if (this.activeLeg === "CISLUNAR") {
-      const lmState = this.buildLmOrbitalVehicleState();
-      const lmCis = this.buildLmOrbitalCislunarTelemetry();
-      this.cislunarComputer.pushSensors(lmState, [0, 0, 0], lmCis, true, false, null);
-      const mctsAdvanced = this.advanceFixedAgcTick(dtSec);
-      this.cislunarComputer.recordTelemetry(mctsAdvanced);
-      this.eventRecorder.recordPosition(lm.posEci);
-      return mctsAdvanced;
-    }
-
-    return 0;
+    if (this.cislunarMode === "LM_UNDOCKING") this.keyInDoi();
+    else if (this.cislunarMode === "DOI_BURN") this.watchDoi(lm, dtSec);
+    else this.watchLmOrbit(dtSec);
+    return mctsAdvanced;
   }
 
-  private stepDoiCoastSubstep(hSec: number): number {
-    const lm = this.lmOrbital!;
-    const csm = this.csmOrbital!;
-    const nextLm = rk4Step3BodyPointMass(
-      lm.posEci,
-      lm.velEci,
-      this.lmOrbitalTimeSec,
-      hSec,
-      this.perturbations
+  private unfoldLandingGear(dtSec: number): void {
+    this.gearDeployElapsedSec += dtSec;
+    this.propTree.lmGearDeployFrac = clamp(
+      this.gearDeployElapsedSec / LM_GEAR_DEPLOY_DURATION_SEC,
+      0,
+      1
     );
-    const nextCsm = rk4Step3BodyPointMass(
+    if (this.gearLockedLogged || this.propTree.lmGearDeployFrac < 1) return;
+    this.gearLockedLogged = true;
+    this.triggerContinuousCallout("GEAR_DEPLOYED");
+    this.recordEvent(
+      "STAGE",
+      "success",
+      "LANDING GEAR DEPLOYED & LOCKED",
+      "All four legs are down and locked."
+    );
+  }
+
+  /** At the usual time before ignition, the crew keys the DOI PAD into the LGC. */
+  private keyInDoi(): void {
+    const pad = this.doiPlan;
+    if (!pad || this.lmOrbitalTimeSec < pad.tIgnSec - PAD_ENTRY_LEAD_SEC) return;
+    this.cislunarCrew.scheduleProcedure({
+      id: "cont-DOI-pad",
+      missionTimeSec: this.lmOrbitalTimeSec,
+      keys: maneuverPadKeys(pad),
+    });
+    this.keyedBurn = { pad, lit: false, cutoffSec: null };
+    this.cislunarMode = "DOI_BURN";
+    this.recordEvent(
+      "PHASE",
+      "info",
+      "KEYING IN DOI",
+      "The crew is entering the DOI PAD. The LGC turns Eagle, ignites and cuts off."
+    );
+  }
+
+  /** See DOI through from ignition to cutoff, or give it up if the engine never lights. */
+  private watchDoi(lm: LmOrbitPhysicsEngine, dtSec: number): void {
+    const burn = this.keyedBurn;
+    if (!burn) return;
+    const { missionTimeSec, dps, positionEciM, velocityEciMps } = lm.state;
+    if (dps.thrustN > 0) {
+      this.doiBurnDurationSec += dtSec;
+      if (burn.lit) return;
+      burn.lit = true;
+      this.doiWindowSec = missionTimeSec;
+      this.triggerContinuousCallout("DOI_IGNITION");
+      this.recordEvent(
+        "PROP",
+        "success",
+        "DOI IGNITION — LM-5 EAGLE DPS",
+        `LGC P40 lit the descent engine at T+${missionTimeSec.toFixed(1)} s.`
+      );
+      return;
+    }
+    if (!burn.lit) {
+      if (missionTimeSec < burn.pad.tIgnSec + BURN_WATCH_SEC) return;
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "DOI NOT FLOWN",
+        "The ignition time passed and the descent engine did not light. Eagle stays in orbit."
+      );
+      this.keyedBurn = null;
+      this.cislunarMode = "LM_ORBIT";
+      return;
+    }
+
+    this.keyedBurn = null;
+    this.doiCoastPrevVr = Number.POSITIVE_INFINITY;
+    this.pdiEstimatedTimeSec = burn.pad.perilune?.tSec ?? missionTimeSec + 3_420;
+    this.cislunarMode = "DOI_COAST_TO_PDI";
+    this.refreshLmArc();
+    const { periluneAltM } = computeLunarOrbitElements(
+      positionEciM,
+      velocityEciMps,
+      missionTimeSec
+    );
+    const stopped = this.descentComputer.switches.input.engineStop;
+    if (!stopped) this.triggerContinuousCallout("DOI_COAST");
+    this.recordEvent(
+      "PROP",
+      stopped ? "warn" : "success",
+      stopped ? "DOI ABORTED — ENGINE STOP" : "DOI CUTOFF — DESCENT TRANSFER ORBIT",
+      `LGC P40 cut off after ${this.descentComputer.readOrbitBurn().gainedMps.toFixed(1)} m/s on its accelerometers. Perilune ${(periluneAltM / 1000).toFixed(2)} km, ${Math.round(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg)} kg of descent propellant left.`
+    );
+  }
+
+  /** Coast without running the autopilot, holding attitude. */
+  private coastLm(lm: LmOrbitPhysicsEngine, hSec: number): number {
+    lm.coast(hSec, this.perturbations);
+    this.coastColumbia(hSec);
+    let mctsAdvanced = 0;
+    this.coastAgcAccumSec += hSec;
+    if (this.coastAgcAccumSec >= COAST_AGC_MONITOR_INTERVAL_SEC - 1e-9) {
+      this.coastAgcAccumSec = 0;
+      this.descentComputer.pushSensors(this.buildLmOrbitalVehicleState(), ZERO_VEC3);
+      mctsAdvanced = this.descentComputer.advanceMcts(COAST_AGC_MONITOR_MCTS).mctsAdvanced;
+      this.descentComputer.recordTelemetry(mctsAdvanced);
+    }
+    this.descentComputer.runClockOnly(hSec - (mctsAdvanced * 3) / 256_000);
+    this.eventRecorder.recordPosition(lm.state.positionEciM);
+    this.watchLmOrbit(hSec);
+    return mctsAdvanced;
+  }
+
+  private coastColumbia(hSec: number): void {
+    const csm = this.csmOrbital;
+    if (!csm) return;
+    const next = rk4Step3BodyPointMass(
       csm.posEci,
       csm.velEci,
-      this.lmOrbitalTimeSec,
+      this.lmOrbitalTimeSec - hSec,
       hSec,
       this.perturbations
     );
-    this.lmOrbitalTimeSec += hSec;
-    this.lmOrbitalGetSec += hSec;
-    this.doiCoastElapsedSec += hSec;
-    lm.posEci = nextLm.pos;
-    lm.velEci = nextLm.vel;
-    csm.posEci = nextCsm.pos;
-    csm.velEci = nextCsm.vel;
-
-    const moon = getMoonStateEci(this.lmOrbitalTimeSec);
-    const rRel = vecSub(lm.posEci, moon.positionEciM);
-    const vRel = vecSub(lm.velEci, moon.velocityEciMps);
-    lm.attitude = buildCislunarAttitude(
-      vecScale(vRel, -1),
-      vecScale(LUNAR_EQUATOR_FRAME.basisZ, -1)
-    );
+    csm.posEci = next.pos;
+    csm.velEci = next.vel;
     csm.attitude = buildCislunarAttitude(
-      vecSub(csm.velEci, moon.velocityEciMps),
+      vecSub(csm.velEci, getMoonStateEci(this.lmOrbitalTimeSec).velocityEciMps),
       LUNAR_EQUATOR_FRAME.basisZ
     );
+  }
 
-    // Refresh predicted descent transfer arc periodically
-    this.simTimeSincePredictSec += hSec;
-    if (this.simTimeSincePredictSec >= 60.0) {
-      this.simTimeSincePredictSec = 0;
-      const remHorizon = Math.max(
-        60,
-        (this.pdiEstimatedTimeSec ?? this.lmOrbitalTimeSec + 600) - this.lmOrbitalTimeSec
-      );
-      this.cachedPredictedArc = predictOrbitalLunarArcEci(
-        lm.posEci,
-        lm.velEci,
-        this.lmOrbitalTimeSec,
-        remHorizon,
-        this.perturbations
-      );
+  private refreshLmArc(): void {
+    const { positionEciM, velocityEciMps, missionTimeSec } = this.lmOrbit!.state;
+    const endSec = this.pdiEstimatedTimeSec ?? missionTimeSec + 3_600;
+    this.simTimeSincePredictSec = 0;
+    this.cachedPredictedArc = predictOrbitalLunarArcEci(
+      positionEciM,
+      velocityEciMps,
+      missionTimeSec,
+      Math.max(60, endSec - missionTimeSec),
+      this.perturbations
+    );
+  }
+
+  /** Start powered descent at perilune if DOI brought it low enough. */
+  private watchLmOrbit(dtSec: number): void {
+    const { positionEciM, velocityEciMps, missionTimeSec } = this.lmOrbit!.state;
+    this.simTimeSincePredictSec += dtSec;
+    if (this.simTimeSincePredictSec >= 60) this.refreshLmArc();
+
+    const moon = getMoonStateEci(missionTimeSec);
+    const fromMoon = vecSub(positionEciM, moon.positionEciM);
+    const altitudeM = vecNorm(fromMoon) - MOON_RADIUS;
+    if (altitudeM <= 0) {
+      this.cislunarMode = "LM_LOST";
+      this.recordEvent("ALARM", "critical", "EAGLE HIT THE MOON", "The orbit met the surface.");
+      return;
     }
+    if (this.cislunarMode !== "DOI_COAST_TO_PDI") return;
 
-    // Detect exact PDI perilune arrival: vRadial crosses from negative to non-negative after ~80% of half-orbit
-    const vr = vecDot(vRel, vecNormalize(rRel));
+    const vr = vecDot(vecSub(velocityEciMps, moon.velocityEciMps), vecNormalize(fromMoon));
     const reachedPerilune = this.doiCoastPrevVr < 0 && vr >= 0;
     this.doiCoastPrevVr = vr;
-
-    this.eventRecorder.recordPosition(lm.posEci);
-
-    if (reachedPerilune) {
+    if (!reachedPerilune) return;
+    if (altitudeM <= PDI_MAX_ALTITUDE_M) {
       this.performHandoff2CislunarToDescent();
+      return;
     }
-
-    return 0;
+    this.cislunarMode = "LM_ORBIT";
+    this.pdiEstimatedTimeSec = null;
+    this.recordEvent(
+      "ALARM",
+      "warn",
+      "NO POWERED DESCENT",
+      `Perilune is ${(altitudeM / 1000).toFixed(1)} km, too high to start down from. Eagle stays in orbit.`
+    );
   }
 
   private performHandoff2CislunarToDescent(): void {
     const lm = this.lmOrbital!;
     const csm = this.csmOrbital!;
     const tCur = this.lmOrbitalTimeSec;
-    const getCur = this.lmOrbitalGetSec;
 
     const moonAtPdi = getMoonStateEci(tCur);
     const pdiPosMci = vecSub(lm.posEci, moonAtPdi.positionEciM);
@@ -3077,7 +2999,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       tCur,
       this.propTree,
       {
-        getSec: getCur,
+        getSec: tCur,
         csmStateMci: {
           positionMciM: csmPosMci,
           velocityMciMps: csmVelMci,
@@ -3091,7 +3013,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.hasLiveCsmCompanion = true;
     this.cachedCsmCompanionEnu = handoff.csmCompanion;
 
-    // Power-up Block II LGC (LUMINARY-099-PERILUNE) with ONE-TIME PDI uplink (zero mid-flight writes!)
+    // Still a shortcut: the LGC starts again here with the true state.
     this.descentComputer.resetSwitches(
       POWERED_DESCENT_STAGE.defaultControlMode[this.operationMode]
     );
@@ -3114,7 +3036,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "STAGE",
       "success",
       "HANDOFF 2 — POWERED DESCENT INITIATION (PDI)",
-      `Zero-reset MCI -> Tranquility ENU handoff complete! LGC ${this.descentComputer.rom.name} powered on in P${progId} at alt ${(this.lmVehicle.altitudeM / 1000).toFixed(2)} km, ${(this.lmVehicle.downrangeToTargetM / 1000).toFixed(1)} km East (${Math.round(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg)} kg DPS prop carried).`
+      `Perilune reached. The simulator, not the crew or Mission Control, starts P${progId} and gives the LGC its position and velocity. Alt ${(this.lmVehicle.altitudeM / 1000).toFixed(2)} km, ${(this.lmVehicle.downrangeToTargetM / 1000).toFixed(1)} km East (${Math.round(this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg)} kg DPS prop carried).`
     );
   }
 
@@ -3142,8 +3064,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private observeCislunar(): void {
-    this.cislunarComputer.syncDisplayAlarms();
-    if (this.lmOrbital) return;
+    this.orbitComputer.syncDisplayAlarms();
+    if (this.lmOrbit) return;
 
     const v = this.cislunarStep.state;
     const c = this.cislunarStep.cislunar;
@@ -3289,6 +3211,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       case "DOI_BURN":
       case "DOI_COAST_TO_PDI":
         return "DOI_BURN";
+      case "LM_ORBIT":
+      case "LM_LOST":
+        return "LUNAR_ORBIT";
       default:
         return this.cislunarComputer.readProgramState().phase;
     }
@@ -3312,6 +3237,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.cislunarMode === "CIRCULAR_ORBIT") {
       return this.estimateTimeToUndockingSec();
     }
+    if (this.cislunarMode === "LM_UNDOCKING" && this.doiPlan && this.gearLockedLogged) {
+      return this.doiPlan.tIgnSec - PAD_ENTRY_LEAD_SEC - this.lmOrbitalTimeSec;
+    }
+    if (this.cislunarMode === "DOI_BURN" && this.keyedBurn) {
+      // Kept within the 8x band: the autopilot is flying.
+      return clamp(this.keyedBurn.pad.tIgnSec - this.lmOrbitalTimeSec, 0, PLATFORM_WATCH_SEC);
+    }
     if (this.cislunarMode === "DOI_COAST_TO_PDI" && this.pdiEstimatedTimeSec !== null) {
       return Math.max(0, this.pdiEstimatedTimeSec - this.lmOrbitalTimeSec);
     }
@@ -3327,7 +3259,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private estimateTimeToUndockingSec(): number | null {
     if (!this.doiPlan) return null;
-    return this.doiPlan.tIgnSec - UNDOCK_BEFORE_DOI_SEC - this.cislunarStep.state.missionTimeSec;
+    return (
+      this.doiPlan.tIgnSec - FLIGHT_PLAN.undockBeforeDoiSec - this.cislunarStep.state.missionTimeSec
+    );
   }
 
   private triggerContinuousCallout(id: ContinuousMilestoneCalloutId): void {
@@ -3514,6 +3448,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private buildLmOrbitalVehicleState(): VehicleState6Dof {
     const lm = this.lmOrbital!;
+    const { mass, dps, rcsJets, imu, slosh } = this.lmOrbit!.state;
     const moon = getMoonStateEci(this.lmOrbitalTimeSec);
     const rRel = vecSub(lm.posEci, moon.positionEciM);
     const vRel = vecSub(lm.velEci, moon.velocityEciMps);
@@ -3522,23 +3457,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const uUp = vecNormalize(rRel, [0, 0, 1]);
     const vr = vecDot(vRel, uUp);
     const vh = vecNorm(vecAddScaled(vRel, uUp, -vr));
-    const mass = computeLmMassProperties(
-      this.propTree.lmDpsFuelKg,
-      this.propTree.lmDpsOxKg,
-      this.propTree.lmRcsPropKg,
-      this.perturbations.cgShiftWithBurn
-    );
     const dpsPropTotal = this.propTree.lmDpsFuelKg + this.propTree.lmDpsOxKg;
     const dpsPropInit = LM5_DPS_FUEL_INITIAL_KG + LM5_DPS_OXIDIZER_INITIAL_KG;
-    const mdot =
-      this.doiDpsIgnited && this.doiDpsThrustN > 0
-        ? this.doiDpsThrustN / (DPS_ISP_MAX_SEC * STANDARD_G0)
-        : 0;
-
     return {
       ...this.cislunarStep.state,
       missionTimeSec: this.lmOrbitalTimeSec,
-      getSec: this.lmOrbitalGetSec,
+      getSec: this.lmOrbitalTimeSec,
       positionEnuM: lm.posEci,
       velocityEnuMps: lm.velEci,
       attitude: lm.attitude,
@@ -3556,32 +3480,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         dpsPropellantTotalKg: dpsPropTotal,
         dpsPropellantInitialKg: dpsPropInit,
         dpsPropellantPct: clamp((dpsPropTotal / dpsPropInit) * 100, 0, 100),
-        hoverSecondsRemaining: mdot > 1e-6 ? dpsPropTotal / mdot : 0,
+        hoverSecondsRemaining:
+          dps.massFlowKgPerSec > 1e-6 ? dpsPropTotal / dps.massFlowKgPerSec : 0,
         rcsPropellantKg: this.propTree.lmRcsPropKg,
         rcsPropellantInitialKg: LM5_RCS_PROP_INITIAL_KG,
-        sloshAngleRad: [0, 0],
+        sloshAngleRad: slosh.angleRad,
         lowLevelLight: dpsPropTotal < 400,
       },
-      dps: {
-        armed: true,
-        ignited: this.doiDpsIgnited,
-        throttleCmd: this.doiDpsThrottle,
-        throttleActual: this.doiDpsIgnited ? this.doiDpsThrottle : 0,
-        thrustN: this.doiDpsThrustN,
-        massFlowKgPerSec: mdot,
-        ispSec: this.doiDpsIgnited ? DPS_ISP_MAX_SEC : 0,
-        gimbalPitchRad: 0,
-        gimbalRollRad: 0,
-        gimbalPitchCmdRad: 0,
-        gimbalRollCmdRad: 0,
-        chamberTempK: this.doiDpsIgnited ? 3_050 : 280,
-        exhaustPlumeFactor: this.doiDpsIgnited ? this.doiDpsThrottle : 0,
-      },
-      rcsJets: this.cislunarStep.state.rcsJets.map((jet) =>
-        jet.firing || jet.dutyCycle > 0 || jet.thrustN > 0
-          ? { ...jet, firing: false, dutyCycle: 0, thrustN: 0 }
-          : jet
-      ),
+      dps,
+      rcsJets,
+      imu,
     };
   }
 
@@ -3632,8 +3540,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lmDocked: false,
       dockingRangeM,
       dockingClosureMps,
-      vgoMps:
-        this.cislunarMode === "DOI_BURN" ? Math.max(0, this.doiTargetDvMps - this.doiDvDoneMps) : 0,
+      vgoMps: this.cislunarMode === "DOI_BURN" ? this.descentComputer.readOrbitBurn().vgoMps : 0,
       burnDurationSec: this.doiBurnDurationSec,
       ptcRollActive: false,
       coastIntegratorActive: this.cislunarMode === "DOI_COAST_TO_PDI" && this.timeScale > 16,
@@ -3662,9 +3569,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           ]
         : [...this.cislunarStep.companionBodies];
 
-    const klumpp = this.cislunarComputer.readGuidance(vehicle, cislunar);
-    const dap = this.cislunarComputer.readDap();
-    const { controlMode, input } = this.cislunarComputer.switches;
+    const computer = this.orbitComputer;
+    const klumpp = this.lmOrbit
+      ? this.descentComputer.readOrbitGuidance(vehicle, cislunar, LM_PLATFORM)
+      : this.cislunarComputer.readGuidance(vehicle, cislunar);
+    const dap = computer.readDap();
+    const { controlMode, input } = computer.switches;
     const authority = this.getCislunarLvdcAuthority();
 
     const gimbalMaxRad =
@@ -3705,7 +3615,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       vehicle,
       klumpp,
       dap,
-      agc: this.cislunarComputer.readSnapshot(),
+      agc: computer.readSnapshot(),
       crew: {
         operationMode: this.operationMode,
         stick:

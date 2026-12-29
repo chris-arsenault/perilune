@@ -17,6 +17,9 @@ import {
   buildCislunarAttitude,
   CISLUNAR_CMC_REFSMMAT,
   computeCislunarCmcGimbalAngles,
+  landingSitePlatform,
+  lmBurnAttitude,
+  lmGimbalAngles,
   platformAxes,
   torquePlatform,
   torqueToYAxis,
@@ -58,11 +61,19 @@ const LOI1_PAD_CUTOFF_SEC = 3600;
 /** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
 const MIDDLE_GIMBAL_LIMIT_DEG = 45;
 
+const degrees = (rad: number) => (((rad * RAD_TO_DEG) % 360) + 360) % 360;
+
 /** Gimbal angles that point the engine along `directionEci`: roll, pitch, yaw. */
 function gimbalAnglesDeg(directionEci: Vec3, platform: Mat3): ManeuverPad["gimbalDeg"] {
   const attitude = buildCislunarAttitude(directionEci, platformAxes(platform)[1]);
   const [yaw, pitch, roll] = computeCislunarCmcGimbalAngles(attitude, platform).gimbalAnglesRad;
-  const degrees = (rad: number) => (((rad * RAD_TO_DEG) % 360) + 360) % 360;
+  return [degrees(roll), degrees(pitch), degrees(yaw)];
+}
+
+/** The same for the lunar module, whose platform is aligned with the landing site. */
+function lmGimbalAnglesDeg(directionEci: Vec3): ManeuverPad["gimbalDeg"] {
+  const platform = landingSitePlatform(FLIGHT_PLAN.landingSec);
+  const [roll, pitch, yaw] = lmGimbalAngles(lmBurnAttitude(directionEci, platform), platform);
   return [degrees(roll), degrees(pitch), degrees(yaw)];
 }
 
@@ -84,7 +95,7 @@ type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
 function writePad(burn: BurnId, plan: Solution, platform: Mat3): ManeuverPad {
   const { tIgnSec, deltaVMps, directionEci, burnSec, onTarget, perilune } = plan;
-  // The Saturn flies TLI and the lunar module flies DOI, so neither uses this platform.
+  // The Saturn flies TLI and the lunar module flies DOI, so neither uses the CMC's platform.
   const keyed = burn !== "TLI" && burn !== "DOI";
   const outbound = burn === "MCC2" || burn === "LOI1";
   const next = outbound ? referenceMission().loi1.directionEci : directionEci;
@@ -98,7 +109,8 @@ function writePad(burn: BurnId, plan: Solution, platform: Mat3): ManeuverPad {
     directionEci,
     burnSec,
     ...(torque && { gyroTorqueDeg: torque }),
-    gimbalDeg: gimbalAnglesDeg(directionEci, atBurn),
+    gimbalDeg:
+      burn === "DOI" ? lmGimbalAnglesDeg(directionEci) : gimbalAnglesDeg(directionEci, atBurn),
     onTarget,
     ...(burn === "DOI" &&
       perilune && { perilune: { tSec: perilune.tSec, altitudeM: lunarAltitudeM(perilune) } }),

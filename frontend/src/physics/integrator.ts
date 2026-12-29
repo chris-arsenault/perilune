@@ -89,7 +89,7 @@ export function rk4AverageVec3(k1: Vec3, k2: Vec3, k3: Vec3, k4: Vec3): Vec3 {
 export function rk4StepRigid6Dof(
   y0: Rigid6DofState,
   h: number,
-  evaluate: (state: Rigid6DofState) => Rigid6DofDerivative
+  evaluate: (state: Rigid6DofState, tOffsetSec: number) => Rigid6DofDerivative
 ): Rigid6DofStepResult;
 
 /** Advance a 6-DOF rigid body state coupled with an auxiliary state (e.g. slosh) by step `h` (s). */
@@ -97,7 +97,8 @@ export function rk4StepRigid6Dof<TAux, TAuxDeriv>(
   y0: Rigid6DofState & { readonly aux: TAux },
   h: number,
   evaluate: (
-    state: Rigid6DofState & { readonly aux: TAux }
+    state: Rigid6DofState & { readonly aux: TAux },
+    tOffsetSec: number
   ) => Rigid6DofDerivative & { readonly auxDot: TAuxDeriv },
   auxAdapter: AuxStateAdapter<TAux, TAuxDeriv>
 ): Rigid6DofStepResult & { readonly aux: TAux };
@@ -106,7 +107,8 @@ export function rk4StepRigid6Dof<TAux = undefined, TAuxDeriv = undefined>(
   y0: Rigid6DofState & { readonly aux?: TAux },
   h: number,
   evaluate: (
-    state: Rigid6DofState & { readonly aux: TAux }
+    state: Rigid6DofState & { readonly aux: TAux },
+    tOffsetSec: number
   ) => Rigid6DofDerivative & { readonly auxDot?: TAuxDeriv },
   auxAdapter?: AuxStateAdapter<TAux, TAuxDeriv>
 ): Rigid6DofStepResult & { readonly aux?: TAux } {
@@ -133,10 +135,10 @@ export function rk4StepRigid6Dof<TAux = undefined, TAuxDeriv = undefined>(
     return { pos, vel, quat, omegaBody, aux: undefined as TAux };
   };
 
-  const k1 = evaluate(start);
-  const k2 = evaluate(advance(k1, halfH));
-  const k3 = evaluate(advance(k2, halfH));
-  const k4 = evaluate(advance(k3, h));
+  const k1 = evaluate(start, 0);
+  const k2 = evaluate(advance(k1, halfH), halfH);
+  const k3 = evaluate(advance(k2, halfH), halfH);
+  const k4 = evaluate(advance(k3, h), h);
 
   const state: Rigid6DofState = {
     pos: rk4CombineVec3(y0.pos, k1.posDot, k2.posDot, k3.posDot, k4.posDot, h),

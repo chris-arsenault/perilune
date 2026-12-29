@@ -43,7 +43,6 @@ import { targetEntryCorridor, type EntryPrediction } from "./targeting";
 
 const TLI_LEAD_SEC = 10;
 const LOI_LEAD_SEC = 300;
-const UNDOCK_BEFORE_DOI_SEC = 35;
 const LIFTOFF_LEAD_SEC = 120;
 const TEI_LEAD_SEC = 330;
 const MCC5_LEAD_SEC = 330;
@@ -173,8 +172,8 @@ export function cislunarCheckpoint(preset: CislunarScenarioPreset): CislunarInit
 /** Docked in lunar orbit, shortly before undocking and descent orbit insertion. */
 export function lunarOrbitCheckpoint(): CislunarInitialCondition {
   const plan = referenceMission();
-  const s = coastTo(plan.loi2.cutoff, plan.doi.tIgnSec - UNDOCK_BEFORE_DOI_SEC);
-  return cislunar(s, vecScale(lunarVelocity(s), -1), {
+  const s = coastTo(plan.loi2.cutoff, plan.doi.tIgnSec - FLIGHT_PLAN.undockBeforeDoiSec);
+  return cislunar(s, lunarVelocity(s), {
     ...DOCKED_STACK,
     activeEngine: "NONE",
     spsPropellantKg: spsPropAt(plan.inOrbitKg, plan.stackDryKg),

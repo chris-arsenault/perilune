@@ -13,11 +13,13 @@ import type {
   AgcRomImage,
   AgcSnapshot,
   AgcWaitlistEntry,
+  CislunarTelemetry,
   DapPhasePlaneState,
   DskyKey,
   FlightComputerId,
   GuidancePhase,
   KlumppState,
+  Mat3,
   SimScenarioPreset,
   Vec3,
   VehicleState6Dof,
@@ -29,6 +31,8 @@ import {
   ExecutiveMonitor,
   readGuidance,
   readNavigation,
+  readOrbitBurn,
+  readOrbitGuidance,
   readProgramState,
   readWaitlist,
 } from "./agcDownlink";
@@ -243,6 +247,37 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
     this.cpu.advanceMcts(250); // GOJAM
     this.resetTelemetryMonitors();
     return this.readProgramState();
+  }
+
+  /**
+   * Switch on in lunar orbit, idling in P00. It is given the time and nothing else: position,
+   * velocity and burn data are not aboard until someone enters them.
+   */
+  public powerUpInOrbit(vehicle: VehicleState6Dof): void {
+    this.latchedRestartCount = 0;
+    this.cpu.loadRom(this.rom);
+    this.cpu.runClockOnly(vehicle.missionTimeSec);
+    this.io.pushSensors(vehicle, [0, 0, 0]);
+    this.cpu.advanceMcts(2_000);
+    this.resetTelemetryMonitors();
+  }
+
+  /** Keep the mission clock counting through a coast too long to run instructions for. */
+  public runClockOnly(seconds: number): void {
+    this.cpu.runClockOnly(seconds);
+  }
+
+  public readOrbitBurn(): ReturnType<typeof readOrbitBurn> {
+    return readOrbitBurn(this.cpu);
+  }
+
+  public readOrbitGuidance(
+    vehicle: VehicleState6Dof,
+    moon: Pick<CislunarTelemetry, "moonPositionEciM" | "moonVelocityEciMps">,
+    platform: Mat3
+  ): KlumppState {
+    const { moonPositionEciM, moonVelocityEciMps } = moon;
+    return readOrbitGuidance(this.cpu, vehicle, moonPositionEciM, moonVelocityEciMps, platform);
   }
 
   public readActuators(): LmActuatorCommand {

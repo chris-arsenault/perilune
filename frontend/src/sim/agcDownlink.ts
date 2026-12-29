@@ -5,6 +5,7 @@
 
 import { AgcAddr, fromAgc15, fromAgcDP, type AgcCpu } from "../agc";
 import {
+  AGC_PIPA_PULSE_MPS,
   AgcChannelIds,
   MOON_RADIUS,
   RAD_TO_DEG,
@@ -12,6 +13,7 @@ import {
   type AgcWaitlistEntry,
   type GuidancePhase,
   type KlumppState,
+  type Mat3,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
@@ -24,7 +26,16 @@ import {
   IDLE_LOOP_MCT,
   RADAR_CTRL_BITS,
 } from "../fsw";
-import { cduAnglesToQuat, clamp, getLocalUpUnitEnu, getSurfaceEnuZ, vecDistance } from "../physics";
+import {
+  cduAnglesToQuat,
+  clamp,
+  getLocalUpUnitEnu,
+  getSurfaceEnuZ,
+  mat3Transpose,
+  quatRotateVec,
+  vecDistance,
+  vecScale,
+} from "../physics";
 import {
   AgcDapRecorder,
   AgcExecutiveMonitor,
@@ -79,6 +90,11 @@ const LUMINARY_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
 /** Map AGC `PROG_ID` integer to `GuidancePhase` enum. */
 export function programToPhase(progId: number): GuidancePhase {
   switch (progId) {
+    case 0:
+    case 30:
+      return "LUNAR_ORBIT";
+    case 40:
+      return "DOI_BURN";
     case 12:
       return "ASCENT_BURN";
     case 32:
@@ -110,6 +126,9 @@ export function programToPhase(progId: number): GuidancePhase {
 /** Map AGC `PROG_ID` integer to valid `KlumppState["program"]` union. */
 function clampProgramId(progId: number): KlumppState["program"] {
   if (
+    progId === 0 ||
+    progId === 30 ||
+    progId === 40 ||
     progId === 11 ||
     progId === 12 ||
     progId === 15 ||
@@ -268,6 +287,58 @@ export function readGuidance(
     lpdTargetEnuM,
     redesignationOffsetEnuM: [lpdEast, lpdNorth],
     attitudeErrorDeg: [rollErrDeg, pitchErrDeg, yawErrDeg],
+  };
+}
+
+/** Velocity still to be gained and gained so far in the P40 burn, as the LGC counts it (m/s). */
+export function readOrbitBurn(cpu: AgcCpu): { vgoMps: number; gainedMps: number } {
+  const e = cpu.memory.erasable;
+  const vgo = fromAgcDP(e[FSW_ERASABLE.VG_HI], e[FSW_ERASABLE.VG_LO]);
+  return {
+    vgoMps: Math.max(0, vgo * AGC_PIPA_PULSE_MPS),
+    gainedMps: fromAgc15(e[FSW_ERASABLE.BURN_DV]) * AGC_PIPA_PULSE_MPS,
+  };
+}
+
+/** P00, P30 and P40 in lunar orbit, on inertial axes. `platform` turns those into platform axes. */
+export function readOrbitGuidance(
+  cpu: AgcCpu,
+  vehicle: VehicleState6Dof,
+  moonPositionEciM: Vec3,
+  moonVelocityEciMps: Vec3,
+  platform: Mat3
+): KlumppState {
+  const e = cpu.memory.erasable;
+  const commandedAttitude = cduAnglesToQuat(
+    [
+      cduWordToRad(e[FSW_ERASABLE.CDUX_CMD]),
+      cduWordToRad(e[FSW_ERASABLE.CDUY_CMD]),
+      cduWordToRad(e[FSW_ERASABLE.CDUZ_CMD]),
+    ],
+    mat3Transpose(platform)
+  );
+  const commandedThrustEnuN = vecScale(
+    quatRotateVec(commandedAttitude, [0, 0, 1]),
+    vehicle.dps.thrustN
+  );
+  const errorDeg = (addr: number) => fromAgc15(e[addr]) / FSW_SCALES.CDU_LSB_PER_DEG;
+  return {
+    program: clampProgramId(fromAgc15(e[FSW_ERASABLE.PROG_ID])),
+    tgoSec: Math.max(0, fromAgc15(e[FSW_ERASABLE.TGO_SEC])),
+    targetPosEnuM: moonPositionEciM,
+    targetVelEnuMps: moonVelocityEciMps,
+    commandedAccelEnuMps2: vecScale(commandedThrustEnuN, 1 / vehicle.mass.totalMassKg),
+    commandedThrustEnuN,
+    commandedAttitude,
+    commandedThrottle: fromAgc15(e[FSW_ERASABLE.THROT_CMD]) / FSW_SCALES.THROT_MAX_WORD,
+    lpdAngleDeg: 0,
+    lpdTargetEnuM: moonPositionEciM,
+    redesignationOffsetEnuM: [0, 0],
+    attitudeErrorDeg: [
+      errorDeg(FSW_ERASABLE.DAP_ERR_X),
+      errorDeg(FSW_ERASABLE.DAP_ERR_Y),
+      errorDeg(FSW_ERASABLE.DAP_ERR_Z),
+    ],
   };
 }
 

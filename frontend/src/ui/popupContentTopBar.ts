@@ -1505,7 +1505,7 @@ export function buildPresetPopup(
     },
     LUNAR_ORBIT_DOI: {
       title: "LUNAR ORBIT → UNDOCK & DOI",
-      what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit ready for LM-5 Eagle undocking from CSM-107 Columbia, landing gear deployment, DOI burn, seamless Powered Descent, lunar ascent & docking, far-side TEI, reentry, and Pacific splashdown.",
+      what: "Jump-in continuous checkpoint in circular 110 km retrograde lunar orbit: LM-5 Eagle undocks from CSM-107 Columbia and unfolds its landing gear, the crew keys the DOI PAD into the LGC, and the LGC flies the burn. Then seamless Powered Descent, lunar ascent & docking, far-side TEI, reentry, and Pacific splashdown.",
       read: "Watch Columbia remain overhead in 110 km orbit as Eagle deploys its landing gear, lowers perilune to 15.2 km, lands at Tranquility Base, lifts off to re-dock, and returns home to the Pacific.",
       start: "110 km Lunar Orbit · Undock, DOI → Landing → Ascent → Return",
     },

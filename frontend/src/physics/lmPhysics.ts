@@ -59,6 +59,7 @@ import {
   LM5_DPS_OXIDIZER_INITIAL_KG,
   LM5_DPS_PROP_INITIAL_KG,
   LM5_RCS_PROP_INITIAL_KG,
+  type SloshDerivative,
   type SloshState,
 } from "./massProperties";
 import {
@@ -154,12 +155,7 @@ export interface PhysicsStepResult {
   radar: LandingRadarState;
 }
 
-interface SloshDerivative {
-  readonly angleDotRadPerSec: readonly [number, number];
-  readonly rateDotRadPerSec2: readonly [number, number];
-}
-
-const SLOSH_AUX_ADAPTER: AuxStateAdapter<SloshState, SloshDerivative> = {
+export const SLOSH_AUX_ADAPTER: AuxStateAdapter<SloshState, SloshDerivative> = {
   advance: (base, deriv, dt) => ({
     angleRad: [
       base.angleRad[0] + deriv.angleDotRadPerSec[0] * dt,

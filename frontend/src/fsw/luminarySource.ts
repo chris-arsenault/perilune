@@ -24,6 +24,8 @@
  * - Switched Fixed Bank `0o07`: `DSKYMON` (`T4RUPT` Channel `0o10` relay word & Channel
  *   `0o11` caution/status lamp driver) & `KEYPROC` (`KEYRUPT1` keypad state machine for
  *   `V37E 66E`, `V06N68E`, `V16N64E`, `KEY_REL`, `RSET`, `CLR`).
+ * - Switched Fixed Bank `0o11`: `LOADPROC` (`V25` data loads) & `P40DPS` (`P00`, `P30`, `P40` in
+ *   lunar orbit: descent orbit insertion on the computer's own clock and accelerometers).
  *
  * Fixed-Point Scaling Table:
  * - Position `NAV_RX/RY/RZ`, `NAV_DOWNR` (DP 28-bit): `±524,288 m` (`2^19 m`).
@@ -44,6 +46,12 @@
 
 import { assembleAgc, toAgc15, toAgc15Frac, toAgcDP } from "../agc";
 import type { AgcRomImage } from "../contracts";
+import {
+  IGNITION_COUNTDOWN_SOURCE,
+  KEYED_BURN_ABS_SOURCE,
+  KEYED_BURN_CONSTANTS_SOURCE,
+  loadProcSource,
+} from "./keyedBurnSource";
 
 /** Exact fixed-point scaling constants shared between `.agc` FSW and telemetry bridge. */
 export const FSW_SCALES = {
@@ -313,6 +321,45 @@ export const FSW_ERASABLE = {
   NAV_CATCHUP: 0o0327, // navigation cycles owed after a restart or a refused SERVICER
   DAP_DB: 0o0330, // active DAP deadband (CDU LSB)
   DAP_WMAX: 0o0331, // active DAP coast rate limit (CDU LSB/tick)
+
+  // Orbital burns: keyed data (V25) and P30 / P40
+  DSKY_R1H: 0o0332, // High words of R1..R3 while five-digit data is keyed in
+  DSKY_R2H: 0o0333,
+  DSKY_R3H: 0o0334,
+  I_D5HI: 0o0335, // High word handed to DEC_5DIG
+  LD_IDX: 0o0336, // Register being keyed (0..2)
+  LD_CNT: 0o0337, // Digits keyed so far
+  LD_SIGN: 0o0340, // 1 plus, 2 minus
+  LD_HI: 0o0341, // First three digits
+  LD_LO: 0o0342, // Last two digits
+  LD_DPH: 0o0343, // Keyed value (DP)
+  LD_DPL: 0o0344,
+  LD_VH1: 0o0345, // Completed registers, first three digits
+  LD_VH2: 0o0346,
+  LD_VH3: 0o0347,
+  LD_VL1: 0o0350, // Completed registers, last two digits
+  LD_VL2: 0o0351,
+  LD_VL3: 0o0352,
+  LD_VS1: 0o0353, // Sign of each completed register
+  LD_VS2: 0o0354,
+  LD_VS3: 0o0355,
+  EXT_TIG_HI: 0o0356, // Keyed ignition time (DP, cs)
+  EXT_TIG_LO: 0o0357,
+  EXT_CDUX: 0o0360, // Keyed burn attitude
+  EXT_CDUY: 0o0361,
+  EXT_CDUZ: 0o0362,
+  EXT_VG_HI: 0o0363, // Keyed velocity to be gained (DP PIPA pulses)
+  EXT_VG_LO: 0o0364,
+  HAVE_TIG: 0o0365, // Which PAD entries are in
+  HAVE_ATT: 0o0366,
+  HAVE_VG: 0o0367,
+  PX_T_HI: 0o0370, // Time to ignition (DP, cs)
+  PX_T_LO: 0o0371,
+  E_HUND: 0o0372,
+  VG_HI: 0o0373, // Velocity still to be gained (DP PIPA pulses)
+  VG_LO: 0o0374,
+  TGO_SEC: 0o0375, // Time to ignition, then to cutoff (s)
+  BURN_DV: 0o0376, // Velocity gained this burn (PIPA pulses)
 } as const;
 
 /** Executive resource pools (Luminary: 8 core sets, 5 VAC areas). */
@@ -333,6 +380,9 @@ export const DAP_LAW = {
   LINEAR: 5,
   QUAD_DIV: 3,
 } as const;
+
+/** Descent engine throttle P40 uses for descent orbit insertion. */
+export const DOI_THROTTLE_FRACTION = 0.4;
 
 /** Encode a meter coordinate into AGC DP pair `[hi, lo]` (`±524,288 m`). */
 export function metersToAgcPosDP(meters: number): [number, number] {
@@ -508,6 +558,8 @@ GOJAM_INIT:
         TS      E_TEN
         CA      K_EIGHT
         TS      E_EIGHT
+        CA      K_HUND
+        TS      E_HUND
         # Power Landing Radar with active antenna position (Pos 1 or Pos 2)
         CA      RADAR_POS_C
         AD      K_ONE                   # Bit 0 = LR POWER ON
@@ -575,6 +627,13 @@ EXEC_NO_JOB:
         RELINT
         TCF     DUMMYJOB
 EXEC_RUN_SERV:
+        # P00, P30 and P40 fly in orbit, without the landing navigation and guidance
+        CA      PROG_ID
+        BZF     EXEC_ORBIT
+        AD      KM_30
+        BZF     EXEC_ORBIT
+        AD      KM_TEN
+        BZF     EXEC_ORBIT
         # Dispatch SERVICER Phase 1: Navigation & Radar Blending (Bank 04)
         CA      BB_BANK04
         TS      FB
@@ -597,6 +656,12 @@ EXEC_GUID:
         CA      BB_BANK10
         TS      FB
         TC      KLOUT_ENTRY
+        TCF     EXEC_END_SERV
+EXEC_ORBIT:
+        CA      BB_BANK11
+        TS      FB
+        TC      P40D_ENTRY
+EXEC_END_SERV:
         INCR    SERV_CNT
         # ENDOFJOB: return this job's core set and VAC area
         CA      KM_ONE
@@ -758,9 +823,18 @@ ISR_KEY1:
         XCH     ARUPT
         LXCH    LRUPT
         QXCH    QRUPT
+        CA      KEY_MODE
+        AD      KM_FOUR
+        BZF     KEY1_LOAD               # A V25 data load is taking the keys
         CA      BB_BANK07
         TS      FB
         TC      KEYPROC_ENTRY
+        TCF     KEY1_DONE
+KEY1_LOAD:
+        CA      BB_BANK11
+        TS      FB
+        TC      LOADPROC_ENTRY
+KEY1_DONE:
         QXCH    QRUPT
         LXCH    LRUPT
         XCH     ARUPT
@@ -785,12 +859,17 @@ BB_BANK05:      BBCON   05
 BB_BANK06:      BBCON   06
 BB_BANK07:      BBCON   07
 BB_BANK10:      BBCON   10
+BB_BANK11:      BBCON   11
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
 K_FIVE:         DEC     5
 K_EIGHT:        DEC     8
 K_NINE:         DEC     9
 K_TEN:          DEC     10
+K_HUND:         DEC     100
+KM_FOUR:        DEC     -4
+KM_TEN:         DEC     -10
+KM_30:          DEC     -30
 KM_VAC_LIM:     DEC     ${1 - EXEC_LIMITS.VAC_AREAS}
 KM_CORE_LIM:    DEC     ${1 - EXEC_LIMITS.CORE_SETS}
 KM_V16:         DEC     -16
@@ -3159,10 +3238,13 @@ DAPEXEC_ENTRY:
 DAP_FIRST_INIT:
         CA      CDUX
         TS      CDUX_PREV
+        TS      CDUX_CMD                # Hold the attitude found at power-up
         CA      CDUY
         TS      CDUY_PREV
+        TS      CDUY_CMD
         CA      CDUZ
         TS      CDUZ_PREV
+        TS      CDUZ_CMD
         CA      D_ONE
         TS      DAP_INIT_OK
         TCF     DAP_OFF
@@ -3940,6 +4022,8 @@ DSKYMON_ENTRY:
         TC      OCT_5DIG
         TCF     DM_R1_EMIT
 DM_R1_DEC:
+        CA      DSKY_R1H
+        TS      I_D5HI
         CA      DSKY_R1
         TC      DEC_5DIG
 DM_R1_EMIT:
@@ -3982,6 +4066,8 @@ DM_R1M_WR:
         WRITE   CHAN_DSKY_OUT
 
         # 5. Register R2 (Relays 5, 4) & R2d5/R3d1 (Relay 3)
+        CA      DSKY_R2H
+        TS      I_D5HI
         CA      DSKY_R2
         TC      DEC_5DIG
         # Relay 5: R2 plus sign + digits 1, 2
@@ -4022,6 +4108,8 @@ DM_R2M_WR:
         TS      I_TMP6
 
         # 6. Register R3 (Relays 3, 2, 1)
+        CA      DSKY_R3H
+        TS      I_D5HI
         CA      DSKY_R3
         TC      DEC_5DIG
         # Relay 3: R3 plus sign + R2 digit 5 (left) + R3 digit 1 (right)
@@ -4091,6 +4179,13 @@ DSKY_LAMPS_SUB:
         CA      Y_REL12
         TS      I_TMP0
         # Radar ALT/VEL lamps ON when radar unlocked (Channel 0o33 active-low = 1!)
+        # In orbit (P00, P30, P40) the landing radar is not in use, so its lamps stay off
+        CA      PROG_ID
+        BZF     DM_VEL_OFF
+        AD      YM_P30
+        BZF     DM_VEL_OFF
+        AD      YM_TEN
+        BZF     DM_VEL_OFF
         READ    CHAN_RADAR_DATA
         TS      I_TMP1
         MASK    Y_BIT0                  # RANGE_GOOD = 1 => ALT lamp ON
@@ -4205,7 +4300,7 @@ D5_ZERO:
         TS      I_SIGN
 D5_LOOP:
         # Extract 5 digits right-to-left (I_D4 .. I_D0) via DV E_TEN
-        CA      ZERO
+        CA      I_D5HI
         LXCH    I_TMP2
         DV      E_TEN
         TS      I_TMP2
@@ -4453,6 +4548,12 @@ KP_START_V37:
         TCF     KP_REFRESH
 
 KP_COMMIT_PROG:
+        CA      PROG_ID
+        BZF     KP_ORBIT_PROG
+        AD      YM_P30
+        BZF     KP_ORBIT_PROG
+        AD      YM_TEN
+        BZF     KP_ORBIT_PROG
         # Validate program in {12, 32, 33, 34, 35, 63, 64, 65, 66, 68}
         CA      KEY_BUF
         AD      YM_P12
@@ -4484,7 +4585,26 @@ KP_COMMIT_PROG:
         CA      KEY_BUF
         AD      YM_P68
         BZF     KP_SET_PROG
-        # Invalid program -> light OPR ERR
+        TCF     KP_ERROR
+KP_ORBIT_PROG:
+        # Orbital programs {00, 30, 40}, but not while the engine burns
+        CA      DPS_IGN_FLG
+        BZF     KP_ORBIT_SEL
+        TCF     KP_ERROR
+KP_ORBIT_SEL:
+        CA      KEY_BUF
+        BZF     KP_SET_PROG
+        AD      YM_P30
+        BZF     KP_SET_PROG
+        AD      YM_TEN
+        BZF     KP_ORBIT_P40
+        TCF     KP_ERROR
+KP_ORBIT_P40:
+        CA      PROG_ID
+        AD      YM_P30
+        BZF     KP_SET_PROG             # P40 flies the burn loaded in P30
+KP_ERROR:
+        # Not allowed here -> light OPR ERR
         CA      Y_ONE
         TS      DSKY_OPRERR
         CA      ZERO
@@ -4506,7 +4626,60 @@ KP_SET_PROG:
         TS      DSKY_NOUN
         TCF     KP_REFRESH
 
+KP_START_V25:
+        # Data is loaded in P30 only
+        CA      PROG_ID
+        AD      YM_P30
+        BZF     KP_LOAD
+        TCF     KP_ERROR
+KP_LOAD:
+        CA      Y_FOUR
+        TS      KEY_MODE
+        CA      Y_ONE
+        TS      DSKY_FLASH
+        CA      ZERO
+        TS      DSKY_OPRERR
+        TS      LD_IDX
+        TS      LD_CNT
+        TS      LD_SIGN
+        TS      LD_HI
+        TS      LD_LO
+        TS      DSKY_R1
+        TS      DSKY_R2
+        TS      DSKY_R3
+        TCF     KP_REFRESH
+
+KP_START_V49:
+        # Turn to the attitude loaded with V25 N22
+        CA      PROG_ID
+        AD      YM_P30
+        BZF     KP_V49_ATT
+        TCF     KP_ERROR
+KP_V49_ATT:
+        CA      HAVE_ATT
+        BZF     KP_ERROR
+        CA      EXT_CDUX
+        TS      CDUX_CMD
+        CA      EXT_CDUY
+        TS      CDUY_CMD
+        CA      EXT_CDUZ
+        TS      CDUZ_CMD
+        CA      ZERO
+        TS      HAVE_ATT
+        TS      KEY_MODE
+        TS      DSKY_FLASH
+        TS      DSKY_OPRERR
+        CA      DISP_VERB
+        TS      DSKY_VERB
+        TCF     KP_REFRESH
+
 KP_COMMIT_VN:
+        CA      DSKY_VERB
+        AD      YM_V25
+        BZF     KP_START_V25
+        CA      DSKY_VERB
+        AD      YM_V49
+        BZF     KP_START_V49
         # Update active monitor VERB/NOUN (e.g. V06N68E, V16N64E)
         CA      DSKY_VERB
         TS      DISP_VERB
@@ -4551,9 +4724,14 @@ YM_TWO:         DEC     -2
 Y_THREE:        DEC     3
 YM_THREE:       DEC     -3
 YM_NINE:        DEC     -9
+Y_FOUR:         DEC     4
 Y_TEN:          DEC     10
+YM_TEN:         DEC     -10
+YM_V25:         DEC     -25
 YM_V37:         DEC     -37
+YM_V49:         DEC     -49
 YM_P12:         DEC     -12
+YM_P30:         DEC     -30
 YM_P32:         DEC     -32
 YM_P33:         DEC     -33
 YM_P34:         DEC     -34
@@ -4833,6 +5011,153 @@ OM_NOUN76:      DEC     -76
 OM_NOUN81:      DEC     -81
 O_CH14_ON:      OCT     30000
 O_MODE_MASK:    OCT     00014
+
+# ==============================================================================
+# BANK 11 (SWITCHED 0o2000..0o3777): V25 DATA LOADS & P40 WITH THE DESCENT ENGINE
+# ==============================================================================
+        BANK    11
+        SETLOC  2000
+
+${loadProcSource(["EXT_CDUX", "EXT_CDUY", "EXT_CDUZ"])}
+# ---- P00, P30 and P40 in lunar orbit: every 200 ms, main thread ----
+        ROUTINE P40DPS
+P40D_ENTRY:
+        QXCH    M_RET1
+        INHINT
+        CA      ZERO
+        TS      NAV_CATCHUP             # No landing navigation to catch up on
+        XCH     PIPAX
+        CA      ZERO
+        XCH     PIPAY
+        CA      ZERO
+        XCH     PIPAZ                   # Thrust axis
+        TS      M_PZ
+        RELINT
+        CA      PROG_ID
+        AD      PM_40
+        BZF     PD_P40
+        CA      ZERO
+        TS      TGO_SEC
+        TCF     PX_EXIT
+
+PD_P40:
+        READ    CHAN_MODE_FLAGS
+        MASK    P_BIT_STOP
+        BZF     PX_END                  # Crew stopped the burn
+        CA      DPS_IGN_FLG
+        BZF     PD_SLEW
+        TCF     PD_BURN
+
+PD_SLEW:
+        CA      HAVE_TIG
+        BZF     PX_REFUSE
+        CA      HAVE_ATT
+        BZF     PX_REFUSE
+        CA      HAVE_VG
+        BZF     PX_REFUSE
+        CA      EXT_CDUX
+        TS      CDUX_CMD
+        CA      EXT_CDUY
+        TS      CDUY_CMD
+        CA      EXT_CDUZ
+        TS      CDUZ_CMD
+        CA      EXT_VG_HI
+        TS      VG_HI
+        CA      EXT_VG_LO
+        TS      VG_LO
+        CA      ZERO
+        TS      BURN_DV
+
+${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
+        CA      P_ONE
+        TS      DPS_IGN_FLG
+        CA      P_THROT_DOI
+        TCF     PD_THROT
+
+PD_BURN:
+        CA      M_PZ
+        ADS     BURN_DV
+        CA      ZERO
+        TS      M_DP0
+        CS      M_PZ
+        TS      M_DP0 + 1
+        DXCH    M_DP0
+        DAS     VG_HI
+        CA      VG_HI
+        BZMF    PD_CHK_LO
+        TCF     PD_FULL
+PD_CHK_LO:
+        CA      VG_LO
+        AD      PM_ONE                  # The engine's tail-off gives the last pulse
+        BZMF    PX_END
+        AD      PM_24
+        BZMF    PD_FINE
+PD_FULL:
+        CA      P_THROT_DOI
+        TCF     PD_THROT
+PD_FINE:
+        CA      P_THROT_MIN             # Last 1.5 m/s at minimum thrust
+PD_THROT:
+        TS      THROT_CMD
+        AD      P_CH14_ON
+        WRITE   CHAN_DPS_THROTTLE
+        CA      VG_LO
+        MP      P_K_TGO
+        TS      TGO_SEC
+        TCF     PX_EXIT
+
+PX_REFUSE:
+        CA      P_ALM_1703              # No usable ignition: too late, not pointed, or data missing
+        TS      LAST_ALARM
+PX_END:
+        CA      ZERO
+        TS      DPS_IGN_FLG
+        TS      THROT_CMD
+        TS      TGO_SEC
+        TS      HAVE_TIG
+        TS      HAVE_ATT
+        TS      HAVE_VG
+        TS      PROG_ID
+        WRITE   CHAN_DPS_THROTTLE
+
+PX_EXIT:
+        # Leave the registers alone while data is being keyed in
+        CA      KEY_MODE
+        AD      PM_FOUR
+        BZF     PD_RET
+        CA      DISP_NOUN
+        AD      PM_40
+        BZF     PD_N40
+        CA      ZERO
+        TS      DSKY_R1
+        TS      DSKY_R2
+        TS      DSKY_R3
+        TCF     PD_RET
+PD_N40:
+        # N40: time to go (s), velocity to be gained and velocity gained (m/s)
+        CA      TGO_SEC
+        TS      DSKY_R1
+        CA      VG_LO
+        MP      P_K_MPS
+        TS      DSKY_R2
+        CA      BURN_DV
+        MP      P_K_MPS
+        TS      DSKY_R3
+PD_RET:
+        QXCH    M_RET1
+        RETURN
+
+${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}
+PM_FOUR:        DEC     -4
+PM_24:          DEC     -24
+PM_40:          DEC     -40
+P_THROT_DOI:    DEC     ${Math.round(DOI_THROTTLE_FRACTION * 4095)}
+P_THROT_MIN:    DEC     410
+P_CH14_ON:      OCT     30000           # Engine armed and on
+P_K_TGO:        DEC     812             # 0.0585 m/s per pulse / 1.18 m/s^2, x 16384
+P_K_MPS:        DEC     958             # 0.0585 m/s per pulse, x 16384
+P_BIT_STOP:     OCT     00002
+P_ALM_1703:     OCT     01703
 `;
 
 let cachedRom: AgcRomImage | null = null;

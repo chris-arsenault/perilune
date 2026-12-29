@@ -47,6 +47,7 @@ import {
   computeGimbaledNozzleExitBodyM,
   createDefaultLmGeometryState,
   type LmGeometryState,
+  pushLmRcsPlumes,
 } from "./lmGeometry";
 import { addSolidBox, addSolidFrustum, applyGimbalRotation, pushWireFrustumZ } from "./primitives";
 
@@ -1422,6 +1423,12 @@ export function pushCislunarPlumes(
         10
       );
     }
+  }
+
+  // Once Eagle flies on its own, the jets are its own
+  if (lmInfo.primaryIsLm) {
+    pushLmRcsPlumes(plumeBatch, vehicle.rcsJets, structOriginVehRel, att, cameraPosRelM, nowMs);
+    return;
   }
 
   // 16-jet Service Module RCS vernier thruster plumes (crisp ice-white cones)

@@ -15,6 +15,8 @@ function checkpointEntry(): EntryState {
   return { posEciM: s.positionEciM, velEciMps: s.velocityEciMps };
 }
 
+const AS_PLANNED = { density: 1, lift: 1, drag: 1 };
+
 describe("the CMC flies the entry from its own navigation", () => {
   it("reaches the ship from the planned entry", () => {
     const flight = flyEntry(checkpointEntry());
@@ -55,6 +57,25 @@ describe("the CMC flies the entry from its own navigation", () => {
       const flight = flyEntry(planned, { dtSec: 0.05, dispersion });
       expect(flight.missM).toBeLessThan(5_000);
       expect(flight.peakG).toBeLessThan(9);
+    },
+    180_000
+  );
+
+  it.each([
+    ["-7.5 degrees", -7.5, 2_778_000, AS_PLANNED],
+    [
+      "-6.9 degrees with thick air and little lift",
+      -6.9,
+      2_778_000,
+      { ...AS_PLANNED, density: 1.2, lift: 0.8 },
+    ],
+    ["3,500 km out", -6.48, 3_500_000, AS_PLANNED],
+  ])(
+    "lifts up early enough to keep the load survivable from %s",
+    (_, angleDeg, rangeM, dispersion) => {
+      const flight = flyEntry(entryAt(angleDeg, rangeM), { dtSec: 0.05, dispersion });
+      expect(flight.splashedDown).toBe(true);
+      expect(flight.peakG).toBeLessThan(12);
     },
     180_000
   );

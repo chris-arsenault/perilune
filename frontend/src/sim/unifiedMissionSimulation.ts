@@ -1580,6 +1580,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
   }
 
+  protected override engineStopReleases(): boolean {
+    return this.activeLeg === "DESCENT" || this.activeLeg === "ASCENT";
+  }
+
   protected override handleStageCommand(cmd: StageSpecificCommand, by: CrewKeypress["by"]): void {
     if (cmd.type === "SEPARATE_SM") return this.throwSeparationSwitch(by);
     if (this.activeLeg !== "DESCENT") return;
@@ -4192,6 +4196,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             ? dapEquivalentStick(dap)
             : { pitch: input.pitchRateCmd, roll: input.rollRateCmd, yaw: input.yawRateCmd },
         lastKeypress: this.lastKeypress,
+        engineStopLatched: input.engineStop,
       },
       events: this.eventRecorder.getEvents(),
       activeCrewCallout: null,
@@ -4360,7 +4365,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       controlMode,
       perturbations: this.perturbations,
       vehicle,
-      klumpp: this.descentComputer.readGuidance(vehicle, this.perturbations.boulderFieldAtLanding),
+      klumpp: {
+        ...this.descentComputer.readGuidance(vehicle, this.perturbations.boulderFieldAtLanding),
+        tgoSec: leg.timeToGoSec,
+      },
       dap,
       agc: this.descentComputer.readSnapshot(),
       crew: {
@@ -4371,6 +4379,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             ? dapEquivalentStick(dap)
             : { pitch: input.pitchRateCmd, roll: input.rollRateCmd, yaw: input.yawRateCmd },
         lastKeypress: this.lastKeypress,
+        engineStopLatched: input.engineStop,
       },
       events: this.eventRecorder.getEvents(),
       activeCrewCallout: leg.callout,

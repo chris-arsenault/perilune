@@ -876,7 +876,14 @@ export function buildLpdOffsetPopup(offsetE: number, offsetN: number): PopupCont
 }
 
 export function buildManualActionPopup(
-  kind: "ROD_MINUS" | "ROD_PLUS" | "ENGAGE_P66" | "ENGINE_STOP" | "SEPARATE_SM" | ControlMode,
+  kind:
+    | "ROD_MINUS"
+    | "ROD_PLUS"
+    | "ENGAGE_P66"
+    | "ENGINE_STOP"
+    | "RELEASE_STOP"
+    | "SEPARATE_SM"
+    | ControlMode,
   currentMode: ControlMode,
   stageId: MissionStageId = "POWERED_DESCENT",
   smJettisoned = false
@@ -922,6 +929,19 @@ export function buildManualActionPopup(
       now: "ARMED",
       means:
         "Leaves CM-107 on its own batteries and 12 CM-RCS jets. The SPS main engine goes with the Service Module.",
+      tone: "crimson",
+    };
+  }
+  if (kind === "RELEASE_STOP") {
+    return {
+      category: "CONTROL",
+      title: "RELEASE ENGINE STOP",
+      badge: { label: "PRESSED", tone: "crimson" },
+      what: "The ENGINE STOP button is latched in. While it is, the computer ends every burn at once, whether of the engine or of the jets.",
+      howToRead: "Press it again to let it out before the next burn.",
+      now: "PRESSED",
+      means:
+        "Letting it out does not light the engine again. The computer has to start a new burn.",
       tone: "crimson",
     };
   }

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { DEFAULT_PERTURBATIONS } from "../contracts";
 import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2560,6 +2561,36 @@ describe("Saturn V Launch Stage UI & Explanatory Popups", () => {
     expect(cislunar.halfLabel).toBe("25 Mm");
     expect(cislunar.widthPx).toBeGreaterThanOrEqual(64);
     expect(cislunar.widthPx).toBeLessThanOrEqual(148);
+  });
+
+  it("lets ENGINE STOP out again once it is pressed", () => {
+    const onCommand = vi.fn();
+    for (const latched of [false, true]) {
+      act(() => {
+        root.render(
+          <ObservatoryPopupProvider openDelayMs={0}>
+            <ControlPanel
+              operationMode="MANUAL"
+              controlMode="PGNS_AUTO"
+              perturbations={DEFAULT_PERTURBATIONS}
+              stick={null}
+              dps={null}
+              klumpp={null}
+              stageId="LUNAR_ASCENT_RENDEZVOUS"
+              engineStopLatched={latched}
+              onCommand={onCommand}
+            />
+          </ObservatoryPopupProvider>
+        );
+      });
+      const button = container.querySelector<HTMLButtonElement>('[data-testid="btn-engine-stop"]')!;
+      expect(button.textContent).toBe(latched ? "RELEASE STOP" : "ENG STOP");
+      act(() => button.click());
+    }
+    expect(onCommand.mock.calls.map(([command]) => command)).toEqual([
+      { type: "ENGINE_STOP" },
+      { type: "ENGINE_STOP", pressed: false },
+    ]);
   });
 
   it("ControlPanel capability-gates LM-only DPS/ROD/LPD/P66 controls and perturbations by stage", () => {

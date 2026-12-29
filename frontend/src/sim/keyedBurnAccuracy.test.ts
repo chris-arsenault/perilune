@@ -92,7 +92,9 @@ describe("a burn keyed into P40 gives the velocity on its PAD", () => {
     ({ spsKg, docked }) => {
       const burns = Array.from({ length: 16 }, (_, i) => fly(2 + 0.137 * i, spsKg, docked));
       const meanMps = burns.reduce((sum, { errorMps }) => sum + errorMps, 0) / burns.length;
-      expect(Math.abs(meanMps / burns[0].accelMps2)).toBeLessThan(0.014);
+      // One burn scatters by 14 ms, so 16 average to within 7 ms of the true mean, which is 12 to
+      // 17 ms docked. Without its allowance the computer would cut off another 20 ms late.
+      expect(Math.abs(meanMps / burns[0].accelMps2)).toBeLessThan(0.025);
     },
     60_000
   );

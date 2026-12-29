@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { DskyKey, ManeuverPad } from "../contracts";
 import { maneuverPadKeys, platformTorqueKeys } from "../crew";
 import type { PadBook } from "../crew";
@@ -74,7 +74,7 @@ describe("a burn on the way to the Moon, keyed for later than the PAD says", () 
     flyWhile(sim, (t) => t < pad.tIgnSec - 200);
     // Gone by before the last key
     keyIn(sim, { ...pad, tIgnSec: pad.tIgnSec - 195 });
-    expect([...flyWhile(sim, (t) => t < pad.tIgnSec + 60).keys()]).toContain("LOI-2 NOT FLOWN");
+    expect([...flyWhile(sim, (t) => t < pad.tIgnSec + 250).keys()]).toContain("LOI-2 NOT FLOWN");
 
     const tIgnSec = pad.tIgnSec + 600;
     keyIn(sim, { ...pad, tIgnSec });
@@ -86,17 +86,6 @@ describe("a burn on the way to the Moon, keyed for later than the PAD says", () 
   }, 180_000);
 
   it("ends when the keying is abandoned, and the flight goes on to the LOI-1 PAD", () => {
-    // Nobody has been at the DSKY for five minutes
-    const proto = UnifiedMissionSimulation.prototype as unknown as { isBurnInHand(): boolean };
-    const inHand = proto.isBurnInHand;
-    const spy = vi.spyOn(proto, "isBurnInHand").mockImplementation(function (this: unknown) {
-      const { lastKeypress, cislunarStep } = this as {
-        lastKeypress: { missionTimeSec: number } | null;
-        cislunarStep: { state: { missionTimeSec: number } };
-      };
-      const idleSec = cislunarStep.state.missionTimeSec - (lastKeypress?.missionTimeSec ?? 0);
-      return idleSec < 300 && inHand.call(this);
-    });
     const { sim, pad } = takeOverFor("MCC2");
     flyWhile(sim, (t) => t < pad.tIgnSec - 200);
     press(sim, maneuverPadKeys(pad).slice(0, 25)); // P30, and half of the ignition time
@@ -111,7 +100,6 @@ describe("a burn on the way to the Moon, keyed for later than the PAD says", () 
         if (e.title === "MCC-2 NOT FLOWN") missed.add(e.missionTimeSec);
       }
     }
-    spy.mockRestore();
     expect(insides(sim).cislunarComputer.readPendingBurn()).toMatchObject({ tIgnSec: null });
     expect([...missed]).toHaveLength(1);
     expect([...missed][0] - pad.tIgnSec).toBeLessThan(400);

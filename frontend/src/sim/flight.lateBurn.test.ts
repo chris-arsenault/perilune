@@ -1,17 +1,27 @@
 import { describe, expect, it } from "vitest";
-import type { ManeuverPad } from "../contracts";
+import type { ManeuverPad, Vec3 } from "../contracts";
 import { maneuverPadKeys, platformTorqueKeys } from "../crew";
 import type { PadBook } from "../crew";
 import type { CislunarComputerHarness } from "./cislunarComputerHarness";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 const insides = (sim: UnifiedMissionSimulation) =>
-  sim as unknown as { crewPads: PadBook; cislunarComputer: CislunarComputerHarness };
+  sim as unknown as {
+    crewPads: PadBook;
+    cislunarComputer: CislunarComputerHarness;
+    keyedBurn: object | null;
+    returnMode: string;
+  };
+
+/** Give the page the keyboard, and leave the jets with the CMC. */
+function takeOver(sim: UnifiedMissionSimulation): void {
+  sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+  sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
+}
 
 function start(preset: "TRANSEARTH_COAST" | "TEI_FULL"): UnifiedMissionSimulation {
   const sim = new UnifiedMissionSimulation(preset);
-  sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
-  sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
+  takeOver(sim);
   return sim;
 }
 
@@ -20,17 +30,28 @@ function waitForPad(sim: UnifiedMissionSimulation, burn: "MCC5" | "TEI"): Maneuv
   return insides(sim).crewPads.pad(burn)!;
 }
 
+function press(sim: UnifiedMissionSimulation, keys: ReturnType<typeof maneuverPadKeys>): void {
+  for (const key of keys) {
+    sim.handleCommand({ type: "DSKY_KEY", key });
+    sim.step(0.2);
+  }
+}
+
+function turnPlatform(sim: UnifiedMissionSimulation, deg: Vec3 | undefined): void {
+  if (deg) press(sim, platformTorqueKeys(deg));
+  while (insides(sim).cislunarComputer.isTorquingPlatform()) sim.step(1);
+}
+
 /** Key a PAD in by hand at the page, turning the platform first if it says so. */
 function keyIn(sim: UnifiedMissionSimulation, pad: ManeuverPad): void {
-  const press = (keys: ReturnType<typeof maneuverPadKeys>) => {
-    for (const key of keys) {
-      sim.handleCommand({ type: "DSKY_KEY", key });
-      sim.step(0.2);
-    }
-  };
-  if (pad.gyroTorqueDeg) press(platformTorqueKeys(pad.gyroTorqueDeg));
-  while (insides(sim).cislunarComputer.isTorquingPlatform()) sim.step(1);
-  press(maneuverPadKeys(pad));
+  turnPlatform(sim, pad.gyroTorqueDeg);
+  press(sim, maneuverPadKeys(pad));
+}
+
+/** The PAD's keys without the last `V37E40E`. */
+function withoutP40(pad: ManeuverPad): ReturnType<typeof maneuverPadKeys> {
+  const keys = maneuverPadKeys(pad);
+  return keys.slice(0, keys.lastIndexOf("VERB"));
 }
 
 /** Fly on with automatic warp, as the page does, and return when each event was logged. */
@@ -91,8 +112,7 @@ describe("a burn keyed for later than the PAD says", () => {
       if (how !== "keyed by hand") {
         sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
         flyUntil(sim, pad.tIgnSec - 150);
-        sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
-        sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
+        takeOver(sim);
       }
       const tIgnSec = pad.tIgnSec + 200;
       keyIn(sim, { ...pad, gyroTorqueDeg: undefined, tIgnSec });
@@ -102,4 +122,117 @@ describe("a burn keyed for later than the PAD says", () => {
     },
     180_000
   );
+
+  it("lights at its time though the page holds 4096x after the coast went on without it", () => {
+    const sim = start("TRANSEARTH_COAST");
+    const pad = waitForPad(sim, "MCC5");
+    flyUntil(sim, pad.tIgnSec + 60);
+    sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4096 });
+    const tIgnSec = sim.getSnapshot().vehicle.missionTimeSec + 5_000;
+    keyIn(sim, { ...pad, gyroTorqueDeg: undefined, deltaVMps: 3, tIgnSec });
+    let snap = sim.getSnapshot();
+    while (snap.vehicle.missionTimeSec < tIgnSec + 60) {
+      sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4096 });
+      snap = sim.step(100);
+    }
+    expect(snap.events.map((e) => e.title)).toContain("MCC-5 COMPLETE");
+  }, 180_000);
+
+  it.each([
+    ["the PAD's turn begun after the ignition time", 10, undefined],
+    // Longer than a key press is remembered: only the turning platform shows somebody is at it
+    ["a turn of 200 degrees", -320, [80, 60, 60] as Vec3],
+  ])(
+    "does not go on without MCC-5 around %s",
+    (_, startSec, turnDeg) => {
+      const sim = start("TRANSEARTH_COAST");
+      const pad = waitForPad(sim, "MCC5");
+      const seen = flyUntil(sim, pad.tIgnSec + startSec);
+      turnPlatform(sim, turnDeg ?? pad.gyroTorqueDeg);
+      const turnedSec = sim.getSnapshot().vehicle.missionTimeSec;
+      expect(turnedSec).toBeGreaterThan(pad.tIgnSec + 40);
+      const gap = flyUntil(sim, turnedSec + 60);
+      const tIgnSec = turnedSec + 400;
+      keyIn(sim, { ...pad, gyroTorqueDeg: undefined, deltaVMps: 3, tIgnSec });
+      const titles = [...seen.keys(), ...gap.keys(), ...flyUntil(sim, tIgnSec + 60).keys()];
+      expect(titles).toContain("MCC-5 COMPLETE");
+      expect(titles).not.toContain("CONTINUING WITHOUT MCC-5");
+    },
+    180_000
+  );
+});
+
+describe("a burn begun and then left", () => {
+  const abandon: Readonly<Record<string, (sim: UnifiedMissionSimulation) => ManeuverPad>> = {
+    "half the PAD keyed": (sim) => {
+      takeOver(sim);
+      const pad = waitForPad(sim, "MCC5");
+      turnPlatform(sim, pad.gyroTorqueDeg);
+      press(sim, maneuverPadKeys(pad).slice(0, 20));
+      return pad;
+    },
+    "the whole PAD keyed and P40 never called": (sim) => {
+      takeOver(sim);
+      const pad = waitForPad(sim, "MCC5");
+      turnPlatform(sim, pad.gyroTorqueDeg);
+      press(sim, withoutP40(pad));
+      return pad;
+    },
+    "the crew stopped while keying": (sim) => {
+      const pad = waitForPad(sim, "MCC5");
+      while (!insides(sim).keyedBurn) sim.step(1);
+      sim.step(6);
+      takeOver(sim);
+      expect(insides(sim).cislunarComputer.readPendingBurn()).toEqual({
+        tIgnSec: null,
+        armed: false,
+      });
+      return pad;
+    },
+    "the crew stopped while turning the platform": (sim) => {
+      const pad = waitForPad(sim, "MCC5");
+      while (!insides(sim).cislunarComputer.isTorquingPlatform()) sim.step(0.2);
+      takeOver(sim);
+      expect(insides(sim).keyedBurn).toBeNull();
+      return pad;
+    },
+  };
+
+  it.each(Object.keys(abandon))(
+    "goes on without MCC-5 and gets the entry PAD: %s",
+    (how) => {
+      const sim = new UnifiedMissionSimulation("TRANSEARTH_COAST");
+      const pad = abandon[how](sim);
+      const ids = new Set<string>();
+      let snap = sim.getSnapshot();
+      let wentOnSec = 0;
+      const arrived = () => insides(sim).crewPads.entryPad() !== null;
+      for (let i = 0; i < 6_000 && !arrived(); i++) {
+        snap = sim.step(snap.timeScale > 16 ? snap.timeScale * 0.05 : 1);
+        for (const e of snap.events) {
+          if (e.title !== "CONTINUING WITHOUT MCC-5") continue;
+          ids.add(e.id);
+          wentOnSec ||= snap.vehicle.missionTimeSec;
+        }
+      }
+      expect(ids.size).toBe(1);
+      expect(wentOnSec).toBeLessThan(pad.tIgnSec + 600);
+      expect(insides(sim).returnMode).toBe("TRANSEARTH_COAST");
+      expect(arrived()).toBe(true);
+      snap = sim.step(60);
+      expect(snap.events.map((e) => e.title)).toContain("STATE VECTOR UPLINKED");
+    },
+    180_000
+  );
+
+  it("reports TEI not flown when somebody half keys it over the crew's entry", () => {
+    const sim = new UnifiedMissionSimulation("TEI_FULL");
+    const pad = waitForPad(sim, "TEI");
+    flyUntil(sim, pad.tIgnSec - 150);
+    takeOver(sim);
+    press(sim, maneuverPadKeys(pad).slice(0, 20));
+    const seen = flyUntil(sim, pad.tIgnSec + 600);
+    expect(seen.has("TEI NOT FLOWN")).toBe(true);
+    expect(insides(sim).returnMode).toBe("LM_JETTISON");
+  }, 180_000);
 });

@@ -349,6 +349,8 @@ const BURN_WATCH_SEC = 30;
 const TYPING_PAUSE_SEC = 60;
 /** A burn lit by hand this close to the next one on the timetable is that burn (s). */
 const HAND_KEYED_EARLY_SEC = 3_600;
+/** How long after the last key, or the end of a platform turn, somebody may still be at it (s). */
+const HAND_WORK_SEC = 300;
 /** Ignition time that never comes (s). */
 const NEVER_SEC = 1e9;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
@@ -919,6 +921,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     null;
   /** The burn the platform was last turned for. */
   private platformTurnedFor: BurnId | null = null;
+  /** When the platform was last seen turning. */
+  private platformLastTurningSec = -Infinity;
   private mcc2DeltaVMps: number | null = null;
   private epoCoastElapsedSec = 0;
   private doiWindowSec: number | null = null;
@@ -1311,6 +1315,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.burnLeftUndone = null;
     this.keyedBurn = null;
     this.platformTurnedFor = null;
+    this.platformLastTurningSec = -Infinity;
     this.mcc2DeltaVMps = null;
     this.epoCoastElapsedSec = 0;
     this.doiWindowSec = null;
@@ -2866,9 +2871,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.cislunarCrew.scheduleProcedure({ id: "ptc", missionTimeSec, keys: START_PTC_KEYS });
       }
     } else {
+      if (this.cislunarComputer.isTorquingPlatform()) this.platformLastTurningSec = missionTimeSec;
       if (burn.lit || missionTimeSec < burn.pad.tIgnSec + BURN_WATCH_SEC) return;
       // Somebody may be keying it for later than the PAD says, or P40 waiting for that time.
-      if (this.isTurningPlatform() || this.isBurnInHand()) return;
+      if (this.isTurningPlatform() || this.isHandWorkRecent() || this.isBurnInHand()) return;
       this.recordEvent(
         "ALARM",
         "warn",
@@ -3622,8 +3628,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const typing =
       key?.by === "USER" && state.missionTimeSec - key.missionTimeSec < TYPING_PAUSE_SEC;
     if (!this.isBurnInHand()) return typing ? Math.min(timeScale, 8) : timeScale;
-    const tIgnSec = this.cislunarComputer.readPendingBurn()?.tIgnSec ?? null;
-    if (tIgnSec === null) return Math.min(timeScale, 8);
+    const { tIgnSec, armed } = this.cislunarComputer.readPendingBurn()!;
+    if (tIgnSec === null || (!armed && this.isHandWorkRecent())) return Math.min(timeScale, 8);
     const waitSec = tIgnSec - state.missionTimeSec;
     if (waitSec > PAD_ENTRY_LEAD_SEC) return 64;
     return Math.min(timeScale, waitSec > 60 ? 8 : 1);
@@ -6127,6 +6133,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.returnCoastElapsedSec < 8.0) return null;
 
     if (this.isTurningPlatform() || this.isReturnCrewTyping() || this.isCmcSettling()) return null;
+    // The CMC must see every key, and turn the ship before it lights the engine.
+    if (this.isHandWorkRecent()) return null;
+    if (this.isBurnInHand()) {
+      const { tIgnSec } = this.cislunarComputer.readPendingBurn()!;
+      const beforeBurn = (tIgnSec ?? 0) - PAD_ENTRY_LEAD_SEC - this.returnTimeSec;
+      if (beforeBurn <= 1e-6) return null;
+      remaining = Math.min(remaining, beforeBurn);
+    }
     const crewStartSec = this.nextCrewStartSec();
     const beforeCrew =
       crewStartSec === null
@@ -6531,15 +6545,31 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
   }
 
-  /** Somebody at the page is keying a burn in, or P40 has one whose time has not gone by. */
+  /**
+   * P40 has a burn whose time has not gone by, or somebody at the page is keying one in: P30 is
+   * open, and either the whole PAD is in and its time has not gone by, or a key was just pressed.
+   */
   private isBurnInHand(): boolean {
     const burn = this.cislunarComputer.readPendingBurn();
     if (!burn) return false;
-    if (burn.tIgnSec === null) return this.operationMode === "MANUAL";
-    return this.cislunarStep.state.missionTimeSec < burn.tIgnSec + BURN_WATCH_SEC;
+    const { missionTimeSec } = this.cislunarStep.state;
+    if (burn.tIgnSec !== null && missionTimeSec < burn.tIgnSec + BURN_WATCH_SEC) {
+      return burn.armed || this.operationMode === "MANUAL";
+    }
+    return !burn.armed && this.isHandWorkRecent();
+  }
+
+  /** In MANUAL, a key was just pressed or the platform has just been turned. */
+  private isHandWorkRecent(): boolean {
+    if (this.operationMode !== "MANUAL") return false;
+    const lastKeySec = this.lastKeypress?.missionTimeSec ?? -Infinity;
+    const lastSec = Math.max(lastKeySec, this.platformLastTurningSec);
+    return this.cislunarStep.state.missionTimeSec < lastSec + HAND_WORK_SEC;
   }
 
   private workReturnBurns(): void {
+    if (this.cislunarComputer.isTorquingPlatform())
+      this.platformLastTurningSec = this.returnTimeSec;
     if (this.keyedBurn) {
       const { pad, lit } = this.keyedBurn;
       if (lit || this.returnTimeSec < pad.tIgnSec + BURN_WATCH_SEC) return;
@@ -6566,7 +6596,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.coastBurns[0] === "MCC5" &&
       this.returnTimeSec >= this.coastBurnTimeSec("MCC5") + BURN_WATCH_SEC &&
       // Whatever the PAD said, the burn is not off while somebody is working on it.
-      !this.isTurningPlatform() &&
+      !this.isHandWorkRecent() &&
       !this.isBurnInHand()
     ) {
       this.coastBurns.shift();
@@ -6901,8 +6931,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const sinceNow = (tSec: number) => Math.max(0, tSec - this.returnTimeSec);
     if (!this.returnSmJettisoned && !this.returnSpsIgnited && this.isBurnInHand()) {
       // While it is being keyed the CMC has to keep up with the keys.
-      const { tIgnSec } = this.cislunarComputer.readPendingBurn()!;
-      return tIgnSec === null ? PLATFORM_WATCH_SEC : sinceNow(tIgnSec);
+      const { tIgnSec, armed } = this.cislunarComputer.readPendingBurn()!;
+      const keying = !armed && this.isHandWorkRecent();
+      return tIgnSec === null || keying ? PLATFORM_WATCH_SEC : sinceNow(tIgnSec);
     }
     if (this.returnMode === "TEI_BURN" || this.returnMode === "MCC_RETURN_BURN") {
       if (this.keyedBurn && !this.keyedBurn.lit) return sinceNow(this.keyedBurn.pad.tIgnSec);

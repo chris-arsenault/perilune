@@ -263,7 +263,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(tdeSnap.cislunar!.stackConfig).toBe("CSM_LM_DOCKED");
   }, 30_000);
 
-  it("supports interactive DSKY V06 N40 / N62 / N81 / V37E, MANUAL_DIRECT stick override, and ENGINE_STOP", () => {
+  it("supports interactive DSKY V06 N40 / N62 / N81 / V37E, MANUAL stick steering, and ENGINE_STOP", () => {
     const sim = new UnifiedMissionSimulation("TLI_BURN");
     const init = sim.getSnapshot();
     expect(init.agc.dsky.prog).toBe("15");
@@ -303,11 +303,9 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(n40.lvdc!.authority).toBe("LVDC_PRIMARY");
     const afterManual = sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
     expect(afterManual.lvdc!.authority).toBe("CMC_BACKUP");
-    expect(afterManual.controlMode).toBe("PGNS_ATT_HOLD");
-    sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "MANUAL_DIRECT" });
     sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { pitchRateCmd: 0.75 } });
     const afterStick = sim.step(0.25);
-    expect(afterStick.controlMode).toBe("MANUAL_DIRECT");
+    expect(afterStick.controlMode).toBe("PGNS_ATT_HOLD");
     expect(afterStick.lvdc!.authority).toBe("CMC_BACKUP");
     expect(afterStick.cislunar!.gimbalPitchRad).toBeGreaterThan(0.02);
 
@@ -321,11 +319,11 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     for (const key of ["VERB", "3", "7", "ENTR", "4", "0", "ENTR"] as const) {
       sim.handleCommand({ type: "DSKY_KEY", key });
     }
-    expect(sim.getSnapshot().agc.dsky.lamps.oprErr).toBe(true);
+    expect(sim.step(0.3).agc.dsky.lamps.oprErr).toBe(true);
     for (const key of ["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const) {
       sim.handleCommand({ type: "DSKY_KEY", key });
     }
-    const afterV37 = sim.getSnapshot();
+    const afterV37 = sim.step(0.3);
     expect(afterV37.agc.dsky.prog).toBe("30");
     expect(afterV37.agc.dsky.lamps.oprErr).toBe(false);
   });

@@ -1660,6 +1660,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         timeToNextEventSec: this.estimateTimeToNextCislunarEventSec(),
         doiBurnActive: this.keyedBurn?.lit ?? false,
       });
+      if (this.isColumbiaFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
       return;
     }
 
@@ -1698,6 +1699,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         returnCoastElapsedSec: this.returnCoastElapsedSec,
         timeToNextEventSec: this.estimateReturnNextEventEtaSec(),
       });
+      if (this.isColumbiaFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
       return;
     }
 
@@ -2194,7 +2196,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     readonly budgetSec: number;
     readonly maxSubstepSec: number;
   } | null {
-    if (this.timeScale <= 16) return null;
+    // Long steps do not carry the CMC's attitude loop, which the stick works through
+    if (this.timeScale <= 16 || this.isColumbiaFlownByHand()) return null;
 
     if (this.cislunarMode === "EPO_COAST") {
       if (this.isCrewBusy() || this.cislunarComputer.readProgramState().progId === 15) return null;
@@ -2415,6 +2418,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.evaluateCislunarModeTransitions();
 
     return mctsAdvanced;
+  }
+
+  /** Whether the hand controllers are off centre on the coasting ship. */
+  private isColumbiaFlownByHand(): boolean {
+    const { input, translation } = this.cislunarComputer.switches;
+    return (
+      this.operationMode === "MANUAL" &&
+      this.reentryStep === null &&
+      [input.pitchRateCmd, input.rollRateCmd, input.yawRateCmd, ...translation].some((c) => c !== 0)
+    );
   }
 
   /** The crew is at the DSKY, or watching the PTC roll build up. */
@@ -5805,7 +5818,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     readonly budgetSec: number;
     readonly maxSubstepSec: number;
   } | null {
-    if (this.timeScale <= 16) return null;
+    if (this.timeScale <= 16 || this.isColumbiaFlownByHand()) return null;
     if (!this.returnCsm) return null;
     if (this.returnCoastElapsedSec < 8.0) return null;
 

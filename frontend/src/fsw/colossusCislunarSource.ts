@@ -352,6 +352,11 @@ export const CISLUNAR_ERASABLE = {
   GYX_SGN: 0o0313,
   GYY_SGN: 0o0314,
   GYZ_SGN: 0o0315,
+
+  // Sticks steering a burn: attitude offset built up from each axis (CDU counts)
+  STK_X: 0o0330,
+  STK_Y: 0o0331,
+  STK_Z: 0o0332,
 } as const;
 
 /** Every erasable cell `P11` uses: its own, and those it shares with the rest of the ROM. */
@@ -1340,6 +1345,86 @@ CD_EZ_OK:
         AD      DM_SP_TDE
         BZF     CD_CREW
 
+        # Attitude hold does the same in the other programs, between burns
+        CA      ENG_IGN_FLG
+        BZF     CD_CHK_HOLD
+        TCF     CD_NOT_ENTRY
+CD_CHK_HOLD:
+        TS      STK_X
+        TS      STK_Y
+        TS      STK_Z
+        XCH     HOLD_ON
+        TS      I_TMP4                  # 1 = held on the last pass
+        READ    CHAN_MODE_FLAGS
+        MASK    D_MODE_MASK
+        AD      DM_MODE_HOLD
+        BZF     CD_HOLD_MODE
+        TCF     CD_GUIDED
+CD_HOLD_MODE:
+        CA      P_RHC
+        BZF     CD_STK_Q
+        TCF     CD_STK_OUT
+CD_STK_Q:
+        CA      Q_RHC
+        BZF     CD_STK_R
+        TCF     CD_STK_OUT
+CD_STK_R:
+        CA      R_RHC
+        BZF     CD_STK_IN
+CD_STK_OUT:
+        CA      SUBPHASE
+        AD      DM_SP_COAST
+        BZF     CD_END_PTC
+        BZMF    CD_CREW                 # P15: the program steers again once the stick is let go
+        TCF     CD_HOLD_LATER
+CD_END_PTC:
+        CA      ZERO                    # Taking the stick ends the PTC roll
+        TS      PTC_FLG
+        TCF     CD_LATCH
+CD_STK_IN:
+        CA      SUBPHASE
+        AD      DM_SP_COAST
+        BZF     CD_CHK_PTC
+        TCF     CD_HOLD_LATER
+CD_CHK_PTC:
+        CA      PTC_FLG
+        BZF     CD_LATCH
+        TCF     CD_COAST
+CD_HOLD_LATER:
+        CA      SUBPHASE
+        AD      DM_SP_ORBIT
+        BZF     CD_LATCH                # P00 in lunar orbit
+        CA      SUBPHASE
+        AD      DM_SP_P30
+        BZF     CD_LATCH
+        BZMF    CD_GUIDED               # P15 with the stick centred, and the entry programs
+        CA      P_RHC                   # P40 turning to its burn attitude
+        BZF     CD_P40_Q
+        TCF     CD_CREW
+CD_P40_Q:
+        CA      Q_RHC
+        BZF     CD_P40_R
+        TCF     CD_CREW
+CD_P40_R:
+        CA      R_RHC
+        BZF     CD_GUIDED
+        TCF     CD_CREW
+CD_LATCH:
+        CA      D_ONE
+        TS      HOLD_ON
+        CA      I_TMP4
+        BZF     CD_LATCH_NOW
+        TCF     CD_CREW
+CD_LATCH_NOW:
+        CA      CDUX                    # Hold the attitude it has
+        TS      CDUX_CMD
+        CA      CDUY
+        TS      CDUY_CMD
+        CA      CDUZ
+        TS      CDUZ_CMD
+        TCF     CD_ZERO_ACT
+CD_GUIDED:
+
         # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6 or >= 9) -> zero SM/TVC actuators
         CA      SUBPHASE
         AD      DM_SP_COAST
@@ -1364,11 +1449,21 @@ CD_TVC_MODE:
         TS      RCS_P_INT
         TS      RCS_Y_INT
 
-        # -- Pitch TVC: PD + bounded integral trim --
+        # -- Pitch TVC: PD + bounded integral trim. The stick (full = 1.1 deg/s) turns the thrust
+        #    away from the program's attitude, and it stays where it is left --
+        CA      Q_RHC
+        MP      D_K160
+        TS      I_TMP6
+        AD      STK_Y
+        TC      CD_CLAMP_ERR
+        TS      STK_Y
         CA      DAP_ERR_Y
+        TC      CD_CLAMP_ERR
+        AD      STK_Y
         TC      CD_CLAMP_ERR
         TS      I_TMP0
         CA      DAP_RATE_Y
+        SU      I_TMP6
         TC      CD_CLAMP_RATE
         TS      I_TMP1
 
@@ -1397,10 +1492,19 @@ CD_TVC_MODE:
         TS      DAP_FIRE_Y
 
         # -- Yaw TVC: PD + bounded integral trim --
+        CA      R_RHC
+        MP      D_K160
+        TS      I_TMP6
+        AD      STK_X
+        TC      CD_CLAMP_ERR
+        TS      STK_X
         CA      DAP_ERR_X
+        TC      CD_CLAMP_ERR
+        AD      STK_X
         TC      CD_CLAMP_ERR
         TS      I_TMP0
         CA      DAP_RATE_X
+        SU      I_TMP6
         TC      CD_CLAMP_RATE
         TS      I_TMP1
 
@@ -1425,9 +1529,18 @@ CD_TVC_MODE:
         TS      DAP_FIRE_X
 
         # -- Roll Hold via SM/APS RCS (with deadband) --
+        CA      P_RHC
+        MP      D_K160
+        TS      I_TMP6
+        AD      STK_Z
+        TC      CD_CLAMP_ERR
+        TS      STK_Z
         CA      DAP_ERR_Z
+        TC      CD_CLAMP_ERR
+        AD      STK_Z
         TS      I_TMP0
         CA      DAP_RATE_Z
+        SU      I_TMP6
         TS      I_TMP1
         TC      CD_ROLL_CTRL
         TS      RCS_R_INT
@@ -1932,6 +2045,7 @@ DM_RATE_LIM:    DEC     -256
 D_ACC_LIM:      DEC     256
 DM_ACC_LIM:     DEC     -256
 D_K128:         DEC     128             # / 128
+D_K160:         DEC     160
 D_K256:         DEC     256             # / 64
 D_K512:         DEC     512             # / 32
 D_K1024:        DEC     1024            # / 16
@@ -1941,12 +2055,14 @@ D_MASK2:        OCT     00003
 D_MASK7:        OCT     00177
 D_MODE_MASK:    OCT     00014
 DM_MODE_MASK:   OCT     77763
+DM_MODE_HOLD:   DEC     -4              # Mode 1 (attitude hold) in bits 3..2
 D_IGN_BIT:      OCT     01000
 D_PTC_BIT:      OCT     02000
 D_PTC_RATE:     DEC     3               # 0.3 deg/s in CDU counts each 0.1 s
 DM_SP_TDE:      DEC     ${-CISLUNAR_SUBPHASE.TDE}
 DM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 DM_SP_ORBIT:    DEC     ${-CISLUNAR_SUBPHASE.LUNAR_ORBIT}
+DM_SP_P30:      DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
 DM_EXT_OFS:     DEC     ${CISLUNAR_SUBPHASE.LUNAR_ORBIT - CISLUNAR_SUBPHASE.EXT_SLEW}
 
 # ==============================================================================

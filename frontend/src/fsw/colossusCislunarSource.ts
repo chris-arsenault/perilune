@@ -1441,7 +1441,7 @@ CD_GUIDED:
         BZF     CD_COAST
         CA      SUBPHASE
         AD      DM_SP_ORBIT
-        BZF     CD_ZERO_ACT
+        BZF     CD_LATCH
         BZMF    CD_NOT_ENTRY
         AD      DM_EXT_OFS
         BZF     CD_NOT_ENTRY            # 16, 17: P40 for a keyed burn
@@ -1711,28 +1711,46 @@ CD_MAN_RCS:
         TS      GIMB_Y_INT
         TCF     CD_PACK_OUT
 
-# P00: spin up to the PTC roll rate once asked for, then let the ship turn by itself
+# P00: hold the attitude, or once asked for, roll at the PTC rate with no other turn
 CD_COAST:
-        CA      ZERO
-        TS      RCS_R_INT
         CA      PTC_FLG
-        BZF     CD_ZERO_ACT
+        BZF     CD_LATCH
+        CA      ZERO
+        TS      GIMB_P_INT
+        TS      GIMB_Y_INT
+        TS      I_TMP0                  # No attitude to hold in pitch and yaw, only their rates
         CA      D_PTC_RATE
         SU      DAP_RATE_Z
-        BZMF    CD_ZERO_ACT
+        BZMF    CO_FAST
+        TCF     CO_FIRE
+CO_FAST:
+        AD      D_THREE                 # Let a small excess turn on, as one pulse gives more
+        BZMF    CO_SLOW
+        CA      ZERO
+        TCF     CO_ROLL
+CO_SLOW:
+        CA      D_PTC_RATE
+        SU      DAP_RATE_Z
+CO_FIRE:
         MP      D_MUL8
         LXCH    I_TMP3
         CA      I_TMP3
         TC      CD_CLAMP_63
+CO_ROLL:
         TS      RCS_R_INT
         TS      DAP_FIRE_Z
-        CA      ZERO
-        TS      GIMB_P_INT
-        TS      GIMB_Y_INT
+        CA      DAP_RATE_Y
+        TS      I_TMP1
+        TC      CD_PY_CTRL
         TS      RCS_P_INT
+        TS      DAP_FIRE_Y
+        CA      ZERO
+        TS      I_TMP0
+        CA      DAP_RATE_X
+        TS      I_TMP1
+        TC      CD_PY_CTRL
         TS      RCS_Y_INT
         TS      DAP_FIRE_X
-        TS      DAP_FIRE_Y
         TCF     CD_PACK_OUT
 
 CD_ZERO_ACT:

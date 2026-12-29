@@ -305,6 +305,15 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     return this.cpu.memory.erasable[CISLUNAR_ERASABLE.PTC_FLG] !== 0;
   }
 
+  /** The CMC's autopilot is holding an attitude, not letting the ship drift or roll. */
+  public isHoldingAttitude(): boolean {
+    const e = this.cpu.memory.erasable;
+    if (this.switches.controlMode === "MANUAL_DIRECT") return false;
+    return (
+      e[CISLUNAR_ERASABLE.HOLD_ON] !== 0 || e[CISLUNAR_ERASABLE.SUBPHASE] === CISLUNAR_SUBPHASE.TDE
+    );
+  }
+
   /** Alignment of the CMC's platform (REF -> ECI), as downlinked telemetry. */
   public readPlatform(): Mat3 {
     return this.io.readPlatform();

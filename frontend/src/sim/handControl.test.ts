@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DskyKey, ManualControlInput, Quat, SimScenarioPreset } from "../contracts";
+import { START_PTC_KEYS } from "../crew";
 import { dockingProgram } from "../ui/dockingProgram";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
@@ -84,6 +85,52 @@ describe("Columbia's stick in MANUAL", { timeout: 30_000 }, () => {
       expect(Math.max(...rateDegPerSec(sim).map(Math.abs))).toBeLessThan(0.3);
     }
   );
+
+  it.each<SimScenarioPreset>(["TRANSLUNAR_COAST", "LOI_BURN"])(
+    "leaves the CMC to stop the turn when AUTO comes back in P00 of %s",
+    (preset) => {
+      const sim = byHand(preset);
+      push(sim, { pitchRateCmd: 1 });
+      sim.step(12);
+      push(sim, { pitchRateCmd: 0 });
+      sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+      expect(rateDegPerSec(sim)[1]).toBeGreaterThan(1);
+      const held = sim.step(60);
+      expect(held.agc.dsky.prog).toBe("00");
+      const later = sim.step(60);
+      expect(Math.max(...rateDegPerSec(sim).map(Math.abs))).toBeLessThan(0.15);
+      expect(turnDeg(held.vehicle.attitude, later.vehicle.attitude)).toBeLessThan(2);
+      expect(later.cislunar!.ptcRollActive).toBe(false);
+    }
+  );
+
+  it("does not let a long step stop the turn, and PTC comes back when it is keyed", () => {
+    const sim = byHand("TRANSLUNAR_COAST");
+    push(sim, { pitchRateCmd: 1 });
+    sim.step(12);
+    push(sim, { pitchRateCmd: 0 });
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    const before = sim.getSnapshot();
+    sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4_096 });
+    sim.step(4);
+    expect(rateDegPerSec(sim)[1]).toBeGreaterThan(0.4);
+    const stopped = sim.step(600);
+    expect(
+      before.cislunar!.smRcsPropellantKg - stopped.cislunar!.smRcsPropellantKg
+    ).toBeGreaterThan(2);
+    expect(Math.max(...rateDegPerSec(sim).map(Math.abs))).toBeLessThan(0.15);
+
+    sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 1 });
+    for (const key of START_PTC_KEYS) {
+      sim.handleCommand({ type: "DSKY_KEY", key });
+      sim.step(0.3);
+    }
+    sim.step(20);
+    sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4_096 });
+    const rolling = sim.step(600);
+    expect(rolling.cislunar!.ptcRollActive).toBe(true);
+    expect(rateDegPerSec(sim)[2]).toBeGreaterThan(0.2);
+  });
 
   it("turns the S-IVB's thrust in P15, and P15 burns on from there", () => {
     const attitudeAfter = (pitchRateCmd: number) => {

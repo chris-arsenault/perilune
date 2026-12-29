@@ -1,52 +1,45 @@
 /**
- * Clean-room Block II Apollo Guidance Computer (AGC) Cislunar & Lunar Orbit Insertion
- * Flight Software: `COLOSSUS-249-CISLUNAR` (Programs `P15` TLI, `P20` TD&E Docking,
- * `P00` Translunar Coast & PTC Monitor, and `P40` SPS burns keyed in by the crew,
- * written in real Block II `.agc` assembly).
+ * Clean-room Block II flight software of Apollo 11's Command Module Computer: `COLOSSUS-249`,
+ * written in real Block II `.agc` assembly. One ROM serves the whole flight. It is assembled
+ * from five source modules:
  *
- * Architecture & Bank Map:
- * - Unswitched Erasable Core (`0o0061`..`0o0314`): Double-precision PIPA velocity-to-be-gained
- *   (`VG_HI/LO`) & accumulated delta-V (`DV_HI/LO`), flight program & subphase sequencer,
- *   3-axis TVC + SM RCS DAP state, Executive/Waitlist counters, DSKY `V06 N40/N62/N81`
- *   display state, and strictly disjoint Main-Thread vs ISR scratch registers.
- * - Fixed-Fixed Bank `0o02` (`0o4000`..`0o5777`): `GOJAM`, all 10 hardware interrupt
- *   vectors (`T6RUPT`..`HANDRUPT`), `EXEC`, `DUMMYJOB`, `BAILOUT`, and ISR bank wrappers.
- * - Fixed-Fixed Bank `0o03` (`0o6000`..`0o7777`): `MATHLIB` — DP PIPA-pulse-to-m/s
- *   converter, 180-degree CDU flip (`FLIP180_CDU`), saturation clamps, and 7-bit packer.
- * - Switched Fixed Bank `0o04`: `CNAVINT` (10 Hz `T3RUPT` atomic `PIPAX/Y/Z` read,
- *   canonical DP `VG` decrement & `DV` accumulation, hardware counter sampling from
- *   `OPTX/OPTY/RNRAD/RADARVEL/INLINK/ALTM` and discrete input channels `0o30`/`0o33`).
- * - Switched Fixed Bank `0o05`: `CGUID` (10 Hz Cislunar Flight Sequencer & Guidance:
- *   `P15` TLI pre-ignition ullage, J-2 ignition, prograde steering, vernier tail-off &
- *   automatic PIPA `VG` SECO-2 cutoff; `P20` TD&E SLA deploy, S-IVB sep, 180-deg flip,
- *   symmetrical zero-net-dV LM closure/capture/extraction; `P00` Translunar Coast & PTC
- *   barbecue roll monitor; `P40` slew,
- *   ullage, AJ10-137 SPS ignition, vernier tail-off & automatic PIPA `VG` cutoff into
- *   stable `P00` Lunar Orbit; plus DSKY `N40`/`N62`/`N81` register refresh).
- * - Switched Fixed Bank `0o06`: `CDAP` (10 Hz `T5RUPT` Unified TVC + 16-Jet SM RCS
- *   Digital Autopilot: PD + bounded integral trim TVC pitch/yaw on `CH12`/`CH13` during
- *   J-2 & SPS burns, SM/APS roll hold & ullage/docking translation on `CH06`, deadband
- *   rate-limited pure-couple SM RCS attitude slewing on `CH05`/`CH06` with roll-first
- *   unroll from PTC, and `MANUAL_DIRECT` RHC override).
- * - Switched Fixed Bank `0o07`: `DSKYMON` (5 Hz `T4RUPT` Channel `0o10` relay word &
- *   Channel `0o11` lamp driver) & `KEYPROC` (`KEYRUPT1` keypad state machine supporting
- *   `V06/V16 N40/N62/N81`, `V37E 15/20/40/00`, `PRO`, `KEY REL`, `CLR`, `RSET`).
+ * - this file: executive, interrupts, display and keyboard, `P00`, the autopilot, platform
+ *   torquing, `P30`/`P40` burns keyed in by the crew, and the entry programs' displays;
+ * - `colossusLaunchSource.ts`: `P11` and its navigation, guidance and TVC autopilot;
+ * - `colossusInjectionSource.ts`: `P15` translunar injection and `P20` docking;
+ * - `keyedBurnSource.ts`: data loads and the ignition countdown, shared with Luminary;
+ * - `entrySource.ts`: `P61`..`P67`, the entry autopilot and the state-vector uplink (banks
+ *   `0o30`..`0o36`, erasable from `0o1000`).
  *
- * Strict Hardware Boundary:
- * - Learns about the vehicle ONLY through hardware counters (`PIPAX/Y/Z`, `CDUX/Y/Z`,
- *   `P/Q/R_RHC`, `OPTX`, `OPTY`, `RNRAD`, `RADARVEL`, `INLINK`, `ALTM`, `TIME1..6`)
- *   and external input channels (`0o15`, `0o30`, `0o32`, `0o33`).
- * - Commands the vehicle ONLY through hardware output channels (`0o05`, `0o06`, `0o10`,
- *   `0o11`, `0o12`, `0o13`, `0o14`).
+ * Bank map:
+ * - Unswitched erasable `0o0061`..`0o0323`, plus `P11`'s own cells from `0o0600`.
+ * - Fixed-fixed bank `0o02`: `GOJAM`, interrupt vectors, `EXEC`, `DUMMYJOB`, `BAILOUT`, ISRs.
+ * - Fixed-fixed bank `0o03`: `MATHLIB`; from `0o6200`, `P11`'s trigonometry.
+ * - Bank `0o04`: `CNAVINT`, 10 Hz PIPA read, velocity-to-be-gained and input channels.
+ * - Bank `0o05`: `CGUID`, 10 Hz `P00` and entry program states, and the display registers.
+ * - Bank `0o06`: `CDAP`, 10 Hz autopilot: engine gimbals and the service module's jets.
+ * - Bank `0o07`: `DSKYMON` (5 Hz display) and `KEYPROC` (key presses).
+ * - Bank `0o10`: `V25` data loads, `V42` gyro torquing, `P40`.
+ * - Banks `0o20`..`0o22`: `P11`. Bank `0o23`: `P15` and `P20`.
+ *
+ * Strict hardware boundary: it learns about the vehicle only through counters (PIPAs, CDUs, hand
+ * controller, clock) and input channels (`0o15`, `0o30`..`0o33`), and commands it only through
+ * output channels (`0o05`, `0o06`, `0o10`..`0o14`).
  */
 
 import { assembleAgc, toAgcDP } from "../agc";
 import { AGC_PIPA_PULSE_MPS, type AgcRomImage } from "../contracts";
+import { COLOSSUS_INJECTION_SOURCE } from "./colossusInjectionSource";
+import { COLOSSUS_LAUNCH_SOURCE, LAUNCH_ONLY_ERASABLE } from "./colossusLaunchSource";
+import { CMC_BODY_AXES_SOURCE } from "./bodyAxesSource";
+import { EQUATION_ROUTINES_SOURCE } from "./dpEquations";
+import { ENTRY_BANKS_SOURCE, ENTRY_DISPATCH_SOURCE, ENTRY_EQUATES } from "./entrySource";
 import {
   CMC_POINTING_SOURCE,
   IGNITION_COUNTDOWN_SOURCE,
   KEYED_BURN_ABS_SOURCE,
   KEYED_BURN_CONSTANTS_SOURCE,
+  LOAD_BREAK_SOURCE,
   loadProcSource,
 } from "./keyedBurnSource";
 
@@ -64,14 +57,8 @@ export const CISLUNAR_SCALES = {
   GIMBAL_MAX_INT: 63,
   /** Channel `0o05`/`0o06` 7-bit signed SM RCS torque/translation full-scale integer (`+/-63`). */
   RCS_MAX_INT: 63,
-  /** Channel `0o13` 7-bit unsigned main-engine throttle/tail-off integer (`127 = 100%`). */
+  /** Channel `0o13` 7-bit unsigned J-2 thrust setting (`127 = 100%`). */
   THROT_MAX_INT: 127,
-  /** Docking optical range counter `OPTY` resolution (`0.1 m` per LSB). */
-  DOCK_RANGE_LSB_M: 0.1,
-  /** Moon range counter `INLINK` resolution (`100 km` per LSB). */
-  MOON_RANGE_LSB_M: 100_000,
-  /** Dominant altitude counter `RNRAD` resolution (`1 km` per LSB). */
-  ALT_LSB_M: 1_000,
 } as const;
 
 /** Channel `0o12` (`CHAN_GIMBAL_CMD`) main engine select, ignition, PTC, and pitch TVC bit layout. */
@@ -90,23 +77,17 @@ export const CISLUNAR_CH12_BITS = {
   PTC_ACTIVE_BIT: 0o02000,
 } as const;
 
-/** Channel `0o13` (`CHAN_RADAR_CTRL`) yaw TVC gimbal & 7-bit throttle/tail-off bit layout. */
+/** Channel `0o13` (`CHAN_RADAR_CTRL`) yaw TVC gimbal & 7-bit J-2 thrust bit layout. */
 export const CISLUNAR_CH13_BITS = {
   /** Bits 6..0: 7-bit signed 2's-comp yaw TVC gimbal command (`-63..+63`). */
   GIMB_YAW_MASK: 0o00177,
-  /** Bits 13..7: 7-bit unsigned engine throttle/tail-off (`0..127 -> 0..1`). */
+  /** Bits 13..7: 7-bit unsigned J-2 thrust setting (`0..127 -> 0..1`). */
   THROT_MASK: 0o37600,
   THROT_SHIFT: 7,
 } as const;
 
-/** Channel `0o14` (`CHAN_DPS_THROTTLE`) pyro, SLA deploy, S-IVB sep & LM docking discrete bits. */
+/** Channel `0o14` (`CHAN_DPS_THROTTLE`): sideways jets, PTC and platform gyro bits. */
 export const CISLUNAR_CH14_BITS = {
-  /** Bit 0: Deploy 4 SLA petal panels exposing LM-5 Eagle. */
-  DEPLOY_SLA_BIT: 0o00001,
-  /** Bit 1: Separate CSM from S-IVB stack (`SIVB_STACK -> CSM_FREE_TDE`). */
-  SEPARATE_S4B_BIT: 0o00002,
-  /** Bit 2: Hard-dock CSM with LM-5 Eagle & extract from S-IVB (`-> CSM_LM_DOCKED`). */
-  DOCK_LM_BIT: 0o00004,
   /** Bit 3: PTC roll enable discrete during coast. */
   PTC_ROLL_BIT: 0o00010,
   /** Bits 7..6: platform axis to torque (`1 = X`, `2 = Y`, `3 = Z`). */
@@ -116,10 +97,27 @@ export const CISLUNAR_CH14_BITS = {
   GYRO_MINUS_BIT: 0o00400,
   /** Bit 9: send the pulses in `GYROCMD` to the platform gyros. */
   GYRO_ENABLE_BIT: 0o01000,
+  /** Bits 13..10: jets pushing the spacecraft along +X, -X, +Y, -Y. */
+  TRANS_PLUS_X_BIT: 0o02000,
+  TRANS_MINUS_X_BIT: 0o04000,
+  TRANS_PLUS_Y_BIT: 0o10000,
+  TRANS_MINUS_Y_BIT: 0o20000,
+} as const;
+
+/** Channel `0o31` (`CHAN_HAND_CTRL`): the crew's translation controller, active-low. */
+export const CISLUNAR_THC_BITS = {
+  PLUS_X: 0o00100,
+  MINUS_X: 0o00200,
+  PLUS_Y: 0o00400,
+  MINUS_Y: 0o01000,
+  PLUS_Z: 0o02000,
+  MINUS_Z: 0o04000,
 } as const;
 
 /** Channel `0o30` (`CHAN_MODE_FLAGS`) active-low discrete input bitmasks (`0 = asserted`, `1 = off`). */
 export const CISLUNAR_MODE_BITS = {
+  /** Bit 0: Command module separated from the service module (`0 = separated`). */
+  CM_SM_SEPARATED: 0o00001,
   /** Bit 1: Crew ENGINE STOP discrete (`0 = stop`). */
   ENG_STOP: 0o00002,
   /** Bits 3..2: 2-bit control mode (`0=PGNS_AUTO, 1=ATT_HOLD, 2=P66_ROD, 3=MANUAL_DIRECT`). */
@@ -127,16 +125,8 @@ export const CISLUNAR_MODE_BITS = {
   MODE_SHIFT: 2,
   /** Bit 4: IMU middle gimbal > 70 deg warning (`0 = warning`). */
   GIMBAL_LOCK: 0o00020,
-  /** Bit 5: Dominant body discrete (`0 = MOON inside SOI`, `1 = EARTH`). */
-  MOON_DOMINANT: 0o00040,
   /** Bit 8: Far-side Earth LOS occlusion behind Moon (`0 = LOS`). */
   LOS_BEHIND_MOON: 0o00400,
-  /** Bit 9: LM-5 Eagle hard-docked to CSM (`0 = docked`). */
-  LM_DOCKED: 0o01000,
-  /** Bit 10: CSM separated from S-IVB in free TD&E (`0 = CSM_FREE_TDE`). */
-  CSM_FREE_TDE: 0o02000,
-  /** Bit 11: Docking optical range within capture latch envelope (`0 = capture ready`). */
-  DOCK_CAPTURE: 0o04000,
 } as const;
 
 /** Channel `0o33` (`CHAN_RADAR_DATA`) secondary active-low vehicle status discretes (`0 = asserted`). */
@@ -147,20 +137,17 @@ export const CISLUNAR_STATUS_BITS = {
   S4B_PROP_LOW: 0o00002,
   /** Bit 2: SPS propellant low/depleted (`0 = low`). */
   SPS_PROP_LOW: 0o00004,
-  /** Bit 4: IU/LVDC S-IVB TLI SECO-2 cutoff discrete (`0 = cutoff complete`). */
-  LVDC_SECO2: 0o00020,
-  /** Bit 5: Earth Parking Orbit coast hold prior to dynamic TLI countdown (`0 = hold in P15 pre-TLI`). */
-  EPO_COAST_HOLD: 0o00040,
 } as const;
 
 /** Onboard Cislunar flight subphase state machine codes stored in `SUBPHASE`. */
 export const CISLUNAR_SUBPHASE = {
+  /** P15: counting down to the keyed ignition. */
   TLI_PRE: 0,
   TLI_BURN: 1,
-  TDE_SEP: 2,
-  TDE_FLIP: 3,
-  TDE_CLOSE: 4,
-  TDE_EXTRACT: 5,
+  /** P20: the crew flies transposition and docking. */
+  TDE: 2,
+  /** P15: burn over. */
+  TLI_DONE: 3,
   COAST: 6,
   LUNAR_ORBIT: 9,
   ENTRY_PREP: 10,
@@ -174,12 +161,14 @@ export const CISLUNAR_SUBPHASE = {
   EXT_SLEW: 16,
   /** P40 for a keyed burn: SPS thrusting until the keyed velocity is gained. */
   EXT_BURN: 17,
+  /** P65: the loft after the first pull-out. */
+  ENTRY_LOFT: 18,
 } as const;
 
 /** Executive resource pools for Colossus 249 Cislunar. */
 export const CISLUNAR_EXEC_LIMITS = { CORE_SETS: 8, VAC_AREAS: 5 } as const;
 
-/** MCTs per DUMMYJOB pass in `COLOSSUS-249-CISLUNAR` (matches `EXEC_LOOP` + `DUMMYJOB`). */
+/** MCTs per DUMMYJOB pass in `COLOSSUS-249` (matches `EXEC_LOOP` + `DUMMYJOB`). */
 export const CISLUNAR_IDLE_LOOP_MCT = 45;
 
 /** Cislunar DAP phase-plane display law constants (read-only telemetry metadata). */
@@ -191,8 +180,8 @@ export const CISLUNAR_DAP_LAW = {
 } as const;
 
 /**
- * Exact unswitched erasable core addresses (`0o0061`..`0o0310`) shared between
- * `COLOSSUS-249-CISLUNAR` `.agc` flight software and the cislunar uplink / telemetry bridge.
+ * Exact unswitched erasable core addresses (`0o0061`..`0o0323`) shared between
+ * `COLOSSUS-249` `.agc` flight software and the cislunar uplink / telemetry bridge.
  */
 export const CISLUNAR_ERASABLE = {
   // Flight program & sequencer state (SP)
@@ -202,7 +191,7 @@ export const CISLUNAR_ERASABLE = {
   TGO_SEC: 0o0064, // Estimated TGO / TIG countdown (s) for DSKY N40 R1
   ENG_ID: 0o0065, // 0=NONE, 1=J2_TLI, 2=SPS
   ENG_IGN_FLG: 0o0066, // 1=ignited, 0=cutoff
-  ENG_THROT: 0o0067, // 0..127 main engine throttle / vernier tail-off
+  ENG_THROT: 0o0067, // 0..127 J-2 thrust setting; the SPS has none
   PTC_FLG: 0o0070, // 1=PTC barbecue roll active in coast
   PYRO_CH14: 0o0071, // Latched Channel 0o14 pyro/docking discrete word
   TRANS_CMD: 0o0072, // Commanded axial SM RCS translation (-63..+63)
@@ -215,14 +204,13 @@ export const CISLUNAR_ERASABLE = {
   VG_MPS: 0o0077, // Scalar VG remaining (1 m/s LSB) for DSKY N40 R2 / N81 R1
   DV_MPS: 0o0100, // Scalar accumulated delta-V (1 m/s LSB) for DSKY N40 R3 / N81 R2
 
-  // Uplinked burn target VG budgets (canonical DP pulse counts)
-  TLI_VG_HI: 0o0101,
-  TLI_VG_LO: 0o0102,
+  // P40's cutoff timer, and the thrust it is set from
+  PX_CUT: 0o0101, // 1 = TIME3 set to stop the engine, 2 = it has
+  PX_REARM: 0o0102, // What puts TIME3 back on its 100 ms cycle after that
+  PX_SUM: 0o0105, // PIPA pulses gained over the last PX_N passes
+  PX_N: 0o0106,
+  HOLD_ON: 0o0107, // The DAP is holding the attitude the crew left
 
-  // TD&E symmetrical closure / extraction pulse counter & reference bearing
-  TDE_REF_PITCH: 0o0105, // Target 180-deg flipped pitch bearing for TD&E docking (CDU 2's comp)
-  TDE_CLOSE_TICKS: 0o0106, // Number of +Z closure thrust ticks fired during TDE_CLOSE
-  TDE_EXT_TICKS: 0o0107, // Target -Z extraction braking ticks (= 1.5 * TDE_CLOSE_TICKS)
   LAST_PIPAZ: 0o0110, // Most recent 10 Hz PIPA Z pulse delta (for TGO estimation)
 
   // Sampled hardware sensor mirrors (SP)
@@ -375,7 +363,29 @@ export const CISLUNAR_ERASABLE = {
   GYX_SGN: 0o0313,
   GYY_SGN: 0o0314,
   GYZ_SGN: 0o0315,
+  GTX_HI: 0o0316, // Angle each axis was last torqued through (DP pulses), for N93
+  GTX_LO: 0o0317,
+  GTY_HI: 0o0320,
+  GTY_LO: 0o0321,
+  GTZ_HI: 0o0322,
+  GTZ_LO: 0o0323,
+
+  // Sticks steering a burn: attitude offset built up from each axis (CDU counts)
+  STK_X: 0o0330,
+  STK_Y: 0o0331,
+  STK_Z: 0o0332,
+
+  // Sines and cosines of the middle (X) and outer (Z) gimbal angles, and which to refresh next
+  BA_NEXT: 0o0333, // 0: all of them
+  BA_SZ: 0o0334,
+  BA_CZ: 0o0335,
+  BA_SX: 0o0336,
+  BA_CX: 0o0337,
+  ATT_OFF: 0o0340, // Largest gimbal angle still to turn through (CDU LSB)
 } as const;
+
+/** Every erasable cell `P11` uses: its own, and those it shares with the rest of the ROM. */
+export const LAUNCH_ERASABLE = { ...CISLUNAR_ERASABLE, ...LAUNCH_ONLY_ERASABLE } as const;
 
 /** Encode delta-V (m/s) into canonical positive AGC DP PIPA pulse count `[hi, lo]`. */
 export function cislunarMpsToPipaPulsesDP(mps: number): [number, number] {
@@ -395,13 +405,57 @@ function generateCislunarErasableEquates(): string {
     .join("\n");
 }
 
+/**
+ * How much earlier P40 stops the SPS than its pulse count says (cs). Without it the cutoff is 20 to
+ * 28 ms late on average: a count of whole pulses is half a pulse behind, and the count and the
+ * engine command each cross the hardware interface at its next 25 ms pass. The SPS model has no
+ * tail-off, so nothing is allowed for that.
+ */
+const SPS_CUTOFF_LEAD_CS = 2;
+
 /** `V25 N93`: platform torquing angles, a load only the CMC takes. */
-const GYRO_NOUN_TEST = `        CA      DSKY_NOUN
+const CMC_NOUN_TESTS = `        CA      DSKY_NOUN
         AD      PM_N93
         BZF     LC_GYRO
+        CA      DSKY_NOUN
+        AD      PM_N95
+        BZF     LC_VG_FPS
 `;
 
-const GYRO_NOUN_COMMIT = `# N93: platform torquing angles about X, Y, Z in 0.001 deg -> gyro pulses (5825.42 per deg)
+const CMC_NOUN_COMMITS = `# N95: velocity to be gained at injection in whole ft/s (second register) -> pulses (x 5.21026)
+LC_VG_FPS:
+        CA      LD_VS2
+        AD      PM_ONE
+        BZF     LV_POS
+        TCF     LD_ABANDON              # Injection only adds speed
+LV_POS: CA      LD_VH2
+        MP      P_521
+        DXCH    EXT_VG_HI
+        CA      LD_VH2
+        MP      P_K0256
+        DXCH    LD_DPH
+        CA      LD_VL2
+        MP      P_K2103
+        DAS     LD_DPH
+        CA      ZERO
+        TS      I_TMP2
+        CA      P_8192                  # Half a pulse: round to the nearest
+        TS      I_TMP3
+        DCA     I_TMP2
+        DAS     LD_DPH
+        CA      LD_VL2
+        MP      P_FIVE
+        LXCH    I_TMP2
+        CA      LD_DPH
+        ADS     I_TMP2
+        CA      ZERO
+        LXCH    I_TMP2
+        DAS     EXT_VG_HI
+        CA      P_ONE
+        TS      HAVE_VG
+        TCF     LD_FINISH
+
+# N93: platform torquing angles about X, Y, Z in 0.001 deg -> gyro pulses (5825.42 per deg)
 LC_GYRO:
         CA      LD_VH1
         TS      I_TMP2
@@ -437,11 +491,9 @@ LC_GYRO:
 
 `;
 
-/**
- * Complete clean-room Block II `.agc` Cislunar & LOI Flight Software (`COLOSSUS-249-CISLUNAR`).
- */
+/** The ROM apart from its launch and injection modules. */
 export const COLOSSUS_CISLUNAR_SOURCE: string = `
-        NAME    COLOSSUS-249-CISLUNAR
+        NAME    COLOSSUS-249
         VERSION 1.0.0
         ENTRY   GOJAM
 
@@ -449,6 +501,7 @@ export const COLOSSUS_CISLUNAR_SOURCE: string = `
 # ERASABLE CORE SYMBOL MAP (Unswitched E0)
 # ==============================================================================
 ${generateCislunarErasableEquates()}
+${ENTRY_EQUATES}
 
 # ==============================================================================
 # BANK 02 (FIXED-FIXED 0o4000..0o5777): GOJAM, VECTORS, EXEC, BAILOUT, ISRs
@@ -490,7 +543,7 @@ VEC_K2: RESUME                          # 0o4030: KEYRUPT2
         NOOP
         NOOP
         NOOP
-VEC_UP: RESUME                          # 0o4034: UPRUPT
+VEC_UP: TCF     ISR_UP                  # 0o4034: UPRUPT (state-vector uplink)
         NOOP
         NOOP
         NOOP
@@ -515,6 +568,7 @@ GOJAM_INIT:
         TS      SERV_PEND
         TS      MON_PEND
         TS      OVF_CODE
+        TS      PX_CUT
         TS      IDLE_CNT
         TS      VAC_USED
         CA      K_ONE
@@ -596,6 +650,9 @@ EXEC_NO_JOB:
         TCF     DUMMYJOB
 
 EXEC_RUN_SERV:
+        CA      PROG_ID
+        AD      KM_P11
+        BZF     EXEC_RUN_LV
         # Dispatch SERVICER Part 1: PIPA VG Integrator & Hardware Sensor Reader (Bank 04)
         CA      BB_BANK04
         TS      FB
@@ -604,7 +661,13 @@ EXEC_RUN_SERV:
         CA      BB_BANK10
         TS      FB
         TC      P40X_ENTRY
-        # Dispatch SERVICER Part 2: P15/P20/P00/P40 Cislunar Flight Sequencer (Bank 05)
+        # P15 and P20 (Bank 23)
+        CA      BB_BANK23
+        TS      FB
+        TC      INJ_ENTRY
+        # Dispatch the entry programs (Banks 30-34)
+        TC      ENTRYJOB_ENTRY
+        # Dispatch SERVICER Part 2: P00 and entry program states, display registers (Bank 05)
         CA      BB_BANK05
         TS      FB
         TC      CGUID_ENTRY
@@ -612,6 +675,24 @@ EXEC_RUN_SERV:
         CA      BB_BANK10
         TS      FB
         TC      GYRO_ENTRY
+        TCF     EXEC_SERV_END
+EXEC_RUN_LV:
+        # P11 navigates and guides on every other pass, 5 Hz (Banks 20 and 21)
+        CA      LV_SKIP
+        BZF     EXEC_LV_REST
+        CA      ZERO
+        TS      LV_SKIP
+        CA      BB_BANK20
+        TS      FB
+        TC      LNAVINT_ENTRY
+        CA      BB_BANK21
+        TS      FB
+        TC      LGUID_ENTRY
+        TCF     EXEC_SERV_END
+EXEC_LV_REST:
+        CA      K_ONE
+        TS      LV_SKIP
+EXEC_SERV_END:
         INCR    SERV_CNT
         CA      KM_ONE
         ADS     CORE_SETS
@@ -668,11 +749,27 @@ ISR_T5:
         XCH     ARUPT
         LXCH    LRUPT
         QXCH    QRUPT
-        CA      K_T5_INIT
+        # Counts since the timer ran out, while another interrupt or an INHINT held this one off,
+        # still count: a late start must not put off the next pass
+        CA      TIME5
+        AD      K_RAN_OUT
+        AD      K_T5_INIT
         TS      TIME5
+        CA      PROG_ID
+        AD      KM_P11
+        BZF     T5_LAUNCH
+        CA      BB_BANK24
+        TS      FB
+        TC      BODYAXES
         CA      BB_BANK06
         TS      FB
         TC      CDAP_ENTRY
+        TCF     T5_DONE
+T5_LAUNCH:
+        CA      BB_BANK22
+        TS      FB
+        TC      LDAPDAP_ENTRY
+T5_DONE:
         QXCH    QRUPT
         LXCH    LRUPT
         XCH     ARUPT
@@ -682,7 +779,12 @@ ISR_T5:
 ISR_T3:
         XCH     ARUPT
         LXCH    LRUPT
-        CA      K_T3_INIT
+        CA      PX_CUT
+        AD      KM_ONE
+        BZF     T3_CUTOFF
+        CA      TIME3                   # As in T5RUPT
+        AD      K_RAN_OUT
+        AD      K_T3_INIT
         TS      TIME3
         CA      VAC_USED
         AD      KM_VAC_LIM
@@ -701,6 +803,17 @@ T3_ENQ:
         INCR    SERV_PEND
         INCR    VAC_USED
         INCR    CORE_SETS
+        TCF     T3_DONE
+T3_CUTOFF:
+        CA      TIME3                   # P40's time to go ran out between two passes
+        AD      K_RAN_OUT
+        AD      PX_REARM
+        TS      TIME3
+        INCR    PX_CUT
+        CA      K_NOT_IGN
+        WAND    CHAN_GIMBAL_CMD
+        CA      ZERO
+        TS      ENG_IGN_FLG
 T3_DONE:
         LXCH    LRUPT
         XCH     ARUPT
@@ -744,6 +857,7 @@ ISR_KEY1:
         CA      KEY_MODE
         AD      KM_FOUR
         BZF     KEY1_LOAD               # A V25 data load is taking the keys
+KEY1_KEYS:
         CA      BB_BANK07
         TS      FB
         TC      KEYPROC_ENTRY
@@ -764,6 +878,12 @@ BB_BANK05:      BBCON   05
 BB_BANK06:      BBCON   06
 BB_BANK07:      BBCON   07
 BB_BANK10:      BBCON   10
+BB_BANK20:      BBCON   20
+BB_BANK21:      BBCON   21
+BB_BANK22:      BBCON   22
+BB_BANK24:      BBCON   24
+BB_BANK23:      BBCON   23
+KM_P11:         DEC     -11
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
 K_FIVE:         DEC     5
@@ -776,17 +896,19 @@ KM_VAC_LIM:     DEC     ${1 - CISLUNAR_EXEC_LIMITS.VAC_AREAS}
 KM_CORE_LIM:    DEC     ${1 - CISLUNAR_EXEC_LIMITS.CORE_SETS}
 KM_V16:         DEC     -16
 K_T3_START:     OCT     37773           # 5 x 10 ms = 50 ms initial stagger
+K_RAN_OUT:      DEC     16383           # -> 10 ms counts since a timer ran out
 K_T3_INIT:      OCT     37766           # 10 x 10 ms = 100 ms (10 Hz CNAVINT + CGUID)
 K_T4_INIT:      OCT     37754           # 20 x 10 ms = 200 ms (5 Hz DSKYMON)
 K_T5_INIT:      OCT     37766           # 10 x 10 ms = 100 ms (10 Hz CDAP)
 K_ALM_1202:     OCT     01202
 K_ALM_1201:     OCT     01201
 K_BIT14:        OCT     20000
+K_NOT_IGN:      OCT     76777           # Channel 0o12 less the ignition bit
 K_R12_ALM:      OCT     61400
 K_CH11_ALM:     OCT     00262
 
 # ==============================================================================
-# BANK 03 (FIXED-FIXED 0o6000..0o7777): MATHLIB (DP PULSES -> M/S & CDU FLIP)
+# BANK 03 (FIXED-FIXED 0o6000..0o7777): MATHLIB (DP PULSES -> M/S)
 # ==============================================================================
         BANK    03
         SETLOC  6000
@@ -821,28 +943,16 @@ DPM_LO_ZERO:
         QXCH    M_RET0
         RETURN
 
-# ---- FLIP180_CDU: A = 15-bit 2's-comp CDU angle -> A = angle + 180 deg (XOR 0o40000) ----
-FLIP180_CDU:
-        TS      M_TMP0
-        BZMF    F180_NONPOS
-        # Positive 1..16383: result = COM(0o37777 - x) = 0o40000 | x
-        CA      M_LO14
-        SU      M_TMP0
-        COM
-        RETURN
-F180_NONPOS:
-        BZF     F180_ZERO
-        # Negative 0o40000..0o77777: clear sign bit 15 via MASK 0o37777
-        CA      M_TMP0
-        MASK    M_LO14
-        RETURN
-F180_ZERO:
-        CA      M_BIT15                 # +0 -> -180 deg (0o40000)
-        RETURN
-
 M_958:          DEC     958
-M_LO14:         OCT     37777
 M_BIT15:        OCT     40000
+
+# ==============================================================================
+# BANK 02 again, from 0o5000: entry dispatch, UPRUPT and arithmetic any bank can call
+# ==============================================================================
+        BANK    02
+        SETLOC  5000
+${ENTRY_DISPATCH_SOURCE}
+${EQUATION_ROUTINES_SOURCE}
 
 # ==============================================================================
 # BANK 04 (SWITCHED 0o2000..0o3777): CNAVINT (10 Hz PIPA VG & SENSOR READER)
@@ -864,6 +974,7 @@ CNAVINT_ENTRY:
         CA      ZERO
         XCH     PIPAZ
         TS      M_PZ
+        TS      LAST_PIPAZ
 
         # 2. Sample optical / navigation hardware input counters & discrete channels
         CA      OPTX
@@ -883,13 +994,13 @@ CNAVINT_ENTRY:
         READ    CHAN_RADAR_DATA
         TS      SENS_CH33
 
-        # 3. Integrate axial PIPA delta-V during active main-engine burns (ENG_IGN_FLG != 0)
+        # 3. Integrate axial PIPA delta-V during main-engine burns, and once more after a timed cutoff
         CA      ENG_IGN_FLG
+        AD      PX_CUT
         BZF     CNAV_CONV_MPS
 
         CA      M_PZ
         BZMF    CNAV_CONV_MPS           # Ignore non-positive noise pulses during burn
-        TS      LAST_PIPAZ
 
         # 3a. Accumulate DP DV_HI/DV_LO += M_PZ (positive + positive -> always canonical via DAS)
         CA      ZERO
@@ -951,7 +1062,7 @@ CN_M_ONE:       DEC     -1
 CN_8192:        DEC     8192
 
 # ==============================================================================
-# BANK 05 (SWITCHED 0o2000..0o3777): CGUID (10 Hz P15 / P20 / P00 / P40)
+# BANK 05 (SWITCHED 0o2000..0o3777): CGUID (10 Hz P00, ENTRY STATES & DISPLAY)
 # ==============================================================================
         BANK    05
         SETLOC  2000
@@ -989,17 +1100,7 @@ CG_ENG_STOP_ACT:
 CG_DISPATCH:
         # Dispatch by active SUBPHASE (0..15)
         CA      SUBPHASE
-        BZF     SP_TLI_PRE              # 0: P15 Pre-TLI ullage countdown
-        AD      GM_ONE
-        BZF     SP_TLI_BURN             # 1: P15 S-IVB J-2 TLI Burn
-        AD      GM_ONE
-        BZF     SP_TDE_SEP              # 2: P20 SLA Deploy & CSM Sep
-        AD      GM_ONE
-        BZF     SP_TDE_FLIP             # 3: P20 180-deg Pitch-Around
-        AD      GM_ONE
-        BZF     SP_TDE_CLOSE            # 4: P20 LM Approach & Docking Capture
-        AD      GM_ONE
-        BZF     SP_TDE_EXTRACT          # 5: P20 Extraction & Symmetrical Braking
+        AD      GM_FIVE                 # 0..3: P15 and P20 run in Bank 23
         AD      GM_ONE
         BZF     SP_COAST                # 6: P00 Translunar Coast & PTC Roll
         AD      GM_ONE
@@ -1018,413 +1119,14 @@ CG_DISPATCH:
         BZF     SP_P67_FINAL            # 14: P67 Final Phase / Chutes & Splashdown
         AD      GM_ONE
         BZF     SP_P30_EXTDV            # 15: P30 External Delta-V Prep
+        AD      GM_ONE
+        AD      GM_ONE
+        AD      GM_ONE
+        BZF     SP_P65_LOFT             # 18: P65 Up-Control
         TCF     CG_UPDATE_DSKY          # 16, 17: P40 for a keyed burn runs in Bank 10
 
 # ------------------------------------------------------------------------------
-# SUBPHASE 0 (P15): Pre-TLI Prograde Hold & Ullage Countdown (T = 0..10 s)
-# ------------------------------------------------------------------------------
-        ROUTINE P15TLI
-SP_TLI_PRE:
-        CA      G_P15
-        TS      PROG_ID
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_THROT
-        TS      PTC_FLG
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      SENS_OPTX               # Track prograde velocity bearing
-        TS      CDUY_CMD
-
-        # Hold pre-TLI countdown while EPO_COAST_HOLD discrete (CH33 bit 5 active-low) is asserted
-        CA      SENS_CH33
-        MASK    G_BIT_EPOHOLD
-        BZF     TLI_EPO_HOLD
-
-        # Countdown TGO_SEC = (100 - PHASE_TICKS) / 10
-        CA      G_100
-        SU      PHASE_TICKS
-        BZMF    TLI_IGNITE              # T >= 10.0 s -> Ignite S-IVB J-2!
-        TS      M_TMP0
-        CA      ZERO
-        LXCH    M_TMP0
-        DV      E_TEN
-        TS      TGO_SEC
-
-        # Fire SM/APS +Z ullage during final 2.0 s (PHASE_TICKS >= 80)
-        CA      PHASE_TICKS
-        AD      GM_80
-        BZMF    TLI_PRE_NO_ULL
-        CA      G_ULLAGE_CMD
-        TS      TRANS_CMD
-        TCF     CG_UPDATE_DSKY
-TLI_EPO_HOLD:
-        CA      ZERO
-        TS      PHASE_TICKS
-        TS      TRANS_CMD
-        CA      SENS_TLOI_SEC
-        TS      TGO_SEC
-        TCF     CG_UPDATE_DSKY
-TLI_PRE_NO_ULL:
-        CA      ZERO
-        TS      TRANS_CMD
-        TCF     CG_UPDATE_DSKY
-
-TLI_IGNITE:
-        CA      G_ONE
-        TS      SUBPHASE                # -> TLI_BURN
-        TS      ENG_ID                  # 1 = J2_TLI
-        TS      ENG_IGN_FLG
-        CA      G_THROT_FULL
-        TS      ENG_THROT
-        CA      ZERO
-        TS      PHASE_TICKS
-        TS      TRANS_CMD
-        TS      DV_HI
-        TS      DV_LO
-        TS      GIMB_P_ACC
-        TS      GIMB_Y_ACC
-        # Load uplinked TLI target VG pulse budget
-        CA      TLI_VG_HI
-        TS      VG_HI
-        CA      TLI_VG_LO
-        TS      VG_LO
-        TCF     SP_TLI_BURN
-
-# ------------------------------------------------------------------------------
-# SUBPHASE 1 (P15): S-IVB J-2 Powered TLI Burn & Closed-Loop PIPA VG Cutoff
-# ------------------------------------------------------------------------------
-SP_TLI_BURN:
-        CA      G_P15
-        TS      PROG_ID
-        CA      ZERO
-        TS      PTC_FLG
-        TS      TRANS_CMD
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      SENS_OPTX               # Steer prograde along ECI velocity vector
-        TS      CDUY_CMD
-
-        # Check S-IVB propellant low discrete (CH33 bit 1 active-low)
-        CA      SENS_CH33
-        MASK    G_BIT_S4BLOW
-        BZF     TLI_SECO2
-
-        # Check IU/LVDC SECO-2 cutoff discrete (CH33 bit 4 active-low)
-        CA      SENS_CH33
-        MASK    G_BIT_SECO2
-        BZF     TLI_SECO2
-
-        # Check closed-loop PIPA VG remaining == 0 -> SECO-2!
-        CA      VG_HI
-        BZMF    TLI_CHK_VGLO
-        # VG_HI > 0: full J-2 thrust
-        CA      G_THROT_FULL
-        TS      ENG_THROT
-        TCF     TLI_EST_TGO
-TLI_CHK_VGLO:
-        CA      VG_LO
-        BZMF    TLI_SECO2               # VG reached zero -> automatic SECO-2!
-
-        # Authentic short vernier tail-off in final ~3.7 m/s for +/-0.05 m/s TLI cutoff precision
-        CA      VG_LO
-        AD      GM_64
-        BZMF    TLI_TAIL_MED
-        CA      G_THROT_FULL
-        TS      ENG_THROT
-        TCF     TLI_EST_TGO
-TLI_TAIL_MED:
-        CA      VG_LO
-        AD      GM_16
-        BZMF    TLI_TAIL_FINE
-        CA      G_THROT_32              # 25% tail-off (~0.6 s)
-        TS      ENG_THROT
-        TCF     TLI_EST_TGO
-TLI_TAIL_FINE:
-        CA      G_THROT_8               # 6.3% vernier (~0.10 m/s per 100 ms tick)
-        TS      ENG_THROT
-
-TLI_EST_TGO:
-        CA      G_ONE
-        TS      ENG_ID                  # J2_TLI
-        TS      ENG_IGN_FLG
-        # Estimate TGO_SEC ~= VG_MPS / 11 (average J-2 accel ~11 m/s^2)
-        CA      VG_MPS
-        MP      G_INV11
-        TS      TGO_SEC
-        TCF     CG_UPDATE_DSKY
-
-TLI_SECO2:
-        # Automatic SECO-2 cutoff! Immediately zero hardware engine channels
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_ID
-        TS      ENG_THROT
-        TS      TGO_SEC
-        TS      PHASE_TICKS
-        TS      TDE_CLOSE_TICKS
-        TS      TDE_EXT_TICKS
-        TS      GIMB_P_ACC
-        TS      GIMB_Y_ACC
-        INHINT
-        WRITE   CHAN_GIMBAL_CMD
-        WRITE   CHAN_RADAR_CTRL
-        RELINT
-        # Save 180-deg flipped reference pitch for TD&E docking
-        CA      SENS_OPTX
-        TC      FLIP180_CDU
-        TS      TDE_REF_PITCH
-        # Transition to Program P20 (TD&E Separation)
-        CA      G_P20
-        TS      PROG_ID
-        CA      G_SP_TDE_SEP
-        TS      SUBPHASE
-        TCF     CG_UPDATE_DSKY
-
-# ------------------------------------------------------------------------------
-# SUBPHASE 2 (P20): SLA Panel Deploy & CSM Separation from S-IVB-506
-# ------------------------------------------------------------------------------
-        ROUTINE P20TDE
-SP_TDE_SEP:
-        CA      G_P20
-        TS      PROG_ID
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_ID
-        TS      ENG_THROT
-        TS      PTC_FLG
-        TS      TRANS_CMD
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      SENS_OPTX
-        TS      CDUY_CMD
-
-        # Assert DEPLOY_SLA + SEPARATE_S4B on Channel 0o14
-        CA      G_CH14_SEP
-        TS      PYRO_CH14
-        WRITE   CHAN_DPS_THROTTLE
-
-        # Coast 8.0 s (80 ticks) to clear SLA petals before 180-deg pitch-around
-        CA      G_80
-        SU      PHASE_TICKS
-        BZMF    TDE_START_FLIP
-        TS      M_TMP0
-        CA      ZERO
-        LXCH    M_TMP0
-        DV      E_TEN
-        TS      TGO_SEC
-        TCF     CG_UPDATE_DSKY
-
-TDE_START_FLIP:
-        CA      SENS_OPTX
-        TC      FLIP180_CDU
-        TS      TDE_REF_PITCH
-        TS      CDUY_CMD
-        CA      ZERO
-        TS      PHASE_TICKS
-        CA      G_SP_TDE_FLIP
-        TS      SUBPHASE
-        TCF     CG_UPDATE_DSKY
-
-# ------------------------------------------------------------------------------
-# SUBPHASE 3 (P20): 180-Degree Pure-Couple SM RCS Pitch-Around Flip
-# ------------------------------------------------------------------------------
-SP_TDE_FLIP:
-        CA      G_P20
-        TS      PROG_ID
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_ID
-        TS      ENG_THROT
-        TS      PTC_FLG
-        TS      TRANS_CMD
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      SENS_OPTX
-        TC      FLIP180_CDU
-        TS      TDE_REF_PITCH
-        TS      CDUY_CMD
-
-        # Hold SLA deploy discrete cleanly
-        CA      G_CH14_SLA
-        TS      PYRO_CH14
-        WRITE   CHAN_DPS_THROTTLE
-
-        # Check timeout (100 s = 1000 ticks)
-        CA      PHASE_TICKS
-        AD      GM_1000
-        BZMF    TDE_FLIP_CHK_ERR
-        TCF     TDE_ENTER_CLOSE
-
-TDE_FLIP_CHK_ERR:
-        # Require at least 15 s (150 ticks) and |DAP_ERR_Y| <= 280 (~3 deg) & |DAP_RATE_Y| <= 6
-        CA      PHASE_TICKS
-        AD      GM_150
-        BZMF    TDE_FLIP_WAIT
-        CA      DAP_ERR_Y
-        BZMF    TDE_FERR_NEG
-        TCF     TDE_FERR_ABS
-TDE_FERR_NEG:
-        CS      DAP_ERR_Y
-TDE_FERR_ABS:
-        AD      GM_280
-        BZMF    TDE_CHK_FRATE
-        TCF     TDE_FLIP_WAIT
-TDE_CHK_FRATE:
-        CA      DAP_RATE_Y
-        BZMF    TDE_FRAT_NEG
-        TCF     TDE_FRAT_ABS
-TDE_FRAT_NEG:
-        CS      DAP_RATE_Y
-TDE_FRAT_ABS:
-        AD      GM_SIX
-        BZMF    TDE_ENTER_CLOSE
-TDE_FLIP_WAIT:
-        CA      G_100
-        TS      TGO_SEC
-        TCF     CG_UPDATE_DSKY
-
-TDE_ENTER_CLOSE:
-        CA      ZERO
-        TS      PHASE_TICKS
-        TS      TDE_CLOSE_TICKS
-        TS      TDE_EXT_TICKS
-        CA      G_SP_TDE_CLOSE
-        TS      SUBPHASE
-        TCF     CG_UPDATE_DSKY
-
-# ------------------------------------------------------------------------------
-# SUBPHASE 4 (P20): Docking Approach & Capture Latch on Stowed LM-5 Eagle
-# ------------------------------------------------------------------------------
-SP_TDE_CLOSE:
-        CA      G_P20
-        TS      PROG_ID
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_ID
-        TS      ENG_THROT
-        TS      PTC_FLG
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      SENS_OPTX
-        TC      FLIP180_CDU
-        TS      CDUY_CMD
-
-        # Fire bounded +Z SM RCS closing pulse: 60 ticks (6.0 s -> +0.35 m/s) for close range (<=22 m),
-        # or up to 160 ticks (16.0 s -> +0.95 m/s) when closing from >22 m after S-IVB sep
-        CA      PHASE_TICKS
-        AD      GM_160
-        BZMF    TDE_CL_THRUST_CHK
-        TCF     TDE_CL_COAST
-TDE_CL_THRUST_CHK:
-        # Stop thrusting once TDE_CLOSE_TICKS >= 60 and range <= 22 m (220), or >= 160 ticks
-        CA      TDE_CLOSE_TICKS
-        AD      GM_60
-        BZMF    TDE_CL_FIRE
-        CA      SENS_OPTY
-        AD      GM_220
-        BZMF    TDE_CL_COAST
-TDE_CL_FIRE:
-        CA      G_TRANS_POS             # +63 (+1780 N +Z closure toward stowed LM)
-        TS      TRANS_CMD
-        INCR    TDE_CLOSE_TICKS
-        TCF     TDE_CL_CHK_CAP
-TDE_CL_COAST:
-        CA      ZERO
-        TS      TRANS_CMD
-
-TDE_CL_CHK_CAP:
-        # Check DOCK_CAPTURE discrete (CH30 bit 11 active-low = 0) OR LM_DOCKED OR 80 s timeout
-        CA      SENS_CH30
-        MASK    G_BIT_DOCKCAP
-        BZF     TDE_DO_DOCK
-        CA      SENS_CH30
-        MASK    G_BIT_LMDOCK
-        BZF     TDE_DO_DOCK
-        CA      PHASE_TICKS
-        AD      GM_800
-        BZMF    TDE_CL_WAIT
-        TCF     TDE_DO_DOCK
-TDE_CL_WAIT:
-        CA      G_30
-        TS      TGO_SEC
-        TCF     CG_UPDATE_DSKY
-
-TDE_DO_DOCK:
-        # Latch hard-dock capture on Channel 0o14 (DEPLOY_SLA | DOCK_LM)
-        CA      G_CH14_DOCK
-        TS      PYRO_CH14
-        WRITE   CHAN_DPS_THROTTLE
-        # Compute symmetrical extraction braking ticks = 1.5 * TDE_CLOSE_TICKS (m_docked / m_csm = 1.5)
-        CA      TDE_CLOSE_TICKS
-        TS      SR
-        CA      SR                      # TDE_CLOSE_TICKS / 2
-        AD      TDE_CLOSE_TICKS         # 1.5 * TDE_CLOSE_TICKS
-        TS      TDE_EXT_TICKS
-        CA      ZERO
-        TS      PHASE_TICKS
-        TS      TRANS_CMD
-        CA      G_SP_TDE_EXT
-        TS      SUBPHASE
-        TCF     CG_UPDATE_DSKY
-
-# ------------------------------------------------------------------------------
-# SUBPHASE 5 (P20): Docked CSM+LM Extraction & Zero-Net-dV Braking
-# ------------------------------------------------------------------------------
-SP_TDE_EXTRACT:
-        CA      G_P20
-        TS      PROG_ID
-        CA      ZERO
-        TS      ENG_IGN_FLG
-        TS      ENG_ID
-        TS      ENG_THROT
-        TS      PTC_FLG
-        TS      CDUX_CMD
-        TS      CDUZ_CMD
-        CA      SENS_OPTX
-        TC      FLIP180_CDU
-        TS      CDUY_CMD
-
-        # Keep DOCK_LM latched
-        CA      G_CH14_DOCK
-        TS      PYRO_CH14
-        WRITE   CHAN_DPS_THROTTLE
-
-        # Fire -Z extraction pulse for exact TDE_EXT_TICKS to cancel closure dV to ~0.00 m/s
-        CA      TDE_EXT_TICKS
-        SU      PHASE_TICKS
-        BZMF    TDE_EXT_SETTLE
-        CA      G_TRANS_NEG             # -63 (-1780 N -Z backing out of S-IVB)
-        TS      TRANS_CMD
-        TCF     CG_UPDATE_DSKY
-
-TDE_EXT_SETTLE:
-        CA      ZERO
-        TS      TRANS_CMD
-        # Wait 5.0 s (50 ticks) after braking finishes, then enter P00 Translunar Coast
-        CA      TDE_EXT_TICKS
-        AD      G_50
-        SU      PHASE_TICKS
-        BZMF    TDE_TO_COAST
-        TCF     CG_UPDATE_DSKY
-
-TDE_TO_COAST:
-        CA      ZERO
-        TS      PROG_ID                 # Program P00 (CMC Idling / Coast Monitor)
-        TS      PHASE_TICKS
-        TS      TRANS_CMD
-        TS      TGO_SEC
-        CA      G_SP_COAST
-        TS      SUBPHASE
-        CA      G_ONE
-        TS      PTC_FLG
-        CA      G_CH14_COAST
-        TS      PYRO_CH14
-        WRITE   CHAN_DPS_THROTTLE
-        TCF     CG_UPDATE_DSKY
-
-# ------------------------------------------------------------------------------
-# SUBPHASE 6 (P00): Translunar Coast & PTC Barbecue Roll Monitor
+# SUBPHASE 6 (P00): CMC idling; PTC roll once the crew keys V79
 # ------------------------------------------------------------------------------
         ROUTINE P00COAST
 SP_COAST:
@@ -1434,27 +1136,13 @@ SP_COAST:
         TS      ENG_ID
         TS      ENG_THROT
         TS      TRANS_CMD
-        CA      SENS_TLOI_SEC
         TS      TGO_SEC
-
-        # Enable PTC barbecue roll while Earth-dominant (outside Lunar SOI)
-        CA      SENS_CH30
-        MASK    G_BIT_MOONDOM
-        BZF     COAST_IN_SOI
-        CA      G_ONE
-        TS      PTC_FLG
-        CA      G_CH14_COAST
+        CA      PTC_FLG
+        BZF     COAST_WR14
+        CA      G_CH14_PTC
+COAST_WR14:
         TS      PYRO_CH14
         WRITE   CHAN_DPS_THROTTLE
-        TCF     CG_UPDATE_DSKY
-
-COAST_IN_SOI:
-        CA      ZERO
-        TS      PTC_FLG
-        CA      G_CH14_DOCK
-        TS      PYRO_CH14
-        WRITE   CHAN_DPS_THROTTLE
-
         TCF     CG_UPDATE_DSKY
 
 # ------------------------------------------------------------------------------
@@ -1486,6 +1174,9 @@ SP_P63_INIT:
         TCF     SP_ENTRY_PASSIVE
 SP_P64_GUID:
         CA      G_P64
+        TCF     SP_ENTRY_PASSIVE
+SP_P65_LOFT:
+        CA      G_P65
         TCF     SP_ENTRY_PASSIVE
 SP_P67_FINAL:
         CA      G_P67
@@ -1524,13 +1215,17 @@ CG_DSKY_NORM:
         AD      GM_N64
         BZF     CG_FMT_N64
         CA      DISP_NOUN
+        AD      GM_N65
+        BZF     CG_FMT_N65
+        CS      DISP_NOUN
+        AD      G_N81
+        BZMF    CG_N81_UP
+        CA      DISP_NOUN
         AD      GM_N67
         BZF     CG_FMT_N67
-        CA      DISP_NOUN
-        AD      GM_N81
-        BZF     CG_FMT_N81
 
         # Default: NOUN 40 (Burn Monitor: R1=TIG/TGO s, R2=VG m/s, R3=dV m/s)
+CG_FMT_N40:
         CA      TGO_SEC
         TS      DSKY_R1
         CA      VG_MPS
@@ -1542,6 +1237,17 @@ CG_DSKY_NORM:
 
 CG_FMT_N62:
         # NOUN 62 (Velocity/Altitude Monitor: R1=Speed m/s, R2=Alt km, R3=Moon Range 100 km)
+        CA      EN_SEP
+        BZF     CG_N62_SM
+        CA      EN_SHOWV                # On its own the capsule has only the CMC's navigation
+        TS      DSKY_R1
+        CA      EN_SHOWK
+        TS      DSKY_R2
+        CA      ZERO
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+CG_N62_SM:
         CA      SENS_VEL_MPS
         TS      DSKY_R1
         CA      SENS_ALT_KM
@@ -1552,112 +1258,207 @@ CG_FMT_N62:
         RETURN
 
 CG_FMT_N64:
-        # NOUN 64 (Entry Monitor: R1=G-Load x10 [OPTY], R2=Earth Speed m/s [RADARVEL], R3=Range-to-Hornet km [INLINK])
-        CA      SENS_OPTY
+        # NOUN 64 (Entry Monitor from the CMC's navigation: R1=drag G x10, R2=speed m/s, R3=range to go km)
+        CA      EN_SHOWG
         TS      DSKY_R1
-        CA      SENS_VEL_MPS
+        CA      EN_SHOWV
         TS      DSKY_R2
-        CA      SENS_MOON_100K
+        CA      EN_SHOWR
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
 
-CG_FMT_N67:
-        # NOUN 67 (Final Phase Monitor: R1=Range-to-Hornet km [INLINK], R2=Alt 0.1 km [RNRAD], R3=Speed m/s [RADARVEL])
-        CA      SENS_MOON_100K
+CG_FMT_N65:
+        # NOUN 65 (CMC clock: R1=hours, R2=minutes, R3=0.01 s)
+        CA      G_6000
+        TS      M_TMP2
+        DCA     TIME2
+        DV      M_TMP2
+        TS      M_TMP0
+        LXCH    DSKY_R3
+        CA      G_60
+        TS      M_TMP2
+        CA      ZERO
+        LXCH    M_TMP0
+        DV      M_TMP2
         TS      DSKY_R1
-        CA      SENS_ALT_KM
+        LXCH    DSKY_R2
+        QXCH    M_RET1
+        RETURN
+
+CG_FMT_N67:
+        # NOUN 67 (Final Phase Monitor from the CMC's navigation: R1=range to go km, R2=altitude 0.1 km, R3=speed m/s)
+        CA      EN_SHOWR
+        TS      DSKY_R1
+        CA      EN_SHOWH
         TS      DSKY_R2
-        CA      SENS_VEL_MPS
+        CA      EN_SHOWV
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
 
 CG_FMT_N81:
-        # NOUN 81 (dV / Range Monitor: R1=VG m/s, R2=dV m/s, R3=Dock Range 0.1m or Moon 100km)
+        # NOUN 81 (R1=VG m/s, R2=dV m/s, R3=range counter)
         CA      VG_MPS
         TS      DSKY_R1
         CA      DV_MPS
         TS      DSKY_R2
-        CA      PROG_ID
-        AD      GM_P20
-        BZF     CG_N81_DOCK
         CA      SENS_MOON_100K
-        TS      DSKY_R3
-        QXCH    M_RET1
-        RETURN
-CG_N81_DOCK:
-        CA      SENS_OPTY
         TS      DSKY_R3
         QXCH    M_RET1
         RETURN
 
 # ---- Bank 05 Constants ----
-G_ONE:          DEC     1
 GM_ONE:         DEC     -1
-G_TWO:          DEC     2
 GM_FOUR:        DEC     -4
 GM_FIVE:        DEC     -5
-GM_SIX:         DEC     -6
-GM_16:          DEC     -16
-G_30:           DEC     30
-GM_32:          DEC     -32
-G_50:           DEC     50
-GM_60:          DEC     -60
-GM_64:          DEC     -64
-G_80:           DEC     80
-GM_80:          DEC     -80
-G_100:          DEC     100
-GM_150:         DEC     -150
-GM_160:         DEC     -160
-GM_220:         DEC     -220
-GM_280:         DEC     -280
-GM_320:         DEC     -320
-GM_800:         DEC     -800
-GM_1000:        DEC     -1000
+G_60:           DEC     60
+G_6000:         DEC     6000
 GM_16000:       DEC     -16000
-G_P15:          DEC     15
-G_P20:          DEC     20
-GM_P20:         DEC     -20
 G_P30:          DEC     30
-G_P40:          DEC     40
 G_P61:          DEC     61
 G_P62:          DEC     62
 G_P63:          DEC     63
 G_P64:          DEC     64
 G_P67:          DEC     67
-G_N40:          DEC     40
+G_P65:          DEC     65
 GM_N62:         DEC     -62
 GM_N64:         DEC     -64
+GM_N65:         DEC     -65
+G_N81:          DEC     81
 GM_N67:         DEC     -67
-GM_N81:         DEC     -81
-G_SP_TDE_SEP:   DEC     ${CISLUNAR_SUBPHASE.TDE_SEP}
-G_SP_TDE_FLIP:  DEC     ${CISLUNAR_SUBPHASE.TDE_FLIP}
-G_SP_TDE_CLOSE: DEC     ${CISLUNAR_SUBPHASE.TDE_CLOSE}
-G_SP_TDE_EXT:   DEC     ${CISLUNAR_SUBPHASE.TDE_EXTRACT}
-G_SP_COAST:     DEC     ${CISLUNAR_SUBPHASE.COAST}
-G_THROT_FULL:   DEC     127
-G_THROT_32:     DEC     32
-G_THROT_16:     DEC     16
-G_THROT_8:      DEC     8
-G_THROT_3:      DEC     3
-G_ULLAGE_CMD:   DEC     48              # ~75% fore SM RCS ullage settling
-G_TRANS_POS:    DEC     63              # Full fore +Z SM RCS translation
-G_TRANS_NEG:    DEC     -63             # Full aft -Z SM RCS translation
-G_INV11:        DEC     1489            # (1/11) * 16384
-G_INV23:        DEC     7123            # (1/2.3) * 16384
 G_BIT_STOP:     OCT     00002
-G_BIT_MOONDOM:  OCT     00040
-G_BIT_LMDOCK:   OCT     01000
-G_BIT_DOCKCAP:  OCT     04000
-G_BIT_S4BLOW:   OCT     00002
-G_BIT_SPSLOW:   OCT     00004
-G_BIT_SECO2:    OCT     00020           # CH33 bit 4: IU/LVDC SECO-2 cutoff discrete (active-low)
-G_BIT_EPOHOLD:  OCT     00040           # CH33 bit 5: EPO coast hold before TLI countdown (active-low)
-G_CH14_SLA:     OCT     00001
-G_CH14_SEP:     OCT     00003           # DEPLOY_SLA | SEPARATE_S4B
-G_CH14_DOCK:    OCT     00005           # DEPLOY_SLA | DOCK_LM
-G_CH14_COAST:   OCT     00015           # DEPLOY_SLA | DOCK_LM | PTC_ROLL
+G_CH14_PTC:     OCT     00010           # PTC_ROLL
+
+CG_N81_UP:
+        BZF     CG_FMT_N81
+        CA      DISP_NOUN
+        AD      GM_N93
+        BZF     CG_FMT_N93
+        TCF     CG_FMT_N40
+CG_FMT_N93:
+        # NOUN 93 (Platform torquing angles about X, Y, Z, 0.01 deg): the ones loaded, until V42 takes
+        # them, and then how far it has turned each axis
+        CA      GY_STEP
+        BZF     CG_N93_IDLE
+        TCF     CG_N93_TURN
+CG_N93_IDLE:
+        CA      GYX_HI
+        BZF     CG_N93_1
+        TCF     CG_N93_LOAD
+CG_N93_1:
+        CA      GYX_LO
+        BZF     CG_N93_2
+        TCF     CG_N93_LOAD
+CG_N93_2:
+        CA      GYY_HI
+        BZF     CG_N93_3
+        TCF     CG_N93_LOAD
+CG_N93_3:
+        CA      GYY_LO
+        BZF     CG_N93_4
+        TCF     CG_N93_LOAD
+CG_N93_4:
+        CA      GYZ_HI
+        BZF     CG_N93_5
+        TCF     CG_N93_LOAD
+CG_N93_5:
+        CA      GYZ_LO
+        BZF     CG_N93_6
+        TCF     CG_N93_LOAD
+CG_N93_6:
+CG_N93_TURN:
+        DCA     GTX_HI
+        DXCH    M_TMP0
+        CA      GYX_SGN
+        TS      M_TMP2
+        CA      GM_THREE
+        TC      CG_TORQUED
+        TS      DSKY_R1
+        DCA     GTY_HI
+        DXCH    M_TMP0
+        CA      GYY_SGN
+        TS      M_TMP2
+        CA      GM_ONE
+        TC      CG_TORQUED
+        TS      DSKY_R2
+        DCA     GTZ_HI
+        DXCH    M_TMP0
+        CA      GYZ_SGN
+        TS      M_TMP2
+        CA      GM_TWO
+        TC      CG_TORQUED
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+CG_N93_LOAD:
+        DCA     GYX_HI
+        DXCH    M_TMP0
+        CA      GYX_SGN
+        TS      M_TMP2
+        TC      CG_SCALE
+        TS      DSKY_R1
+        DCA     GYY_HI
+        DXCH    M_TMP0
+        CA      GYY_SGN
+        TS      M_TMP2
+        TC      CG_SCALE
+        TS      DSKY_R2
+        DCA     GYZ_HI
+        DXCH    M_TMP0
+        CA      GYZ_SGN
+        TS      M_TMP2
+        TC      CG_SCALE
+        TS      DSKY_R3
+        QXCH    M_RET1
+        RETURN
+
+# ---- M_TMP0/1 = pulses for this axis, M_TMP2 = its sign bit, A = -its step -> A = 0.01 deg ----
+CG_TORQUED:
+        AD      GY_STEP
+        BZF     CT_LEFT
+        BZMF    CT_BEFORE
+        TCF     CG_SCALE
+CT_BEFORE:
+        CA      GY_STEP
+        BZF     CG_SCALE
+        CA      ZERO                    # Its turn is still to come
+        RETURN
+CT_LEFT:
+        DCS     GY_HI                   # Take off what is still to come
+        DAS     M_TMP0
+CG_SCALE:
+        # 0.0171661 per pulse: 281.25 for the high word, and 4500 / 16 / 16384 for the low
+        CA      M_TMP1
+        MP      G_4500
+        TS      M_TMP1
+        CA      M_TMP0
+        MP      G_FOUR
+        CA      M_TMP1
+        AD      L
+        AD      G_EIGHT
+        MP      G_1024
+        TS      M_TMP1
+        CA      M_TMP0
+        MP      G_281
+        CA      M_TMP1
+        AD      L
+        TS      M_TMP1
+        CA      M_TMP2
+        BZF     CT_PLUS
+        CS      M_TMP1
+        RETURN
+CT_PLUS:
+        CA      M_TMP1
+        RETURN
+GM_TWO:         DEC     -2
+GM_THREE:       DEC     -3
+GM_N93:         DEC     -93
+G_FOUR:         DEC     4
+G_EIGHT:        DEC     8
+G_281:          DEC     281
+G_1024:         DEC     1024
+G_4500:         DEC     4500
 
 # ==============================================================================
 # BANK 06 (SWITCHED 0o2000..0o3777): CDAP (10 Hz T5RUPT TVC + 16-JET SM RCS DAP)
@@ -1685,61 +1486,7 @@ CD_FIRST_INIT:
         TCF     CD_ZERO_ACT
 
 CD_RUN:
-        # 1. Sample 3-axis CDU rates (w = CDU - CDU_PREV) & wrapped errors (e = CDU_CMD - CDU)
-        # Guard every MSU -> TS store against exact +/-180 deg (0o40000 -> 0o137777) overflow skip
-        # -- Yaw (CDUX) --
-        CA      CDUX
-        MSU     CDUX_PREV
-        TS      DAP_RATE_X
-        TCF     CD_RX_OK
-        CA      D_MAX15
-        TS      DAP_RATE_X
-CD_RX_OK:
-        CA      CDUX
-        TS      CDUX_PREV
-        CA      CDUX_CMD
-        MSU     CDUX
-        TS      DAP_ERR_X
-        TCF     CD_EX_OK
-        CA      D_MAX15
-        TS      DAP_ERR_X
-CD_EX_OK:
-
-        # -- Pitch (CDUY) --
-        CA      CDUY
-        MSU     CDUY_PREV
-        TS      DAP_RATE_Y
-        TCF     CD_RY_OK
-        CA      D_MAX15
-        TS      DAP_RATE_Y
-CD_RY_OK:
-        CA      CDUY
-        TS      CDUY_PREV
-        CA      CDUY_CMD
-        MSU     CDUY
-        TS      DAP_ERR_Y
-        TCF     CD_EY_OK
-        CA      D_MAX15
-        TS      DAP_ERR_Y
-CD_EY_OK:
-
-        # -- Roll (CDUZ) --
-        CA      CDUZ
-        MSU     CDUZ_PREV
-        TS      DAP_RATE_Z
-        TCF     CD_RZ_OK
-        CA      D_MAX15
-        TS      DAP_RATE_Z
-CD_RZ_OK:
-        CA      CDUZ
-        TS      CDUZ_PREV
-        CA      CDUZ_CMD
-        MSU     CDUZ
-        TS      DAP_ERR_Z
-        TCF     CD_EZ_OK
-        CA      D_MAX15
-        TS      DAP_ERR_Z
-CD_EZ_OK:
+        # 1. Errors and rates about the ship's own axes come from BODYAXES: X yaw, Y pitch, Z roll
 
         # 2. Check MANUAL_DIRECT mode on Channel 0o30 bits 3..2 (== 3 -> 0o14)
         READ    CHAN_MODE_FLAGS
@@ -1747,17 +1494,109 @@ CD_EZ_OK:
         AD      DM_MODE_MASK
         BZF     CD_MANUAL
 
-        # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6 or >= 9) -> zero SM/TVC actuators
+        # P20: the stick commands rates, and the attitude is held with it centred
+        CA      SUBPHASE
+        AD      DM_SP_TDE
+        BZF     CD_CREW
+
+        # Attitude hold does the same in the other programs, between burns
+        CA      ENG_IGN_FLG
+        BZF     CD_CHK_HOLD
+        TCF     CD_NOT_ENTRY
+CD_CHK_HOLD:
+        TS      STK_X
+        TS      STK_Y
+        TS      STK_Z
+        XCH     HOLD_ON
+        TS      I_TMP4                  # 1 = held on the last pass
+        READ    CHAN_MODE_FLAGS
+        MASK    D_MODE_MASK
+        AD      DM_MODE_HOLD
+        BZF     CD_HOLD_MODE
+        TCF     CD_GUIDED
+CD_HOLD_MODE:
+        CA      P_RHC
+        BZF     CD_STK_Q
+        TCF     CD_STK_OUT
+CD_STK_Q:
+        CA      Q_RHC
+        BZF     CD_STK_R
+        TCF     CD_STK_OUT
+CD_STK_R:
+        CA      R_RHC
+        BZF     CD_STK_IN
+CD_STK_OUT:
         CA      SUBPHASE
         AD      DM_SP_COAST
-        BZF     CD_ZERO_ACT
+        BZF     CD_END_PTC
+        BZMF    CD_CREW                 # P15: the program steers again once the stick is let go
+        TCF     CD_HOLD_LATER
+CD_END_PTC:
+        CA      ZERO                    # Taking the stick ends the PTC roll
+        TS      PTC_FLG
+        TCF     CD_LATCH
+CD_STK_IN:
+        CA      SUBPHASE
+        AD      DM_SP_COAST
+        BZF     CD_CHK_PTC
+        TCF     CD_HOLD_LATER
+CD_CHK_PTC:
+        CA      PTC_FLG
+        BZF     CD_LATCH
+        TCF     CD_COAST
+CD_HOLD_LATER:
         CA      SUBPHASE
         AD      DM_SP_ORBIT
-        BZF     CD_ZERO_ACT
+        BZF     CD_LATCH                # P00 in lunar orbit
+        CA      SUBPHASE
+        AD      DM_SP_P30
+        BZF     CD_LATCH
+        BZMF    CD_GUIDED               # P15 with the stick centred, and the entry programs
+        CA      P_RHC                   # P40 turning to its burn attitude
+        BZF     CD_P40_Q
+        TCF     CD_CREW
+CD_P40_Q:
+        CA      Q_RHC
+        BZF     CD_P40_R
+        TCF     CD_CREW
+CD_P40_R:
+        CA      R_RHC
+        BZF     CD_GUIDED
+        TCF     CD_CREW
+CD_LATCH:
+        CA      D_ONE
+        TS      HOLD_ON
+        CA      I_TMP4
+        BZF     CD_LATCH_NOW
+        TCF     CD_CREW
+CD_LATCH_NOW:
+        CA      CDUX                    # Hold the attitude it has
+        TS      CDUX_CMD
+        CA      CDUY
+        TS      CDUY_CMD
+        CA      CDUZ
+        TS      CDUZ_CMD
+        TCF     CD_ZERO_ACT
+CD_GUIDED:
+
+        # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6 or >= 9) -> zero SM/TVC actuators
+        CA      SUBPHASE
+        AD      DM_SP_P62
+        BZF     CD_P62
+        CA      SUBPHASE
+        AD      DM_SP_COAST
+        BZF     CD_COAST
+        CA      SUBPHASE
+        AD      DM_SP_ORBIT
+        BZF     CD_LATCH
         BZMF    CD_NOT_ENTRY
         AD      DM_EXT_OFS
         BZF     CD_NOT_ENTRY            # 16, 17: P40 for a keyed burn
         BZMF    CD_ZERO_ACT
+        TCF     CD_NOT_ENTRY
+CD_P62:
+        CA      HAVE_ATT                # P62: hold the keyed separation attitude, if there is one
+        BZF     CD_ZERO_ACT
 CD_NOT_ENTRY:
 
         # 4. Powered Flight (ENG_IGN_FLG != 0) -> TVC Pitch/Yaw + Roll Hold
@@ -1771,11 +1610,21 @@ CD_TVC_MODE:
         TS      RCS_P_INT
         TS      RCS_Y_INT
 
-        # -- Pitch TVC: PD + bounded integral trim --
+        # -- Pitch TVC: PD + bounded integral trim. The stick (full = 1.1 deg/s) turns the thrust
+        #    away from the program's attitude, and it stays where it is left --
+        CA      Q_RHC
+        MP      D_K160
+        TS      I_TMP6
+        AD      STK_Y
+        TC      CD_CLAMP_ERR
+        TS      STK_Y
         CA      DAP_ERR_Y
+        TC      CD_CLAMP_ERR
+        AD      STK_Y
         TC      CD_CLAMP_ERR
         TS      I_TMP0
         CA      DAP_RATE_Y
+        SU      I_TMP6
         TC      CD_CLAMP_RATE
         TS      I_TMP1
 
@@ -1804,10 +1653,19 @@ CD_TVC_MODE:
         TS      DAP_FIRE_Y
 
         # -- Yaw TVC: PD + bounded integral trim --
+        CA      R_RHC
+        MP      D_K160
+        TS      I_TMP6
+        AD      STK_X
+        TC      CD_CLAMP_ERR
+        TS      STK_X
         CA      DAP_ERR_X
+        TC      CD_CLAMP_ERR
+        AD      STK_X
         TC      CD_CLAMP_ERR
         TS      I_TMP0
         CA      DAP_RATE_X
+        SU      I_TMP6
         TC      CD_CLAMP_RATE
         TS      I_TMP1
 
@@ -1832,9 +1690,18 @@ CD_TVC_MODE:
         TS      DAP_FIRE_X
 
         # -- Roll Hold via SM/APS RCS (with deadband) --
+        CA      P_RHC
+        MP      D_K160
+        TS      I_TMP6
+        AD      STK_Z
+        TC      CD_CLAMP_ERR
+        TS      STK_Z
         CA      DAP_ERR_Z
+        TC      CD_CLAMP_ERR
+        AD      STK_Z
         TS      I_TMP0
         CA      DAP_RATE_Z
+        SU      I_TMP6
         TS      I_TMP1
         TC      CD_ROLL_CTRL
         TS      RCS_R_INT
@@ -1856,23 +1723,6 @@ CD_RCS_MODE:
         TS      RCS_R_INT
         TS      DAP_FIRE_Z
 
-        # If |roll error| > 15 deg (1365 CDU LSB), hold pitch/yaw off until roll settles
-        CA      DAP_ERR_Z
-        BZMF    CD_RCHK_NEG
-        TCF     CD_RCHK_ABS
-CD_RCHK_NEG:
-        CS      DAP_ERR_Z
-CD_RCHK_ABS:
-        AD      DM_1365
-        BZMF    CD_RCS_PY
-        CA      ZERO
-        TS      RCS_P_INT
-        TS      RCS_Y_INT
-        TS      DAP_FIRE_Y
-        TS      DAP_FIRE_X
-        TCF     CD_PACK_OUT
-
-CD_RCS_PY:
         # -- Pitch SM RCS (rate-limited PD phase-plane with deadband) --
         CA      DAP_ERR_Y
         TS      I_TMP0
@@ -1889,6 +1739,82 @@ CD_RCS_PY:
         TS      I_TMP1
         TC      CD_PY_CTRL
         TS      RCS_Y_INT
+        TS      DAP_FIRE_X
+        TCF     CD_PACK_OUT
+
+# ---- P20: rate command from the stick, attitude hold when it is centred ----
+CD_CREW:
+        CA      ZERO
+        TS      GIMB_P_INT
+        TS      GIMB_Y_INT
+        # A turn about one body axis moves every gimbal, so all three angles to hold follow the ship
+        CA      P_RHC
+        BZF     CD_CR_Q
+        TCF     CD_CR_FOLLOW
+CD_CR_Q:
+        CA      Q_RHC
+        BZF     CD_CR_R
+        TCF     CD_CR_FOLLOW
+CD_CR_R:
+        CA      R_RHC
+        BZF     CD_CR_ROLL
+CD_CR_FOLLOW:
+        CA      CDUX
+        TS      CDUX_CMD
+        CA      CDUY
+        TS      CDUY_CMD
+        CA      CDUZ
+        TS      CDUZ_CMD
+        CA      ZERO
+        TS      DAP_ERR_X
+        TS      DAP_ERR_Y
+        TS      DAP_ERR_Z
+CD_CR_ROLL:
+        # Roll
+        CA      DAP_RATE_Z
+        TS      I_TMP1
+        CA      P_RHC
+        BZF     CD_CR_HOLD
+        TC      CD_STICK
+        TS      RCS_R_INT
+        TCF     CD_CR_PITCH
+CD_CR_HOLD:
+        CA      DAP_ERR_Z
+        TS      I_TMP0
+        TC      CD_ROLL_CTRL
+        TS      RCS_R_INT
+CD_CR_PITCH:
+        CA      RCS_R_INT
+        TS      DAP_FIRE_Z
+        CA      DAP_RATE_Y
+        TS      I_TMP1
+        CA      Q_RHC
+        BZF     CD_CP_HOLD
+        TC      CD_STICK
+        TS      RCS_P_INT
+        TCF     CD_CR_YAW
+CD_CP_HOLD:
+        CA      DAP_ERR_Y
+        TS      I_TMP0
+        TC      CD_PY_CTRL
+        TS      RCS_P_INT
+CD_CR_YAW:
+        CA      RCS_P_INT
+        TS      DAP_FIRE_Y
+        CA      DAP_RATE_X
+        TS      I_TMP1
+        CA      R_RHC
+        BZF     CD_CY_HOLD
+        TC      CD_STICK
+        TS      RCS_Y_INT
+        TCF     CD_CR_OUT
+CD_CY_HOLD:
+        CA      DAP_ERR_X
+        TS      I_TMP0
+        TC      CD_PY_CTRL
+        TS      RCS_Y_INT
+CD_CR_OUT:
+        CA      RCS_Y_INT
         TS      DAP_FIRE_X
         TCF     CD_PACK_OUT
 
@@ -1932,6 +1858,48 @@ CD_MAN_RCS:
         TS      GIMB_Y_INT
         TCF     CD_PACK_OUT
 
+# P00: hold the attitude, or once asked for, roll at the PTC rate with no other turn
+CD_COAST:
+        CA      PTC_FLG
+        BZF     CD_LATCH
+        CA      ZERO
+        TS      GIMB_P_INT
+        TS      GIMB_Y_INT
+        TS      I_TMP0                  # No attitude to hold in pitch and yaw, only their rates
+        CA      D_PTC_RATE
+        SU      DAP_RATE_Z
+        BZMF    CO_FAST
+        TCF     CO_FIRE
+CO_FAST:
+        AD      D_THREE                 # Let a small excess turn on, as one pulse gives more
+        BZMF    CO_SLOW
+        CA      ZERO
+        TCF     CO_ROLL
+CO_SLOW:
+        CA      D_PTC_RATE
+        SU      DAP_RATE_Z
+CO_FIRE:
+        MP      D_MUL8
+        LXCH    I_TMP3
+        CA      I_TMP3
+        TC      CD_CLAMP_63
+CO_ROLL:
+        TS      RCS_R_INT
+        TS      DAP_FIRE_Z
+        CA      DAP_RATE_Y
+        TS      I_TMP1
+        TC      CD_PY_CTRL
+        TS      RCS_P_INT
+        TS      DAP_FIRE_Y
+        CA      ZERO
+        TS      I_TMP0
+        CA      DAP_RATE_X
+        TS      I_TMP1
+        TC      CD_PY_CTRL
+        TS      RCS_Y_INT
+        TS      DAP_FIRE_X
+        TCF     CD_PACK_OUT
+
 CD_ZERO_ACT:
         CA      ZERO
         TS      GIMB_P_INT
@@ -1945,6 +1913,10 @@ CD_ZERO_ACT:
 
 # ---- Pack All Hardware Output Channels (CH05, CH06, CH12, CH13) ----
 CD_PACK_OUT:
+        CA      EN_SEP                  # The entry autopilot owns CH05 and CH06 once separated
+        BZF     CD_PACK_SM
+        TCF     CD_PACK_SPS
+CD_PACK_SM:
         # 1. CH05 (CHAN_PYJETS): Pitch RCS (bits 6..0) | Yaw RCS (bits 13..7)
         CA      RCS_P_INT
         TC      CD_TO_7BIT
@@ -1969,6 +1941,7 @@ CD_PACK_OUT:
         AD      I_TMP0
         WRITE   CHAN_ROLLJETS
 
+CD_PACK_SPS:
         # 3. CH12 (CHAN_GIMBAL_CMD): Pitch TVC (bits 6..0) | ENG_ID (8..7) | IGN (9) | PTC (10)
         CA      GIMB_P_INT
         TC      CD_TO_7BIT
@@ -2103,12 +2076,39 @@ RL_RABS:
         AD      DM_ONE
         BZMF    RL_ZERO
 RL_ACTIVE:
-        # Roll authority is high (~1.4 deg/s^2): target rate = clamp(err / 32, -32, +32)
+        # Target rate = err / 128 as in pitch and yaw, so that a turn on all axes goes straight, but
+        # err / 32 up to 3 counts for the last 4 degrees
+        CA      I_TMP0
+        MP      D_K128
+        TS      I_TMP2
+        CCS     I_TMP2
+        TCF     RL_FAR
+        TCF     RL_NEAR
+        TCF     RL_FAR
+RL_NEAR:
         CA      I_TMP0
         MP      D_K512
-        TC      CD_CLAMP_32
+        TC      CD_CLAMP_3
+        TCF     RL_TARGET
+RL_FAR:
+        AD      DM_TWO                  # CCS left |err / 128| - 1
+        BZF     RL_FAR_OK
+        BZMF    RL_NEAR
+RL_FAR_OK:
+        CA      I_TMP2
+        TC      CD_CLAMP_28
+RL_TARGET:
         SU      I_TMP1
-        BZF     RL_ZERO
+        TS      I_TMP2
+        # The least one jet pulse turns the light ship is 5 counts of rate: leave less than half alone
+        BZMF    RL_RE_NEG
+        COM
+RL_RE_NEG:
+        AD      D_THREE
+        BZMF    RL_FIRE
+        TCF     RL_ZERO
+RL_FIRE:
+        CA      I_TMP2
         MP      D_MUL8
         LXCH    I_TMP3
         CA      I_TMP3
@@ -2119,6 +2119,15 @@ RL_ZERO:
         CA      ZERO
         QXCH    I_RET1
         RETURN
+
+# ---- CD_STICK: A = stick (+/-1024 = 1.76 deg/s), I_TMP1 = rate -> A = jet torque ----
+CD_STICK:
+        MP      D_K256
+        SU      I_TMP1
+        MP      D_MUL8
+        LXCH    I_TMP3
+        CA      I_TMP3
+        TCF     CD_CLAMP_63
 
 # ---- ISR-Safe Clamping & 7-Bit Packing Helpers ----
 CD_CLAMP_ERR:
@@ -2186,20 +2195,20 @@ CC28_MIN:
         CS      D_28
         RETURN
 
-CD_CLAMP_32:
+CD_CLAMP_3:
         TS      I_TMP5
-        AD      DM_32
-        BZMF    CC32_LO
-        CA      D_32
+        AD      DM_THREE
+        BZMF    CC3_LO
+        CA      D_THREE
         RETURN
-CC32_LO:
+CC3_LO:
         CA      I_TMP5
-        AD      D_32
-        BZMF    CC32_MIN
+        AD      D_THREE
+        BZMF    CC3_MIN
         CA      I_TMP5
         RETURN
-CC32_MIN:
-        CS      D_32
+CC3_MIN:
+        CS      D_THREE
         RETURN
 
 CD_CLAMP_63:
@@ -2232,7 +2241,9 @@ C7_ZERO:
 
 D_ONE:          DEC     1
 DM_ONE:         DEC     -1
-D_MAX15:        OCT     37777           # +16383 (+180 deg clamp on exact MSU 0o40000 overflow)
+D_THREE:        DEC     3
+DM_THREE:       DEC     -3
+DM_TWO:         DEC     -2
 D_28:           DEC     28
 DM_28:          DEC     -28
 D_32:           DEC     32
@@ -2247,6 +2258,8 @@ DM_RATE_LIM:    DEC     -256
 D_ACC_LIM:      DEC     256
 DM_ACC_LIM:     DEC     -256
 D_K128:         DEC     128             # / 128
+D_K160:         DEC     160
+D_K256:         DEC     256             # / 64
 D_K512:         DEC     512             # / 32
 D_K1024:        DEC     1024            # / 16
 D_MUL8:         DEC     8
@@ -2255,12 +2268,23 @@ D_MASK2:        OCT     00003
 D_MASK7:        OCT     00177
 D_MODE_MASK:    OCT     00014
 DM_MODE_MASK:   OCT     77763
+DM_MODE_HOLD:   DEC     -4              # Mode 1 (attitude hold) in bits 3..2
 D_IGN_BIT:      OCT     01000
 D_PTC_BIT:      OCT     02000
+D_PTC_RATE:     DEC     3               # 0.3 deg/s in CDU counts each 0.1 s
+DM_SP_TDE:      DEC     ${-CISLUNAR_SUBPHASE.TDE}
 DM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 DM_SP_ORBIT:    DEC     ${-CISLUNAR_SUBPHASE.LUNAR_ORBIT}
+DM_SP_P30:      DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
+DM_SP_P62:      DEC     ${-CISLUNAR_SUBPHASE.SM_SEP}
 DM_EXT_OFS:     DEC     ${CISLUNAR_SUBPHASE.LUNAR_ORBIT - CISLUNAR_SUBPHASE.EXT_SLEW}
 
+# ==============================================================================
+# BANK 24 (SWITCHED 0o2000..0o3777): BODYAXES, for CDAP
+# ==============================================================================
+        BANK    24
+        SETLOC  2000
+${CMC_BODY_AXES_SOURCE}
 # ==============================================================================
 # BANK 07 (SWITCHED 0o2000..0o3777): DSKYMON (T4RUPT) & KEYPROC (KEYRUPT1)
 # ==============================================================================
@@ -2435,6 +2459,10 @@ DSKY_LAMPS_ENTRY:
         CA      Y_REL09
         TC      EMIT_2CODE
         TC      DSKY_LAMPS_SUB
+        CA      ZERO                    # PRO has ended any V25 load
+        TS      DSKY_R1H
+        TS      DSKY_R2H
+        TS      DSKY_R3H
         QXCH    I_RET0
         RETURN
 
@@ -2769,7 +2797,9 @@ KP_START_V37:
         TCF     KP_REFRESH
 
 KP_COMMIT_PROG:
-        # Valid Cislunar & Return/Entry Programs: 00, 15, 20, 30, 40, 61, 62, 63, 64, 67
+        # Valid programs: 00, 15, 20, 30, 40, 61, 62, 63, 64, 67. A new one ends the PTC roll
+        CA      ZERO
+        TS      PTC_FLG
         CA      KEY_BUF
         BZF     KP_SET_P00
         AD      YM_P15
@@ -2822,10 +2852,22 @@ KP_SET_P20:
         TS      PROG_ID
         CA      Y_SP_TDE
         TS      SUBPHASE
+        CA      CDUX                    # Hold the attitude as it is now
+        TS      CDUX_CMD
+        CA      CDUY
+        TS      CDUY_CMD
+        CA      CDUZ
+        TS      CDUZ_CMD
         TCF     KP_PROG_OK
 KP_SET_P30:
         CA      SUBPHASE
         AD      YM_EXTDV
+        BZF     KP_P30_SEL
+        CA      SUBPHASE
+        AD      YM_EXTSLEW
+        BZF     KP_P30_SEL              # Back from P40 to key again: it is not a place to resume
+        CA      SUBPHASE
+        AD      YM_EXTBURN
         BZF     KP_P30_SEL
         CA      SUBPHASE
         TS      EXT_RET                 # Resume here once the burn is over
@@ -2899,6 +2941,9 @@ KP_COMMIT_VN:
         AD      YM_V42
         BZF     KP_START_V42
         CA      DSKY_VERB
+        AD      YM_V79
+        BZF     KP_START_V79
+        CA      DSKY_VERB
         TS      DISP_VERB
         CA      DSKY_NOUN
         TS      DISP_NOUN
@@ -2914,6 +2959,21 @@ KP_COMMIT_VN:
 KP_START_V42:
         CA      Y_ONE
         TS      GY_REQ
+        TCF     KP_PROG_OK
+
+# V79: start the passive thermal control roll, from P00 only
+KP_START_V79:
+        CA      SUBPHASE
+        AD      YM_SP_COAST
+        BZF     KP_V79_OK
+        CA      Y_ONE
+        TS      DSKY_OPRERR
+        CA      ZERO
+        TS      KEY_MODE
+        TCF     KP_REFRESH
+KP_V79_OK:
+        CA      Y_ONE
+        TS      PTC_FLG
         TCF     KP_PROG_OK
 
 KP_START_V25:
@@ -2965,8 +3025,12 @@ Y_TEN:          DEC     10
 YM_V37:         DEC     -37
 YM_V25:         DEC     -25
 YM_V42:         DEC     -42
+YM_V79:         DEC     -79
+YM_SP_COAST:    DEC     ${-CISLUNAR_SUBPHASE.COAST}
 Y_FOUR:         DEC     4
 YM_EXTDV:       DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
+YM_EXTSLEW:     DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
+YM_EXTBURN:     DEC     ${-CISLUNAR_SUBPHASE.EXT_BURN}
 Y_SP_EXTSLEW:   DEC     ${CISLUNAR_SUBPHASE.EXT_SLEW}
 Y_P15:          DEC     15
 YM_P15:         DEC     -15
@@ -2986,7 +3050,7 @@ Y_P64:          DEC     64
 YM_P64:         DEC     -64
 Y_P67:          DEC     67
 YM_P67:         DEC     -67
-Y_SP_TDE:       DEC     ${CISLUNAR_SUBPHASE.TDE_SEP}
+Y_SP_TDE:       DEC     ${CISLUNAR_SUBPHASE.TDE}
 Y_SP_COAST:     DEC     ${CISLUNAR_SUBPHASE.COAST}
 Y_SP_P61:       DEC     ${CISLUNAR_SUBPHASE.ENTRY_PREP}
 Y_SP_P62:       DEC     ${CISLUNAR_SUBPHASE.SM_SEP}
@@ -3044,7 +3108,7 @@ DIGIT_TBL:
         BANK    10
         SETLOC  2000
 
-${loadProcSource(["EXT_CDUZ", "EXT_CDUY", "EXT_CDUX"], GYRO_NOUN_TEST, GYRO_NOUN_COMMIT)}# ---- LD_GYRO: I_TMP2 = angle in 0.1 deg, I_TMP3 = thousandths -> LD_DPH/LD_DPL = pulses ----
+${loadProcSource(["EXT_CDUZ", "EXT_CDUY", "EXT_CDUX"], CMC_NOUN_TESTS, CMC_NOUN_COMMITS)}# ---- LD_GYRO: I_TMP2 = angle in 0.1 deg, I_TMP3 = thousandths -> LD_DPH/LD_DPL = pulses ----
 LD_GYRO:
         CA      I_TMP2
         MP      P_582
@@ -3081,18 +3145,17 @@ GYRO_ENTRY:
         QXCH    M_RET1
         CA      GY_REQ
         BZF     GY_RUN
+        TS      GY_STEP                 # Also 1
         CA      ZERO
         TS      GY_REQ
-        CA      P_ONE
-        TS      GY_STEP
-        DCA     GYY_HI
+        ZL
+        DXCH    GYY_HI                  # A second V42 finds nothing to torque
+        DXCH    GTY_HI
+        DCA     GTY_HI
         DXCH    GY_HI
         CA      GYY_SGN
         AD      P_GY_Y
         TS      GY_SEL
-        CA      ZERO
-        TS      GYY_HI
-        TS      GYY_LO
 GY_RUN:
         CA      GY_STEP
         BZF     GY_OUT
@@ -3131,11 +3194,11 @@ GY_LAST:
         CA      ZERO
         TS      GY_LO
 GY_SEND:
-        CA      M_TMP0
-        TS      GYROCMD
-        CA      PYRO_CH14
+        CA      PYRO_CH14               # Axis and enable first: the counter drains at any moment
         AD      GY_SEL
         WRITE   CHAN_DPS_THROTTLE
+        CA      M_TMP0
+        TS      GYROCMD
         TCF     GY_OUT
 
 GY_NEXT:
@@ -3152,26 +3215,27 @@ GY_NEXT:
         TCF     GY_OUT
 GY_LOAD_Z:
         DCA     GYZ_HI
-        DXCH    GY_HI
+        DXCH    GY_HI                   # Leaves zero: the axis before is done
+        DXCH    GYZ_HI
+        DXCH    GTZ_HI
         CA      GYZ_SGN
         AD      P_GY_Z
         TS      GY_SEL
-        CA      ZERO
-        TS      GYZ_HI
-        TS      GYZ_LO
         TCF     GY_OUT
 GY_LOAD_X:
         DCA     GYX_HI
-        DXCH    GY_HI
+        DXCH    GY_HI                   # Leaves zero: the axis before is done
+        DXCH    GYX_HI
+        DXCH    GTX_HI
         CA      GYX_SGN
         AD      P_GY_X
         TS      GY_SEL
-        CA      ZERO
-        TS      GYX_HI
-        TS      GYX_LO
 GY_OUT:
         QXCH    M_RET1
         RETURN
+
+P_GY_X:         OCT     01100
+P_GY_Y:         OCT     01200
 
 # ---- P40 for a keyed burn: 10 Hz, main thread ----
         ROUTINE P40EXTDV
@@ -3182,13 +3246,18 @@ P40X_ENTRY:
         BZF     PX_SLEW
         AD      PM_ONE
         BZF     PX_BURN
+        CA      ZERO
+        TS      PX_CUT
         QXCH    M_RET1
         RETURN
 
 PX_SLEW:
         CA      ZERO
         TS      ENG_IGN_FLG
-        TS      ENG_THROT
+        TS      ENG_THROT               # The SPS has none: it is on or off
+        TS      PX_CUT
+        TS      PX_SUM
+        TS      PX_N
         TS      TRANS_CMD
         TS      PTC_FLG
         TS      DV_HI
@@ -3225,13 +3294,13 @@ ${IGNITION_COUNTDOWN_SOURCE}${CMC_POINTING_SOURCE}PX_IGNITE:
         TS      GIMB_P_ACC
         TS      GIMB_Y_ACC
         TS      PHASE_TICKS
-        CA      P_FULL
-        TS      ENG_THROT
         CA      P_ONE
         TS      ENG_IGN_FLG
         CA      P_SP_BURN
         TS      SUBPHASE
-        TCF     PX_EXIT
+        CA      P_SPS_ON
+        WOR     CHAN_GIMBAL_CMD         # Light it now, not at the DAP's next pass
+        TCF     PX_TGO
 
 PX_BURN:
         CA      SENS_CH30
@@ -3240,20 +3309,71 @@ PX_BURN:
         CA      SENS_CH33
         MASK    P_BIT_SPSLOW
         BZF     PX_END
-        CA      P_FULL
-        TS      ENG_THROT
+        CA      PX_CUT
+        BZF     PX_MEASURE
+        TCF     PX_END                  # The timer stopped the engine
+PX_MEASURE:
+        # Pulses gained over the last PX_N passes: what the thrust is doing
+        CA      M_PZ
+        ADS     PX_SUM
+        INCR    PX_N
         CA      VG_HI
         BZMF    PX_CHK_LO
-        TCF     PX_TGO
+        TCF     PX_WINDOW
 PX_CHK_LO:
         CA      VG_LO
-        BZMF    PX_END                  # Velocity gained: cut off
-        AD      PM_32
-        BZMF    PX_FINE
+        AD      PM_40                   # More than any pass can gain
+        BZMF    PX_TIME
+        TCF     PX_WINDOW
+PX_TIME:
+        # Time to go (cs) = pulses to gain x 10 x PX_N / PX_SUM, to the nearest
+        CA      PX_SUM
+        BZMF    PX_TGO                  # No thrust felt yet
+        CA      PX_N
+        MP      P_TEN
+        LXCH    M_TMP0
+        CA      M_TMP0
+        MP      VG_LO
+        LXCH    M_TMP1
+        CA      PX_SUM
+        MP      P_8192                  # x 1/2
+        ADS     M_TMP1
+        CA      ZERO
+        LXCH    M_TMP1
+        DV      PX_SUM
+        AD      PM_LEAD
+        TS      M_TMP0
+        BZMF    PX_END                  # Nothing left to gain
+        # Stop the engine by TIME3 if that comes before the next pass
+        INHINT
+        CA      TIME3
+        AD      M_TMP0
+        AD      PM_MAX
+        BZMF    PX_ARM
+        RELINT
+        TCF     PX_WINDOW
+PX_ARM:
+        CA      TIME3
+        AD      M_TMP0
+        TS      PX_REARM
+        CS      M_TMP0
+        AD      P_MAX
+        AD      P_ONE
+        TS      TIME3
+        CA      P_ONE
+        TS      PX_CUT
+        RELINT
         TCF     PX_TGO
-PX_FINE:
-        CA      P_16
-        TS      ENG_THROT
+PX_WINDOW:
+        # At 16 passes count each for half: the average then follows the falling mass
+        CA      PX_N
+        AD      PM_15
+        BZMF    PX_TGO
+        CA      PX_SUM
+        MP      P_8192
+        TS      PX_SUM
+        CA      P_EIGHT
+        TS      PX_N
 PX_TGO:
         CA      VG_MPS
         MP      P_INV23
@@ -3267,7 +3387,7 @@ PX_END:
         CA      ZERO
         TS      ENG_IGN_FLG
         TS      ENG_ID
-        TS      ENG_THROT
+        TS      PX_CUT
         TS      TGO_SEC
         TS      PHASE_TICKS
         TS      GIMB_P_ACC
@@ -3286,11 +3406,19 @@ PX_EXIT:
         QXCH    M_RET1
         RETURN
 
-${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}P_16:           DEC     16
-PM_16:          DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
+${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}PM_16:          DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
 P_SP_BURN:      DEC     ${CISLUNAR_SUBPHASE.EXT_BURN}
-PM_32:          DEC     -32
+PM_15:          DEC     -15
+PM_40:          DEC     -40
+PM_LEAD:        DEC     ${-SPS_CUTOFF_LEAD_CS}
+PM_MAX:         DEC     -16383
+P_EIGHT:        DEC     8
+P_SPS_ON:       OCT     01400           # SPS selected, ignition
 PM_N93:         DEC     -93
+PM_N95:         DEC     -95
+P_521:          DEC     521
+P_K0256:        DEC     420             # 0.02564 x 16384
+P_K2103:        DEC     3445            # 0.21026 x 16384
 P_FIVE:         DEC     5
 P_320:          DEC     320
 PM_320:         DEC     -320
@@ -3298,29 +3426,28 @@ P_582:          DEC     582
 P_K542:         DEC     8883            # 0.542 x 16384
 P_K825:         DEC     13524           # 0.82542 x 16384
 P_GY_MINUS:     OCT     00400
-P_GY_X:         OCT     01100
-P_GY_Y:         OCT     01200
 P_GY_Z:         OCT     01300
-P_FULL:         DEC     127
 P_INV23:        DEC     7123            # (1/2.3) x 16384
 P_BIT_STOP:     OCT     00002
 P_BIT_SPSLOW:   OCT     00004
 P_NOT_PTC:      OCT     77767
 P_ALM_1703:     OCT     01703
+${LOAD_BREAK_SOURCE}
+${ENTRY_BANKS_SOURCE}
 `;
 
 let cachedColossusCislunarRom: AgcRomImage | null = null;
 
 /**
- * Assemble and return the clean-room Block II `COLOSSUS-249-CISLUNAR` ROM image
+ * Assemble and return the clean-room Block II `COLOSSUS-249` ROM image
  * (cached after first assembly for instant preset resets & worker startups).
  */
 export function buildColossusCislunarRom(): AgcRomImage {
   if (!cachedColossusCislunarRom) {
-    cachedColossusCislunarRom = assembleAgc(COLOSSUS_CISLUNAR_SOURCE, {
-      name: "COLOSSUS-249-CISLUNAR",
-      version: "1.0.0",
-    });
+    cachedColossusCislunarRom = assembleAgc(
+      COLOSSUS_CISLUNAR_SOURCE + COLOSSUS_LAUNCH_SOURCE + COLOSSUS_INJECTION_SOURCE,
+      { name: "COLOSSUS-249", version: "1.0.0" }
+    );
   }
   return cachedColossusCislunarRom;
 }

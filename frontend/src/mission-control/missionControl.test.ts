@@ -128,6 +128,21 @@ describe("targeting from an orbit nobody planned", () => {
     expect(tli.deltaVMps).not.toBeCloseTo(referenceMission().tli.deltaVMps, 3);
   });
 
+  it.each([-0.2, -0.05, 0.05, 0.2])(
+    "still reaches the lunar orbit wanted after a midcourse burn %s m/s off",
+    (errorMps) => {
+      // 0.1 m/s here moves the perilune about 12 km, above or below the orbit wanted
+      const { cutoff } = referenceMission().mcc2;
+      const [vx, vy, vz] = cutoff.velEciMps;
+      const arriving = { ...cutoff, velEciMps: [vx + errorMps, vy, vz] as const };
+      const loi1 = targetLunarOrbitInsertion(arriving, referenceMission().afterMcc2Kg)!;
+      expect(loi1.onTarget).toBe(true);
+      const orbit = lunarOrbit(loi1.cutoff);
+      expect(Math.abs(orbit.periluneAltM - 111_000)).toBeLessThan(600);
+      expect(Math.abs(orbit.apoluneAltM - 314_800)).toBeLessThan(1_100);
+    }
+  );
+
   it("brings a return that would miss the atmosphere back to the corridor", () => {
     const { cutoff } = referenceMission().tei;
     const paths = [-4, -2, 2, 4].map((mps) => ({
@@ -220,6 +235,34 @@ describe("Mission Control", () => {
     expect(sent).toMatchObject([{ burn: "MCC2", tIgnSec: FLIGHT_PLAN.mcc2Sec }]);
   });
 
+  it.each([
+    ["MCC2", "TRANSLUNAR_COAST", 46_000, [0.03, 0.4]],
+    ["MCC5", "TRANSEARTH_COAST", 13_500, [0, 0.8]],
+  ] as const)(
+    "tells the crew when %s is too small to be worth making, and only then",
+    (burn, phase, massKg, [little, much]) => {
+      const inbound = burn === "MCC5";
+      const tIgnSec = inbound ? FLIGHT_PLAN.mcc5Sec : FLIGHT_PLAN.mcc2Sec;
+      const start = coastTo(inbound ? plan.tei.cutoff : plan.tli.cutoff, tIgnSec - 1_200);
+      // Put it on a good path by a burn made at once
+      const correct = inbound ? targetEntryCorridor : targetLunarArrival;
+      const good = correct(start, start.tSec, massKg)!.cutoff;
+      const answerTo = (offMps: number) => {
+        const sent: GroundMessage[] = [];
+        const along = vecNormalize(good.velEciMps);
+        const velEciMps = vecAddScaled(good.velEciMps, along, offMps);
+        new MissionControl((m) => sent.push(m)).track(phase, { ...good, velEciMps }, massKg);
+        expect(sent).toHaveLength(1);
+        return sent[0];
+      };
+      expect(answerTo(0)).toMatchObject({ kind: "BURN_NOT_NEEDED", burn });
+      expect(answerTo(little)).toMatchObject({ kind: "BURN_NOT_NEEDED", burn });
+      const needed = answerTo(much);
+      expect(needed).toMatchObject({ kind: "MANEUVER_PAD", burn, onTarget: true });
+      expect(needed.kind === "MANEUVER_PAD" && needed.deltaVMps).toBeGreaterThan(little);
+    }
+  );
+
   it("sends Eagle its descent data once, and only in line of sight", () => {
     const sent: { message: GroundMessage; sentSec: number }[] = [];
     const ground = new MissionControl((message, sentSec) => sent.push({ message, sentSec }));
@@ -250,6 +293,21 @@ describe("Mission Control", () => {
     const [message] = sent;
     if (message.kind !== "NO_DESCENT") throw new Error(`sent ${message.kind}`);
     expect(message.altitudeM).toBeGreaterThan(80_000);
+  });
+
+  it("sends no descent PAD to a perilune the LGC's altitude word cannot hold", () => {
+    // The same transfer orbit turned west: over the ignition point it is not yet at perilune
+    const from = (lateSec: number) => {
+      const start = coastTo(plan.loi2.cutoff, plan.doi.tIgnSec + lateSec);
+      const v = relativeToMoon(start).velMciMps;
+      const slowed = vecAddScaled(start.velEciMps, vecNormalize(v), -plan.doi.deltaVMps);
+      return descentPad({ ...start, velEciMps: slowed });
+    };
+    expect(from(50)).toMatchObject({ kind: "DESCENT_PAD" });
+    const late = from(300);
+    if (late.kind !== "NO_DESCENT") throw new Error(`sent ${late.kind}`);
+    expect(late.altitudeM).toBeGreaterThan(16_384);
+    expect(late.altitudeM).toBeLessThan(20_000);
   });
 
   it("does not blame altitude when the orbit never comes to the landing site", () => {

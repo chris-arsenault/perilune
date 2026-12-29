@@ -59,6 +59,7 @@ import {
   IGNITION_COUNTDOWN_SOURCE,
   KEYED_BURN_ABS_SOURCE,
   KEYED_BURN_CONSTANTS_SOURCE,
+  LOAD_BREAK_SOURCE,
   loadProcSource,
 } from "./keyedBurnSource";
 import {
@@ -982,6 +983,7 @@ ISR_KEY1:
         CA      KEY_MODE
         AD      KM_FOUR
         BZF     KEY1_LOAD               # A V25 data load is taking the keys
+KEY1_KEYS:
         CA      BB_BANK07
         TS      FB
         TC      KEYPROC_ENTRY
@@ -4338,6 +4340,10 @@ DSKY_LAMPS_ENTRY:
         CA      Y_REL09
         TC      EMIT_2CODE
         TC      DSKY_LAMPS_SUB
+        CA      ZERO                    # PRO has ended any V25 load
+        TS      DSKY_R1H
+        TS      DSKY_R2H
+        TS      DSKY_R3H
         QXCH    I_RET0
         RETURN
 
@@ -5446,7 +5452,7 @@ P_K_TGO:        DEC     812             # 0.0585 m/s per pulse / 1.18 m/s^2, x 1
 P_K_MPS:        DEC     958             # 0.0585 m/s per pulse, x 16384
 P_BIT_STOP:     OCT     00002
 P_ALM_1703:     OCT     01703
-${ORBIT_NAV_SOURCE}${INTERPRETER_SOURCE}${ASCENT_SOURCE}${rendezvousSource(rendezvousCells(FSW_ERASABLE))}`;
+${LOAD_BREAK_SOURCE}${ORBIT_NAV_SOURCE}${INTERPRETER_SOURCE}${ASCENT_SOURCE}${rendezvousSource(rendezvousCells(FSW_ERASABLE))}`;
 
 let cachedRom: AgcRomImage | null = null;
 

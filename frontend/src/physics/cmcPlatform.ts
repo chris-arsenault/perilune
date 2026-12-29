@@ -2,7 +2,7 @@
 
 import { DEG_TO_RAD, type Mat3, type Quat, type Vec3 } from "../contracts";
 import { LUNAR_EQUATOR_FRAME } from "./ephemeris";
-import { clamp, mat3Mul, quatRotateVec, vecDot, vecNormalize } from "./vecMath";
+import { clamp, mat3Mul, quatFromBasisEnu, quatRotateVec, vecDot, vecNormalize } from "./vecMath";
 
 /** One gyro torquing pulse (rad): 2^21 to the turn. */
 export const GYRO_PULSE_RAD = (2 * Math.PI) / 2 ** 21;
@@ -57,6 +57,26 @@ export function computeCislunarCmcGimbalAngles(
     gimbalAnglesRad: [yawX, pitchY, rollZ],
     gimbalLockWarning: Math.abs(elev) > (70 * Math.PI) / 180,
   };
+}
+
+/** The attitude (body to ECI) those gimbal angles stand for: `R_y(pitch) R_x(yaw) R_z(roll)`. */
+export function cmcGimbalAnglesToAttitude(angles: Vec3, platform: Mat3): Quat {
+  const [yaw, pitch, roll] = angles;
+  const [sx, cx] = [Math.sin(yaw), Math.cos(yaw)];
+  const [sy, cy] = [Math.sin(pitch), Math.cos(pitch)];
+  const [sz, cz] = [Math.sin(roll), Math.cos(roll)];
+  const axes = mat3Mul(platform, [
+    cy * cz + sy * sx * sz,
+    -cy * sz + sy * sx * cz,
+    sy * cx,
+    cx * sz,
+    cx * cz,
+    -sx,
+    -sy * cz + cy * sx * sz,
+    sy * sz + cy * sx * cz,
+    cy * cx,
+  ]);
+  return quatFromBasisEnu(...platformAxes(axes));
 }
 
 /** The platform's X, Y and Z axes on inertial axes. */

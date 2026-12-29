@@ -2,6 +2,7 @@
 
 import {
   MOON_RADIUS,
+  PDI_MAX_ALTITUDE_M,
   type DescentPad,
   type LgcUplink,
   type NoDescentMessage,
@@ -18,19 +19,30 @@ import { coastTo, lunarAltitudeM, relativeToMoon, type TrajectoryState } from ".
 
 /** Ground distance to the landing site at which powered descent starts (m). */
 const PDI_RANGE_M = 480_000;
-/** Highest altitude from which powered descent can start (m). */
-const PDI_MAX_ALTITUDE_M = 30_000;
-/** How far ahead to look for the ignition point (s): under half a revolution. */
-const SEARCH_SEC = 3_300;
+/** An orbit whose ground track passes the site farther off than this does not come over it (m). */
+const MAX_PASSING_DISTANCE_M = 50_000;
+/** How far ahead to look for the ignition point (s): a little over one revolution. */
+const SEARCH_SEC = 7_500;
 const SEARCH_STEP_SEC = 60;
 /** The crew selects P63 this long before ignition, for the turn to ignition attitude (s). */
 const P63_LEAD_SEC = 180;
 
+/** Position and velocity on the landing site's axes: east, north and up. */
+function fromSite(s: TrajectoryState) {
+  const { posMciM, velMciMps } = relativeToMoon(s);
+  return moonInertialToTranquilityEnu(posMciM, velMciMps, [1, 0, 0, 0], s.tSec);
+}
+
 /** Distance along the ground to the landing site, positive to its east (m). */
 function rangeToSiteM(s: TrajectoryState): number {
-  const { posMciM, velMciMps } = relativeToMoon(s);
-  const { positionEnuM } = moonInertialToTranquilityEnu(posMciM, velMciMps, [1, 0, 0, 0], s.tSec);
-  return MOON_RADIUS * Math.atan2(positionEnuM[0], positionEnuM[2] + MOON_RADIUS);
+  const [east, , up] = fromSite(s).positionEnuM;
+  return MOON_RADIUS * Math.atan2(east, up + MOON_RADIUS);
+}
+
+/** How far north or south of the site the ground track passes, seen from the ignition point (m). */
+function passingDistanceM(s: TrajectoryState): number {
+  const { positionEnuM, velocityEnuMps } = fromSite(s);
+  return Math.abs(positionEnuM[1] - (positionEnuM[0] * velocityEnuMps[1]) / velocityEnuMps[0]);
 }
 
 /** The next time the orbit brings the landing site within the ignition range. */
@@ -49,7 +61,8 @@ function ignitionPoint(start: TrajectoryState): TrajectoryState | null {
         if (rangeToSiteM(coastTo(before, mid)) > PDI_RANGE_M) lo = mid;
         else hi = mid;
       }
-      return coastTo(before, hi);
+      const point = coastTo(before, hi);
+      return passingDistanceM(point) <= MAX_PASSING_DISTANCE_M ? point : null;
     }
     before = after;
     rangeBefore = range;

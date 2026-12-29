@@ -31,10 +31,13 @@ import {
 } from "../physics";
 import { ascentPad, columbiaUplink, planAscent } from "./ascentTargeting";
 import { descentPad, lgcUplink } from "./descentTargeting";
+import { planEntry } from "./entryPlan";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
 import { DOI_ENGINE, referenceMission } from "./referenceMission";
 import {
+  entersWithinLeeway,
+  SPS_ENGINE,
   targetCircularization,
   targetDescentOrbit,
   targetEntryCorridor,
@@ -42,6 +45,7 @@ import {
   targetLunarOrbitInsertion,
   targetTransearthInjection,
   targetTranslunarInjection,
+  predictEntry,
   type TargetedManeuver,
 } from "./targeting";
 
@@ -59,6 +63,12 @@ export type TrackedPhase =
 
 /** How long before a scheduled midcourse correction its PAD is worked out (s). */
 const MIDCOURSE_PAD_LEAD_SEC = 1_800;
+/** How long after the time for MCC-5 the way to entry is worked out, flown or not (s). */
+const AFTER_MIDCOURSE_SEC = 1_800;
+/** How often the predicted entry time is worked out again from tracking (s). */
+const ENTRY_LOOK_INTERVAL_SEC = 3_600;
+/** How long before entry the entry PAD and state vector go up (s). */
+const ENTRY_PAD_LEAD_SEC = 2.5 * 3600;
 /** Earliest translunar injection, ahead of the flight-plan time (s). */
 const TLI_SEARCH_LEAD_SEC = 3_000;
 
@@ -70,6 +80,9 @@ const ASCENT_PAD_LEAD_SEC = 3_600;
 const ASCENT_NOTICE_SEC = 900;
 /** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
 const MIDDLE_GIMBAL_LIMIT_DEG = 45;
+
+/** Shortest burn the CMC can time with the SPS: one pass of P40 (s). */
+const SHORTEST_SPS_BURN_SEC = 0.1;
 
 const degrees = (rad: number) => (((rad * RAD_TO_DEG) % 360) + 360) % 360;
 
@@ -100,6 +113,10 @@ function platformTorque(directionEci: Vec3, nextEci: Vec3, platform: Mat3): Vec3
   const keyed = (deg: number) => Math.round(deg * 1_000) / 1_000;
   return [keyed(x), keyed(y), keyed(z)];
 }
+
+/** Under half the least the SPS can give, a burn misses by more than leaving it out does. */
+const isTooSmallForSps = (plan: Solution, massKg: number) =>
+  plan.onTarget && plan.deltaVMps < (0.5 * SHORTEST_SPS_BURN_SEC * SPS_ENGINE.thrustN) / massKg;
 
 type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
@@ -141,6 +158,10 @@ export class MissionControl {
   #ascentAnswered = false;
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
+  /** Entry as last predicted from tracking, when that was, and whether the PAD has gone up. */
+  #entrySec: number | null = null;
+  #entryLookSec = -Infinity;
+  #entrySent = false;
 
   constructor(transmit: (message: GroundMessage, sentSec: number) => void) {
     this.#transmit = transmit;
@@ -170,8 +191,12 @@ export class MissionControl {
           return plan;
         });
       case "TRANSLUNAR_COAST":
-        this.#sendMidcourse("MCC2", now, FLIGHT_PLAN.mcc2Sec, () =>
-          targetLunarArrival(state, FLIGHT_PLAN.mcc2Sec, massKg)
+        this.#sendMidcourse(
+          "MCC2",
+          now,
+          FLIGHT_PLAN.mcc2Sec,
+          () => targetLunarArrival(state, FLIGHT_PLAN.mcc2Sec, massKg),
+          (plan) => isTooSmallForSps(plan, massKg)
         );
         // LOI-1 is made behind the Moon, so its PAD goes up well before.
         if (
@@ -182,7 +207,12 @@ export class MissionControl {
         }
         return;
       case "LUNAR_CAPTURE_ORBIT":
-        return this.#send("LOI2", now, () => targetCircularization(state, massKg));
+        return this.#send(
+          "LOI2",
+          now,
+          () => targetCircularization(state, massKg),
+          (plan) => isTooSmallForSps(plan, massKg)
+        );
       case "LUNAR_PARKING_ORBIT":
         return this.#send("DOI", now, () => targetDescentOrbit(state, DOI_ENGINE, massKg));
       case "DESCENT_ORBIT":
@@ -192,9 +222,16 @@ export class MissionControl {
       case "RENDEZVOUS_COMPLETE":
         return this.#send("TEI", now, () => targetTransearthInjection(state, massKg));
       case "TRANSEARTH_COAST":
-        return this.#sendMidcourse("MCC5", now, FLIGHT_PLAN.mcc5Sec, () =>
-          targetEntryCorridor(state, FLIGHT_PLAN.mcc5Sec, massKg)
+        this.#sendMidcourse(
+          "MCC5",
+          now,
+          FLIGHT_PLAN.mcc5Sec,
+          () => targetEntryCorridor(state, FLIGHT_PLAN.mcc5Sec, massKg),
+          // Judged by where the entry comes out: a small velocity error grows large on the way home
+          (plan) => isTooSmallForSps(plan, massKg) && entersWithinLeeway(state)
         );
+        if (now >= FLIGHT_PLAN.mcc5Sec + AFTER_MIDCOURSE_SEC) this.#sendEntry(state);
+        return;
     }
   }
 
@@ -233,14 +270,51 @@ export class MissionControl {
     this.#transmit(ascentPad(plan), columbia.tSec);
   }
 
-  #sendMidcourse(burn: BurnId, now: number, tIgnSec: number, solve: () => Solution | null): void {
-    if (now >= tIgnSec - MIDCOURSE_PAD_LEAD_SEC && now < tIgnSec) this.#send(burn, now, solve);
+  /** Entry PAD for the crew and state vector for the CMC, from one tracking solution. */
+  #sendEntry(state: TrajectoryState): void {
+    if (this.#entrySent) return;
+    const now = state.tSec;
+    if (now >= this.#entryLookSec + ENTRY_LOOK_INTERVAL_SEC) {
+      this.#entryLookSec = now;
+      this.#entrySec = predictEntry(state)?.entry.tSec ?? null;
+    }
+    if (this.#entrySec === null || now < this.#entrySec - ENTRY_PAD_LEAD_SEC) return;
+    const plan = planEntry(state, this.#platform);
+    if (!plan) return;
+    this.#entrySent = true;
+    this.#transmit(plan.pad, state.tSec);
+    this.#transmit(plan.uplink, state.tSec);
   }
 
-  #send(burn: BurnId, now: number, solve: () => Solution | null): void {
+  #sendMidcourse(
+    burn: BurnId,
+    now: number,
+    tIgnSec: number,
+    solve: () => Solution | null,
+    isNotNeeded: (plan: Solution) => boolean
+  ): void {
+    if (now >= tIgnSec - MIDCOURSE_PAD_LEAD_SEC && now < tIgnSec) {
+      this.#send(burn, now, solve, isNotNeeded);
+    }
+  }
+
+  #send(
+    burn: BurnId,
+    now: number,
+    solve: () => Solution | null,
+    isNotNeeded: (plan: Solution) => boolean = () => false
+  ): void {
     if (this.#answered.has(burn)) return;
     this.#answered.add(burn);
     const plan = solve();
+    if (plan && isNotNeeded(plan)) {
+      this.#transmit({ kind: "BURN_NOT_NEEDED", burn, deltaVMps: plan.deltaVMps }, now);
+      return;
+    }
+    if (plan && burn === "TLI") {
+      const { tIgnSec, deltaVMps } = plan;
+      this.#transmit({ kind: "LVDC_INJECTION_COMMAND", tIgnSec, deltaVMps }, now);
+    }
     this.#transmit(plan ? writePad(burn, plan, this.#platform) : { kind: "NO_BURN", burn }, now);
   }
 }

@@ -56,6 +56,24 @@ describe("MCC-2 is flown by the CMC from what the crew keys in", () => {
     expect(Math.abs((burnMps ?? 0) - 12)).toBeLessThan(0.5);
   }, 60_000);
 
+  it("coasts on when Mission Control says there is no need, and says so in the log", () => {
+    const real = RadioLink.prototype.receive;
+    vi.spyOn(RadioLink.prototype, "receive").mockImplementation(function (this: RadioLink, t, pos) {
+      return real.call(this, t, pos).map((m) => ({
+        ...m,
+        message:
+          m.message.kind === "MANEUVER_PAD" && m.message.burn === "MCC2"
+            ? { kind: "BURN_NOT_NEEDED" as const, burn: "MCC2" as const, deltaVMps: 0.04 }
+            : m.message,
+      }));
+    });
+    const { titles, burnMps, sawEngine } = flyPastMcc2();
+    expect(titles).toContain("MCC-2 NOT NEEDED");
+    expect(titles).not.toContain("MCC-2 NOT FLOWN");
+    expect(sawEngine).toBe(false);
+    expect(burnMps).toBeNull();
+  }, 60_000);
+
   it("does not burn when the radio is dead", () => {
     vi.spyOn(RadioLink.prototype, "receive").mockReturnValue([]);
     const { titles, burnMps, sawEngine } = flyPastMcc2();

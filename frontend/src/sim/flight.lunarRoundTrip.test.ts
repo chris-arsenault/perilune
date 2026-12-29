@@ -186,9 +186,7 @@ describe("lunar orbit to the surface, back to Columbia and home", () => {
     expect(snap.phase).toBe("SPLASHDOWN");
     expect(snap.reentry!.splashedDown).toBe(true);
     expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11.0);
-    // Entry guidance does not always reach the ship. The log must say which it was.
-    const missed = snap.reentry!.rangeToHornetM > 25_000;
-    expect(snap.events.some((e) => /KM FROM USS HORNET/.test(e.title))).toBe(missed);
+    expect(snap.reentry!.rangeToHornetM).toBeLessThan(5_000);
     // Exact 4 frame handoffs: DOI->PDI, Ascent->MCI, MCI->ECI Return, ECI->Recovery ENU Entry Interface!
     expect(snap.mission!.handoffCount).toBe(4);
     expect(snap.mission!.propellants.spsPropKg).toBeLessThan(spsAtLandingKg - 3_200);

@@ -17,6 +17,7 @@ import {
   type CislunarTelemetry,
   type DapPhasePlaneState,
   type DskyKey,
+  type DskyState,
   type FlightComputerId,
   type GuidancePhase,
   type KlumppState,
@@ -36,9 +37,11 @@ import {
   readNavigation,
   readOrbitBurn,
   readOrbitGuidance,
+  readPendingBurn,
   readProgramState,
   readRendezvous,
   readWaitlist,
+  type PendingBurn,
 } from "./agcDownlink";
 import type { AgcDapRecorder, AgcExecutiveMonitor } from "./agcDownlinkBase";
 import { AgcVehicleInterface, type AscentStageInputs } from "./agcInterface";
@@ -78,6 +81,7 @@ export interface FlightComputerHarness<
   stepSingleInstruction(): { mctCost: number };
   pressDskyKey(key: DskyKey): number;
   isProgLampLit(): boolean;
+  readDsky(): DskyState;
   syncDisplayAlarms(): ComputerProgramState;
   recordTelemetry(mctsAdvanced: number): void;
   readProgramState(): ComputerProgramState;
@@ -114,10 +118,11 @@ export abstract class BaseAgcHarness<
     rom: AgcRomImage,
     createIo: (cpu: AgcCpu) => TInterface,
     dap: AgcDapRecorder,
-    executive: AgcExecutiveMonitor
+    executive: AgcExecutiveMonitor,
+    cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 })
   ) {
     this.rom = rom;
-    this.cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 });
+    this.cpu = cpu;
     this.io = createIo(this.cpu);
     this.dap = dap;
     this.executive = executive;
@@ -149,6 +154,11 @@ export abstract class BaseAgcHarness<
 
   public pressDskyKey(key: DskyKey): number {
     return this.io.pressDskyKey(key);
+  }
+
+  /** What the DSKY shows. */
+  public readDsky(): DskyState {
+    return this.cpu.dsky.getState();
   }
 
   public isProgLampLit(): boolean {
@@ -285,6 +295,10 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
 
   public readDescentPreparation(): ReturnType<typeof readDescentPreparation> {
     return readDescentPreparation(this.cpu);
+  }
+
+  public readPendingBurn(): PendingBurn | null {
+    return readPendingBurn(this.cpu);
   }
 
   public readOrbitBurn(): ReturnType<typeof readOrbitBurn> {

@@ -278,6 +278,29 @@ async function checkScreen({ name, width, height }, port) {
     await touch("phone-tab-dsky");
     await check("dsky-manual");
 
+    // Docking by hand: P20 from its button, then a push held on the translation controller
+    await touch("phone-menu");
+    await touch("stage-toggle-CISLUNAR_LOI");
+    await touch("phone-menu");
+    await touch("phone-preset-TDE_DOCKING");
+    await touch("phone-tab-fly");
+    if (!(await exists("docking-controls"))) await touch("mode-toggle-manual");
+    await sleep(1000);
+    expect(await exists("docking-controls"), `${name}: no docking controls in MANUAL`);
+    if (await exists("btn-select-p20")) {
+      await check("docking-no-p20");
+      await touch("btn-select-p20");
+      await sleep(2500);
+    }
+    expect(!(await exists("btn-select-p20")), `${name}: the P20 button did not select P20`);
+    await check("docking");
+    await touch("translate-FWD", 700);
+    expect(!(await exists("observatory-popup")), `${name}: holding FWD opened a popup`);
+    const pushing = await evaluate(
+      `document.querySelector('[data-testid="translate-FWD"]').classList.contains("is-active")`
+    );
+    expect(!pushing, `${name}: FWD stayed on after release`);
+
     const label = await text("btn-play-pause");
     await touch("btn-play-pause", 700);
     expect(await exists("observatory-popup"), `${name}: long press did not explain`);

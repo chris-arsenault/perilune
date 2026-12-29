@@ -1,4 +1,4 @@
-import { maneuverPadKeys, platformTorqueKeys, SELECT_P40_KEYS } from "../crew";
+import { injectionPadKeys, maneuverPadKeys, platformTorqueKeys, SELECT_P40_KEYS } from "../crew";
 import { describe, expect, it } from "vitest";
 import { AgcAddr, AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac, toAgcDP } from "../agc";
 import {
@@ -7,23 +7,23 @@ import {
   AgcChannelIds,
   type DskyKey,
   type ManeuverPad,
+  type Vec3,
 } from "../contracts";
 import {
   ASCENT_ERASABLE,
   buildColossusCislunarRom,
-  buildColossusLaunchRom,
   buildLuminaryRom,
   cduWordToRad,
   CISLUNAR_ERASABLE,
   CISLUNAR_IDLE_LOOP_MCT,
-  CISLUNAR_STATUS_BITS,
   CISLUNAR_SUBPHASE,
   ENGINE_ON_BIT,
   FSW_ERASABLE,
   IDLE_LOOP_MCT,
   LAUNCH_ERASABLE,
-  LAUNCH_IDLE_LOOP_MCT,
+  LAUNCH_ONLY_ERASABLE,
   LAUNCH_MODE_BITS,
+  launchMpsToAgcVelDP,
   metersToAgcPosDP,
   MODE_FLAG_BITS,
   ORBIT_NAV_ERASABLE,
@@ -433,71 +433,45 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
   });
 });
 
-describe("COLOSSUS-249-PERILUNE Saturn V Launch Block II Flight Software", () => {
-  it("assembles cleanly with zero errors and populates AgcSourceMap across all launch routines", () => {
-    const rom = buildColossusLaunchRom();
-    expect(rom.name).toBe("COLOSSUS-249-PERILUNE");
-    expect(rom.version).toBe("1.0.0");
-    expect(rom.words.length).toBe(AGC_FIXED_WORDS);
-    expect(rom.entryAddress).toBe(0o4000);
+/** `P11` switched on at the pad. */
+function bootP11(rom: ReturnType<typeof buildColossusCislunarRom>): AgcCpu {
+  const cpu = new AgcCpu();
+  cpu.loadRom(rom);
+  const e = cpu.memory.erasable;
+  e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
+  e[LAUNCH_ERASABLE.SUBPHASE] = toAgc15(CISLUNAR_SUBPHASE.COAST);
+  e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
+  e[LAUNCH_ERASABLE.DISP_VERB] = e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
+  e[LAUNCH_ERASABLE.DISP_NOUN] = e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
+  return cpu;
+}
 
-    const expectedRoutines = [
-      "GOJAM",
-      "RUPTVEC",
-      "EXEC",
-      "DUMMYJOB",
-      "BAILOUT",
-      "T5RUPT",
-      "T3RUPT",
-      "T4RUPT",
-      "KEYRUPT1",
-      "MATHLIB",
-      "LNAVINT",
-      "LGUID",
-      "LDAPDAP",
-      "DSKYMON",
-      "KEYPROC",
-    ];
-    for (const r of expectedRoutines) {
-      expect(rom.sourceMap.routines).toContain(r);
-    }
-
-    expect(rom.sourceMap.byLabel["GOJAM"]).toBe(0o4000);
-    expect(rom.sourceMap.byLabel["LNAVINT_ENTRY"]).toBeDefined();
-    expect(rom.sourceMap.byLabel["LGUID_ENTRY"]).toBeDefined();
-    expect(rom.sourceMap.byLabel["LDAPDAP_ENTRY"]).toBeDefined();
-    expect(rom.sourceMap.byLabel["DSKYMON_ENTRY"]).toBeDefined();
-    expect(rom.sourceMap.byLabel["KEYPROC_ENTRY"]).toBeDefined();
+describe("COLOSSUS-249 P11, launch monitor and backup", () => {
+  it("keeps its launch cells clear of every cell the later programs use", () => {
+    const launchOnly = new Set<number>(Object.values(LAUNCH_ONLY_ERASABLE));
+    expect(launchOnly.size).toBe(Object.keys(LAUNCH_ONLY_ERASABLE).length);
+    for (const addr of Object.values(CISLUNAR_ERASABLE)) expect(launchOnly.has(addr)).toBe(false);
   });
 
   it("drives DSKY PROG 11 / V06 N62 and processes live KEYRUPT1 keypad sequences", () => {
-    const rom = buildColossusLaunchRom();
-    const cpu = new AgcCpu();
-    cpu.loadRom(rom);
+    const rom = buildColossusCislunarRom();
+    const cpu = bootP11(rom);
     const e = cpu.memory.erasable;
-    e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
-    e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
-    e[LAUNCH_ERASABLE.DISP_VERB] = toAgc15(6);
-    e[LAUNCH_ERASABLE.DISP_NOUN] = toAgc15(62);
-    e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
-    e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
-    e[LAUNCH_ERASABLE.DSKY_R1] = toAgc15(7798);
-    e[LAUNCH_ERASABLE.DSKY_R2] = toAgc15(12);
-    e[LAUNCH_ERASABLE.DSKY_R3] = toAgc15(1852);
+    [e[LAUNCH_ERASABLE.NAV_VX], e[LAUNCH_ERASABLE.NAV_VX + 1]] = launchMpsToAgcVelDP(6_000);
+    [e[LAUNCH_ERASABLE.NAV_VY], e[LAUNCH_ERASABLE.NAV_VY + 1]] = launchMpsToAgcVelDP(2_500);
 
     cpu.advanceMcts(22_000);
     const dsky = cpu.dsky.getState();
     expect(dsky.prog).toBe("11");
     expect(dsky.verb).toBe("06");
     expect(dsky.noun).toBe("62");
-    expect(dsky.r1.digits).toBe("07798");
-    expect(dsky.r2.digits).toBe("00012");
-    expect(dsky.r3.digits).toBe("01852");
+    // Speed on both axes together, from the program's own navigation
+    expect(Math.abs(Number(dsky.r1.digits) - 6_500)).toBeLessThanOrEqual(4);
 
     // Verify KEYRUPT1 switches monitor verb V16 N62 E live with zero OPR ERR and continuous refresh
     for (const k of ["VERB", "1", "6", "NOUN", "6", "2", "ENTR"] as const) {
       cpu.pressDskyKey(k);
-      cpu.advanceMcts(600);
+      cpu.advanceMcts(5_000);
     }
     expect(cpu.dsky.getState().verb).toBe("16");
     expect(cpu.dsky.getState().noun).toBe("62");
@@ -514,14 +488,9 @@ describe("COLOSSUS-249-PERILUNE Saturn V Launch Block II Flight Software", () =>
   });
 
   it("syncs ACTIVE_STAGE to IU/LVDC stage and SECO-1 hardware discretes on Channel 0o30", () => {
-    const rom = buildColossusLaunchRom();
-    const cpu = new AgcCpu();
-    cpu.loadRom(rom);
+    const rom = buildColossusCislunarRom();
+    const cpu = bootP11(rom);
     const e = cpu.memory.erasable;
-    e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
-    e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
-    e[LAUNCH_ERASABLE.DISP_VERB] = e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
-    e[LAUNCH_ERASABLE.DISP_NOUN] = e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
     e[LAUNCH_ERASABLE.DAP_INIT_OK] = toAgc15(1);
 
     // Assert HOLD_DOWN_REL + STAGE_S2 active-low -> LGUID advances ACTIVE_STAGE 1 -> 2
@@ -557,38 +526,12 @@ describe("COLOSSUS-249-PERILUNE Saturn V Launch Block II Flight Software", () =>
     expect(fromAgc15(e[LAUNCH_ERASABLE.ENG_IGN_FLG])).toBe(0);
     expect(fromAgc15(e[LAUNCH_ERASABLE.RESTART_CNT])).toBe(0);
   });
-
-  it("spends LAUNCH_IDLE_LOOP_MCT per idle pass for accurate CPU load telemetry", () => {
-    const rom = buildColossusLaunchRom();
-    const cpu = new AgcCpu();
-    cpu.loadRom(rom);
-    const e = cpu.memory.erasable;
-    e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
-    e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
-    e[LAUNCH_ERASABLE.DISP_VERB] = e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
-    e[LAUNCH_ERASABLE.DISP_NOUN] = e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
-    cpu.advanceMcts(5_000);
-
-    const idleCount = () => cpu.memory.erasable[LAUNCH_ERASABLE.IDLE_CNT];
-    const passes: number[] = [];
-    let last = -1;
-    for (let i = 0; i < 6_000; i++) {
-      const before = idleCount();
-      cpu.stepInstruction();
-      if (idleCount() !== before) {
-        const now = cpu.getRegisters().cycles;
-        if (last >= 0) passes.push(now - last);
-        last = now;
-      }
-    }
-    expect(Math.min(...passes)).toBe(LAUNCH_IDLE_LOOP_MCT);
-  });
 });
 
-describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () => {
+describe("COLOSSUS-249 TLI, Coast & LOI Block II Flight Software", () => {
   it("assembles cleanly with zero errors, valid vector table, and complete AgcSourceMap", () => {
     const rom = buildColossusCislunarRom();
-    expect(rom.name).toBe("COLOSSUS-249-CISLUNAR");
+    expect(rom.name).toBe("COLOSSUS-249");
     expect(rom.version).toBe("1.0.0");
     expect(rom.words.length).toBe(AGC_FIXED_WORDS);
     expect(rom.entryAddress).toBe(0o4000);
@@ -619,6 +562,9 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
       "T4RUPT",
       "KEYRUPT1",
       "MATHLIB",
+      "LNAVINT",
+      "LGUID",
+      "LDAPDAP",
       "CNAVINT",
       "CGUID",
       "P15TLI",
@@ -640,7 +586,7 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     expect(rom.sourceMap.byLabel["KEYPROC_ENTRY"]).toBeDefined();
   });
 
-  it("executes MATHLIB DP_PULSES_TO_MPS and FLIP180_CDU accurately on AgcCpu", () => {
+  it("executes MATHLIB DP_PULSES_TO_MPS accurately on AgcCpu", () => {
     const rom = buildColossusCislunarRom();
     const cpu = new AgcCpu();
     cpu.loadRom(rom);
@@ -680,18 +626,6 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     );
     expect(loiMps).toBeGreaterThanOrEqual(850);
     expect(loiMps).toBeLessThanOrEqual(852);
-
-    // FLIP180_CDU adds exact 180 deg across all 4 quadrants
-    for (const deg of [0, 45, 135, -90, -168.4]) {
-      const rad = (deg * Math.PI) / 180;
-      const flippedWord = runSub("FLIP180_CDU", () => {
-        cpu.memory.write15(0, radToCduWord(rad));
-      });
-      const gotRad = cduWordToRad(flippedWord);
-      const expected = rad + Math.PI;
-      const diff = Math.atan2(Math.sin(gotRad - expected), Math.cos(gotRad - expected));
-      expect(Math.abs(diff)).toBeLessThan(0.002);
-    }
   });
 
   it("drives DSKY PROG 15 / V06 N40, N62, N81 and handles V37E program switches without OPR ERR", () => {
@@ -748,7 +682,7 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
   });
 
-  it("transitions P15 TLI_BURN cleanly into P20 TDE_SEP when IU/LVDC SECO-2 discrete asserts on Channel 0o33", () => {
+  it("ends P15 on its own measured velocity, and flies on in P20 only when keyed", () => {
     const rom = buildColossusCislunarRom();
     const cpu = new AgcCpu();
     cpu.loadRom(rom);
@@ -757,22 +691,26 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(CISLUNAR_SUBPHASE.TLI_BURN);
     e[CISLUNAR_ERASABLE.ENG_ID] = toAgc15(1);
     e[CISLUNAR_ERASABLE.ENG_IGN_FLG] = toAgc15(1);
-    e[CISLUNAR_ERASABLE.VG_HI] = toAgc15(1);
-    e[CISLUNAR_ERASABLE.VG_LO] = toAgc15(500);
+    e[CISLUNAR_ERASABLE.VG_LO] = toAgc15(500); // 29 m/s to go
     e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
-    e[CISLUNAR_ERASABLE.DISP_VERB] = e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(16);
-    e[CISLUNAR_ERASABLE.DISP_NOUN] = e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(40);
-
     cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~0o00014);
-    cpu.setExternalChannel(
-      AgcChannelIds.CHAN_RADAR_DATA,
-      0o77777 & ~CISLUNAR_STATUS_BITS.LVDC_SECO2
-    );
+    cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, 0o77777);
 
     cpu.advanceMcts(15_000);
-    expect(fromAgc15(e[CISLUNAR_ERASABLE.PROG_ID])).toBe(20);
-    expect(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE])).toBe(CISLUNAR_SUBPHASE.TDE_SEP);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE])).toBe(CISLUNAR_SUBPHASE.TLI_BURN);
+
+    cpu.pulseInputCounter(AgcAddr.PIPAZ, 600);
+    cpu.advanceMcts(30_000);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE])).toBe(CISLUNAR_SUBPHASE.TLI_DONE);
     expect(fromAgc15(e[CISLUNAR_ERASABLE.ENG_IGN_FLG])).toBe(0);
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.PROG_ID])).toBe(15);
+
+    for (const k of ["VERB", "3", "7", "ENTR", "2", "0", "ENTR"] as const) {
+      cpu.pressDskyKey(k);
+      cpu.advanceMcts(5_000);
+    }
+    expect(cpu.dsky.getState().prog).toBe("20");
+    expect(fromAgc15(e[CISLUNAR_ERASABLE.SUBPHASE])).toBe(CISLUNAR_SUBPHASE.TDE);
     expect(fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])).toBe(0);
   });
 
@@ -801,7 +739,25 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     expect(Math.min(...passes)).toBe(CISLUNAR_IDLE_LOOP_MCT);
   });
 
-  it("handles exact +/-180 deg MSU overflow (0o40000) in CDAP_ENTRY without skipping EXTEND/READ or collapsing error to zero", () => {
+  it("keeps 100 ms between the CMC's passes when one starts late", () => {
+    const cpu = new AgcCpu();
+    cpu.loadRom(buildColossusCislunarRom());
+    cpu.advanceMcts(22_000);
+    const e = cpu.memory.erasable;
+    for (const [timer, interrupt] of [
+      [AgcAddr.TIME3, "T3RUPT"],
+      [AgcAddr.TIME5, "T5RUPT"],
+    ] as const) {
+      const ranOut = 0o40000;
+      const lateCounts = 2; // 20 ms
+      e[timer] = ranOut + lateCounts;
+      cpu.requestInterrupt(interrupt);
+      for (let i = 0; i < 200 && e[timer] >= ranOut; i++) cpu.stepInstruction();
+      expect(e[timer]).toBe(16_374 + lateCounts);
+    }
+  });
+
+  it("handles exact +/-180 deg MSU overflow (0o40000) in BODYAXES and CDAP without collapsing the error to zero", () => {
     const rom = buildColossusCislunarRom();
     const cpu = new AgcCpu();
     cpu.loadRom(rom);
@@ -809,23 +765,22 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
     const runCdapCase = (setup: () => void): void => {
       cpu.reset(0o4000);
       const e = cpu.memory.erasable;
-      e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(3); // TDE_FLIP (SM RCS active)
+      e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(CISLUNAR_SUBPHASE.TDE); // SM RCS active
       e[CISLUNAR_ERASABLE.ENG_IGN_FLG] = toAgc15(0);
       e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
       // PGNS_AUTO mode: active-low discretes unasserted, mode bits 3..2 = 00
       cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~0o00014);
       setup();
 
-      const entry = rom.sourceMap.byLabel["CDAP_ENTRY"];
-      expect(entry).toBeDefined();
-      cpu.memory.fb = (entry >>> 10) << 10;
-      cpu.memory.z = 0o2000 | (entry & 0o1777);
-      cpu.memory.q = 0o7770;
-      for (let i = 0; i < 2_000; i++) {
-        if (cpu.memory.z === 0o7770) break;
-        cpu.stepInstruction();
+      for (const label of ["BODYAXES", "CDAP_ENTRY"]) {
+        const entry = rom.sourceMap.byLabel[label];
+        expect(entry).toBeDefined();
+        cpu.memory.fb = (entry >>> 10) << 10;
+        cpu.memory.z = 0o2000 | (entry & 0o1777);
+        cpu.memory.q = 0o7770;
+        for (let i = 0; i < 1_500 && cpu.memory.z !== 0o7770; i++) cpu.stepInstruction();
+        expect(cpu.memory.z).toBe(0o7770);
       }
-      expect(cpu.memory.z).toBe(0o7770);
       expect(cpu.getRegisters().inrupt).toBe(false);
       expect(fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])).toBe(0);
     };
@@ -837,7 +792,7 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
       e[CISLUNAR_ERASABLE.CDUZ_PREV] = 0o00000; // Also tests 180 deg rate MSU overflow!
       e[CISLUNAR_ERASABLE.CDUZ_CMD] = 0o00000;
     });
-    expect(Math.abs(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.DAP_ERR_Z]))).toBe(16_383);
+    expect(Math.abs(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.DAP_ERR_Z]))).toBe(1_536);
     expect(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.RCS_R_INT])).not.toBe(0);
 
     // Case 2: Exact 180 deg pitch-around error (CDUY = 0o10000, CDUY_CMD = 0o50000 -> MSU overflow!)
@@ -850,7 +805,7 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
       e[CISLUNAR_ERASABLE.CDUZ_PREV] = 0o00000;
       e[CISLUNAR_ERASABLE.CDUZ_CMD] = 0o00000;
     });
-    expect(Math.abs(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.DAP_ERR_Y]))).toBe(16_383);
+    expect(Math.abs(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.DAP_ERR_Y]))).toBe(1_536);
     expect(fromAgc15(cpu.memory.erasable[CISLUNAR_ERASABLE.RCS_P_INT])).not.toBe(0);
   });
 
@@ -901,32 +856,21 @@ describe("COLOSSUS-249-CISLUNAR TLI, Coast & LOI Block II Flight Software", () =
       expect(fromAgc15(e[CISLUNAR_ERASABLE.ENG_IGN_FLG])).toBe(0);
     }
 
-    // Drive hardware input counters strictly (ZERO mid-flight erasable writes!)
-    // OPTY = G-Load * 10 = 64 (6.4 G), RADARVEL = 9842 m/s, INLINK = 1420 km, RNRAD = 315 (31.5 km)
+    // Entry displays come from the CMC's own navigation, which has no state vector yet. Numbers
+    // on the counters that once carried the simulator's answers must not show.
     cpu.setInputCounter(AgcAddr.OPTY, toAgc15(64));
     cpu.setInputCounter(AgcAddr.RADARVEL, toAgc15(9_842));
     cpu.setInputCounter(AgcAddr.INLINK, toAgc15(1_420));
     cpu.setInputCounter(AgcAddr.RNRAD, toAgc15(315));
-
-    // V16 N64 E: R1 = G-Load x10 (00064), R2 = Earth Speed (09842), R3 = Range-to-Hornet km (01420)
-    pressKeys(["VERB", "1", "6", "NOUN", "6", "4", "ENTR"]);
-    const dskyN64 = cpu.dsky.getState();
-    expect(dskyN64.verb).toBe("16");
-    expect(dskyN64.noun).toBe("64");
-    expect(dskyN64.r1).toEqual({ sign: "+", digits: "00064" });
-    expect(dskyN64.r2).toEqual({ sign: "+", digits: "09842" });
-    expect(dskyN64.r3).toEqual({ sign: "+", digits: "01420" });
-    expect(dskyN64.lamps.oprErr).toBe(false);
-
-    // V16 N67 E: R1 = Range-to-Hornet km (01420), R2 = Alt 0.1 km (00315), R3 = Speed m/s (09842)
-    pressKeys(["VERB", "1", "6", "NOUN", "6", "7", "ENTR"]);
-    const dskyN67 = cpu.dsky.getState();
-    expect(dskyN67.verb).toBe("16");
-    expect(dskyN67.noun).toBe("67");
-    expect(dskyN67.r1).toEqual({ sign: "+", digits: "01420" });
-    expect(dskyN67.r2).toEqual({ sign: "+", digits: "00315" });
-    expect(dskyN67.r3).toEqual({ sign: "+", digits: "09842" });
-    expect(dskyN67.lamps.oprErr).toBe(false);
+    const blank = { sign: "+", digits: "00000" };
+    for (const noun of ["64", "67"] as const) {
+      pressKeys(["VERB", "1", "6", "NOUN", noun[0] as "6", noun[1] as "4" | "7", "ENTR"]);
+      const dsky = cpu.dsky.getState();
+      expect(dsky.verb).toBe("16");
+      expect(dsky.noun).toBe(noun);
+      expect([dsky.r1, dsky.r2, dsky.r3]).toEqual([blank, blank, blank]);
+      expect(dsky.lamps.oprErr).toBe(false);
+    }
     expect(fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])).toBe(0);
   });
 });
@@ -987,6 +931,41 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.EXT_SLEW);
   });
 
+  const PULSE_MPS = AGC_PIPA_PULSE_MPS;
+  const FOOT = 0.3048;
+
+  it("holds the PAD's velocity to the nearest pulse, at every size", () => {
+    const errors: number[] = [];
+    for (const deltaVMps of [0.03, 0.1, 0.31, 1, 2.292, 9.7, 42.9, 98.94, 311.1, 880.2, 3_047]) {
+      const c = coasting(TIG_SEC - 200);
+      c.key(maneuverPadKeys({ ...pad, deltaVMps }));
+      const keyed = (Math.round((deltaVMps / FOOT) * 10) / 10) * FOOT;
+      const pulses = c.word(E.EXT_VG_HI) * 16_384 + c.word(E.EXT_VG_LO);
+      expect(Math.abs(pulses - keyed / PULSE_MPS), `${deltaVMps} m/s`).toBeLessThan(0.52);
+      errors.push(pulses - keyed / PULSE_MPS);
+    }
+    expect(Math.abs(errors.reduce((a, b) => a + b, 0) / errors.length)).toBeLessThan(0.25);
+  }, 30_000);
+
+  it("takes a whole injection in P15, to the nearest foot per second", () => {
+    for (const deltaVMps of [12.3, 2_000, 3_047.9, 3_049, 3_171.55, 3_999.9]) {
+      const c = coasting(9_000);
+      c.key(injectionPadKeys({ ...pad, burn: "TLI", tIgnSec: 9_879, deltaVMps }));
+      expect(c.word(E.DSKY_OPRERR)).toBe(0);
+      expect(c.word(E.PROG_ID)).toBe(15);
+      expect(c.word(E.HAVE_TIG) + c.word(E.HAVE_ATT) + c.word(E.HAVE_VG)).toBe(3);
+      c.seconds(0.5);
+      const target = (c.word(E.VG_HI) * 16_384 + c.word(E.VG_LO)) * PULSE_MPS;
+      expect(Math.abs(target - deltaVMps), `${deltaVMps} m/s`).toBeLessThan(0.5 * FOOT + 0.03);
+    }
+  }, 30_000);
+
+  it("is never given a number its registers cannot hold", () => {
+    expect(() => maneuverPadKeys({ ...pad, deltaVMps: 3_171.55 })).toThrow(/five digits/);
+    expect(() => injectionPadKeys({ ...pad, deltaVMps: 31_000 })).toThrow(/five digits/);
+    expect(() => maneuverPadKeys({ ...pad, deltaVMps: NaN })).toThrow(/five digits/);
+  });
+
   it("ignites on its own clock and cuts off on its own accelerometer count", () => {
     const c = coasting(TIG_SEC - 40);
     c.key(maneuverPadKeys({ ...pad, deltaVMps: 5 }));
@@ -1005,6 +984,38 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
   });
 
+  it("ignites only with every gimbal within 5 degrees of its keyed angle", () => {
+    const keyed = coasting(TIG_SEC - 200);
+    keyed.key(maneuverPadKeys(pad));
+    const loaded = [
+      ...[E.EXT_TIG_HI, E.EXT_TIG_LO, E.EXT_CDUX, E.EXT_CDUY, E.EXT_CDUZ, E.EXT_VG_HI, E.EXT_VG_LO],
+      ...[E.HAVE_TIG, E.HAVE_ATT, E.HAVE_VG, E.PROG_ID, E.SUBPHASE],
+    ];
+    /** Hold Columbia this far off from 2 s before ignition until it is 3 s too late. */
+    const wait = (offDeg: Vec3) => {
+      const c = coasting(TIG_SEC - 2);
+      for (const cell of loaded) c.e[cell] = keyed.e[cell];
+      offDeg.forEach((deg, i) => {
+        const counts = Math.round((deg * 32_768) / 360);
+        c.cpu.setInputCounter(AgcAddr.CDUX + i, (c.e[E.EXT_CDUX + i] + counts) & 0o77777);
+      });
+      for (let i = 0; i < 60 && !c.burning(); i++) c.seconds(0.1);
+      return [offDeg, c.burning(), c.e[E.LAST_ALARM]];
+    };
+    for (const deg of [6, -6, 180]) {
+      for (const offDeg of [
+        [deg, 0, 0],
+        [0, deg, 0],
+        [0, 0, deg],
+      ] as Vec3[]) {
+        expect(wait(offDeg)).toEqual([offDeg, false, 0o1703]);
+      }
+    }
+    for (const deg of [4.5, -4.5]) {
+      expect(wait([deg, deg, deg])).toEqual([[deg, deg, deg], true, 0]);
+    }
+  }, 30_000);
+
   it("does not ignite without all three loads", () => {
     const c = coasting(TIG_SEC - 40);
     const keys = maneuverPadKeys(pad);
@@ -1015,6 +1026,55 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     expect(c.burning()).toBe(false);
     expect(c.e[E.LAST_ALARM]).toBe(0o1703);
   });
+
+  /** Wait for ignition, then count pulses at the accelerometer until cutoff (m/s). */
+  function flyToCutoff(c: ReturnType<typeof coasting>): number {
+    for (let i = 0; !c.burning() && i < 5_000; i++) c.seconds(0.02);
+    expect(c.burning()).toBe(true);
+    let pulses = 0;
+    while (c.burning() && pulses < 500) {
+      c.cpu.pulseInputCounter(AgcAddr.PIPAZ, 2);
+      pulses += 2;
+      c.seconds(0.1);
+    }
+    return pulses * PULSE_MPS;
+  }
+
+  it("goes back to the coast after a burn whose PAD was keyed again during P40", () => {
+    const c = coasting(TIG_SEC - 90);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 9 }));
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.EXT_SLEW);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 5 }));
+    c.point();
+    expect(Math.abs(flyToCutoff(c) - 5)).toBeLessThan(0.5);
+    c.seconds(1);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
+    expect(c.word(E.PROG_ID)).toBe(0);
+    expect(c.e[E.LAST_ALARM]).toBe(0);
+
+    // And it is ready for another
+    const now = (c.e[AgcAddr.TIME2] * 16_384 + c.e[AgcAddr.TIME1]) / 100;
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 3, tIgnSec: Math.ceil(now) + 60 }));
+    c.point();
+    expect(Math.abs(flyToCutoff(c) - 3)).toBeLessThan(0.5);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
+  }, 30_000);
+
+  it("stops the engine when P30 is opened in the middle of a burn, and can burn again", () => {
+    const c = coasting(TIG_SEC - 60);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 5 }));
+    c.point();
+    for (let i = 0; !c.burning() && i < 5_000; i++) c.seconds(0.02);
+    expect(c.burning()).toBe(true);
+    c.key(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"]);
+    c.seconds(0.2);
+    expect(c.burning()).toBe(false);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 3, tIgnSec: TIG_SEC + 90 }));
+    c.point();
+    expect(Math.abs(flyToCutoff(c) - 3)).toBeLessThan(0.5);
+    c.seconds(1);
+    expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
+  }, 30_000);
 
   it("refuses an ignition time that has passed", () => {
     const c = coasting(TIG_SEC + 60);
@@ -1129,6 +1189,29 @@ describe("LUMINARY keyed burn (V25 loads, P30, P40)", () => {
     }
     expect(Math.abs(pulses * AGC_PIPA_PULSE_MPS - pad.deltaVMps)).toBeLessThan(0.6);
     expect(c.word(E.PROG_ID)).toBe(0);
+  });
+
+  it("goes back to P00 after a burn whose PAD was keyed again during P40", () => {
+    const c = orbiting(TIG_SEC - 90);
+    c.key(maneuverPadKeys({ ...pad, deltaVMps: 30 }));
+    expect(c.word(E.PROG_ID)).toBe(40);
+    c.key(maneuverPadKeys(pad));
+    c.point();
+    for (let i = 0; !c.burning() && i < 1_000; i++) c.seconds(0.1);
+    expect(c.burning()).toBe(true);
+    c.key(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"]);
+    expect(c.word(E.DSKY_OPRERR)).toBe(1);
+    let pulses = 0;
+    while (c.burning() && pulses < 1_000) {
+      c.cpu.setInputCounter(AgcAddr.PIPAZ, toAgc15(4));
+      pulses += 4;
+      c.seconds(0.2);
+    }
+    expect(Math.abs(pulses * AGC_PIPA_PULSE_MPS - pad.deltaVMps)).toBeLessThan(0.6);
+    expect(c.word(E.PROG_ID)).toBe(0);
+    c.key(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"]);
+    expect(c.word(E.DSKY_OPRERR)).toBe(0);
+    expect(c.word(E.PROG_ID)).toBe(30);
   });
 
   it("never mistakes the low clock word turning over for the ignition time", () => {

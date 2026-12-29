@@ -9,7 +9,14 @@
  */
 
 import { toAgc15, toAgcDP } from "../agc";
-import { MOON_J2, MOON_MU, MOON_OMEGA, MOON_RADIUS, TRANQUILITY_LAT_DEG } from "../contracts";
+import {
+  MOON_J2,
+  MOON_MU,
+  MOON_OMEGA,
+  MOON_RADIUS,
+  PDI_MAX_ALTITUDE_M,
+  TRANQUILITY_LAT_DEG,
+} from "../contracts";
 
 /** Fixed-point scales of the orbital state, as bits per unit in the low word. */
 export const ORBIT_NAV_SCALES = {
@@ -99,7 +106,6 @@ export const ORBIT_NAV_ERASABLE = {
   ON_RET3: 0o0540,
   ON_RET4: 0o0541,
   TGO_CS: 0o0567, // Time to ignition (cs), saturated at 163 s
-  P63_ALT: 0o0570, // Height at the predicted ignition (128 m)
   QUIT_RQ: 0o0571, // The crew asked to leave P63 for P00
   LANDED_OK: 0o0572, // The crew keyed V37E68E: the ship is on the surface
 
@@ -132,6 +138,9 @@ const GRAVITY_DEGREE = 4;
 
 const radiusSquared = (altM: number): number => ((MOON_RADIUS + altM) / R_FULL_M) ** 2;
 const GRAVITY_S0 = (radiusSquared(GRAVITY_ALT_MIN_M) + radiusSquared(GRAVITY_ALT_MAX_M)) / 2;
+
+/** `w` at an altitude: what the gravity routine leaves in `ON_W`. */
+const squaredRadiusWord = (altM: number): number => 16 * (radiusSquared(altM) - GRAVITY_S0);
 
 /** `a / r`, scaled so that times the position fraction it gives 256 x the kick in `2^11 m/s`. */
 function gravityOverRadius(w: number): number {
@@ -338,16 +347,16 @@ P63_AHEAD:
         CA      ON_CNT
         BZF     P63_SHOW
         TC      LAST_STEP
-        TC      TO_SITE
         # Refuse a state that powered descent could not start from
+        CA      ON_W                    # Height there, as gravity worked it out: 4.8 m per bit
+        AD      QM_W_MAX
+        BZMF    P63_LOW
+        TCF     P63_REFUSE_G            # The landing navigation's altitude word would overflow
+P63_LOW:
+        TC      TO_SITE
         CA      NAV_RX
         AD      QM_X_MIN
         BZMF    P63_REFUSE_G
-        CA      P63_ALT
-        AD      QM_ALT_MAX
-        BZMF    P63_IN_REACH
-        TCF     P63_REFUSE_G
-P63_IN_REACH:
         CA      Q_THREE
         TS      P63_PH
         CA      Q_ONE
@@ -722,12 +731,6 @@ ${multiply("ON_Z", "Q_OM_N")}${subtractFrom("ON_VX")}${multiply("ON_X", "Q_OM_N"
         DAS     ON_Y
         DCS     LS_Z
         DAS     ON_Z
-        # Height above the site's level: z + x^2 / 2R, in 128 m units
-        CA      ON_X
-        MP      ON_X
-        MP      Q_CURVE
-        AD      ON_Z
-        TS      P63_ALT
         CA      ON_X
         TC      ON_ABS
         AD      QM_4095
@@ -767,8 +770,7 @@ Q_MAX:          DEC     16383
 QM_AVG_G:       DEC     ${-AVERAGE_G_LEAD_SEC * 100}
 QM_MIN_LEAD:    DEC     ${-P63_MIN_LEAD_SEC * 100}
 QM_X_MIN:       DEC     ${-Math.round(300_000 / 32)}           # Ignition at least 300 km out
-QM_ALT_MAX:     DEC     ${-Math.round(30_000 / 128)}            # and below 30 km
-Q_CURVE:        DEC     ${Math.round((R_FULL_M / (2 * MOON_RADIUS)) * 16_384)}
+QM_W_MAX:       DEC     ${-Math.round(squaredRadiusWord(PDI_MAX_ALTITUDE_M) * 16_384)}            # and no higher than this
 Q_LEAN8:        DEC     ${Math.round(OMEGA_UP_RATIO * 8 * 16_384)}            # tan(latitude) x 8
 QM_LEAN:        DEC     ${-Math.round(OMEGA_UP_RATIO * 16_384)}
 Q_MODE_MASK:    OCT     14

@@ -373,6 +373,27 @@ export function readOrbitBurn(cpu: AgcCpu): { vgoMps: number; gainedMps: number 
   };
 }
 
+/** A burn somebody is working on, as a computer's downlink shows it. */
+export interface PendingBurn {
+  /** Ignition time, once the computer has the whole PAD (s). */
+  readonly tIgnSec: number | null;
+  /** P40 has the burn, and leaves by itself if it cannot light it. P30 stays open until closed. */
+  readonly armed: boolean;
+}
+
+/** The burn in Eagle's P30 or P40, or `null`. */
+export function readPendingBurn(cpu: AgcCpu): PendingBurn | null {
+  const e = cpu.memory.erasable;
+  const progId = fromAgc15(e[FSW_ERASABLE.PROG_ID]);
+  if (progId !== 30 && progId !== 40) return null;
+  const { HAVE_TIG, HAVE_ATT, HAVE_VG, EXT_TIG_HI, EXT_TIG_LO } = FSW_ERASABLE;
+  const complete = e[HAVE_TIG] !== 0 && e[HAVE_ATT] !== 0 && e[HAVE_VG] !== 0;
+  return {
+    tIgnSec: complete ? fromAgcDP(e[EXT_TIG_HI], e[EXT_TIG_LO]) / 100 : null,
+    armed: progId === 40,
+  };
+}
+
 /** How far the LGC has got towards powered descent. */
 export function readDescentPreparation(cpu: AgcCpu): {
   readonly hasStateVector: boolean;

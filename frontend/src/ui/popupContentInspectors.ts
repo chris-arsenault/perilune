@@ -810,8 +810,8 @@ export function buildKlumppPopup(
           tone: "cyan",
         },
         what: lvdcActive
-          ? "Block II CMC Colossus (COLOSSUS-249-CISLUNAR) executing Program 15 TLI Monitor on its own IMU while IBM LVDC steers the S-IVB J-2 burn — ready to take over as CMC BACKUP in MANUAL."
-          : "Block II CMC Colossus (COLOSSUS-249-CISLUNAR) holding 100% primary guidance command after LVDC detachment across P20 TD&E docking, P00 Translunar Coast/PTC, and P40 SPS MCC / LOI-1 retrograde capture.",
+          ? "Block II CMC Colossus (COLOSSUS-249) executing Program 15 TLI Monitor on its own IMU while IBM LVDC steers the S-IVB J-2 burn — ready to take over as CMC BACKUP in MANUAL."
+          : "Block II CMC Colossus (COLOSSUS-249) flying the spacecraft after LVDC detachment: P20 turns the crew's hand controller inputs into jet firings for docking, then P00 Translunar Coast/PTC, and P40 SPS MCC / LOI-1 retrograde capture.",
         howToRead: lvdcActive
           ? "Compare CMC P15 Vgo and IMU tracking here against the IBM LVDC / ST-124M panel above; after SECO-2 separation, LVDC detaches and CMC becomes primary."
           : "During P40 LOI-1, Vgo counts down to 0 m/s while CMC Colossus steers the AJ10-137 SPS gimbal to capture CSM+LM into lunar orbit.",
@@ -835,7 +835,7 @@ export function buildKlumppPopup(
           label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
           tone: isBackupActive ? "amber" : "cyan",
         },
-        what: "Block II CMC Colossus (COLOSSUS-249-PERILUNE) running Program 11 Earth Orbit Insertion Monitor on its independent Apollo IMU while IBM's Saturn V LVDC steers S-IC tilt and S-II/S-IVB IGM — standing ready to steer as CMC BACKUP in MANUAL.",
+        what: "Block II CMC Colossus (COLOSSUS-249) running Program 11 Earth Orbit Insertion Monitor on its independent Apollo IMU while IBM's Saturn V LVDC steers S-IC tilt and S-II/S-IVB IGM — standing ready to steer as CMC BACKUP in MANUAL.",
         howToRead:
           "Compare CMC P11 state tracking here against the IBM LVDC / ST-124M panel above. Switching to MANUAL transfers Saturn V steering authority from LVDC PRIMARY to CMC BACKUP.",
         now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s · ${isBackupActive ? "CMC BACKUP ACTIVE" : "MONITORING LVDC"}`,

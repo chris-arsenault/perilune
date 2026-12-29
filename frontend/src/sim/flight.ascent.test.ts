@@ -24,7 +24,7 @@ import {
 } from "../physics";
 import type { AscentLeg } from "./ascentLeg";
 import type { LuminaryLgcHarness } from "./computerHarness";
-import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
+import { guardLgcMemory } from "./memoryGuard.test-helper";
 import { createStageController } from "./stageDirector";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 

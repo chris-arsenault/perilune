@@ -5,11 +5,12 @@
 
 export {
   LVDC_CLOCK_CYCLES_PER_SEC,
-  LVDC_DEFAULT_TLI_VGO_MPS,
   LVDC_ROLL_TORQUE_FULL_SCALE_NM,
   SaturnVLvdc,
+  type LvdcCheckpoint,
+  type LvdcInjectionTarget,
   type LvdcLaunchCommand,
   type LvdcLaunchSensors,
-  type LvdcTliCommand,
-  type LvdcTliSensors,
+  type LvdcOrbitCommand,
+  type LvdcOrbitSensors,
 } from "./saturnVLvdc";

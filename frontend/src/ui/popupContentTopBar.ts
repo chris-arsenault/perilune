@@ -183,7 +183,7 @@ export function buildLvdcAuthorityPopup(
       category: "CONTROL",
       title: "FLIGHT COMPUTER AUTHORITY: CMC PRIMARY",
       badge: { label: "CMC PRI", tone: "emerald" },
-      what: "Following S-IVB SECO-2 and separation, the Saturn V Instrument Unit IBM LVDC is permanently detached. Block II CMC (COLOSSUS-249-CISLUNAR) holds 100% primary command of CSM-107 Columbia.",
+      what: "Following S-IVB SECO-2 and separation, the Saturn V Instrument Unit IBM LVDC is permanently detached. Block II CMC (COLOSSUS-249) holds 100% primary command of CSM-107 Columbia.",
       howToRead:
         "CMC PRI (emerald) confirms all SM RCS docking maneuvers, Passive Thermal Control (PTC) roll, and AJ10-137 SPS LOI-1 capture burns are commanded solely by Block II CMC Colossus.",
       now: "CMC PRIMARY · LVDC DETACHED",
@@ -1465,7 +1465,7 @@ export function buildPresetPopup(
       title: "S-IVB EARTH ORBIT INSERTION (SECO-1)",
       what: "Starts during S-IVB Burn 1 closing on 7,793 m/s orbital velocity at 185.2 km altitude.",
       read: "Watch periapsis rise above the atmosphere and S-IVB engine cutoff (SECO-1) establish the 100 nmi Apollo 11 parking orbit.",
-      start: "T+09:30 · ~184 km ALT · 1× J-2",
+      start: "T+10:10 · ~185 km ALT · 1× J-2",
     },
     TLI_FULL: {
       title: "FULL CISLUNAR FLIGHT (TLI → COAST → LOI)",

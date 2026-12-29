@@ -69,6 +69,7 @@ import {
   type SimClient,
 } from "./ui";
 import { buildInspectorTabPopup } from "./ui/popupContentTopBar";
+import { dockingProgram } from "./ui/dockingProgram";
 
 export interface AppProps {
   /** Optional injected SimClient for headless / unit testing. */
@@ -195,7 +196,7 @@ function fallbackRomNameForComputer(computer: FlightComputerId, stageId?: Missio
     case "LVDC":
       return "COLOSSUS-249-SATURN";
     case "CMC_COLOSSUS":
-      return stageId === "TEI_REENTRY_SPLASHDOWN" ? "COLOSSUS-249-RETURN" : "COLOSSUS-249-CISLUNAR";
+      return stageId === "TEI_REENTRY_SPLASHDOWN" ? "COLOSSUS-249-RETURN" : "COLOSSUS-249";
     case "LGC_LUMINARY":
       return "LUMINARY-099-PERILUNE";
   }
@@ -658,6 +659,17 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     }
   }, [snapshot]);
 
+  /** A leg loads as a new simulation, which starts in AUTO whatever the page shows. */
+  const loadStage = useCallback(
+    (stageId: MissionStageId, preset: SimScenarioPreset) => {
+      sendCommand({ type: "LOAD_STAGE", stageId, preset });
+      if (operationModeRef.current === "MANUAL") {
+        sendCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+      }
+    },
+    [sendCommand]
+  );
+
   const handleSelectStage = useCallback(
     (stageId: MissionStageId) => {
       const preset = getDefaultPresetForStage(stageId);
@@ -668,9 +680,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       activeStageRef.current = stageId;
       setActiveStage(stageId);
       setActivePreset(preset);
-      sendCommand({ type: "LOAD_STAGE", stageId, preset });
+      loadStage(stageId, preset);
     },
-    [sendCommand]
+    [loadStage]
   );
 
   const handleSelectPreset = useCallback(
@@ -684,13 +696,13 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
         activeStageRef.current = targetStage;
         setActiveStage(targetStage);
         setActivePreset(preset);
-        sendCommand({ type: "LOAD_STAGE", stageId: targetStage, preset });
+        loadStage(targetStage, preset);
         return;
       }
       setActivePreset(preset);
       sendCommand({ type: "LOAD_PRESET", preset });
     },
-    [sendCommand]
+    [loadStage, sendCommand]
   );
 
   const handleToggleOverlay = useCallback((key: keyof RenderOverlayFlags) => {
@@ -916,6 +928,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       klumpp={snapshot?.klumpp ?? null}
       stageId={activeStage}
       smJettisoned={Boolean(activeReentry?.smJettisoned)}
+      dockingProgram={dockingProgram(snapshot)}
       onCommand={sendCommand}
     />
   );

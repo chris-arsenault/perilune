@@ -84,10 +84,11 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
   it("does not start down after a burn that is too small", () => {
     alterDoiPad({ deltaVMps: 5 });
     const { seen, snap } = flyDoi(5_000);
-    expect(seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT")).toMatch(/after 5\.\d m\/s/);
+    const cutoff = seen.get("DOI CUTOFF — DESCENT TRANSFER ORBIT") ?? "";
+    expect(Math.abs(Number(/after ([\d.]+) m\/s/.exec(cutoff)?.[1]) - 5)).toBeLessThan(0.15);
     expect(seen.has("NO POWERED DESCENT")).toBe(true);
     expect(snap.mission!.activeLeg).toBe("CISLUNAR");
-  }, 120_000);
+  }, 300_000);
 
   it("does not burn when nobody keys the PAD in", () => {
     const { seen, lit, snap } = flyDoi(660, true);

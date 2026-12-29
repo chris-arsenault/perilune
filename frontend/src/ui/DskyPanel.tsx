@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import type {
   DskyKey,
   DskyLamps,
@@ -16,6 +15,7 @@ import {
   buildDskyLampPopup,
 } from "./popupContentFlightDeck";
 import { getStageUiMeta, type StageDskyMacro } from "./stageRegistry";
+import { useKeySequence } from "./useKeySequence";
 
 export interface DskyPanelProps {
   dsky: DskyState | null;
@@ -84,8 +84,6 @@ function renderFiveDigits(val: string): string {
   return (val || "     ").padStart(5, " ").slice(0, 5);
 }
 
-const MACRO_KEY_PACE_MS = 70;
-
 export function DskyPanel({
   dsky,
   operationMode = "MANUAL",
@@ -97,25 +95,7 @@ export function DskyPanel({
   const isAuto = operationMode === "AUTO";
   const stageMacros = getStageUiMeta(stageId).capabilities.dskyMacros;
   const explain = useExplain();
-  const macroTimersRef = useRef<number[]>([]);
-  const onCommandRef = useRef(onCommand);
-  onCommandRef.current = onCommand;
-
-  const clearMacroTimers = () => {
-    for (const timerId of macroTimersRef.current) {
-      window.clearTimeout(timerId);
-    }
-    macroTimersRef.current = [];
-  };
-
-  useEffect(() => {
-    return () => {
-      for (const timerId of macroTimersRef.current) {
-        window.clearTimeout(timerId);
-      }
-      macroTimersRef.current = [];
-    };
-  }, [stageId]);
+  const runKeySequence = useKeySequence(onCommand, stageId);
 
   const pressKey = (key: DskyKey) => {
     onCommand({ type: "DSKY_KEY", key });
@@ -123,22 +103,6 @@ export function DskyPanel({
 
   const keyClass = (key: DskyKey, extra = ""): string =>
     `obs-dsky-key${extra ? ` ${extra}` : ""}${highlightedKey === key ? " is-active-key" : ""}`;
-
-  /**
-   * Real Block II CHAN_DSKY_IN (0o15) is a single 5-bit hardware register serviced
-   * via KEYRUPT1, so multi-key macros must be paced rather than fired synchronously.
-   */
-  const runKeySequence = (sequence: readonly DskyKey[]) => {
-    clearMacroTimers();
-    const timers: number[] = [];
-    sequence.forEach((key, index) => {
-      const id = window.setTimeout(() => {
-        onCommandRef.current({ type: "DSKY_KEY", key });
-      }, index * MACRO_KEY_PACE_MS);
-      timers.push(id);
-    });
-    macroTimersRef.current = timers;
-  };
 
   const triggerMacro = (macro: StageDskyMacro) => {
     switch (macro.action.type) {

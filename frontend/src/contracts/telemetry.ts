@@ -211,7 +211,9 @@ export type SimCommand =
   | { type: "REDESIGNATE_LPD"; downrangeClicks: number; crossrangeClicks: number }
   | { type: "ROD_CLICK"; deltaClicks: number }
   | { type: "ENGAGE_P66" }
-  | { type: "ENGINE_STOP" };
+  | { type: "ENGINE_STOP" }
+  /** The guarded CM/SM SEP switches. */
+  | { type: "SEPARATE_SM" };
 
 /** Discriminated union of messages broadcast from the simulation Web Worker to the React UI. */
 export type WorkerToUiMessage =

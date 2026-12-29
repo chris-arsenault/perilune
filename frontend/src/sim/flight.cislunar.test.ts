@@ -12,7 +12,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     // Clean GOJAM + DSKYMON bootstrap & LVDC_PRIMARY pre-TLI state
     expect(snap.agc.registers.inhint).toBe(false);
     expect(snap.agc.dsky.prog).toBe("15");
-    expect(snap.agc.dsky.verb).toBe("06");
+    expect(snap.agc.dsky.verb).toBe("16");
     expect(snap.agc.dsky.noun).toBe("40");
     expect(snap.cislunar?.stackConfig).toBe("SIVB_STACK");
     expect(snap.cislunar?.earthAltitudeM).toBeGreaterThan(175_000);
@@ -24,8 +24,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
 
     let sawTliBurn = false;
     let sawLvdcTliIgm = false;
-    let sawCrewTliV16N40 = false;
-    let sawCrewTdeV16N62 = false;
+    let sawCrewTdeV16N65 = false;
     let sawCrewLoiV16N40 = false;
     let sawLvdcDetached = false;
     let tliCutoffSpeedMps = 0;
@@ -64,15 +63,6 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
           sawLvdcTliIgm = true;
         }
       }
-      if (
-        snap.simTimeSec - startSec >= 4 &&
-        snap.simTimeSec - startSec <= 15 &&
-        snap.agc.dsky.verb === "16" &&
-        snap.agc.dsky.noun === "40" &&
-        snap.crew.lastKeypress?.by === "CREW"
-      ) {
-        sawCrewTliV16N40 = true;
-      }
       if (snap.phase === "TDE_DOCKING") {
         if (!sawTdeDocking) {
           sawTdeDocking = true;
@@ -85,11 +75,12 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
         }
         if (
           snap.simTimeSec - startSec >= 280 &&
+          snap.agc.dsky.prog === "20" &&
           snap.agc.dsky.verb === "16" &&
-          snap.agc.dsky.noun === "62" &&
+          snap.agc.dsky.noun === "65" &&
           snap.crew.lastKeypress?.by === "CREW"
         ) {
-          sawCrewTdeV16N62 = true;
+          sawCrewTdeV16N65 = true;
         }
         if (c.slaPanelsDeployed) sawSlaDeploy = true;
         if (c.lmDocked) sawLmDock = true;
@@ -151,9 +142,8 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(snap.cislunar!.stackConfig).toBe("CSM_LM_DOCKED");
     expect((snap.companionBodies ?? []).map((b) => b.id)).toContain("s4b-spent");
 
-    // 3. AutomatedCrew typed V16 N40 E (TLI), V16 N62 E (TD&E), and V16 N40 E (LOI-1) cleanly
-    expect(sawCrewTliV16N40).toBe(true);
-    expect(sawCrewTdeV16N62).toBe(true);
+    // 3. AutomatedCrew keyed P20 (TD&E) and V16 N40 E (LOI-1) cleanly
+    expect(sawCrewTdeV16N65).toBe(true);
     expect(sawCrewLoiV16N40).toBe(true);
     expect(snap.crew.lastKeypress).toMatchObject({ by: "CREW", key: "ENTR" });
     expect(snap.agc.dsky.lamps.oprErr).toBe(false);
@@ -273,23 +263,25 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(tdeSnap.cislunar!.stackConfig).toBe("CSM_LM_DOCKED");
   }, 30_000);
 
-  it("supports interactive DSKY V06 N40 / N62 / N81 / V37E, MANUAL_DIRECT stick override, and ENGINE_STOP", () => {
+  it("supports interactive DSKY V06 N40 / N62 / N81 / V37E, MANUAL stick steering, and ENGINE_STOP", () => {
     const sim = new UnifiedMissionSimulation("TLI_BURN");
     const init = sim.getSnapshot();
     expect(init.agc.dsky.prog).toBe("15");
-    expect(init.agc.dsky.verb).toBe("06");
+    expect(init.agc.dsky.verb).toBe("16");
     expect(init.agc.dsky.noun).toBe("40");
     expect(init.agc.dsky.lamps.oprErr).toBe(false);
 
-    // Switch DSKY to V06 N62 E (Velocity/Altitude Monitor)
-    for (const key of ["VERB", "0", "6", "NOUN", "6", "2", "ENTR"] as const) {
+    // Switch DSKY to V06 N65 E (the computer's own clock: h, min, s x 100)
+    for (const key of ["VERB", "0", "6", "NOUN", "6", "5", "ENTR"] as const) {
       sim.handleCommand({ type: "DSKY_KEY", key });
     }
-    const n62 = sim.step(0.3);
-    expect(n62.agc.dsky.verb).toBe("06");
-    expect(n62.agc.dsky.noun).toBe("62");
-    expect(n62.agc.dsky.lamps.oprErr).toBe(false);
-    expect(Number(n62.agc.dsky.r1.digits)).toBeGreaterThan(7_000);
+    const n65 = sim.step(0.3);
+    expect(n65.agc.dsky.verb).toBe("06");
+    expect(n65.agc.dsky.noun).toBe("65");
+    expect(n65.agc.dsky.lamps.oprErr).toBe(false);
+    const { r1, r2, r3 } = n65.agc.dsky;
+    const clockSec = Number(r1.digits) * 3_600 + Number(r2.digits) * 60 + Number(r3.digits) / 100;
+    expect(Math.abs(clockSec - n65.simTimeSec)).toBeLessThan(1);
 
     // Switch DSKY to V06 N81 E (dV / Range Monitor)
     for (const key of ["VERB", "0", "6", "NOUN", "8", "1", "ENTR"] as const) {
@@ -313,7 +305,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(afterManual.lvdc!.authority).toBe("CMC_BACKUP");
     sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { pitchRateCmd: 0.75 } });
     const afterStick = sim.step(0.25);
-    expect(afterStick.controlMode).toBe("MANUAL_DIRECT");
+    expect(afterStick.controlMode).toBe("PGNS_ATT_HOLD");
     expect(afterStick.lvdc!.authority).toBe("CMC_BACKUP");
     expect(afterStick.cislunar!.gimbalPitchRad).toBeGreaterThan(0.02);
 
@@ -327,11 +319,11 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     for (const key of ["VERB", "3", "7", "ENTR", "4", "0", "ENTR"] as const) {
       sim.handleCommand({ type: "DSKY_KEY", key });
     }
-    expect(sim.getSnapshot().agc.dsky.lamps.oprErr).toBe(true);
+    expect(sim.step(0.3).agc.dsky.lamps.oprErr).toBe(true);
     for (const key of ["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const) {
       sim.handleCommand({ type: "DSKY_KEY", key });
     }
-    const afterV37 = sim.getSnapshot();
+    const afterV37 = sim.step(0.3);
     expect(afterV37.agc.dsky.prog).toBe("30");
     expect(afterV37.agc.dsky.lamps.oprErr).toBe(false);
   });

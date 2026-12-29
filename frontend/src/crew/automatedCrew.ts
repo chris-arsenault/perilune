@@ -29,7 +29,8 @@ export type CrewAction = Extract<
       | "OPERATE_SWITCH"
       | "SET_CONTROL_MODE"
       | "ROD_CLICK"
-      | "REDESIGNATE_LPD";
+      | "REDESIGNATE_LPD"
+      | "SEPARATE_SM";
   }
 >;
 
@@ -101,20 +102,21 @@ export class AutomatedCrew {
     this.pendingProcedures.sort((a, b) => a.missionTimeSec - b.missionTimeSec);
   }
 
+  /** Take a procedure off the list, if its first key has not been pressed. */
+  public cancelProcedure(id: string): void {
+    this.pendingProcedures = this.pendingProcedures.filter((p) => p.id !== id);
+  }
+
   /** Keys being typed, or due within `soonSec`. */
   public isTyping(missionTimeSec: number, soonSec = 5): boolean {
     const next = this.pendingProcedures.at(0);
     return this.keyQueue.length > 0 || (!!next && next.missionTimeSec <= missionTimeSec + soonSec);
   }
 
-  /** Take a procedure off the list, if its first key has not been pressed. */
-  public cancelProcedure(id: string): void {
-    this.pendingProcedures = this.pendingProcedures.filter((p) => p.id !== id);
-  }
-
   /** Observe one tick and return the inputs made during it. */
   public step(seen: CrewObservation): CrewAction[] {
     const now = seen.missionTimeSec;
+    const actions: CrewAction[] = [];
 
     if (seen.onSurface && !this.landingConfirmed) {
       this.landingConfirmed = true;
@@ -126,8 +128,9 @@ export class AutomatedCrew {
     }
 
     while (this.pendingProcedures.length > 0 && this.pendingProcedures[0].missionTimeSec <= now) {
-      this.keyQueue.push(...this.pendingProcedures[0].keys);
-      this.pendingProcedures.shift();
+      const { keys, action } = this.pendingProcedures.shift()!;
+      this.keyQueue.push(...keys);
+      if (action) actions.push({ type: action });
     }
 
     if (!seen.progLampLit) {
@@ -140,8 +143,8 @@ export class AutomatedCrew {
       this.keyQueue = ["KEY_REL"];
     }
 
-    if (this.keyQueue.length === 0 || now < this.nextKeySec) return [];
+    if (this.keyQueue.length === 0 || now < this.nextKeySec) return actions;
     this.nextKeySec = now + KEY_INTERVAL_SEC;
-    return [{ type: "DSKY_KEY", key: this.keyQueue.shift()! }];
+    return [...actions, { type: "DSKY_KEY", key: this.keyQueue.shift()! }];
   }
 }

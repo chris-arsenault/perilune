@@ -1,24 +1,37 @@
-/** The crew's copy of the burns read up to them. A later PAD for a burn replaces an earlier one. */
+/** The crew's copy of the PADs read up to them. A later PAD replaces an earlier one. */
 
-import type { AscentPad, BurnId, DescentPad, GroundMessage, ManeuverPad } from "../contracts";
+import type {
+  AscentPad,
+  BurnId,
+  DescentPad,
+  EntryPad,
+  GroundMessage,
+  ManeuverPad,
+} from "../contracts";
 
 export class PadBook {
   readonly #pads = new Map<BurnId, ManeuverPad>();
   readonly #ruledOut = new Set<BurnId>();
+  readonly #notNeeded = new Set<BurnId>();
   #descent: DescentPad | null = null;
   #ascent: AscentPad | null = null;
+  #entry: EntryPad | null = null;
 
   public copy(message: GroundMessage): void {
     if (message.kind === "MANEUVER_PAD") {
       this.#pads.set(message.burn, message);
       this.#ruledOut.delete(message.burn);
-    } else if (message.kind === "NO_BURN") {
+      this.#notNeeded.delete(message.burn);
+    } else if (message.kind === "NO_BURN" || message.kind === "BURN_NOT_NEEDED") {
       this.#pads.delete(message.burn);
       this.#ruledOut.add(message.burn);
+      if (message.kind === "BURN_NOT_NEEDED") this.#notNeeded.add(message.burn);
     } else if (message.kind === "DESCENT_PAD") {
       this.#descent = message;
     } else if (message.kind === "ASCENT_PAD") {
       this.#ascent = message;
+    } else if (message.kind === "ENTRY_PAD") {
+      this.#entry = message;
     }
   }
 
@@ -32,6 +45,15 @@ export class PadBook {
 
   public pad(burn: BurnId): ManeuverPad | null {
     return this.#pads.get(burn) ?? null;
+  }
+
+  public entryPad(): EntryPad | null {
+    return this.#entry;
+  }
+
+  /** Mission Control said the coast is good enough without this burn. */
+  public isNotNeeded(burn: BurnId): boolean {
+    return this.#notNeeded.has(burn);
   }
 
   /** Whether Mission Control has answered for this burn, with a PAD or without one. */

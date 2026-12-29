@@ -33,6 +33,8 @@ export interface ControlPanelProps {
   klumpp: KlumppState | null;
   stageId?: MissionStageId;
   smJettisoned?: boolean;
+  /** Program on Columbia's DSKY while there is docking to do. Undefined hides its controls. */
+  dockingProgram?: string;
   onCommand: (command: SimCommand) => void;
 }
 
@@ -66,6 +68,7 @@ export function ControlPanel({
   klumpp,
   stageId = "POWERED_DESCENT",
   smJettisoned = false,
+  dockingProgram,
   onCommand,
 }: ControlPanelProps) {
   const isAuto = operationMode === "AUTO";
@@ -500,6 +503,21 @@ export function ControlPanel({
                 P66
               </button>
             )}
+            {stageId === "TEI_REENTRY_SPLASHDOWN" && !smJettisoned && (
+              <button
+                type="button"
+                className="obs-btn obs-btn--xxs obs-btn--crimson"
+                onClick={() => onCommand({ type: "SEPARATE_SM" })}
+                data-testid="btn-separate-sm"
+                {...explain(
+                  "btn-separate-sm",
+                  () => buildManualActionPopup("SEPARATE_SM", controlMode, stageId),
+                  "right"
+                )}
+              >
+                CM/SM SEP
+              </button>
+            )}
             <button
               type="button"
               className={`obs-btn obs-btn--xxs ${smJettisoned ? "obs-btn--disabled" : "obs-btn--crimson"}`}
@@ -523,7 +541,16 @@ export function ControlPanel({
       )}
 
       {!isAuto && stageId === "LUNAR_ASCENT_RENDEZVOUS" && (
-        <DockingControls stageId={stageId} onCommand={onCommand} />
+        <DockingControls stageId={stageId} controlMode={controlMode} onCommand={onCommand} />
+      )}
+
+      {!isAuto && stageId === "CISLUNAR_LOI" && dockingProgram !== undefined && (
+        <DockingControls
+          stageId={stageId}
+          program={dockingProgram}
+          controlMode={controlMode}
+          onCommand={onCommand}
+        />
       )}
 
       {/* Collapsible Physics Perturbation Lab */}

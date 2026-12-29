@@ -305,7 +305,8 @@ describe("MissionSimulation commands and time warp", () => {
     const smJettCtrl = createStageController("TEI_REENTRY_SPLASHDOWN", "SM_JETTISON");
     smJettCtrl.handleCommand({ type: "SET_PAUSED", paused: false });
     let smJettSnap = smJettCtrl.getSnapshot();
-    for (let i = 0; i < 40 && !smJettSnap.reentry?.smJettisoned; i++) {
+    // The crew separates at the time on the PAD, a little over a minute from here.
+    for (let i = 0; i < 200 && !smJettSnap.reentry?.smJettisoned; i++) {
       smJettSnap = smJettCtrl.step(0.5);
     }
     expect(smJettSnap.reentry?.smJettisoned).toBe(true);

@@ -184,8 +184,10 @@ export interface CislunarTelemetry {
   readonly losBehindMoon: boolean;
   readonly slaPanelsDeployed: boolean;
   readonly lmDocked: boolean;
+  /** Probe to drogue while the target is loose or still in the S-IVB (m). */
   readonly dockingRangeM: number;
   readonly dockingClosureMps: number;
+  readonly dockingContact?: DockingContact;
   /** Velocity-to-be-gained remaining in active burn (`0` during coast, m / s). */
   readonly vgoMps: number;
   readonly burnDurationSec: number;

@@ -1,44 +1,80 @@
-/** Catches anything that changes the LGC's memory other than the LGC's own program. */
+/**
+ * Catches anything that changes the memory of Columbia's or Eagle's computer other than that
+ * computer's own program. One guard for both, so that they cannot disagree about what is allowed.
+ */
 
 import { AgcAddr, AgcCpu } from "../agc";
 
-export interface LgcMemoryGuard {
+export interface AgcMemoryGuard {
   /** Octal addresses of memory changed from outside, or of counters driven in a way no sensor does. */
   readonly outsideWrites: Set<string>;
-  /** Times an LGC was switched on or restarted with cleared memory. */
+  /** Counters given the simulator's own altitude, speed, range or countdown, for displays. */
+  readonly displayFeeds: Set<string>;
+  /** Times the computer was switched on or restarted with cleared memory. */
   powerUps: number;
+  /** Forget everything seen so far, and take its memory as it is now. */
+  startOver(): void;
   remove(): void;
 }
 
-/** Counters that hardware sets to a value: gimbal angles, radar, uplink, hand controller. */
-const SET_BY_HARDWARE: ReadonlySet<number> = new Set([
+/** What tells one ship's computer from the other's, and which counters its hardware drives. */
+interface GuardedComputer {
+  readonly romName: string;
+  /** Counters that hardware sets to a value. */
+  readonly setByHardware: ReadonlySet<number>;
+  /** Counters that only take pulses. */
+  readonly pulsedByHardware: ReadonlySet<number>;
+  /** What the simulator still tells the computer, for displays. */
+  readonly displayFeeds: ReadonlySet<number>;
+}
+
+const GIMBALS_UPLINK_AND_STICK = [
   AgcAddr.CDUX,
   AgcAddr.CDUY,
   AgcAddr.CDUZ,
-  AgcAddr.RNRAD,
-  AgcAddr.RADARVEL,
-  AgcAddr.ALTM,
   AgcAddr.INLINK,
   AgcAddr.P_RHC,
   AgcAddr.Q_RHC,
   AgcAddr.R_RHC,
-]);
-/** Counters that only take pulses: the accelerometers and the rendezvous radar's antenna angles. */
-const PULSED_BY_HARDWARE: ReadonlySet<number> = new Set([
-  AgcAddr.PIPAX,
-  AgcAddr.PIPAY,
-  AgcAddr.PIPAZ,
-  AgcAddr.OPTX,
-  AgcAddr.OPTY,
-]);
+];
+const ACCELEROMETERS = [AgcAddr.PIPAX, AgcAddr.PIPAY, AgcAddr.PIPAZ];
+
+const CMC: GuardedComputer = {
+  romName: "COLOSSUS",
+  setByHardware: new Set([...GIMBALS_UPLINK_AND_STICK, AgcAddr.GYROCMD]),
+  pulsedByHardware: new Set(ACCELEROMETERS),
+  displayFeeds: new Set([
+    AgcAddr.OPTX,
+    AgcAddr.OPTY,
+    AgcAddr.RNRAD,
+    AgcAddr.RADARVEL,
+    AgcAddr.ALTM,
+  ]),
+};
+
+/** Eagle's radars set counters, and the rendezvous radar's antenna angles come as pulses. */
+const LGC: GuardedComputer = {
+  romName: "LUMINARY",
+  setByHardware: new Set([
+    ...GIMBALS_UPLINK_AND_STICK,
+    AgcAddr.RNRAD,
+    AgcAddr.RADARVEL,
+    AgcAddr.ALTM,
+  ]),
+  pulsedByHardware: new Set([...ACCELEROMETERS, AgcAddr.OPTX, AgcAddr.OPTY]),
+  displayFeeds: new Set(),
+};
+
+export const guardCmcMemory = (): AgcMemoryGuard => guardMemory(CMC);
+export const guardLgcMemory = (): AgcMemoryGuard => guardMemory(LGC);
 
 /**
- * Watch every LGC that is switched on from now until `remove()`. Put it in place before the
+ * Watch every such computer that is switched on from now until `remove()`. Put it in place before the
  * simulation is built, so that it also sees what listeners on the output channels do.
  *
  * A write that leaves the old value in place cannot be seen.
  */
-export function guardLgcMemory(): LgcMemoryGuard {
+function guardMemory(ship: GuardedComputer): AgcMemoryGuard {
   const proto = AgcCpu.prototype;
 
   const {
@@ -51,7 +87,7 @@ export function guardLgcMemory(): LgcMemoryGuard {
     onChannelWrite,
   } = proto;
   /** Memory as the computer or a permitted input last left it. */
-  const expected = new WeakMap<AgcCpu, Uint16Array>();
+  const expected = new Map<AgcCpu, Uint16Array>();
   let running = false;
 
   const check = (cpu: AgcCpu, before: Uint16Array): void => {
@@ -84,13 +120,21 @@ export function guardLgcMemory(): LgcMemoryGuard {
     }
     write();
     if (!before) return;
-    if (!allowed.has(addr)) guard.outsideWrites.add(addr.toString(8));
+    if (ship.displayFeeds.has(addr)) guard.displayFeeds.add(addr.toString(8));
+    else if (!allowed.has(addr)) guard.outsideWrites.add(addr.toString(8));
     before[addr] = cpu.memory.erasable[addr];
   };
 
-  const guard: LgcMemoryGuard = {
+  const guard: AgcMemoryGuard = {
     outsideWrites: new Set(),
+    displayFeeds: new Set(),
     powerUps: 0,
+    startOver: () => {
+      guard.outsideWrites.clear();
+      guard.displayFeeds.clear();
+      guard.powerUps = 0;
+      for (const [cpu, before] of expected) before.set(cpu.memory.erasable);
+    },
     remove: () =>
       Object.assign(proto, {
         loadRom,
@@ -104,12 +148,12 @@ export function guardLgcMemory(): LgcMemoryGuard {
   };
   proto.loadRom = function (rom) {
     loadRom.call(this, rom);
-    if (!rom.name.includes("LUMINARY")) return;
+    if (!rom.name.includes(ship.romName)) return;
     guard.powerUps++;
     expected.set(this, this.memory.erasable.slice());
   };
-  proto.advanceMcts = function (mcts, until) {
-    return watch(this, () => advanceMcts.call(this, mcts, until));
+  proto.advanceMcts = function (...args) {
+    return watch(this, () => advanceMcts.apply(this, args));
   };
   proto.runClockOnly = function (seconds) {
     watch(this, () => runClockOnly.call(this, seconds));
@@ -118,10 +162,10 @@ export function guardLgcMemory(): LgcMemoryGuard {
     return running ? stepInstruction.call(this) : watch(this, () => stepInstruction.call(this));
   };
   proto.setInputCounter = function (addr, value) {
-    input(this, addr, SET_BY_HARDWARE, () => setInputCounter.call(this, addr, value));
+    input(this, addr, ship.setByHardware, () => setInputCounter.call(this, addr, value));
   };
   proto.pulseInputCounter = function (addr, pulses) {
-    input(this, addr, PULSED_BY_HARDWARE, () => pulseInputCounter.call(this, addr, pulses));
+    input(this, addr, ship.pulsedByHardware, () => pulseInputCounter.call(this, addr, pulses));
   };
   // Listeners run in the middle of an instruction, so what they change is checked on the spot.
   proto.onChannelWrite = function (listener) {

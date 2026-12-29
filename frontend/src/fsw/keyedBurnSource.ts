@@ -8,7 +8,8 @@ export type KeyedAttitudeCells = readonly [string, string, string];
 
 /**
  * `LOADPROC_ENTRY`: takes the keys while `V25` is up. `extraTests` branch to further nouns that
- * `extraCommits` handle.
+ * `extraCommits` handle. Needs `LOAD_BREAK_SOURCE` in the same bank, and `KEY1_KEYS` in fixed-fixed
+ * memory, which hands the key to `KEYPROC`.
  */
 export const loadProcSource = (
   [roll, pitch, yaw]: KeyedAttitudeCells,
@@ -38,7 +39,7 @@ LOADPROC_ENTRY:
         CA      I_TMP0
         AD      PM_NINE
         BZMF    LD_DIGIT
-        TCF     LD_ABANDON              # VERB, NOUN, KEY REL and RSET give up the load
+        TCF     LD_BREAK
 
 LD_PLUS:
         CA      P_ONE
@@ -243,11 +244,17 @@ LC_VG:
         DXCH    EXT_VG_HI
         CA      LD_VH1
         MP      P_K1026
-        TS      I_TMP2
+        DXCH    LD_DPH
         CA      LD_VL1
         MP      P_K5210
-        AD      I_TMP2
-        AD      P_ONE                   # Both products were rounded down
+        DAS     LD_DPH                  # Fractions kept in the low word until the sum is whole
+        CA      ZERO
+        TS      I_TMP2
+        CA      P_8192                  # Half a pulse: round to the nearest
+        TS      I_TMP3
+        DCA     I_TMP2
+        DAS     LD_DPH
+        CA      LD_DPH
         TS      I_TMP2
         CA      ZERO
         LXCH    I_TMP2
@@ -379,19 +386,25 @@ PX_AT_TIG:
         BZMF    PX_REFUSE
 `;
 
-/** The CMC's pointing check: ignites within 5 degrees in pitch and yaw. Follows the countdown. */
-export const CMC_POINTING_SOURCE = `        CA      DAP_ERR_X
+/**
+ * The CMC's pointing check: every gimbal within 5 degrees of its keyed angle. The autopilot's own
+ * error will not do: it is cut short during a turn, and may be from before the angles were set.
+ * Follows the countdown.
+ */
+export const CMC_POINTING_SOURCE = `        CA      P_TWO
+PX_AIM: TS      M_TMP0
+        INDEX   M_TMP0
+        CA      EXT_CDUX
+        EXTEND
+        INDEX   M_TMP0
+        MSU     CDUX
         TC      PX_ABS
         AD      PM_455
-        BZMF    PX_CHK_PITCH
+        BZMF    PX_AIMED
         TCF     PX_EXIT
-PX_CHK_PITCH:
-        CA      DAP_ERR_Y
-        TC      PX_ABS
-        AD      PM_455
-        BZMF    PX_IGNITE
-        TCF     PX_EXIT
-
+PX_AIMED:
+        CCS     M_TMP0
+        TCF     PX_AIM
 `;
 
 /** `PX_ABS`: A = |A|. */
@@ -401,6 +414,36 @@ PX_ABS_NEG:
         COM
         RETURN
 
+`;
+
+/**
+ * The keys that are no part of the data. `VERB`, `NOUN` and `KEY REL` end the load, whose noun is
+ * then not taken, and act as they always do. `RSET` puts out `OPR ERR` and the load stays open.
+ */
+export const LOAD_BREAK_SOURCE = `LD_BREAK:
+        CA      I_TMP0
+        AD      PM_KEY_RSET
+        BZF     LD_RSET
+LD_BREAK_OFF:
+        CA      ZERO
+        TS      KEY_MODE
+        TS      DSKY_FLASH
+        TS      DSKY_OPRERR
+        TS      DSKY_R1H
+        TS      DSKY_R2H
+        TS      DSKY_R3H
+        CA      P_KEY1_KEYS             # Go back by way of KEYPROC
+        TS      I_RET0
+        TCF     LD_DONE
+LD_RSET:
+        CA      LAST_ALARM
+        BZF     LD_RSET_ERR
+        TCF     LD_BREAK_OFF            # An alarm has taken the load's display
+LD_RSET_ERR:
+        CA      ZERO
+        TS      DSKY_OPRERR
+        TCF     LD_DONE
+P_KEY1_KEYS:    GENADR  KEY1_KEYS
 `;
 
 /** Constants for everything above. */
@@ -440,4 +483,5 @@ PM_KEY_PLUS:    DEC     -26
 PM_KEY_MINUS:   DEC     -27
 PM_KEY_ENTR:    DEC     -28
 PM_KEY_CLR:     DEC     -30
+PM_KEY_RSET:    DEC     -18
 `;

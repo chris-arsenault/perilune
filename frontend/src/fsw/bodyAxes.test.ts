@@ -85,4 +85,22 @@ describe("the LGC autopilot's errors and rates are about the ship's own axes", (
     expect(orbit.left).toBe(8192);
     expect(run(64, [0, 0, 0], [0, 0, 0], wanted).error[1]).toBeGreaterThan(4000);
   });
+
+  it("takes a gimbal exactly 180 degrees off as the largest error, not as none", () => {
+    for (const axis of [0, 1, 2]) {
+      for (const from of [0, -180, 45]) {
+        const only = (deg: number): Vec3 => [
+          axis === 0 ? deg * DEG : 0,
+          axis === 1 ? deg * DEG : 0,
+          axis === 2 ? deg * DEG : 0,
+        ];
+        const now = only(from);
+        const wanted = only(from + 180);
+        const slow = run(40, now, now, wanted);
+        expect(slow.left, `gimbal ${axis} from ${from}`).toBe(16_383);
+        expect(Math.hypot(...slow.error), `gimbal ${axis} from ${from}`).toBeGreaterThan(198 - 5);
+        expect(Math.hypot(...run(64, now, now, wanted).error)).toBeGreaterThan(4_090);
+      }
+    }
+  });
 });

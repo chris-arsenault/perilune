@@ -47,7 +47,7 @@ export interface StageComputerHandle {
 /** Stage-specific commands delegated to subclasses via `handleStageCommand`. */
 export type StageSpecificCommand = Extract<
   SimCommand,
-  { type: "INJECT_RR_OVERLOAD" | "REDESIGNATE_LPD" | "ROD_CLICK" | "ENGAGE_P66" }
+  { type: "INJECT_RR_OVERLOAD" | "REDESIGNATE_LPD" | "ROD_CLICK" | "ENGAGE_P66" | "SEPARATE_SM" }
 >;
 
 export abstract class BaseStageSimulation implements MissionStageController {
@@ -196,6 +196,7 @@ export abstract class BaseStageSimulation implements MissionStageController {
       case "REDESIGNATE_LPD":
       case "ROD_CLICK":
       case "ENGAGE_P66":
+      case "SEPARATE_SM":
         this.handleStageCommand(cmd, by);
         return;
     }
@@ -266,10 +267,15 @@ export abstract class BaseStageSimulation implements MissionStageController {
     });
     this.getComputer().switches.translation = CENTRED;
     this.onOperationModeChanged(mode);
-    this.setControlMode(this.stage.defaultControlMode[mode]);
+    this.setControlMode(this.defaultControlMode(mode));
   }
 
   /** Set the active control authority mode and push updated hardware discretes. */
+  /** Where the control mode switch goes when AUTO or MANUAL is chosen. */
+  protected defaultControlMode(mode: OperationMode): ControlMode {
+    return this.stage.defaultControlMode[mode];
+  }
+
   protected setControlMode(mode: ControlMode): void {
     const computer = this.getComputer();
     computer.switches.controlMode = mode;

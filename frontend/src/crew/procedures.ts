@@ -1,6 +1,6 @@
 /** DSKY key sequences and the timeline on which the scripted crew uses them. */
 
-import type { AscentPad, DskyKey, ManeuverPad, Vec3 } from "../contracts";
+import type { AscentPad, DskyKey, EntryPad, ManeuverPad, Vec3 } from "../contracts";
 
 /** `V37E 66E`: select P66 rate-of-descent. */
 export const SELECT_P66_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"];
@@ -26,6 +26,21 @@ export const MONITOR_N54_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "
 /** `V16N74E`: monitor time to go (s) and velocity still to be gained (0.1 m/s). */
 export const MONITOR_N74_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "7", "4", "ENTR"];
 
+/** `V16N65E`: watch the computer's clock (h, min, s). */
+export const MONITOR_N65_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "6", "5", "ENTR"];
+
+/** `V16N93E`: the platform torquing angles loaded, then how far `V42` has turned it. */
+export const MONITOR_N93_KEYS: readonly DskyKey[] = ["VERB", "1", "6", "NOUN", "9", "3", "ENTR"];
+
+/** `V37E 15E`: select CMC Program P15 (Translunar Injection). */
+const SELECT_P15_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "1", "5", "ENTR"];
+
+/** `V37E 20E`: select Program P20 (CMC: docking under the hand controllers; LGC: rendezvous navigation). */
+export const SELECT_P20_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "2", "0", "ENTR"];
+
+/** `V79E`: start the passive thermal control roll. */
+export const START_PTC_KEYS: readonly DskyKey[] = ["VERB", "7", "9", "ENTR"];
+
 /** `V37E 12E`: select LGC Program P12 (Powered Ascent Guidance). */
 export const SELECT_P12_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "1", "2", "ENTR"];
 
@@ -40,9 +55,6 @@ export const SELECT_P34_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3
 
 /** `V37E 35E`: select LGC Program P35 (Terminal Phase Finalization — TPF / Braking). */
 export const SELECT_P35_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "3", "5", "ENTR"];
-
-/** `V37E 20E`: select LGC Program P20 (Rendezvous Navigation). */
-export const SELECT_P20_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "2", "0", "ENTR"];
 
 /** `V37E 41E`: select LGC Program P41 (RCS burn). */
 export const SELECT_P41_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "4", "1", "ENTR"];
@@ -65,12 +77,6 @@ export const SELECT_P62_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6
 /** `V37E 63E`: select P63 (Entry Initialization in the CMC, Braking Phase in the LGC). */
 export const SELECT_P63_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "3", "ENTR"];
 
-/** `V37E 64E`: select CMC Program P64 (Post-0.05G Entry Guidance). */
-export const SELECT_P64_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "4", "ENTR"];
-
-/** `V37E 67E`: select CMC Program P67 (Final Phase / Parachutes & Splashdown). */
-export const SELECT_P67_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "7", "ENTR"];
-
 /** `V37E 68E`: tell the LGC that the ship has landed. */
 export const SELECT_P68_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "8", "ENTR"];
 
@@ -91,6 +97,8 @@ export interface CrewProcedure {
   /** Mission time at which the first key is pressed (s). */
   missionTimeSec: number;
   keys: readonly DskyKey[];
+  /** A switch thrown at that time, besides any keys. */
+  action?: "SEPARATE_SM";
 }
 
 /**
@@ -102,7 +110,7 @@ export const APOLLO11_PROCEDURES: readonly CrewProcedure[] = [
 ];
 
 /**
- * Apollo 11 Saturn V Launch crew DSKY procedures (`COLOSSUS-249-PERILUNE` Program `P11`
+ * Apollo 11 Saturn V Launch crew DSKY procedures (`COLOSSUS-249` Program `P11`
  * monitoring while the IBM Saturn V LVDC flies primary ascent guidance).
  */
 export const LAUNCH_PROCEDURES: readonly CrewProcedure[] = [
@@ -111,49 +119,33 @@ export const LAUNCH_PROCEDURES: readonly CrewProcedure[] = [
   { id: "launch-orbit-n62", missionTimeSec: 552.0, keys: MONITOR_N62_KEYS },
 ];
 
-/**
- * Apollo 11 Cislunar & LOI crew DSKY procedures (`COLOSSUS-249-CISLUNAR`):
- * CMP Collins monitors S-IVB TLI under LVDC primary, TD&E after SECO-2 handoff,
- * and SPS LOI-1 burn parameters before far-side lunar orbit capture.
- */
-export const CISLUNAR_PROCEDURES: readonly CrewProcedure[] = [
-  { id: "cislunar-tli-n40", missionTimeSec: 2.0, keys: MONITOR_N40_KEYS },
-  { id: "cislunar-tde-n62", missionTimeSec: 296.0, keys: MONITOR_N62_KEYS },
-  { id: "cislunar-tde-preset-n62", missionTimeSec: 1802.0, keys: MONITOR_N62_KEYS },
-  { id: "cislunar-loi-n40", missionTimeSec: 267_560.0, keys: MONITOR_N40_KEYS },
-];
-
-/**
- * Dynamic continuous-mission DSKY procedure templates keyed by flight milestone.
- * Scheduled at runtime onto `AutomatedCrew` as dynamic maneuver windows are computed.
- */
-export const CONTINUOUS_MILESTONE_KEYS = {
-  EPO_TLI_PREP: MONITOR_N40_KEYS,
-  TDE_DOCKING: MONITOR_N62_KEYS,
-} as const;
+/** Leaving `P11` in parking orbit: idle in `P00`, watching the clock. */
+export const PARKING_ORBIT_KEYS: readonly DskyKey[] = [...SELECT_P00_KEYS, ...MONITOR_N65_KEYS];
 
 /**
  * Dynamic Stage 5 TEI, Reentry & Splashdown DSKY procedure templates keyed by milestone.
  * Typed through real Block II CH15 / CH32 DSKY keystrokes by `AutomatedCrew` in `AUTO`.
+ * After separation the CMC steps from `P63` to `P67` on its own; the crew only calls up displays.
  */
 export const REENTRY_MILESTONE_KEYS = {
   P00_COAST_MONITOR: [...SELECT_P00_KEYS, ...MONITOR_N62_KEYS] as readonly DskyKey[],
+  P00_COAST_PTC: [...SELECT_P00_KEYS, ...START_PTC_KEYS, ...MONITOR_N62_KEYS] as readonly DskyKey[],
   P61_ENTRY_PREP: SELECT_P61_KEYS,
   P62_SM_SEP: SELECT_P62_KEYS,
-  P63_ENTRY_INIT: [...SELECT_P63_KEYS, ...MONITOR_N64_KEYS] as readonly DskyKey[],
-  P64_ENTRY_GUID: [...SELECT_P64_KEYS, ...MONITOR_N64_KEYS] as readonly DskyKey[],
-  P67_FINAL_CHUTES: [...SELECT_P67_KEYS, ...MONITOR_N67_KEYS] as readonly DskyKey[],
   ENTRY_N64_MONITOR: MONITOR_N64_KEYS,
   FINAL_N67_MONITOR: MONITOR_N67_KEYS,
   PROCEED: PROCEED_KEYS,
   KEY_REL: KEY_REL_KEYS,
 } as const;
 
-/** Three five-digit registers keyed in with `V25`. */
+/** Three five-digit registers keyed in with `V25`. Throws on a value the registers cannot hold. */
 function loadKeys(noun: string, values: readonly number[]): DskyKey[] {
   const keys = ["VERB", "2", "5", "NOUN", ...noun, "ENTR"] as DskyKey[];
   for (const value of values) {
     const digits = Math.round(Math.abs(value)).toString().padStart(5, "0");
+    if (!/^\d{5}$/.test(digits)) {
+      throw new RangeError(`N${noun} cannot take ${value}: a DSKY register holds five digits`);
+    }
     keys.push(value < 0 ? "MINUS" : "PLUS", ...(digits.split("") as DskyKey[]), "ENTR");
   }
   return keys;
@@ -165,6 +157,12 @@ export function platformTorqueKeys(anglesDeg: Vec3): readonly DskyKey[] {
   return [...loadKeys("93", values), "VERB", "4", "2", "ENTR"];
 }
 
+/** Load the entry PAD's separation gimbal angles (`N22`) and start entry preparation (`P61`). */
+export function entryPadKeys(pad: EntryPad): readonly DskyKey[] {
+  const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
+  return [...loadKeys("22", angles), ...SELECT_P61_KEYS];
+}
+
 const FEET_PER_METRE = 1 / 0.3048;
 
 /** Key a mission time under a noun: hours, minutes, seconds x 100. */
@@ -173,9 +171,20 @@ function timeKeys(noun: string, tSec: number): DskyKey[] {
   return loadKeys(noun, [Math.floor(cs / 360_000), Math.floor(cs / 6_000) % 60, cs % 6_000]);
 }
 
-/** Select P30 and load the ignition time: `V37E30E`, then `V25 N33` (h, min, s x 100). */
+/** `V25 N33` load of an ignition time (h, min, s x 100). */
+function loadTimeKeys(tIgnSec: number): readonly DskyKey[] {
+  return timeKeys("33", tIgnSec);
+}
+
+/** Select P30 and load the ignition time: `V37E30E`, then `V25 N33`. */
 export function ignitionTimeKeys(tIgnSec: number): readonly DskyKey[] {
-  return [...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const), ...timeKeys("33", tIgnSec)];
+  return [...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const), ...loadTimeKeys(tIgnSec)];
+}
+
+/** `V25` loads of ignition time and gimbal angles from a PAD. */
+function padTimeAndAttitudeKeys(pad: ManeuverPad): DskyKey[] {
+  const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
+  return [...loadTimeKeys(pad.tIgnSec), ...loadKeys("22", angles)];
 }
 
 /**
@@ -184,10 +193,9 @@ export function ignitionTimeKeys(tIgnSec: number): readonly DskyKey[] {
  * (`N81`: 0.1 ft/s along the thrust axis), then `V37E40E` with the `N40` burn monitor.
  */
 export function maneuverPadKeys(pad: ManeuverPad): readonly DskyKey[] {
-  const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
   return [
-    ...ignitionTimeKeys(pad.tIgnSec),
-    ...loadKeys("22", angles),
+    ...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const),
+    ...padTimeAndAttitudeKeys(pad),
     ...loadKeys("81", [pad.deltaVMps * FEET_PER_METRE * 10, 0, 0]),
     ...MONITOR_N40_KEYS,
     ...SELECT_P40_KEYS,
@@ -211,5 +219,19 @@ export function coellipticKeys(pad: AscentPad): readonly DskyKey[] {
     ...timeKeys("11", pad.csiSec),
     ...timeKeys("37", pad.tpiSec),
     ...MONITOR_N74_KEYS,
+  ];
+}
+
+/**
+ * Key the injection PAD into `P15`, which counts down and measures the burn beside the LVDC. The
+ * velocity goes in the second register of `N95` in whole ft/s: in the 0.1 ft/s of `N81` an
+ * injection has six digits.
+ */
+export function injectionPadKeys(pad: ManeuverPad): readonly DskyKey[] {
+  return [
+    ...SELECT_P15_KEYS,
+    ...padTimeAndAttitudeKeys(pad),
+    ...loadKeys("95", [0, pad.deltaVMps * FEET_PER_METRE, 0]),
+    ...MONITOR_N40_KEYS,
   ];
 }

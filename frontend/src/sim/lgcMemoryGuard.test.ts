@@ -3,7 +3,7 @@ import { AgcAddr } from "../agc";
 import { FSW_ERASABLE } from "../fsw";
 import { columbiaAt, FLIGHT_PLAN } from "../mission-control";
 import { LgcBench } from "./lgcBench.test-helper";
-import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
+import { guardCmcMemory, guardLgcMemory } from "./memoryGuard.test-helper";
 
 const RUN_MCT = 50_000;
 
@@ -71,5 +71,14 @@ describe("the guard on the LGC's memory", () => {
     const { guard, cpu } = guarded();
     cpu.setInputCounter(AgcAddr.PIPAX, 7);
     expect(guard.outsideWrites).toContain(AgcAddr.PIPAX.toString(8));
+  });
+
+  it("lets the computer stop early when a guard on Columbia's is in place too", () => {
+    const { cpu } = guarded();
+    const other = guardCmcMemory();
+    onTestFinished(() => other.remove());
+    const from = cpu.getCycles();
+    cpu.advanceMcts(RUN_MCT, () => true);
+    expect(cpu.getCycles() - from).toBeLessThan(RUN_MCT);
   });
 });

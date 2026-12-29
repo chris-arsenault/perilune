@@ -42,7 +42,8 @@ describe("LOI-2 is flown by the CMC from what the crew keys in", () => {
   it("leaves an elliptical orbit with a wrong PAD", () => {
     alterLoi2Pad({ deltaVMps: 10 });
     const { seen } = flyToParkingOrbit();
-    expect(seen.get("LOI-2 CUTOFF")).toMatch(/after 10\.\d m\/s/);
+    const counted = /after ([\d.]+) m\/s/.exec(seen.get("LOI-2 CUTOFF") ?? "")?.[1];
+    expect(Math.abs(Number(counted) - 10)).toBeLessThan(0.2);
     expect(seen.has("LUNAR ORBIT NOT CIRCULARIZED")).toBe(true);
   }, 120_000);
 

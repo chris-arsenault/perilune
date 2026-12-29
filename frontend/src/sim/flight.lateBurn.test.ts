@@ -225,6 +225,34 @@ describe("a burn begun and then left", () => {
     180_000
   );
 
+  it.each([
+    ["200 h ahead", 200 * 3600, 0],
+    ["200 s late", 200, 200],
+  ])(
+    "does not wait past entry for a PAD left in P30: %s",
+    (_, lateSec, waitsSec) => {
+      const sim = start("TRANSEARTH_COAST");
+      const pad = waitForPad(sim, "MCC5");
+      turnPlatform(sim, pad.gyroTorqueDeg);
+      press(sim, withoutP40({ ...pad, tIgnSec: pad.tIgnSec + lateSec }));
+      expect(insides(sim).cislunarComputer.readPendingBurn()).toEqual({
+        tIgnSec: expect.closeTo(pad.tIgnSec + lateSec, 1) as number,
+        armed: false,
+      });
+      const seen = flyUntil(sim, pad.tIgnSec + 500);
+      const missedSec = seen.get("CONTINUING WITHOUT MCC-5")! - pad.tIgnSec;
+      expect(missedSec).toBeGreaterThan(waitsSec);
+      expect(missedSec).toBeLessThan(400);
+      // Either way the coast goes on, and the entry PAD comes up
+      let snap = sim.getSnapshot();
+      for (let i = 0; i < 3_000 && !insides(sim).crewPads.entryPad(); i++) {
+        snap = sim.step(snap.timeScale > 16 ? snap.timeScale * 0.05 : 1);
+      }
+      expect(insides(sim).crewPads.entryPad()).not.toBeNull();
+    },
+    180_000
+  );
+
   it("reports TEI not flown when somebody half keys it over the crew's entry", () => {
     const sim = new UnifiedMissionSimulation("TEI_FULL");
     const pad = waitForPad(sim, "TEI");

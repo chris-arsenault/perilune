@@ -61,6 +61,7 @@ import {
   readAgcWaitlist,
   type AgcWaitlistTimerSpec,
 } from "./agcDownlinkBase";
+import type { PendingBurn } from "./agcDownlink";
 import type { CockpitSwitches } from "./agcInterfaceBase";
 import { CislunarVehicleInterface } from "./cislunarInterface";
 import { BaseAgcHarness, type ComputerProgramState } from "./computerHarness";
@@ -327,10 +328,8 @@ export class CislunarComputerHarness extends BaseAgcHarness<
 
   /**
    * A burn somebody is working on, as downlinked: its PAD going into P30, or P40 flying it.
-   * `tIgnSec` is the ignition time, once the CMC has the whole PAD. When `armed`, P40 has the burn
-   * and leaves by itself if it cannot light it; P30 stays open until somebody closes it.
    */
-  public readPendingBurn(): { readonly tIgnSec: number | null; readonly armed: boolean } | null {
+  public readPendingBurn(): PendingBurn | null {
     const e = this.cpu.memory.erasable;
     const subphase = e[CISLUNAR_ERASABLE.SUBPHASE];
     const armed =

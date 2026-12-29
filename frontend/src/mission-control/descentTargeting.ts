@@ -18,10 +18,13 @@ import { coastTo, lunarAltitudeM, relativeToMoon, type TrajectoryState } from ".
 
 /** Ground distance to the landing site at which powered descent starts (m). */
 const PDI_RANGE_M = 480_000;
-/** Highest altitude from which powered descent can start (m). */
-const PDI_MAX_ALTITUDE_M = 30_000;
-/** How far ahead to look for the ignition point (s): under half a revolution. */
-const SEARCH_SEC = 3_300;
+/**
+ * Highest altitude from which powered descent can start (m). The LGC holds altitude in one word,
+ * in metres, which overflows at 16,384.
+ */
+const PDI_MAX_ALTITUDE_M = 16_300;
+/** How far ahead to look for the ignition point (s): a little over one revolution. */
+const SEARCH_SEC = 7_500;
 const SEARCH_STEP_SEC = 60;
 /** The crew selects P63 this long before ignition, for the turn to ignition attitude (s). */
 const P63_LEAD_SEC = 180;

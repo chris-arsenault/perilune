@@ -45,6 +45,7 @@ import {
   getEarthAltitudeM,
   getMoonStateEci,
   GYRO_TORQUE_RATE_DPS,
+  LM_DOCKED_TO_CSM,
   lookThroughDockingSight,
   getTerrainMeta,
   isOccultedByMoon,
@@ -283,9 +284,6 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
 
 /** Viewing hold in `DOCKED_LUNAR_ORBIT` before seamless `ASCENT -> RETURN` handoff (s). */
 const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
-
-/** Eagle against Columbia while docked: turned half round about the shared X axis. */
-const LM_DOCKED_ATTITUDE: Quat = [0, 1, 0, 0];
 
 /** Keying a turn of the platform, and the ship catching up with it (s). */
 const PLATFORM_KEYING_SEC = 15;
@@ -3057,7 +3055,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         missionTimeSec: state.missionTimeSec,
         positionEciM: state.positionEnuM,
         velocityEciMps: state.velocityEnuMps,
-        attitude: quatMul(state.attitude, LM_DOCKED_ATTITUDE),
+        attitude: quatMul(state.attitude, LM_DOCKED_TO_CSM),
         dpsFuelKg: lmDpsFuelKg,
         dpsOxidizerKg: lmDpsOxKg,
         rcsPropellantKg: lmRcsPropKg,

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManeuverPad, Quat, VehicleState6Dof } from "../contracts";
 import { PadBook } from "../crew";
-import { quatConj, quatMul } from "../physics";
+import { LM_DOCKED_TO_CSM, quatConj, quatMul, quatRotateVec } from "../physics";
 import { ALSO_TUMBLED, ONCE_TUMBLED } from "./lgcAttitude.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
@@ -44,7 +44,7 @@ function undockAt(eagle: Quat): void {
   const proto = UnifiedMissionSimulation.prototype as unknown as Undocking;
   const real = proto.beginLmUndocking;
   vi.spyOn(proto, "beginLmUndocking").mockImplementation(function (this: Undocking) {
-    const attitude = quatMul(eagle, quatConj([0, 1, 0, 0])); // Eagle is docked upside down
+    const attitude = quatMul(eagle, quatConj(LM_DOCKED_TO_CSM));
     const { state } = this.cislunarStep;
     this.cislunarStep = { ...this.cislunarStep, state: { ...state, attitude } };
     real.call(this);
@@ -63,6 +63,15 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
     expect(snap.vehicle.altitudeM).toBeGreaterThan(14_500);
     expect(snap.vehicle.altitudeM).toBeLessThan(16_000);
   }, 120_000);
+
+  it("starts from the attitude Eagle has when docked, as docking and the 3D view have it", () => {
+    undockAt(ONCE_TUMBLED);
+    const { attitude } = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI").getSnapshot().vehicle;
+    const [w] = quatMul(quatConj(ONCE_TUMBLED), attitude);
+    expect(Math.abs(w)).toBeGreaterThan(0.99999);
+    // `cislunarScene` draws the docked Eagle with X and Z reversed
+    expect(quatRotateVec(LM_DOCKED_TO_CSM, [1, 2, 3])).toEqual([-1, 2, -3]);
+  });
 
   it.each([
     ["one", ONCE_TUMBLED],

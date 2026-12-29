@@ -6343,6 +6343,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.returnCoastElapsedSec < 8.0) return null;
 
     if (this.isReturnCrewTyping() || this.isCmcSettling()) return null;
+    // The CMC must have time to answer a key, and turn the ship before it lights the engine.
+    if (this.isHandWorkRecent()) return null;
     const beforeBurnSec = this.coastBeforeKeyedBurnSec();
     if (beforeBurnSec === null) return null;
     remaining = Math.min(remaining, beforeBurnSec);

@@ -192,6 +192,27 @@ describe("somebody at the page with the keyboard", () => {
     expect([verb, noun]).toEqual(["16", "93"]);
   }, 180_000);
 
+  it("gets the answer to a key at once though the coast was on automatic warp", () => {
+    const { sim } = coastToEntryPad((s, pad) => {
+      until(s, pad.tIgnSec + 400);
+      press(s, platformTorqueKeys([8, 0, -15]));
+      fly(s, () => !cmc(s).isTorquingPlatform());
+    });
+    let snap = sim.getSnapshot();
+    expect(snap.timeScale).toBeGreaterThan(64);
+    const frames = (n: number) => {
+      for (let i = 0; i < n; i++) snap = sim.step(Math.max(0.05, snap.timeScale * 0.05));
+    };
+    for (const key of MONITOR_N93_KEYS) {
+      sim.handleCommand({ type: "DSKY_KEY", key });
+      frames(3);
+    }
+    const { noun, r1, r3 } = cmc(sim).readDsky();
+    expect([noun, r1.sign, r3.sign]).toEqual(["93", "+", "-"]);
+    expect(Math.abs(Number(r1.digits) - 800)).toBeLessThanOrEqual(2);
+    expect(Math.abs(Number(r3.digits) - 1500)).toBeLessThanOrEqual(2);
+  }, 180_000);
+
   it("is not rushed by automatic warp while keying, though ignition is hours away", () => {
     const sim = new UnifiedMissionSimulation("TRANSEARTH_COAST");
     setMode(sim, "MANUAL");

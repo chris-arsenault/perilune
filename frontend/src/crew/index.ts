@@ -2,6 +2,7 @@ export * from "./ascentCrewTape";
 export * from "./automatedCrew";
 export * from "./cislunarCrewTape";
 export * from "./crewTape";
+export * from "./dockingPilot";
 export * from "./launchCrewTape";
 export * from "./padBook";
 export * from "./procedures";

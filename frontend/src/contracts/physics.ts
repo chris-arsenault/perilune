@@ -329,6 +329,15 @@ export interface ManualControlInput {
   engineStop: boolean;
 }
 
+/** Translation hand controller, pushed (`1`), pulled (`-1`) or centred along body X, Y and Z. */
+export type TranslationInput = readonly [x: -1 | 0 | 1, y: -1 | 0 | 1, z: -1 | 0 | 1];
+
+/**
+ * Guarded switches on Columbia's main panel: `CSM_LV_SEP` cuts the spacecraft loose from its
+ * adapter, `SIVB_LM_SEP` cuts the docked lunar module loose from the S-IVB.
+ */
+export type CrewSwitchId = "CSM_LV_SEP" | "SIVB_LM_SEP";
+
 /** Historical Apollo 11 air-to-ground / flight-loop voice callout synchronized to mission time. */
 export interface CrewTapeEvent {
   id: string;

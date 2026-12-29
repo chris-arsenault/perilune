@@ -9,6 +9,7 @@ import type {
   SimCommand,
   StickDeflection,
 } from "../contracts";
+import { DockingControls } from "./DockingControls";
 import { formatControlMode, formatSigned } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import {
@@ -32,6 +33,8 @@ export interface ControlPanelProps {
   klumpp: KlumppState | null;
   stageId?: MissionStageId;
   smJettisoned?: boolean;
+  /** Program on Columbia's DSKY while there is docking to do. Undefined hides its controls. */
+  dockingProgram?: string;
   onCommand: (command: SimCommand) => void;
 }
 
@@ -65,6 +68,7 @@ export function ControlPanel({
   klumpp,
   stageId = "POWERED_DESCENT",
   smJettisoned = false,
+  dockingProgram,
   onCommand,
 }: ControlPanelProps) {
   const isAuto = operationMode === "AUTO";
@@ -519,6 +523,10 @@ export function ControlPanel({
             </button>
           </div>
         </div>
+      )}
+
+      {!isAuto && stageId === "CISLUNAR_LOI" && dockingProgram !== undefined && (
+        <DockingControls program={dockingProgram} controlMode={controlMode} onCommand={onCommand} />
       )}
 
       {/* Collapsible Physics Perturbation Lab */}

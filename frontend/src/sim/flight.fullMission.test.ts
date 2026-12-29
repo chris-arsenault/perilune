@@ -1,13 +1,16 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { LM5_DPS_FUEL_INITIAL_KG, LM5_DPS_OXIDIZER_INITIAL_KG } from "../physics";
+import { guardErasable } from "./cmcMemoryGuard.test-helper";
 import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio Tranquillitatis Touchdown)", () => {
   it("flies FULL_MISSION completely hands-off in AUTO from LC-39A T+0 through Launch, EPO, LVDC TLI, TD&E, Translunar Coast, MCC-2, LOI-1/2, LM Undocking, DOI, and LGC Powered Descent to LANDED_NOMINAL with ZERO resets", async () => {
-    const guard = guardLgcMemory();
-    onTestFinished(() => guard.remove());
+    const lgcGuard = guardLgcMemory();
+    onTestFinished(() => lgcGuard.remove());
+    const guard = guardErasable();
     const sim = new UnifiedMissionSimulation("FULL_MISSION");
+    guard.start();
     let snap = sim.getSnapshot();
 
     // 1. Initial pad state on LC-39A T+0
@@ -110,9 +113,12 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
         }
         if (
           sawLoi1 &&
+          !sawLoi2 &&
           snap.events.some((e) => e.title === "LOI-2 CUTOFF" && e.detail.startsWith("CMC P40"))
         ) {
           sawLoi2 = true;
+          // One computer from the pad to here, and nothing but its own program wrote its memory
+          expect(guard.stop()).toEqual({ writes: [], loads: 0 });
         }
         if (snap.phase === "LM_UNDOCKING") {
           if (!sawLmUndocking) {
@@ -221,8 +227,8 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     expect(getAtHandoff2).toBeGreaterThan(getAtHandoff1);
 
     // One LGC from undocking to touchdown, and nothing but its own program wrote its memory.
-    expect(guard.powerUps).toBe(1);
-    expect([...guard.outsideWrites]).toEqual([]);
+    expect(lgcGuard.powerUps).toBe(1);
+    expect([...lgcGuard.outsideWrites]).toEqual([]);
 
     // Then home, on the trajectory this flight made for itself.
     const titles = new Set<string>();

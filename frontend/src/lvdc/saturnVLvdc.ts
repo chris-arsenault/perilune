@@ -3,58 +3,47 @@
  * ST-124M Stabilized Inertial Platform for Apollo 11 Saturn V Ascent and
  * S-IVB Trans-Lunar Injection (TLI).
  *
- * Architecture & Boundaries:
- * - 100% pure float64 TypeScript with zero React, DOM, or physics/AGC imports
- *   (imports ONLY from `../contracts`).
- * - Maintains an independent ST-124M inertial navigation state integrated from
- *   sensed body specific force + spherical Earth gravity (central + J2 + KSC
- *   rotating-frame Coriolis/centrifugal during Launch; ECI central + J2 during TLI).
- * - Launch Guidance (`stepLaunch`):
- *   - Stage 1 (`S-IC`): Hold-down thrust buildup (`T+0..1.5 s`), vertical LUT
- *     clearance, `72 deg` launch azimuth roll program, smooth gravity-turn pitch
- *     schedule with Max-Q AoA load-relief limiter, IECO (`T+135.2 s`), S-IC/S-II sep.
- *   - Stage 2 (`S-II`): Interstage (`+30 s`) & LES (`+36 s`) jettisons, CECO
- *     (`T+460 s`), closed-loop Iterative Guidance Mode (IGM) targeting `185.2 km`
- *     circular Earth Parking Orbit, S-II/S-IVB separation.
- *   - Stage 3 (`S-IVB`): IGM terminal orbital circularization & automatic SECO-1.
- *   - 3-axis TVC autopilot (PD + bounded integral trim) matching `SaturnVPhysicsEngine`
- *     gimbal sign conventions (`+gimbalPitch -> +Y` nose downrange, `+gimbalYaw -> +X`
- *     nose starboard, `+rollTorque -> +Z` CCW).
- * - S-IVB TLI Guidance (`stepTli`):
- *   - Active strictly while `stackConfig === "SIVB_STACK"` (otherwise `DETACHED`).
- *   - Pre-ignition countdown (`TLI_FULL` `0..10 s`, immediate on `TLI_BURN`),
- *     J-2 prograde TVC steering + APS roll damping, ST-124M non-gravitational
- *     delta-V integration (`||a_sensed|| * dt`) decrementing `velocityToGoMps`
- *     to automatic SECO-2 cutoff.
+ * Boundaries:
+ * - Pure float64 TypeScript that imports only `../contracts`.
+ * - Attitude, velocity and position come only from ST-124M gimbal angles and accelerometer pulses
+ *   (`St124mReading`), integrated in inertial space with the LVDC's own gravity model from the pad
+ *   to translunar injection. Rates come from the instrument unit's rate gyros.
+ * - The flight azimuth and the parking-orbit plane are launch data loaded before liftoff.
+ * - The translunar injection target arrives by command uplink. Without one the S-IVB does not
+ *   relight.
+ *
+ * Launch (`stepLaunch`): hold-down thrust buildup, roll to the flight azimuth, pitch program with a
+ * Max-Q angle-of-attack limit, staging and jettisons, then guidance that brings altitude, vertical
+ * speed and distance from the target plane to their goals together, and SECO-1 at circular speed.
+ *
+ * Orbit and injection (`stepOrbit`): attitude hold along the velocity vector on the auxiliary
+ * propulsion system, J-2 relight at the uplinked time, and SECO-2 once the accelerometers show the
+ * uplinked velocity gain.
  *
  * Strict SI units throughout (m, kg, s, rad, N, N*m).
  */
 
 import {
-  APOLLO11_LAUNCH_AZIMUTH_DEG,
-  APOLLO11_PARKING_ORBIT_ALT_M,
   DEG_TO_RAD,
   EARTH_J2,
-  EARTH_KSC_FRAME_DESCRIPTOR,
   EARTH_MU,
   EARTH_OMEGA,
   EARTH_RADIUS,
   IDENTITY_QUAT,
-  KSC_LC39A_FRAME,
   RAD_TO_DEG,
   SATURN_V_STAGES,
   SIVB_TLI_SPEC,
   ZERO_VEC3,
-  localEnuToBodyInertial,
-  type CislunarScenarioPreset,
+  ST124M_PULSE_MPS,
   type CislunarStackConfig,
-  type LaunchScenarioPreset,
+  type LaunchTargets,
   type LvdcAuthority,
   type LvdcDiscreteFlags,
   type LvdcMode,
   type LvdcSnapshot,
   type Quat,
   type SaturnVStageIndex,
+  type St124mReading,
   type Vec3,
 } from "../contracts";
 
@@ -62,15 +51,13 @@ import {
 // Public Sensor & Actuator Contracts
 // ---------------------------------------------------------------------------
 
-/** Sensor inputs delivered to the IBM LVDC during Saturn V Launch (`EARTH_KSC_ENU`). */
+/** What the LVDC reads during launch: its clock, its platform, and stage discretes. */
 export interface LvdcLaunchSensors {
   readonly missionTimeSec: number;
   readonly activeStage: SaturnVStageIndex;
   readonly stagePropellantKg: number;
   readonly stagePropellantPct: number;
-  readonly attitude: Quat;
-  readonly angularVelocityBodyRadPerSec: Vec3;
-  readonly sensedSpecificForceBodyMps2: Vec3;
+  readonly inertial: St124mReading;
   readonly holdDownReleased: boolean;
   readonly interstageAttached: boolean;
   readonly lesAttached: boolean;
@@ -92,19 +79,17 @@ export interface LvdcLaunchCommand {
   readonly jettisonLes: boolean;
 }
 
-/** Sensor inputs delivered to the IBM LVDC during S-IVB TLI (`EARTH_INERTIAL`). */
-export interface LvdcTliSensors {
+/** What the LVDC reads from parking orbit on. */
+export interface LvdcOrbitSensors {
   readonly missionTimeSec: number;
   readonly stackConfig: CislunarStackConfig;
   readonly s4bPropellantKg: number;
-  readonly attitude: Quat;
-  readonly angularVelocityBodyRadPerSec: Vec3;
-  readonly sensedSpecificForceBodyMps2: Vec3;
+  readonly inertial: St124mReading;
   readonly engineStopDiscrete: boolean;
 }
 
-/** J-2 propulsion, TVC gimbal, APS roll, and SECO-2 commands emitted during S-IVB TLI. */
-export interface LvdcTliCommand {
+/** J-2 propulsion, TVC gimbal, APS roll, and SECO-2 commands emitted from parking orbit on. */
+export interface LvdcOrbitCommand {
   readonly engineId: "NONE" | "J2_TLI";
   readonly ignited: boolean;
   readonly gimbalPitchRad: number;
@@ -113,14 +98,22 @@ export interface LvdcTliCommand {
   readonly seco2Complete: boolean;
 }
 
-/** Dynamic TLI targeting parameters computed from the spacecraft's actual achieved EPO orbit. */
-export interface LvdcTliTargetOptions {
-  /** Required prograde delta-V to be gained by S-IVB J-2 (m / s). */
-  readonly targetVgoMps: number;
-  /** Target TLI ignition mission time (s). Omit to preserve current burn start time. */
-  readonly burnStartTimeSec?: number;
-  /** Unit orbital angular momentum normal in ECI (defaults to `[0, 0, 1]`). */
-  readonly orbitalNormalEci?: Vec3;
+/** Translunar injection as uplinked: when to relight, and how much velocity to gain. */
+export interface LvdcInjectionTarget {
+  readonly tIgnSec: number;
+  readonly deltaVMps: number;
+}
+
+/** A state for the LVDC to start from part-way through a flight, for jump-in checkpoints. */
+export interface LvdcCheckpoint {
+  readonly missionTimeSec: number;
+  /** Stage in flight; 4 is parking orbit. */
+  readonly stage: SaturnVStageIndex;
+  readonly positionEciM: Vec3;
+  readonly velocityEciMps: Vec3;
+  readonly injection?: LvdcInjectionTarget;
+  /** True once the spacecraft has left the S-IVB. */
+  readonly detached?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,12 +126,6 @@ export const LVDC_CLOCK_CYCLES_PER_SEC = 12_190;
 /** Full-scale roll torque reference used to map `rcsTorqueCmdBodyNm[2]` to `[-1, +1]` (N*m). */
 export const LVDC_ROLL_TORQUE_FULL_SCALE_NM = 12_000;
 
-/** Nominal S-IVB TLI delta-V target (m / s) matching calibrated Apollo 11 free-return trajectory. */
-export const LVDC_DEFAULT_TLI_VGO_MPS = 3_158.63;
-
-/** Pre-ignition TLI countdown duration on `TLI_FULL` preset (s). */
-const TLI_PRE_IGNITION_COUNTDOWN_SEC = 10.0;
-
 /** Hold-down thrust buildup window on `LAUNCH_FULL` before LC-39A clamp release (s). */
 const LAUNCH_HOLD_DOWN_RELEASE_SEC = 1.5;
 
@@ -146,24 +133,30 @@ const LAUNCH_HOLD_DOWN_RELEASE_SEC = 1.5;
 const S1C_IECO_SEC = SATURN_V_STAGES[0].centerCutoffSec ?? 135.2;
 const S2_CECO_SEC = SATURN_V_STAGES[1].centerCutoffSec ?? 460.6;
 
-/** Target Earth Parking Orbit radius (185.2 km circular altitude, m). */
-const TARGET_ORBIT_RADIUS_M = EARTH_RADIUS + APOLLO11_PARKING_ORBIT_ALT_M;
+const EARTH_SPIN: Vec3 = [0, 0, EARTH_OMEGA];
 
-/** Target Earth Parking Orbit altitude (km). */
-const TARGET_ORBIT_ALT_KM = APOLLO11_PARKING_ORBIT_ALT_M / 1_000;
-
-/** KSC LC-39A nominal 72 deg launch azimuth unit vectors in `EARTH_KSC_ENU`. */
-const LAUNCH_AZ_RAD = APOLLO11_LAUNCH_AZIMUTH_DEG * DEG_TO_RAD;
-const LAUNCH_DOWNRANGE_ENU: Vec3 = [Math.sin(LAUNCH_AZ_RAD), Math.cos(LAUNCH_AZ_RAD), 0];
-const LAUNCH_PORT_ENU: Vec3 = [-Math.cos(LAUNCH_AZ_RAD), Math.sin(LAUNCH_AZ_RAD), 0];
-
-/** KSC LC-39A Earth spin pole & angular velocity vector in `EARTH_KSC_ENU`. */
-const KSC_LAT_RAD = KSC_LC39A_FRAME.latDeg * DEG_TO_RAD;
-const KSC_POLE_UNIT: Vec3 = [0, Math.cos(KSC_LAT_RAD), Math.sin(KSC_LAT_RAD)];
-const KSC_OMEGA_VEC: Vec3 = [0, EARTH_OMEGA * KSC_POLE_UNIT[1], EARTH_OMEGA * KSC_POLE_UNIT[2]];
-
-/** Target roll program completion angle from pad `IDENTITY_QUAT` (90 deg -> 72 deg = +18 deg CCW). */
-const LAUNCH_ROLL_TARGET_RAD = (90 - APOLLO11_LAUNCH_AZIMUTH_DEG) * DEG_TO_RAD;
+/** Average J-2 acceleration through the injection burn (m/s^2), for the time-to-cutoff estimate. */
+const INJECTION_MEAN_ACCEL_MPS2 = 11.25;
+/** How late the J-2 may come up and still fly the injection it was given (s). */
+export const INJECTION_LATE_LIMIT_SEC = 5;
+/** Time without thrust after which the burn counts as over (s). */
+const ENGINE_OUT_SEC = 1;
+/**
+ * Attitude hold gains about X, Y, Z: torque per radian off, per radian a second, and the most the
+ * thrusters give. The loaded stack has 1.3e7 kg*m^2 in pitch and yaw and 5.8e5 in roll, which
+ * makes the damping ratio 0.8, and the loop keeps its damping at the 2 s steps of a fast coast.
+ */
+const APS_HOLD = {
+  attitude: [20_000, 20_000, 6_000],
+  rate: [810_000, 810_000, 94_000],
+  limit: [10_000, 10_000, 12_000],
+} as const;
+/** Smoothing time of the sensed-acceleration estimate (s). */
+const ACCEL_FILTER_SEC = 0.4;
+/** Largest yaw taken out of the pitch plane to reach the target orbit plane (rad). */
+const MAX_PLANE_YAW_RAD = 12 * DEG_TO_RAD;
+/** Longest step of the coasting navigation integrator (s). */
+const NAV_STEP_SEC = 2;
 
 /** Human-readable LVDC major-mode labels for cockpit displays. */
 const LVDC_MODE_LABELS: Readonly<Record<LvdcMode, string>> = {
@@ -339,43 +332,8 @@ function buildEciAttitude(thrustDirEci: Vec3, refNormalEci: Vec3 = [0, 0, 1]): Q
   return quatFromBasis(bodyX, bodyY, bodyZ);
 }
 
-/** Spherical Earth gravity + J2 + rotating-Earth Coriolis & centrifugal in `EARTH_KSC_ENU`. */
-function computeSt124mEarthGravityEnu(posEnu: Vec3, velEnu: Vec3): Vec3 {
-  const rx = posEnu[0];
-  const ry = posEnu[1];
-  const rz = posEnu[2] + EARTH_RADIUS;
-  const r2 = rx * rx + ry * ry + rz * rz;
-  const r = Math.sqrt(r2);
-  if (r < 1e-3) return ZERO_VEC3;
-
-  // Point-mass gravity
-  const pmFactor = -EARTH_MU / (r2 * r);
-  let ax = rx * pmFactor;
-  let ay = ry * pmFactor;
-  let az = rz * pmFactor;
-
-  // Zonal J2 oblateness
-  const r5 = r2 * r2 * r;
-  const zp = rx * KSC_POLE_UNIT[0] + ry * KSC_POLE_UNIT[1] + rz * KSC_POLE_UNIT[2];
-  const sinLatSq = (zp * zp) / r2;
-  const j2Coeff = -1.5 * EARTH_J2 * ((EARTH_MU * EARTH_RADIUS * EARTH_RADIUS) / r5);
-  const radScale = 1 - 5 * sinLatSq;
-  const poleScale = 2 * zp;
-  ax += j2Coeff * (radScale * rx + poleScale * KSC_POLE_UNIT[0]);
-  ay += j2Coeff * (radScale * ry + poleScale * KSC_POLE_UNIT[1]);
-  az += j2Coeff * (radScale * rz + poleScale * KSC_POLE_UNIT[2]);
-
-  // Rotating-Earth Coriolis (-2 Omega x v) & centrifugal (-Omega x (Omega x r))
-  const rVec: Vec3 = [rx, ry, rz];
-  const cor = vecCross(KSC_OMEGA_VEC, velEnu);
-  const omCrossR = vecCross(KSC_OMEGA_VEC, rVec);
-  const cent = vecCross(KSC_OMEGA_VEC, omCrossR);
-
-  return [ax - 2 * cor[0] - cent[0], ay - 2 * cor[1] - cent[1], az - 2 * cor[2] - cent[2]];
-}
-
-/** Spherical Earth gravity + J2 in `EARTH_INERTIAL` (ECI) for ST-124M TLI navigation. */
-function computeSt124mEarthGravityEci(posEci: Vec3): Vec3 {
+/** Spherical Earth gravity + J2 in `EARTH_INERTIAL` (ECI). */
+function earthGravityEci(posEci: Vec3): Vec3 {
   const rx = posEci[0];
   const ry = posEci[1];
   const rz = posEci[2];
@@ -396,30 +354,48 @@ function computeSt124mEarthGravityEci(posEci: Vec3): Vec3 {
   ];
 }
 
+/** Unit normal of the orbit with this inclination and ascending node. */
+function orbitNormal(inclinationRad: number, ascendingNodeRad: number): Vec3 {
+  const s = Math.sin(inclinationRad);
+  return [
+    s * Math.sin(ascendingNodeRad),
+    -s * Math.cos(ascendingNodeRad),
+    Math.cos(inclinationRad),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // SaturnVLvdc Implementation
 // ---------------------------------------------------------------------------
 
-/**
- * Pure TypeScript IBM Saturn V Launch Vehicle Digital Computer (LVDC) &
- * ST-124M Inertial Platform flight software.
- */
+/** The Saturn V's guidance computer: navigation, guidance, staging and engine control. */
 export class SaturnVLvdc {
   private mode: LvdcMode = "STANDBY";
   private lastAuthority: LvdcAuthority = "LVDC_PRIMARY";
   private activeStage: SaturnVStageIndex = 1;
   private cycleCount = 0;
 
-  // ST-124M independent navigation state
-  private navPosEnuM: Vec3 = ZERO_VEC3;
-  private navVelEnuMps: Vec3 = ZERO_VEC3;
-  private navPosEciM: Vec3 = ZERO_VEC3;
-  private navVelEciMps: Vec3 = ZERO_VEC3;
+  // Launch data
+  private targets: LaunchTargets;
+  /** Platform axes on inertial axes: up at the pad, right of the flight azimuth, along it. */
+  private platform: readonly [Vec3, Vec3, Vec3] = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  private planeNormal: Vec3 = [0, 0, 1];
+  private rollTargetRad = 0;
+
+  // Navigation, from the ST-124M alone
+  private navPosM: Vec3 = ZERO_VEC3;
+  private navVelMps: Vec3 = ZERO_VEC3;
+  private navTimeSec = 0;
+  private lastPulses: Vec3 | null = null;
+  private thrustAccelMps2 = 0;
   private navSpeedMps = 0;
   private navAltitudeM = 0;
 
   // Launch sequencer & staging state
-  private launchPreset: LaunchScenarioPreset = "LAUNCH_FULL";
   private stageStartTimeSec = 0;
   private stagingCoastRemainingSec = 0;
   private rollAngleRad = 0;
@@ -434,21 +410,15 @@ export class SaturnVLvdc {
   private velocityToGoMps = 0;
   private timeToCutoffSec = 0;
 
-  // TLI guidance state
-  private tliPreset: CislunarScenarioPreset = "TLI_FULL";
-  private tliBurnStartTimeSec = TLI_PRE_IGNITION_COUNTDOWN_SEC;
-  private tliOrbitalNormalEci: Vec3 = [0, 0, 1];
+  // Injection
+  private injection: LvdcInjectionTarget | null = null;
   private seco2Complete = false;
+  private lastThrustSec: number | null = null;
+  /** Attitude held after SECO-2. */
+  private holdAttitude: Quat | null = null;
 
   // Switch Selector discrete flags
-  private discreteFlags: {
-    holdDownRelease: boolean;
-    centerEngineCutoff: boolean;
-    stageSepArm: boolean;
-    interstageJettison: boolean;
-    lesJettison: boolean;
-    engineCutoff: boolean;
-  } = {
+  private discreteFlags: { -readonly [K in keyof LvdcDiscreteFlags]: boolean } = {
     holdDownRelease: false,
     centerEngineCutoff: false,
     stageSepArm: false,
@@ -457,34 +427,122 @@ export class SaturnVLvdc {
     engineCutoff: false,
   };
 
+  constructor(targets: LaunchTargets) {
+    this.targets = targets;
+    this.resetForLaunch(targets);
+  }
+
+  /** Load the launch data and wait on the pad for liftoff. */
+  public resetForLaunch(targets: LaunchTargets): void {
+    this.loadTargets(targets);
+    const [up] = this.platform;
+    this.startFrom(1, vecAddScaled(ZERO_VEC3, up, EARTH_RADIUS), 0);
+    this.navVelMps = vecCross(EARTH_SPIN, this.navPosM);
+    this.updateDerivedNavigation();
+    this.mode = "PRE_LAUNCH";
+  }
+
   /**
-   * Initialize the IBM LVDC and ST-124M inertial platform for a Saturn V Launch preset.
+   * Start part-way through a flight from a given state. Only jump-in checkpoints use this: a
+   * flight from the pad keeps its own navigation.
    */
-  public resetForLaunch(
-    preset: LaunchScenarioPreset,
-    initPosEnuM: Vec3,
-    initVelEnuMps: Vec3,
-    initStage: SaturnVStageIndex
-  ): void {
-    this.launchPreset = preset;
-    this.activeStage = initStage;
+  public loadCheckpoint(targets: LaunchTargets, checkpoint: LvdcCheckpoint): void {
+    const { stage, missionTimeSec, positionEciM, velocityEciMps, injection, detached } = checkpoint;
+    this.loadTargets(targets);
+    this.startFrom(stage, sanitizeVec3(positionEciM), missionTimeSec);
+    this.navVelMps = sanitizeVec3(velocityEciMps);
+    this.updateDerivedNavigation();
+    this.rollAngleRad = this.rollTargetRad;
+    this.rollProgramComplete = true;
+    this.igmRollCmdDeg = this.rollTargetRad * RAD_TO_DEG;
+    this.discreteFlags = {
+      holdDownRelease: true,
+      centerEngineCutoff: false,
+      stageSepArm: false,
+      interstageJettison: stage >= 3,
+      lesJettison: stage >= 3,
+      engineCutoff: stage === 4,
+    };
+    if (injection) {
+      this.injection = injection;
+      this.velocityToGoMps = injection.deltaVMps;
+    }
+    if (detached) {
+      this.mode = "DETACHED";
+      this.seco2Complete = true;
+      this.discreteFlags.stageSepArm = true;
+      this.velocityToGoMps = 0;
+      this.timeToCutoffSec = 0;
+    }
+  }
+
+  /**
+   * Take a translunar injection target from the command uplink. It is refused, and `false`
+   * returned, when it makes no sense: ignition already past, or the burn under way or done.
+   */
+  public commandInjection(target: LvdcInjectionTarget): boolean {
+    const usable =
+      this.mode !== "DETACHED" &&
+      this.mode !== "TLI_IGM" &&
+      !this.seco2Complete &&
+      Number.isFinite(target.deltaVMps) &&
+      target.deltaVMps > 0 &&
+      target.tIgnSec >= this.navTimeSec;
+    if (!usable) return false;
+    this.injection = target;
+    this.lastThrustSec = null;
+    this.velocityToGoMps = target.deltaVMps;
+    return true;
+  }
+
+  /** Attitude (body to inertial) the LVDC is holding in orbit, from its own navigation. */
+  public orbitAttitudeCommand(): Quat {
+    return (
+      this.holdAttitude ??
+      buildEciAttitude(
+        vecNormalize(this.navVelMps, [0, 1, 0]),
+        vecCross(this.navPosM, this.navVelMps)
+      )
+    );
+  }
+
+  /** How fast that attitude turns, on inertial axes (rad/s). */
+  private orbitTurnRate(): Vec3 {
+    if (this.holdAttitude) return ZERO_VEC3;
+    const r2 = vecDot(this.navPosM, this.navPosM);
+    return r2 > 0
+      ? vecAddScaled(ZERO_VEC3, vecCross(this.navPosM, this.navVelMps), 1 / r2)
+      : ZERO_VEC3;
+  }
+
+  private loadTargets(targets: LaunchTargets): void {
+    this.targets = targets;
+    const { flightAzimuthRad: az, padLatitudeRad: lat, padRightAscensionRad: ra } = targets;
+    const up: Vec3 = [Math.cos(lat) * Math.cos(ra), Math.cos(lat) * Math.sin(ra), Math.sin(lat)];
+    const east: Vec3 = [-Math.sin(ra), Math.cos(ra), 0];
+    const north = vecCross(up, east);
+    const downrange = vecAddScaled(
+      vecAddScaled(ZERO_VEC3, east, Math.sin(az)),
+      north,
+      Math.cos(az)
+    );
+    this.platform = [up, vecCross(downrange, up), downrange];
+    this.planeNormal = orbitNormal(targets.inclinationRad, targets.ascendingNodeRad);
+    // The vehicle stands on the pad facing east.
+    this.rollTargetRad = 0.5 * Math.PI - az;
+  }
+
+  private startFrom(stage: SaturnVStageIndex, positionEciM: Vec3, missionTimeSec: number): void {
+    this.activeStage = stage;
+    this.mode = this.modeForLaunchStage(stage);
     this.cycleCount = 0;
     this.lastAuthority = "LVDC_PRIMARY";
-
-    this.navPosEnuM = sanitizeVec3(initPosEnuM);
-    this.navVelEnuMps = sanitizeVec3(initVelEnuMps);
-    this.navPosEciM = ZERO_VEC3;
-    this.navVelEciMps = ZERO_VEC3;
-    this.seco2Complete = false;
-
-    const inertial = localEnuToBodyInertial(
-      this.navPosEnuM,
-      this.navVelEnuMps,
-      EARTH_KSC_FRAME_DESCRIPTOR
-    );
-    this.navAltitudeM = Math.max(0, vecNorm(inertial.rInertialM) - EARTH_RADIUS);
-    this.navSpeedMps = vecNorm(inertial.vInertialMps);
-
+    this.navPosM = positionEciM;
+    this.navTimeSec = finiteOrZero(missionTimeSec);
+    this.lastPulses = null;
+    this.thrustAccelMps2 = 0;
+    this.stageStartTimeSec =
+      stage === 1 ? 0 : stage === 2 ? 161.6 : stage === 3 ? 547.6 : missionTimeSec;
     this.stagingCoastRemainingSec = 0;
     this.pitchIntegralRad = 0;
     this.yawIntegralRad = 0;
@@ -492,46 +550,101 @@ export class SaturnVLvdc {
     this.gimbalYawCmdRad = 0;
     this.igmPitchCmdDeg = 0;
     this.igmYawCmdDeg = 0;
+    this.igmRollCmdDeg = 0;
+    this.rollAngleRad = 0;
+    this.rollProgramComplete = false;
+    this.velocityToGoMps = 0;
+    this.timeToCutoffSec = 0;
+    this.injection = null;
+    this.seco2Complete = false;
+    this.lastThrustSec = null;
+    this.holdAttitude = null;
+    this.discreteFlags = {
+      holdDownRelease: false,
+      centerEngineCutoff: false,
+      stageSepArm: false,
+      interstageJettison: false,
+      lesJettison: false,
+      engineCutoff: false,
+    };
+  }
 
-    if (preset === "LAUNCH_FULL" && initStage === 1) {
-      this.mode = "PRE_LAUNCH";
-      this.stageStartTimeSec = 0;
-      this.rollAngleRad = 0;
-      this.rollProgramComplete = false;
-      this.igmRollCmdDeg = 0;
-      this.discreteFlags = {
-        holdDownRelease: false,
-        centerEngineCutoff: false,
-        stageSepArm: false,
-        interstageJettison: false,
-        lesJettison: false,
-        engineCutoff: false,
-      };
-    } else {
-      this.mode = this.modeForLaunchStage(initStage);
-      this.stageStartTimeSec = initStage === 1 ? 0 : initStage === 2 ? 161.6 : 547.6;
-      this.rollAngleRad = LAUNCH_ROLL_TARGET_RAD;
-      this.rollProgramComplete = true;
-      this.igmRollCmdDeg = LAUNCH_ROLL_TARGET_RAD * RAD_TO_DEG;
-      this.discreteFlags = {
-        holdDownRelease: true,
-        centerEngineCutoff: false,
-        stageSepArm: false,
-        interstageJettison: initStage >= 3,
-        lesJettison: initStage >= 3,
-        engineCutoff: initStage === 4,
-      };
+  private updateDerivedNavigation(): void {
+    this.navAltitudeM = Math.max(0, vecNorm(this.navPosM) - EARTH_RADIUS);
+    this.navSpeedMps = vecNorm(this.navVelMps);
+  }
+
+  /** Attitude (body to inertial) from the platform's gimbal angles. */
+  private readAttitude([pitch, yaw, roll]: Vec3): Quat {
+    const [up, right, along] = this.platform;
+    const onInertial = (x: number, y: number, z: number): Vec3 =>
+      vecAddScaled(vecAddScaled(vecAddScaled(ZERO_VEC3, up, x), right, y), along, z);
+    const nose = onInertial(
+      Math.cos(yaw) * Math.cos(pitch),
+      Math.sin(yaw),
+      Math.cos(yaw) * Math.sin(pitch)
+    );
+    const zeroRollX = onInertial(-Math.sin(pitch), 0, Math.cos(pitch));
+    const zeroRollY = vecCross(nose, zeroRollX);
+    const bodyX = vecAddScaled(
+      vecAddScaled(ZERO_VEC3, zeroRollX, Math.cos(roll)),
+      zeroRollY,
+      Math.sin(roll)
+    );
+    return quatFromBasis(bodyX, vecCross(nose, bodyX), nose);
+  }
+
+  /** Time since navigation was last brought up to date (s). */
+  private takeElapsed(nowSec: number): number {
+    const elapsed = Math.max(0, nowSec - this.navTimeSec);
+    this.navTimeSec = Math.max(nowSec, this.navTimeSec);
+    return elapsed;
+  }
+
+  /** Velocity gained since the last reading, on inertial axes, from the accelerometer pulses. */
+  private readVelocityGain(reading: St124mReading): Vec3 {
+    const pulses = sanitizeVec3(reading.velocityPulses);
+    const last = this.lastPulses ?? pulses;
+    this.lastPulses = pulses;
+    return this.platform.reduce<Vec3>(
+      (sum, axis, i) => vecAddScaled(sum, axis, (pulses[i] - last[i]) * ST124M_PULSE_MPS),
+      ZERO_VEC3
+    );
+  }
+
+  /** Carry position and velocity forward with the sensed velocity gain and modelled gravity. */
+  private navigate(dt: number, gainMps: Vec3): void {
+    if (dt <= 0) return;
+    const accel = vecAddScaled(ZERO_VEC3, gainMps, 1 / dt);
+    const steps = Math.ceil(dt / NAV_STEP_SEC);
+    const h = dt / steps;
+    const at = (p: Vec3) => vecAdd(earthGravityEci(p), accel);
+    for (let i = 0; i < steps; i++) {
+      const [p, v] = [this.navPosM, this.navVelMps];
+      const a1 = at(p);
+      const v2 = vecAddScaled(v, a1, 0.5 * h);
+      const a2 = at(vecAddScaled(p, v, 0.5 * h));
+      const v3 = vecAddScaled(v, a2, 0.5 * h);
+      const a3 = at(vecAddScaled(p, v2, 0.5 * h));
+      const v4 = vecAddScaled(v, a3, h);
+      const a4 = at(vecAddScaled(p, v3, h));
+      const mean = (a: Vec3, b: Vec3, c: Vec3, d: Vec3): Vec3 =>
+        vecAddScaled(vecAdd(a, d), vecAdd(b, c), 2);
+      this.navPosM = vecAddScaled(p, mean(v, v2, v3, v4), h / 6);
+      this.navVelMps = vecAddScaled(v, mean(a1, a2, a3, a4), h / 6);
     }
+  }
 
-    const vCircTarget = Math.sqrt(EARTH_MU / TARGET_ORBIT_RADIUS_M);
-    this.velocityToGoMps = initStage === 4 ? 0 : Math.max(0, vCircTarget - this.navSpeedMps);
-    this.timeToCutoffSec =
-      initStage === 4 ? 0 : clamp(this.velocityToGoMps / (initStage === 3 ? 8.5 : 10.5), 0, 720);
+  /** Smooth the thrust acceleration out of the coarse accelerometer pulses. */
+  private filterThrust(dt: number, alongNoseMps: number): void {
+    if (dt <= 0) return;
+    const blend = Math.min(1, dt / ACCEL_FILTER_SEC);
+    this.thrustAccelMps2 += blend * (alongNoseMps / dt - this.thrustAccelMps2);
   }
 
   /**
-   * Advance IBM LVDC ST-124M navigation, Saturn V staging sequencer, IGM steering,
-   * and 3-axis TVC autopilot by `dtSec` during Earth Launch.
+   * Advance navigation, the staging sequencer, steering and the three-axis autopilot by `dtSec`
+   * during launch.
    */
   public stepLaunch(
     dtSec: number,
@@ -568,9 +681,10 @@ export class SaturnVLvdc {
 
     const t = finiteOrZero(sensors.missionTimeSec);
     const propKg = Math.max(0, finiteOrZero(sensors.stagePropellantKg));
-    const qAtt = sanitizeQuat(sensors.attitude);
-    const omega = sanitizeVec3(sensors.angularVelocityBodyRadPerSec);
-    const aSensedBody = sanitizeVec3(sensors.sensedSpecificForceBodyMps2);
+    const qAtt = this.readAttitude(sanitizeVec3(sensors.inertial.gimbalAnglesRad));
+    const omega = sanitizeVec3(sensors.inertial.bodyRatesRadPerSec);
+    const gain = this.readVelocityGain(sensors.inertial);
+    const elapsed = this.takeElapsed(t);
 
     // Sync monotonic stage progression if vehicle already staged (e.g., under CMC_BACKUP)
     if (sensors.activeStage > this.activeStage) {
@@ -582,56 +696,41 @@ export class SaturnVLvdc {
       this.discreteFlags.centerEngineCutoff = false;
     }
 
-    // 1. Update independent ST-124M inertial navigation state (zero truth leakage)
-    if (!sensors.holdDownReleased) {
-      this.navVelEnuMps = ZERO_VEC3;
-    } else if (dt > 0) {
-      const aSensedEnu = quatRotateVec(qAtt, aSensedBody);
-      const g0 = computeSt124mEarthGravityEnu(this.navPosEnuM, this.navVelEnuMps);
-      const a0 = vecAdd(g0, aSensedEnu);
-      const pMid = vecAddScaled(this.navPosEnuM, this.navVelEnuMps, 0.5 * dt);
-      const vMid = vecAddScaled(this.navVelEnuMps, a0, 0.5 * dt);
-      const gMid = computeSt124mEarthGravityEnu(pMid, vMid);
-      const aMid = vecAdd(gMid, aSensedEnu);
-      const vNext = vecAddScaled(this.navVelEnuMps, aMid, dt);
-      const pNext: Vec3 = [
-        this.navPosEnuM[0] + 0.5 * (this.navVelEnuMps[0] + vNext[0]) * dt,
-        this.navPosEnuM[1] + 0.5 * (this.navVelEnuMps[1] + vNext[1]) * dt,
-        this.navPosEnuM[2] + 0.5 * (this.navVelEnuMps[2] + vNext[2]) * dt,
-      ];
-      this.navPosEnuM = sanitizeVec3(pNext);
-      this.navVelEnuMps = sanitizeVec3(vNext);
+    // 1. Navigate. Until liftoff the vehicle turns with the Earth on its pad.
+    if (sensors.holdDownReleased) {
+      this.navigate(elapsed, gain);
+      this.filterThrust(elapsed, vecDot(gain, quatRotateVec(qAtt, [0, 0, 1])));
+    } else {
+      this.navPosM = vecAddScaled(this.navPosM, this.navVelMps, elapsed);
+      this.navVelMps = vecCross(EARTH_SPIN, this.navPosM);
     }
+    this.updateDerivedNavigation();
 
-    // Derive spherical inertial geometry from ST-124M navigation state
-    const inertial = localEnuToBodyInertial(
-      this.navPosEnuM,
-      this.navVelEnuMps,
-      EARTH_KSC_FRAME_DESCRIPTOR
-    );
-    const rVec = inertial.rInertialM;
-    const vVec = inertial.vInertialMps;
+    const rVec = this.navPosM;
+    const vVec = this.navVelMps;
     const rMag = Math.max(EARTH_RADIUS, vecNorm(rVec));
     const uR = vecNormalize(rVec, [0, 0, 1]);
     const vR = vecDot(vVec, uR);
-    const vHVec = vecAddScaled(vVec, uR, -vR);
-    const vH = vecNorm(vHVec);
+    const vH = vecNorm(vecAddScaled(vVec, uR, -vR));
 
-    this.navAltitudeM = Math.max(0, rMag - EARTH_RADIUS);
-    this.navSpeedMps = vecNorm(vVec);
-
-    // Local downrange & port unit vectors tangent to the spherical Earth along 72 deg azimuth
-    const drProj = vecAddScaled(LAUNCH_DOWNRANGE_ENU, uR, -vecDot(LAUNCH_DOWNRANGE_ENU, uR));
-    const uDr = vecNormalize(drProj, LAUNCH_DOWNRANGE_ENU);
-    const uPort = vecNormalize(vecCross(uR, uDr), LAUNCH_PORT_ENU);
+    // Horizontal axes along the flight azimuth for the S-IC, and along the target orbit after it
+    const launchwise = vecNormalize(
+      vecAddScaled(this.platform[2], uR, -vecDot(this.platform[2], uR)),
+      this.platform[2]
+    );
+    const uDr =
+      this.activeStage === 1
+        ? launchwise
+        : vecNormalize(vecCross(this.planeNormal, uR), launchwise);
+    const uPort = vecCross(uR, uDr);
 
     // Target circular orbital speed at current spherical radius (J2-adjusted ~185 km EPO)
+    const targetRadiusM = this.targets.orbitRadiusM;
     const vCircAtR = Math.sqrt(
       (EARTH_MU / rMag) * (1 + 0.5 * EARTH_J2 * (EARTH_RADIUS / rMag) ** 2)
     );
     const vCircTarget = Math.sqrt(
-      (EARTH_MU / TARGET_ORBIT_RADIUS_M) *
-        (1 + 0.5 * EARTH_J2 * (EARTH_RADIUS / TARGET_ORBIT_RADIUS_M) ** 2)
+      (EARTH_MU / targetRadiusM) * (1 + 0.5 * EARTH_J2 * (EARTH_RADIUS / targetRadiusM) ** 2)
     );
     this.velocityToGoMps = this.activeStage === 4 ? 0 : Math.max(0, vCircTarget - vH);
 
@@ -668,7 +767,7 @@ export class SaturnVLvdc {
       stageSeparate = sensors.activeStage < this.activeStage;
     } else if (this.activeStage === 1) {
       // Stage 1 (S-IC)
-      if (!sensors.holdDownReleased && this.launchPreset === "LAUNCH_FULL") {
+      if (!sensors.holdDownReleased) {
         this.mode = "PRE_LAUNCH";
         ignited = true;
         if (t < LAUNCH_HOLD_DOWN_RELEASE_SEC) {
@@ -802,18 +901,17 @@ export class SaturnVLvdc {
 
     // 4. Compute Attitude Guidance Quaternion (S-IC Pitch Program vs S-II/S-IVB IGM)
     let qDesired: Quat = IDENTITY_QUAT;
-    const aSensedMag = vecNorm(aSensedBody);
 
     if (this.activeStage === 1) {
       // Estimate TGO to SECO-1 (~695 s nominal)
       this.timeToCutoffSec = Math.max(0, 695 - t);
 
-      // Roll program: T+10..20 s smooth +1.8 deg/s ramp from 0 deg to +18 deg (72 deg azimuth)
+      // Roll program: T+10..20 s smooth +1.8 deg/s ramp to the flight azimuth
       if (!this.rollProgramComplete && sensors.holdDownReleased && t >= 10.0) {
         const rollRateRad = 1.8 * DEG_TO_RAD;
-        this.rollAngleRad = Math.min(LAUNCH_ROLL_TARGET_RAD, this.rollAngleRad + rollRateRad * dt);
-        if (this.rollAngleRad >= LAUNCH_ROLL_TARGET_RAD - 1e-6) {
-          this.rollAngleRad = LAUNCH_ROLL_TARGET_RAD;
+        this.rollAngleRad = Math.min(this.rollTargetRad, this.rollAngleRad + rollRateRad * dt);
+        if (this.rollAngleRad >= this.rollTargetRad - 1e-6) {
+          this.rollAngleRad = this.rollTargetRad;
           this.rollProgramComplete = true;
         }
       }
@@ -834,10 +932,10 @@ export class SaturnVLvdc {
         }
 
         // Max-Q AoA load-relief limiter (T = 45..120 s): stay within +/-2.5 deg of velocity vector
-        const vSurfMag = vecNorm(this.navVelEnuMps);
-        if (t >= 45.0 && t <= 120.0 && vSurfMag > 100) {
-          const vUp = vecDot(this.navVelEnuMps, uR);
-          const vDown = vecDot(this.navVelEnuMps, uDr);
+        const vSurf = vecAddScaled(vVec, vecCross(EARTH_SPIN, rVec), -1);
+        if (t >= 45.0 && t <= 120.0 && vecNorm(vSurf) > 100) {
+          const vUp = vecDot(vSurf, uR);
+          const vDown = vecDot(vSurf, uDr);
           const velPitchFromVertDeg = Math.atan2(vDown, Math.max(vUp, 1.0)) * RAD_TO_DEG;
           pitchFromVertDeg = clamp(
             pitchFromVertDeg,
@@ -866,8 +964,8 @@ export class SaturnVLvdc {
       );
       const yNominal = vecNormalize(vecCross(zDes, xNominal), uPort);
 
-      // Apply remaining roll offset relative to completed 72 deg azimuth frame
-      const rollOffset = this.rollAngleRad - LAUNCH_ROLL_TARGET_RAD;
+      // Apply remaining roll offset relative to the flight-azimuth frame
+      const rollOffset = this.rollAngleRad - this.rollTargetRad;
       const cosR = Math.cos(rollOffset);
       const sinR = Math.sin(rollOffset);
       const xDes = vecNormalize(
@@ -877,12 +975,13 @@ export class SaturnVLvdc {
       const yDes = vecNormalize(vecCross(zDes, xDes), yNominal);
       qDesired = quatFromBasis(xDes, yDes, zDes);
     } else if (this.activeStage === 2 || this.activeStage === 3) {
-      // Closed-Loop Vacuum Iterative Guidance Mode (IGM) targeting 185.2 km circular EPO
-      this.rollAngleRad = LAUNCH_ROLL_TARGET_RAD;
+      // Closed-Loop Vacuum Iterative Guidance Mode (IGM) into the target orbit
+      this.rollAngleRad = this.rollTargetRad;
       this.rollProgramComplete = true;
-      this.igmRollCmdDeg = LAUNCH_ROLL_TARGET_RAD * RAD_TO_DEG;
+      this.igmRollCmdDeg = this.rollTargetRad * RAD_TO_DEG;
 
-      const aEst = aSensedMag >= 4.0 ? aSensedMag : this.activeStage === 2 ? 10.5 : 8.5;
+      const aEst =
+        this.thrustAccelMps2 >= 4.0 ? this.thrustAccelMps2 : this.activeStage === 2 ? 10.5 : 8.5;
       const tgo = clamp(this.velocityToGoMps / Math.max(aEst, 3.0), 1.0, 520.0);
       this.timeToCutoffSec = tgo;
 
@@ -894,7 +993,7 @@ export class SaturnVLvdc {
       const gEff = gLoc - (vH * vH) / rMag;
 
       // Linear-tangent / IGM terminal boundary condition: r -> r_tgt, v_r -> 0
-      const dr = TARGET_ORBIT_RADIUS_M - rMag;
+      const dr = targetRadiusM - rMag;
       const aRadialNet = clamp((6.0 * dr) / (tEff * tEff) - (4.0 * vR) / tEff, -5.0, 5.0);
       const aRadialCmd = gEff + aRadialNet;
 
@@ -902,9 +1001,14 @@ export class SaturnVLvdc {
       const gammaRad = Math.asin(sinGamma);
       const pitchFromVertDeg = 90.0 - gammaRad * RAD_TO_DEG;
 
-      // Gentle cross-track velocity damping to hold 72 deg launch azimuth plane (~32.5 deg inc)
-      const vCrossSurf = vecDot(this.navVelEnuMps, uPort);
-      const yawCmdRad = clamp(0.008 * vCrossSurf, -5.0 * DEG_TO_RAD, 5.0 * DEG_TO_RAD);
+      // The same law across the target plane: distance and speed out of it both go to zero
+      const aCross = clamp(
+        (-6.0 * vecDot(rVec, this.planeNormal)) / (tEff * tEff) -
+          (4.0 * vecDot(vVec, this.planeNormal)) / tEff,
+        -5.0,
+        5.0
+      );
+      const yawCmdRad = clamp(-aCross / Math.max(aEst, 5.0), -MAX_PLANE_YAW_RAD, MAX_PLANE_YAW_RAD);
 
       this.igmPitchCmdDeg = pitchFromVertDeg;
       this.igmYawCmdDeg = yawCmdRad * RAD_TO_DEG;
@@ -912,7 +1016,7 @@ export class SaturnVLvdc {
       const cosG = Math.cos(gammaRad);
       const sinG = Math.sin(gammaRad);
       const zInPlane = vecAddScaled(vecAddScaled(ZERO_VEC3, uDr, cosG), uR, sinG);
-      // Positive yawCmdRad yaws nose toward -uPort (starboard) to counter +uPort cross-track drift
+      // Positive yaw is to starboard, away from the target plane's normal
       const zDes = vecNormalize(vecAddScaled(zInPlane, uPort, -Math.sin(yawCmdRad)), uDr);
       const xDes = vecNormalize(vecCross(uPort, zDes), [-uR[0], -uR[1], -uR[2]]);
       const yDes = vecNormalize(vecCross(zDes, xDes), uPort);
@@ -921,7 +1025,7 @@ export class SaturnVLvdc {
       // Stage 4: Local horizontal orbital hold
       this.igmPitchCmdDeg = 90.0;
       this.igmYawCmdDeg = 0;
-      this.igmRollCmdDeg = LAUNCH_ROLL_TARGET_RAD * RAD_TO_DEG;
+      this.igmRollCmdDeg = this.rollTargetRad * RAD_TO_DEG;
       const zDes = uDr;
       const xDes = vecNormalize(vecCross(uPort, zDes), [-uR[0], -uR[1], -uR[2]]);
       const yDes = vecNormalize(vecCross(zDes, xDes), uPort);
@@ -1006,134 +1110,17 @@ export class SaturnVLvdc {
   }
 
   /**
-   * Initialize the IBM LVDC and ST-124M inertial platform for S-IVB Trans-Lunar Injection (TLI).
-   * Supports dynamic TLI window (`burnStartTimeSec`) and 3D inclined orbital plane normal
-   * (`orbitalNormalEci`) computed from the spacecraft's actual achieved Earth Parking Orbit.
+   * Advance navigation, orbital attitude hold and the injection burn by `dtSec`. The LVDC goes
+   * `DETACHED` for good once the spacecraft has left the S-IVB.
    */
-  public resetForTli(
-    preset: CislunarScenarioPreset,
-    initPosEciM: Vec3,
-    initVelEciMps: Vec3,
-    targetVgoMps: number = LVDC_DEFAULT_TLI_VGO_MPS,
-    options?: Omit<LvdcTliTargetOptions, "targetVgoMps"> & {
-      readonly currentMissionTimeSec?: number;
-    }
-  ): void {
-    this.tliPreset = preset;
-    this.activeStage = 3;
-    this.cycleCount = 0;
-
-    this.navPosEciM = sanitizeVec3(initPosEciM);
-    this.navVelEciMps = sanitizeVec3(initVelEciMps);
-    this.navPosEnuM = ZERO_VEC3;
-    this.navVelEnuMps = ZERO_VEC3;
-    this.navAltitudeM = Math.max(0, vecNorm(this.navPosEciM) - EARTH_RADIUS);
-    this.navSpeedMps = vecNorm(this.navVelEciMps);
-
-    this.tliOrbitalNormalEci = options?.orbitalNormalEci
-      ? vecNormalize(sanitizeVec3(options.orbitalNormalEci), [0, 0, 1])
-      : [0, 0, 1];
-
-    this.pitchIntegralRad = 0;
-    this.yawIntegralRad = 0;
-    this.gimbalPitchCmdRad = 0;
-    this.gimbalYawCmdRad = 0;
-    this.igmPitchCmdDeg = 0;
-    this.igmYawCmdDeg = 0;
-    this.igmRollCmdDeg = 0;
-
-    const safeVgo = Math.max(0, finiteOrZero(targetVgoMps));
-    const currentMissionTimeSec =
-      options?.currentMissionTimeSec !== undefined
-        ? finiteOrZero(options.currentMissionTimeSec)
-        : 0;
-
-    if (preset === "TLI_FULL") {
-      this.mode = "ORBIT_HOLD";
-      this.lastAuthority = "LVDC_PRIMARY";
-      this.seco2Complete = false;
-      this.tliBurnStartTimeSec =
-        options?.burnStartTimeSec !== undefined
-          ? finiteOrZero(options.burnStartTimeSec)
-          : TLI_PRE_IGNITION_COUNTDOWN_SEC;
-      this.velocityToGoMps = safeVgo;
-      this.timeToCutoffSec =
-        Math.max(0, this.tliBurnStartTimeSec - currentMissionTimeSec) + safeVgo / 11.25;
-      this.discreteFlags = {
-        holdDownRelease: true,
-        centerEngineCutoff: false,
-        stageSepArm: false,
-        interstageJettison: true,
-        lesJettison: true,
-        engineCutoff: false,
-      };
-    } else if (preset === "TLI_BURN") {
-      this.mode = "TLI_IGM";
-      this.lastAuthority = "LVDC_PRIMARY";
-      this.seco2Complete = false;
-      this.tliBurnStartTimeSec =
-        options?.burnStartTimeSec !== undefined
-          ? finiteOrZero(options.burnStartTimeSec)
-          : Number.NEGATIVE_INFINITY;
-      this.velocityToGoMps = safeVgo;
-      this.timeToCutoffSec = safeVgo / 11.25;
-      this.discreteFlags = {
-        holdDownRelease: true,
-        centerEngineCutoff: false,
-        stageSepArm: false,
-        interstageJettison: true,
-        lesJettison: true,
-        engineCutoff: false,
-      };
-    } else {
-      // S-IVB already separated in TD&E, Translunar Coast, and LOI presets
-      this.mode = "DETACHED";
-      this.lastAuthority = "DETACHED";
-      this.seco2Complete = true;
-      this.tliBurnStartTimeSec = Number.NEGATIVE_INFINITY;
-      this.velocityToGoMps = 0;
-      this.timeToCutoffSec = 0;
-      this.discreteFlags = {
-        holdDownRelease: true,
-        centerEngineCutoff: false,
-        stageSepArm: true,
-        interstageJettison: true,
-        lesJettison: true,
-        engineCutoff: true,
-      };
-    }
-  }
-
-  /**
-   * Update dynamic TLI target delta-V, ignition window, and orbital plane normal while
-   * preserving the ST-124M inertial platform's independent navigation state (zero truth reset).
-   */
-  public configureTliTarget(options: LvdcTliTargetOptions): void {
-    if (this.mode === "DETACHED") {
-      return;
-    }
-    const safeVgo = Math.max(0, finiteOrZero(options.targetVgoMps));
-    this.velocityToGoMps = safeVgo;
-    if (options.burnStartTimeSec !== undefined) {
-      this.tliBurnStartTimeSec = finiteOrZero(options.burnStartTimeSec);
-    }
-    if (options.orbitalNormalEci !== undefined) {
-      this.tliOrbitalNormalEci = vecNormalize(sanitizeVec3(options.orbitalNormalEci), [0, 0, 1]);
-    }
-    this.seco2Complete = false;
-    this.mode = "ORBIT_HOLD";
-    this.discreteFlags.engineCutoff = false;
-  }
-
-  /**
-   * Advance IBM LVDC ST-124M navigation and S-IVB J-2 TLI guidance by `dtSec`.
-   * Automatically transitions to `DETACHED` once `stackConfig !== "SIVB_STACK"`.
-   */
-  public stepTli(dtSec: number, sensors: LvdcTliSensors, authority: LvdcAuthority): LvdcTliCommand {
+  public stepOrbit(
+    dtSec: number,
+    sensors: LvdcOrbitSensors,
+    authority: LvdcAuthority
+  ): LvdcOrbitCommand {
     const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
     this.cycleCount += Math.round(dt * LVDC_CLOCK_CYCLES_PER_SEC);
 
-    // Enforce sticky DETACHED once detached, authority is DETACHED, or CSM separated from S-IVB
     if (
       this.mode === "DETACHED" ||
       authority === "DETACHED" ||
@@ -1150,141 +1137,74 @@ export class SaturnVLvdc {
       this.yawIntegralRad = 0;
       this.discreteFlags.engineCutoff = true;
       this.discreteFlags.stageSepArm = true;
-      return {
-        engineId: "NONE",
-        ignited: false,
-        gimbalPitchRad: 0,
-        gimbalYawRad: 0,
-        rcsTorqueCmdBodyNm: ZERO_VEC3,
-        seco2Complete: true,
-      };
+      return this.enginesOff(ZERO_VEC3);
     }
 
     this.lastAuthority = authority;
 
     const t = finiteOrZero(sensors.missionTimeSec);
     const s4bPropKg = Math.max(0, finiteOrZero(sensors.s4bPropellantKg));
-    const qAtt = sanitizeQuat(sensors.attitude);
-    const omega = sanitizeVec3(sensors.angularVelocityBodyRadPerSec);
-    const aSensedBody = sanitizeVec3(sensors.sensedSpecificForceBodyMps2);
+    const qAtt = this.readAttitude(sanitizeVec3(sensors.inertial.gimbalAnglesRad));
+    const omega = sanitizeVec3(sensors.inertial.bodyRatesRadPerSec);
+    const gain = this.readVelocityGain(sensors.inertial);
+    const alongNoseMps = vecDot(gain, quatRotateVec(qAtt, [0, 0, 1]));
+    const elapsed = this.takeElapsed(t);
+    this.navigate(elapsed, gain);
+    this.filterThrust(elapsed, alongNoseMps);
+    this.updateDerivedNavigation();
+    this.watchIgnition(t);
 
-    // 1. Update independent ST-124M ECI inertial navigation state (substepped on long coast steps)
-    if (dt > 0) {
-      const aSensedEci = quatRotateVec(qAtt, aSensedBody);
-      const substeps = dt <= 0.1 ? 1 : Math.ceil(dt / 0.1);
-      const h = dt / substeps;
-      for (let s = 0; s < substeps; s++) {
-        const g0 = computeSt124mEarthGravityEci(this.navPosEciM);
-        const a0 = vecAdd(g0, aSensedEci);
-        const pMid = vecAddScaled(
-          vecAddScaled(this.navPosEciM, this.navVelEciMps, 0.5 * h),
-          a0,
-          0.125 * h * h
-        );
-        const gMid = computeSt124mEarthGravityEci(pMid);
-        const aMid = vecAdd(gMid, aSensedEci);
-        const vNext = vecAddScaled(this.navVelEciMps, aMid, h);
-        const pNext: Vec3 = [
-          this.navPosEciM[0] + 0.5 * (this.navVelEciMps[0] + vNext[0]) * h,
-          this.navPosEciM[1] + 0.5 * (this.navVelEciMps[1] + vNext[1]) * h,
-          this.navPosEciM[2] + 0.5 * (this.navVelEciMps[2] + vNext[2]) * h,
-        ];
-        this.navPosEciM = sanitizeVec3(pNext);
-        this.navVelEciMps = sanitizeVec3(vNext);
-      }
-    }
-    this.navAltitudeM = Math.max(0, vecNorm(this.navPosEciM) - EARTH_RADIUS);
-    this.navSpeedMps = vecNorm(this.navVelEciMps);
-
-    // 2. Immediate engine stop discrete override
     if (sensors.engineStopDiscrete) {
       this.discreteFlags.engineCutoff = true;
       this.gimbalPitchCmdRad = 0;
       this.gimbalYawCmdRad = 0;
       this.pitchIntegralRad = 0;
       this.yawIntegralRad = 0;
-      return {
-        engineId: "NONE",
-        ignited: false,
-        gimbalPitchRad: 0,
-        gimbalYawRad: 0,
-        rcsTorqueCmdBodyNm: ZERO_VEC3,
-        seco2Complete: this.seco2Complete,
-      };
+      return this.enginesOff(ZERO_VEC3);
     }
 
-    // 3. Post-SECO-2 idle hold
-    if (this.seco2Complete) {
-      this.mode = "ORBIT_HOLD";
-      this.velocityToGoMps = 0;
-      this.timeToCutoffSec = 0;
-      this.gimbalPitchCmdRad = 0;
-      this.gimbalYawCmdRad = 0;
-      this.discreteFlags.engineCutoff = true;
-      return {
-        engineId: "NONE",
-        ignited: false,
-        gimbalPitchRad: 0,
-        gimbalYawRad: 0,
-        rcsTorqueCmdBodyNm: ZERO_VEC3,
-        seco2Complete: true,
-      };
-    }
-
-    // Desired prograde attitude strictly from independent ST-124M ECI velocity
-    const progradeDir = vecNormalize(this.navVelEciMps, [0, -1, 0]);
-    const qDesired = buildEciAttitude(progradeDir, this.tliOrbitalNormalEci);
-    const errRaw = computeBodyAttitudeErrorRad(qAtt, qDesired);
+    const errRaw = computeBodyAttitudeErrorRad(qAtt, this.orbitAttitudeCommand());
     const maxErrRad = 20 * DEG_TO_RAD;
-    const errX = clamp(errRaw[0], -maxErrRad, maxErrRad);
-    const errY = clamp(errRaw[1], -maxErrRad, maxErrRad);
-    const errZ = clamp(errRaw[2], -maxErrRad, maxErrRad);
+    const [errX, errY, errZ] = errRaw.map((e) => clamp(e, -maxErrRad, maxErrRad));
+    // Auxiliary propulsion system attitude hold, turning with the orbit
+    const [turnX, turnY, turnZ] = quatRotateVec(quatConj(qAtt), this.orbitTurnRate());
+    const { attitude: k, rate, limit } = APS_HOLD;
+    const holdTorque: Vec3 = [
+      clamp(k[0] * errX - rate[0] * (omega[0] - turnX), -limit[0], limit[0]),
+      clamp(k[1] * errY - rate[1] * (omega[1] - turnY), -limit[1], limit[1]),
+      clamp(k[2] * errZ - rate[2] * (omega[2] - turnZ), -limit[2], limit[2]),
+    ];
 
-    this.igmPitchCmdDeg = Math.atan2(progradeDir[1], progradeDir[0]) * RAD_TO_DEG;
+    const [pitchDeg] = sensors.inertial.gimbalAnglesRad.map((a) => a * RAD_TO_DEG);
+    this.igmPitchCmdDeg = finiteOrZero(pitchDeg);
     this.igmYawCmdDeg = 0;
     this.igmRollCmdDeg = 0;
 
-    // 4. Pre-ignition EPO orbit hold / ullage countdown until dynamic `tliBurnStartTimeSec`
-    const waitingForIgnition =
-      Number.isFinite(this.tliBurnStartTimeSec) &&
-      (this.tliPreset === "TLI_FULL" || this.tliBurnStartTimeSec > 0) &&
-      t < this.tliBurnStartTimeSec - 1e-6;
-    if (waitingForIgnition) {
+    // Nothing to do but hold attitude before the uplinked ignition time, or with no uplink at all
+    const target = this.injection;
+    if (!target || this.seco2Complete || t < target.tIgnSec - 1e-6) {
       this.mode = "ORBIT_HOLD";
       this.gimbalPitchCmdRad = 0;
       this.gimbalYawCmdRad = 0;
-      this.discreteFlags.engineCutoff = false;
-      this.timeToCutoffSec =
-        Math.max(0, this.tliBurnStartTimeSec - t) + this.velocityToGoMps / 11.25;
-
-      // Hold prograde attitude cleanly via S-IVB APS during countdown
-      const rcsTorqueCmdBodyNm: Vec3 = [
-        clamp(6_000 * errX - 18_000 * omega[0], -10_000, 10_000),
-        clamp(6_000 * errY - 18_000 * omega[1], -10_000, 10_000),
-        clamp(6_000 * errZ - 18_000 * omega[2], -12_000, 12_000),
-      ];
-      return {
-        engineId: "NONE",
-        ignited: false,
-        gimbalPitchRad: 0,
-        gimbalYawRad: 0,
-        rcsTorqueCmdBodyNm,
-        seco2Complete: false,
-      };
+      this.discreteFlags.engineCutoff = true;
+      const waiting = target && !this.seco2Complete;
+      this.velocityToGoMps = waiting ? target.deltaVMps : 0;
+      this.timeToCutoffSec = waiting
+        ? target.tIgnSec - t + this.velocityToGoMps / INJECTION_MEAN_ACCEL_MPS2
+        : 0;
+      return this.enginesOff(holdTorque);
     }
 
-    // 5. Active S-IVB J-2 TLI Burn & ST-124M Sensed Non-Gravitational Delta-V Cutoff
+    // Injection burn
     this.mode = "TLI_IGM";
-    const aSensedMag = vecNorm(aSensedBody);
+    this.velocityToGoMps = Math.max(0, this.velocityToGoMps - Math.max(0, alongNoseMps));
 
-    if (aSensedMag > 0.5 && dt > 0) {
-      this.velocityToGoMps = Math.max(0, this.velocityToGoMps - aSensedMag * dt);
-    }
-
-    // Cutoff on nearest tick to Vgo = 0 (or S-IVB propellant depletion) -> SECO-2!
-    const halfTickDv = aSensedMag > 0.5 ? 0.5 * aSensedMag * dt : 0;
-    if (this.velocityToGoMps <= halfTickDv || s4bPropKg <= 10) {
+    // Cut off on the tick nearest to zero velocity to go
+    const thrusting = this.thrustAccelMps2 > 0.5;
+    const halfTickMps = thrusting ? 0.5 * this.thrustAccelMps2 * dt : 0;
+    if (this.velocityToGoMps <= halfTickMps || s4bPropKg <= 10) {
       this.seco2Complete = true;
+      this.holdAttitude = qAtt;
       this.mode = "ORBIT_HOLD";
       this.velocityToGoMps = 0;
       this.timeToCutoffSec = 0;
@@ -1293,19 +1213,13 @@ export class SaturnVLvdc {
       this.pitchIntegralRad = 0;
       this.yawIntegralRad = 0;
       this.discreteFlags.engineCutoff = true;
-      return {
-        engineId: "NONE",
-        ignited: false,
-        gimbalPitchRad: 0,
-        gimbalYawRad: 0,
-        rcsTorqueCmdBodyNm: ZERO_VEC3,
-        seco2Complete: true,
-      };
+      return this.enginesOff(ZERO_VEC3);
     }
 
     this.discreteFlags.engineCutoff = false;
     this.timeToCutoffSec =
-      aSensedMag > 1.0 ? this.velocityToGoMps / aSensedMag : this.velocityToGoMps / 11.25;
+      this.velocityToGoMps /
+      (this.thrustAccelMps2 > 1.0 ? this.thrustAccelMps2 : INJECTION_MEAN_ACCEL_MPS2);
 
     // Prograde J-2 TVC steering (+/-7.0 deg) with integral trim for lateral CG offset
     const gimbalMax = SIVB_TLI_SPEC.gimbalMaxRad;
@@ -1346,6 +1260,35 @@ export class SaturnVLvdc {
   }
 
   /**
+   * The restart has one short window. An engine that has not come up by its end, or has gone out,
+   * stays off: from here on the target no longer fits the orbit.
+   */
+  private watchIgnition(t: number): void {
+    if (!this.injection || this.seco2Complete) return;
+    const late = t - this.injection.tIgnSec;
+    if (this.thrustAccelMps2 > 0.5 && late > 0) this.lastThrustSec = t;
+    if (this.lastThrustSec === null) {
+      if (late <= INJECTION_LATE_LIMIT_SEC) return;
+      this.injection = null;
+      this.velocityToGoMps = 0;
+    } else if (t - this.lastThrustSec > ENGINE_OUT_SEC) {
+      this.seco2Complete = true;
+      this.velocityToGoMps = 0;
+    }
+  }
+
+  private enginesOff(rcsTorqueCmdBodyNm: Vec3): LvdcOrbitCommand {
+    return {
+      engineId: "NONE",
+      ignited: false,
+      gimbalPitchRad: 0,
+      gimbalYawRad: 0,
+      rcsTorqueCmdBodyNm,
+      seco2Complete: this.seco2Complete,
+    };
+  }
+
+  /**
    * Return an immutable, finite, inspectable telemetry snapshot of the IBM LVDC.
    */
   public getSnapshot(authority?: LvdcAuthority): LvdcSnapshot {
@@ -1372,9 +1315,13 @@ export class SaturnVLvdc {
       igmRollCmdDeg: finiteOrZero(this.igmRollCmdDeg),
       gimbalPitchCmdRad: finiteOrZero(this.gimbalPitchCmdRad),
       gimbalYawCmdRad: finiteOrZero(this.gimbalYawCmdRad),
-      targetOrbitAltKm: TARGET_ORBIT_ALT_KM,
+      targetOrbitAltKm: (this.targets.orbitRadiusM - EARTH_RADIUS) / 1_000,
       velocityToGoMps: Math.max(0, finiteOrZero(this.velocityToGoMps)),
       timeToCutoffSec: Math.max(0, finiteOrZero(this.timeToCutoffSec)),
+      injectionTimeSec:
+        this.injection && !this.seco2Complete && this.mode !== "DETACHED"
+          ? this.injection.tIgnSec
+          : null,
       navSpeedMps: Math.max(0, finiteOrZero(this.navSpeedMps)),
       navAltitudeM: Math.max(0, finiteOrZero(this.navAltitudeM)),
       discreteFlags: flags,

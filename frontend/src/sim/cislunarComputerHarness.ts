@@ -1,17 +1,16 @@
 /**
- * Block II Command Module Computer (CMC) harness for the Apollo 11 Cislunar & LOI stage
- * (`COLOSSUS-249-CISLUNAR`: Programs `P15` TLI, `P20` TD&E Docking, `P00` Translunar Coast
- * & PTC Roll Monitor, and `P40` SPS LOI-1 Retrograde Capture).
+ * The Command Module Computer (`COLOSSUS-249`) from parking orbit on: `P15`, `P20`, `P00`, the
+ * keyed burns and the entry programs.
  *
- * Strict Hardware Boundary:
- * - Pre-flight ground uplink writes initial erasable state ONCE inside `resetWithUplink(...)`.
- * - Mid-flight, ZERO writes to `cpu.memory.erasable` ever occur.
- * - All downlink readers are strictly read-only telemetry decoders.
+ * It is the computer that flew the launch. A flight from the pad carries it across with
+ * `takeOver`, which writes nothing. `loadCheckpoint` starts it part-way for jump-in presets, and
+ * `resetWithReturnUplink` for the return leg. Everything else here only reads its memory.
  */
 
 import { fromAgc15, toAgc15, type AgcCpu } from "../agc";
 import {
   AgcChannelIds,
+  DEG_TO_RAD,
   ZERO_VEC3,
   type AgcWaitlistEntry,
   type CislunarScenarioPreset,
@@ -19,9 +18,9 @@ import {
   type FlightComputerId,
   type GuidancePhase,
   type KlumppState,
+  type ManeuverPad,
   type Mat3,
   type ReentryTelemetry,
-  type SimScenarioPreset,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
@@ -42,8 +41,8 @@ import {
   radToCduWord,
 } from "../fsw";
 import {
-  cduAnglesToQuat,
   clamp,
+  cmcGimbalAnglesToAttitude,
   computeCislunarCmcGimbalAngles,
   quatRotateVec,
   vecScale,
@@ -55,15 +54,9 @@ import {
   readAgcWaitlist,
   type AgcWaitlistTimerSpec,
 } from "./agcDownlinkBase";
-import { CislunarVehicleInterface, computeCislunarTargetPitchRad } from "./cislunarInterface";
+import type { CockpitSwitches } from "./agcInterfaceBase";
+import { CislunarVehicleInterface } from "./cislunarInterface";
 import { BaseAgcHarness, type ComputerProgramState } from "./computerHarness";
-
-/**
- * Calibrated closed-loop TLI finite-burn PIPA VG budget (m/s) accounting for authentic
- * 6-DOF J-2 vernier tail-off and TVC steering gravity losses so autonomous `TLI_FULL`
- * arrives at ~115 km far-side lunar perilune (historical Apollo 11 ~3,159 m/s TLI budget).
- */
-export const UPLINK_TLI_VG_MPS = 3_159.56;
 
 const CISLUNAR_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
   {
@@ -92,16 +85,14 @@ const CISLUNAR_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
   },
 ];
 
-/** Map onboard `COLOSSUS-249-CISLUNAR` subphase code to universal `GuidancePhase`. */
+/** Map onboard `COLOSSUS-249` subphase code to universal `GuidancePhase`. */
 export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
   switch (subphase) {
     case CISLUNAR_SUBPHASE.TLI_PRE:
     case CISLUNAR_SUBPHASE.TLI_BURN:
+    case CISLUNAR_SUBPHASE.TLI_DONE:
       return "TLI_BURN";
-    case CISLUNAR_SUBPHASE.TDE_SEP:
-    case CISLUNAR_SUBPHASE.TDE_FLIP:
-    case CISLUNAR_SUBPHASE.TDE_CLOSE:
-    case CISLUNAR_SUBPHASE.TDE_EXTRACT:
+    case CISLUNAR_SUBPHASE.TDE:
       return "TDE_DOCKING";
     case CISLUNAR_SUBPHASE.COAST:
       return "TRANSLUNAR_COAST";
@@ -126,7 +117,7 @@ export function cislunarSubphaseToPhase(subphase: number): GuidancePhase {
   }
 }
 
-/** One-time boot/handoff uplink options for Stage 5 Return & Reentry (`COLOSSUS-249-CISLUNAR`). */
+/** One-time boot/handoff uplink options for Stage 5 Return & Reentry (`COLOSSUS-249`). */
 export interface ReturnUplinkOptions {
   readonly progId?: number;
   readonly subphase?: number;
@@ -137,210 +128,96 @@ export interface ReturnUplinkOptions {
   readonly cislunar?: CislunarTelemetry;
 }
 
-/** Optional uplink overrides when powering up CMC Cislunar FSW from a dynamic EPO handoff. */
-export interface CislunarUplinkOptions {
-  readonly tliVgMps?: number;
-  readonly epoCoastHold?: boolean;
-  readonly countdownOverrideSec?: number | null;
-  readonly initialSubphaseOverride?: number;
+/** What a checkpoint finds in the computer besides the program. */
+export interface CislunarCheckpointOptions {
+  /** The injection PAD, already keyed in. */
+  readonly tliPad?: ManeuverPad;
+  /** Idling in lunar orbit, whatever the preset. */
+  readonly inLunarOrbit?: boolean;
 }
 
-/**
- * Initialize `COLOSSUS-249-CISLUNAR` erasable PAD / burn VG / program state ONCE at preset
- * load (authentic pre-flight ground uplink; never called mid-flight).
- */
-export function uplinkCislunarInitialState(
+/** Key a PAD's ignition time, attitude and velocity into the cells `V25` would fill. */
+function enterPad(cpu: AgcCpu, pad: ManeuverPad): void {
+  const e = cpu.memory.erasable;
+  const cs = Math.round(pad.tIgnSec * 100);
+  const [vgHi, vgLo] = cislunarMpsToPipaPulsesDP(pad.deltaVMps);
+  const [roll, pitch, yaw] = pad.gimbalDeg.map((deg) => radToCduWord(deg * DEG_TO_RAD));
+  e[CISLUNAR_ERASABLE.EXT_TIG_HI] = toAgc15(Math.floor(cs / 16_384));
+  e[CISLUNAR_ERASABLE.EXT_TIG_LO] = toAgc15(cs % 16_384);
+  e[CISLUNAR_ERASABLE.EXT_CDUX] = yaw;
+  e[CISLUNAR_ERASABLE.EXT_CDUY] = pitch;
+  e[CISLUNAR_ERASABLE.EXT_CDUZ] = roll;
+  e[CISLUNAR_ERASABLE.EXT_VG_HI] = vgHi;
+  e[CISLUNAR_ERASABLE.EXT_VG_LO] = vgLo;
+  e[CISLUNAR_ERASABLE.HAVE_TIG] = toAgc15(1);
+  e[CISLUNAR_ERASABLE.HAVE_ATT] = toAgc15(1);
+  e[CISLUNAR_ERASABLE.HAVE_VG] = toAgc15(1);
+}
+
+const CHECKPOINT_PROGRAMS: Readonly<
+  Record<CislunarScenarioPreset, readonly [prog: number, subphase: number, noun: number]>
+> = {
+  TLI_FULL: [15, CISLUNAR_SUBPHASE.TLI_PRE, 40],
+  TLI_BURN: [15, CISLUNAR_SUBPHASE.TLI_BURN, 40],
+  TDE_DOCKING: [20, CISLUNAR_SUBPHASE.TDE, 65],
+  TRANSLUNAR_COAST: [0, CISLUNAR_SUBPHASE.COAST, 65],
+  LOI_BURN: [0, CISLUNAR_SUBPHASE.COAST, 65],
+};
+
+/** Put the program, keyed data and attitude hold of a checkpoint into the computer. */
+function enterCheckpoint(
   cpu: AgcCpu,
   preset: CislunarScenarioPreset,
   vehicle: VehicleState6Dof,
-  cislunar: CislunarTelemetry,
-  options?: CislunarUplinkOptions
+  platform: Mat3,
+  { tliPad, inLunarOrbit }: CislunarCheckpointOptions
 ): void {
   const e = cpu.memory.erasable;
-  const tliVgMps = options?.tliVgMps ?? UPLINK_TLI_VG_MPS;
-
-  // Uplink calibrated TLI burn VG budget in canonical DP PIPA pulse counts
-  const [tliHi, tliLo] = cislunarMpsToPipaPulsesDP(tliVgMps);
-  e[CISLUNAR_ERASABLE.TLI_VG_HI] = tliHi;
-  e[CISLUNAR_ERASABLE.TLI_VG_LO] = tliLo;
-
-  let progId = 15;
-  let subphase: number = CISLUNAR_SUBPHASE.TLI_PRE;
-  let engId = 0;
-  let engIgn = 0;
-  let engThrot = 0;
-  let ptcFlg = 0;
-  let ch14 = 0;
-  let vgHi = tliHi;
-  let vgLo = tliLo;
-  let dispNoun = 40;
-  let tgoSec = 10;
-
-  switch (preset) {
-    case "TLI_FULL":
-      progId = 15;
-      subphase = CISLUNAR_SUBPHASE.TLI_PRE;
-      vgHi = tliHi;
-      vgLo = tliLo;
-      dispNoun = 40;
-      tgoSec = 10;
-      break;
-
-    case "TLI_BURN":
-      progId = 15;
-      subphase = CISLUNAR_SUBPHASE.TLI_BURN;
-      engId = 1; // J2_TLI
-      engIgn = 1;
-      engThrot = CISLUNAR_SCALES.THROT_MAX_INT;
-      vgHi = tliHi;
-      vgLo = tliLo;
-      dispNoun = 40;
-      tgoSec = 281;
-      break;
-
-    case "TDE_DOCKING":
-      progId = 20;
-      subphase = CISLUNAR_SUBPHASE.TDE_CLOSE;
-      ch14 = CISLUNAR_CH14_BITS.DEPLOY_SLA_BIT;
-      vgHi = 0;
-      vgLo = 0;
-      dispNoun = 81;
-      tgoSec = 30;
-      break;
-
-    case "TRANSLUNAR_COAST":
-      progId = 0;
-      subphase = CISLUNAR_SUBPHASE.COAST;
-      ptcFlg = 1;
-      ch14 =
-        CISLUNAR_CH14_BITS.DEPLOY_SLA_BIT |
-        CISLUNAR_CH14_BITS.DOCK_LM_BIT |
-        CISLUNAR_CH14_BITS.PTC_ROLL_BIT;
-      vgHi = 0;
-      vgLo = 0;
-      dispNoun = 62;
-      tgoSec = 16_383;
-      break;
-
-    case "LOI_BURN":
-      progId = 0;
-      subphase = CISLUNAR_SUBPHASE.COAST;
-      ch14 = CISLUNAR_CH14_BITS.DEPLOY_SLA_BIT | CISLUNAR_CH14_BITS.DOCK_LM_BIT;
-      vgHi = 0;
-      vgLo = 0;
-      dispNoun = 62;
-      tgoSec = 16_383;
-      break;
+  const [progId, subphase, noun] = CHECKPOINT_PROGRAMS[preset];
+  const burning = preset === "TLI_BURN";
+  const ptc = preset === "TRANSLUNAR_COAST" && !inLunarOrbit;
+  e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(inLunarOrbit ? 0 : progId);
+  e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(inLunarOrbit ? CISLUNAR_SUBPHASE.LUNAR_ORBIT : subphase);
+  if (tliPad && progId === 15) {
+    enterPad(cpu, tliPad);
+    e[CISLUNAR_ERASABLE.VG_HI] = e[CISLUNAR_ERASABLE.EXT_VG_HI];
+    e[CISLUNAR_ERASABLE.VG_LO] = e[CISLUNAR_ERASABLE.EXT_VG_LO];
   }
-
-  if (options?.initialSubphaseOverride !== undefined) {
-    subphase = options.initialSubphaseOverride;
-    if (subphase === CISLUNAR_SUBPHASE.LUNAR_ORBIT) {
-      progId = 0;
-      engId = 0;
-      engIgn = 0;
-      engThrot = 0;
-      ptcFlg = 0;
-      ch14 = CISLUNAR_CH14_BITS.DEPLOY_SLA_BIT | CISLUNAR_CH14_BITS.DOCK_LM_BIT;
-      vgHi = 0;
-      vgLo = 0;
-      dispNoun = 62;
-      tgoSec = 0;
-    }
+  if (burning) {
+    e[CISLUNAR_ERASABLE.ENG_ID] = toAgc15(1); // J-2
+    e[CISLUNAR_ERASABLE.ENG_IGN_FLG] = toAgc15(1);
+    e[CISLUNAR_ERASABLE.ENG_THROT] = toAgc15(CISLUNAR_SCALES.THROT_MAX_INT);
   }
-  if (options?.countdownOverrideSec !== undefined && options.countdownOverrideSec !== null) {
-    tgoSec = Math.round(clamp(options.countdownOverrideSec, 0, 16_383));
-  }
+  e[CISLUNAR_ERASABLE.PTC_FLG] = toAgc15(ptc ? 1 : 0);
+  e[CISLUNAR_ERASABLE.PYRO_CH14] = ptc ? CISLUNAR_CH14_BITS.PTC_ROLL_BIT : 0;
 
-  e[CISLUNAR_ERASABLE.PROG_ID] = toAgc15(progId);
-  e[CISLUNAR_ERASABLE.SUBPHASE] = toAgc15(subphase);
-  e[CISLUNAR_ERASABLE.PHASE_TICKS] = toAgc15(0);
-  e[CISLUNAR_ERASABLE.TGO_SEC] = toAgc15(tgoSec);
-  e[CISLUNAR_ERASABLE.ENG_ID] = toAgc15(engId);
-  e[CISLUNAR_ERASABLE.ENG_IGN_FLG] = toAgc15(engIgn);
-  e[CISLUNAR_ERASABLE.ENG_THROT] = toAgc15(engThrot);
-  e[CISLUNAR_ERASABLE.PTC_FLG] = toAgc15(ptcFlg);
-  e[CISLUNAR_ERASABLE.PYRO_CH14] = ch14 & 0o77777;
-  e[CISLUNAR_ERASABLE.TRANS_CMD] = toAgc15(0);
-
-  e[CISLUNAR_ERASABLE.VG_HI] = vgHi;
-  e[CISLUNAR_ERASABLE.VG_LO] = vgLo;
-  e[CISLUNAR_ERASABLE.DV_HI] = toAgc15(0);
-  e[CISLUNAR_ERASABLE.DV_LO] = toAgc15(0);
-  const vgMps = Math.round(cislunarPipaPulsesDPToMps(fromAgc15(vgHi), fromAgc15(vgLo)));
-  e[CISLUNAR_ERASABLE.VG_MPS] = toAgc15(clamp(vgMps, 0, 16_383));
-  e[CISLUNAR_ERASABLE.DV_MPS] = toAgc15(0);
-
-  // Align initial DAP attitude commands to initial vehicle attitude (zero initial transient)
-  const { gimbalAnglesRad } = computeCislunarCmcGimbalAngles(vehicle.attitude);
-  const cx = radToCduWord(gimbalAnglesRad[0]);
-  const cy = radToCduWord(gimbalAnglesRad[1]);
-  const cz = radToCduWord(gimbalAnglesRad[2]);
+  // Holding the attitude it has
+  const [cx, cy, cz] = computeCislunarCmcGimbalAngles(
+    vehicle.attitude,
+    platform
+  ).gimbalAnglesRad.map(radToCduWord);
   e[CISLUNAR_ERASABLE.CDUX_CMD] = cx;
   e[CISLUNAR_ERASABLE.CDUY_CMD] = cy;
   e[CISLUNAR_ERASABLE.CDUZ_CMD] = cz;
   e[CISLUNAR_ERASABLE.CDUX_PREV] = cx;
   e[CISLUNAR_ERASABLE.CDUY_PREV] = cy;
   e[CISLUNAR_ERASABLE.CDUZ_PREV] = cz;
-  e[CISLUNAR_ERASABLE.TDE_REF_PITCH] = cy;
   e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
 
-  // Pre-seed optical/sensor mirrors for initial DSKY display before first T3RUPT
-  const targetPitch = computeCislunarTargetPitchRad(vehicle, cislunar);
-  e[CISLUNAR_ERASABLE.SENS_OPTX] = radToCduWord(targetPitch);
-  e[CISLUNAR_ERASABLE.SENS_OPTY] = toAgc15(
-    Math.round(clamp(cislunar.dockingRangeM / CISLUNAR_SCALES.DOCK_RANGE_LSB_M, 0, 16_383))
-  );
-  e[CISLUNAR_ERASABLE.SENS_ALT_KM] = toAgc15(
-    Math.round(clamp(vehicle.altitudeM / CISLUNAR_SCALES.ALT_LSB_M, 0, 16_383))
-  );
-  const domVel = Math.round(
-    clamp(
-      cislunar.dominantBody === "MOON" ? cislunar.moonRelativeSpeedMps : cislunar.earthSpeedMps,
-      0,
-      16_383
-    )
-  );
-  e[CISLUNAR_ERASABLE.SENS_VEL_MPS] = toAgc15(domVel);
-  const moonRange100k = Math.round(
-    clamp(cislunar.moonDistanceM / CISLUNAR_SCALES.MOON_RANGE_LSB_M, 0, 16_383)
-  );
-  e[CISLUNAR_ERASABLE.SENS_MOON_100K] = toAgc15(moonRange100k);
-  e[CISLUNAR_ERASABLE.SENS_TLOI_SEC] = toAgc15(tgoSec);
+  e[CISLUNAR_ERASABLE.DISP_VERB] = toAgc15(16);
+  e[CISLUNAR_ERASABLE.DISP_NOUN] = toAgc15(noun);
+  e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(16);
+  e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(noun);
 
-  // DSKY defaults: VERB 06, NOUN 40/62/81
-  e[CISLUNAR_ERASABLE.DISP_VERB] = toAgc15(6);
-  e[CISLUNAR_ERASABLE.DISP_NOUN] = toAgc15(dispNoun);
-  e[CISLUNAR_ERASABLE.DSKY_VERB] = toAgc15(6);
-  e[CISLUNAR_ERASABLE.DSKY_NOUN] = toAgc15(dispNoun);
-  if (dispNoun === 62) {
-    e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(domVel);
-    e[CISLUNAR_ERASABLE.DSKY_R2] = e[CISLUNAR_ERASABLE.SENS_ALT_KM];
-    e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(moonRange100k);
-  } else if (dispNoun === 81) {
-    e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(clamp(vgMps, 0, 16_383));
-    e[CISLUNAR_ERASABLE.DSKY_R2] = toAgc15(0);
-    e[CISLUNAR_ERASABLE.DSKY_R3] = e[CISLUNAR_ERASABLE.SENS_OPTY];
-  } else {
-    e[CISLUNAR_ERASABLE.DSKY_R1] = toAgc15(tgoSec);
-    e[CISLUNAR_ERASABLE.DSKY_R2] = toAgc15(clamp(vgMps, 0, 16_383));
-    e[CISLUNAR_ERASABLE.DSKY_R3] = toAgc15(0);
-  }
-
-  // Pre-seed output channels to match initial uplinked vehicle state
-  let ch12 = (engId << CISLUNAR_CH12_BITS.ENG_SEL_SHIFT) & CISLUNAR_CH12_BITS.ENG_SEL_MASK;
-  if (engIgn) ch12 |= CISLUNAR_CH12_BITS.ENG_IGN_BIT;
-  if (ptcFlg) ch12 |= CISLUNAR_CH12_BITS.PTC_ACTIVE_BIT;
-  const ch13 = (engThrot << CISLUNAR_CH13_BITS.THROT_SHIFT) & CISLUNAR_CH13_BITS.THROT_MASK;
+  let ch12 = burning ? (1 << CISLUNAR_CH12_BITS.ENG_SEL_SHIFT) | CISLUNAR_CH12_BITS.ENG_IGN_BIT : 0;
+  if (ptc) ch12 |= CISLUNAR_CH12_BITS.PTC_ACTIVE_BIT;
+  const ch13 = burning ? CISLUNAR_SCALES.THROT_MAX_INT << CISLUNAR_CH13_BITS.THROT_SHIFT : 0;
   cpu.setExternalChannel(AgcChannelIds.CHAN_GIMBAL_CMD, ch12);
   cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_CTRL, ch13);
-  cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, ch14);
+  cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, e[CISLUNAR_ERASABLE.PYRO_CH14]);
 }
 
-/**
- * Block II Command Module Computer (CMC) harness executing clean-room
- * `COLOSSUS-249-CISLUNAR` for Apollo 11 TLI, TD&E, Translunar Coast & LOI-1.
- */
+/** The Command Module Computer from parking orbit on. */
 export class CislunarComputerHarness extends BaseAgcHarness<
   VehicleState6Dof,
   CislunarActuatorCommand,
@@ -394,39 +271,38 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     );
   }
 
-  public resetWithUplink(
-    preset: SimScenarioPreset,
+  /** Jump-in checkpoint from parking orbit on. A flight from the pad never calls this. */
+  public loadCheckpoint(
+    preset: CislunarScenarioPreset,
     vehicle: VehicleState6Dof,
-    initialDeltaPulses: Vec3,
     cislunar: CislunarTelemetry,
-    options?: CislunarUplinkOptions
+    options: CislunarCheckpointOptions = {}
   ): ComputerProgramState {
     this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
-    uplinkCislunarInitialState(
-      this.cpu,
-      preset as CislunarScenarioPreset,
-      vehicle,
-      cislunar,
-      options
-    );
+    enterCheckpoint(this.cpu, preset, vehicle, this.io.readPlatform(), options);
     this.cpu.runClockOnly(vehicle.missionTimeSec); // Set the mission clock
-    this.io.pushSensors(
-      vehicle,
-      initialDeltaPulses,
-      cislunar,
-      false,
-      options?.epoCoastHold ?? false,
-      options?.countdownOverrideSec ?? null
-    );
+    this.io.pushSensors(vehicle, ZERO_VEC3, cislunar);
     this.cpu.advanceMcts(2_000); // Execute GOJAM + full initial DSKYMON + RELINT into EXEC_START
     this.resetTelemetryMonitors();
     return this.readProgramState();
   }
 
-  /** Set the platform to its launch alignment, before a new flight. */
-  public resetPlatform(): void {
-    this.io.resetPlatform();
+  /** Carry on with the computer, and the cockpit, that flew the launch. */
+  public takeOver(switches: CockpitSwitches): void {
+    this.switches = switches;
+    this.latchedRestartCount = this.readProgramState().restartCount;
+    this.resetTelemetryMonitors();
+  }
+
+  /** Set how the platform is aligned, before a new flight. */
+  public resetPlatform(platform: Mat3): void {
+    this.io.resetPlatform(platform);
+  }
+
+  /** The CMC is rolling the ship for thermal control. */
+  public isRollingForPtc(): boolean {
+    return this.cpu.memory.erasable[CISLUNAR_ERASABLE.PTC_FLG] !== 0;
   }
 
   /** Alignment of the CMC's platform (REF -> ECI), as downlinked telemetry. */
@@ -467,19 +343,9 @@ export class CislunarComputerHarness extends BaseAgcHarness<
   public pushSensors(
     vehicle: VehicleState6Dof,
     pipaDeltaPulses: Vec3,
-    cislunar: CislunarTelemetry,
-    lvdcSeco2Discrete = false,
-    epoCoastHoldDiscrete = false,
-    countdownOverrideSec: number | null = null
+    cislunar: CislunarTelemetry
   ): void {
-    this.io.pushSensors(
-      vehicle,
-      pipaDeltaPulses,
-      cislunar,
-      lvdcSeco2Discrete,
-      epoCoastHoldDiscrete,
-      countdownOverrideSec
-    );
+    this.io.pushSensors(vehicle, pipaDeltaPulses, cislunar);
   }
 
   public pushDiscretes(): void {
@@ -493,7 +359,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const alarm = e[CISLUNAR_ERASABLE.LAST_ALARM] & 0o77777;
     return {
       progId,
-      phase: cislunarSubphaseToPhase(subphase),
+      phase: progId === 11 ? "EARTH_ORBIT" : cislunarSubphaseToPhase(subphase),
       alarmCode: alarm !== 0 ? alarm : null,
       restartCount: Math.max(0, fromAgc15(e[CISLUNAR_ERASABLE.RESTART_CNT])),
     };
@@ -520,8 +386,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     this.cpu.loadRom(this.rom);
 
     const e = this.cpu.memory.erasable;
-    e[CISLUNAR_ERASABLE.TLI_VG_HI] = 0;
-    e[CISLUNAR_ERASABLE.TLI_VG_LO] = 0;
     e[CISLUNAR_ERASABLE.VG_HI] = 0;
     e[CISLUNAR_ERASABLE.VG_LO] = 0;
     e[CISLUNAR_ERASABLE.DV_HI] = toAgc15(0);
@@ -542,7 +406,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
 
     const cduAngles = isEntry
       ? vehicle.imu.gimbalAnglesRad
-      : computeCislunarCmcGimbalAngles(vehicle.attitude).gimbalAnglesRad;
+      : computeCislunarCmcGimbalAngles(vehicle.attitude, this.io.readPlatform()).gimbalAnglesRad;
     const cx = radToCduWord(cduAngles[0]);
     const cy = radToCduWord(cduAngles[1]);
     const cz = radToCduWord(cduAngles[2]);
@@ -654,7 +518,10 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const cmdOx = cduWordToRad(e[CISLUNAR_ERASABLE.CDUX_CMD]);
     const cmdIy = cduWordToRad(e[CISLUNAR_ERASABLE.CDUY_CMD]);
     const cmdMz = cduWordToRad(e[CISLUNAR_ERASABLE.CDUZ_CMD]);
-    const commandedAttitude = cduAnglesToQuat([cmdOx, cmdIy, cmdMz], this.io.readPlatform());
+    const commandedAttitude = cmcGimbalAnglesToAttitude(
+      [cmdOx, cmdIy, cmdMz],
+      this.io.readPlatform()
+    );
 
     const commandedThrottle = clamp(
       fromAgc15(e[CISLUNAR_ERASABLE.ENG_THROT]) / CISLUNAR_SCALES.THROT_MAX_INT,
@@ -688,6 +555,12 @@ export class CislunarComputerHarness extends BaseAgcHarness<
 
   public readWaitlist(): AgcWaitlistEntry[] {
     return readAgcWaitlist(this.cpu, this.rom, CISLUNAR_WAITLIST_TIMERS);
+  }
+
+  /** Whether P15 has an ignition time and a velocity to gain. */
+  public hasInjectionLoaded(): boolean {
+    const e = this.cpu.memory.erasable;
+    return e[CISLUNAR_ERASABLE.HAVE_TIG] !== 0 && e[CISLUNAR_ERASABLE.HAVE_VG] !== 0;
   }
 
   /** Read-only diagnostic view of the AGC's onboard cislunar burn & sequencer state. */

@@ -128,6 +128,32 @@ export interface CislunarBodyState {
   readonly radiusM: number;
 }
 
+/** Eye to docking target when the craft are docked (m). */
+export const DOCKED_EYE_TO_TARGET_M = 2.3;
+
+/** What the crew reads off the docking sight. */
+export interface DockingSight {
+  /** Distance left to contact (m), and how fast it is changing (m/s). */
+  readonly rangeM: number;
+  readonly rangeRateMps: number;
+  /** Direction to the target off the nose, toward body +X and +Y (rad). */
+  readonly lineOfSightRad: readonly [number, number];
+  /** How far Columbia must turn about body X, Y and Z to face the target squarely (rad). */
+  readonly attitudeErrorRad: Vec3;
+}
+
+/** How the docking probe last met the lunar module's drogue. */
+export interface DockingContact {
+  readonly missionTimeSec: number;
+  readonly closingMps: number;
+  readonly lateralM: number;
+  readonly lateralMps: number;
+  /** Largest of the nose misalignment and the roll error (deg). */
+  readonly misalignmentDeg: number;
+  /** False when it was outside the probe's limits and the craft bounced off. */
+  readonly captured: boolean;
+}
+
 /** Complete cislunar 3-body navigation, propulsion, docking, and LOS telemetry. */
 export interface CislunarTelemetry {
   readonly stackConfig: CislunarStackConfig;
@@ -158,8 +184,10 @@ export interface CislunarTelemetry {
   readonly losBehindMoon: boolean;
   readonly slaPanelsDeployed: boolean;
   readonly lmDocked: boolean;
+  /** Probe to drogue while the target is loose or still in the S-IVB (m). */
   readonly dockingRangeM: number;
   readonly dockingClosureMps: number;
+  readonly dockingContact?: DockingContact;
   /** Velocity-to-be-gained remaining in active burn (`0` during coast, m / s). */
   readonly vgoMps: number;
   readonly burnDurationSec: number;

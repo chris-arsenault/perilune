@@ -21,7 +21,16 @@ export interface CrewObservation {
 /** The crew's hands: the subset of commands that are physical cockpit inputs. */
 export type CrewAction = Extract<
   SimCommand,
-  { type: "DSKY_KEY" | "SET_MANUAL_INPUT" | "SET_CONTROL_MODE" | "ROD_CLICK" | "REDESIGNATE_LPD" }
+  {
+    type:
+      | "DSKY_KEY"
+      | "SET_MANUAL_INPUT"
+      | "SET_TRANSLATION"
+      | "OPERATE_SWITCH"
+      | "SET_CONTROL_MODE"
+      | "ROD_CLICK"
+      | "REDESIGNATE_LPD";
+  }
 >;
 
 /** Time from the `PROG` lamp lighting to the crew pressing `KEY REL`. */
@@ -95,6 +104,12 @@ export class AutomatedCrew {
   /** Take a procedure off the list, if its first key has not been pressed. */
   public cancelProcedure(id: string): void {
     this.pendingProcedures = this.pendingProcedures.filter((p) => p.id !== id);
+  }
+
+  /** Keys being typed, or due within `soonSec`. */
+  public isTyping(missionTimeSec: number, soonSec = 5): boolean {
+    const next = this.pendingProcedures.at(0);
+    return this.keyQueue.length > 0 || (!!next && next.missionTimeSec <= missionTimeSec + soonSec);
   }
 
   /** Observe one tick and return the inputs made during it. */

@@ -467,7 +467,7 @@ describe("Perilune shared domain contracts", () => {
       maxTimeScale: 4096,
       defaultControlMode: {
         AUTO: "PGNS_AUTO",
-        MANUAL: "MANUAL_DIRECT",
+        MANUAL: "PGNS_ATT_HOLD",
       },
     });
     expect(EARTH_MOON_DISTANCE_M).toBe(384_400_000);
@@ -598,6 +598,7 @@ describe("Perilune shared domain contracts", () => {
       targetOrbitAltKm: 185.2,
       velocityToGoMps: 7_200,
       timeToCutoffSec: 650,
+      injectionTimeSec: null,
       navSpeedMps: 600,
       navAltitudeM: 12_000,
       discreteFlags: {

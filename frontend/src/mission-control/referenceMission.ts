@@ -54,12 +54,12 @@ export function massAfterSpsBurn(massKg: number, deltaVMps: number): number {
   return massKg * Math.exp(-deltaVMps / (CSM_SPEC.spsIspVacSec * STANDARD_G0));
 }
 
-/** Parking orbit reached by the planned ascent from Pad 39A. */
-export function plannedParkingOrbit(): TrajectoryState {
+/** Parking orbit reached by an ascent from Pad 39A on this flight azimuth. */
+export function plannedParkingOrbit(flightAzimuthRad = LAUNCH_AZIMUTH_RAD): TrajectoryState {
   const pad = getKscEnuBasisEci(0);
   const heading = vecAdd(
-    vecScale(pad.eastEci, Math.sin(LAUNCH_AZIMUTH_RAD)),
-    vecScale(pad.northEci, Math.cos(LAUNCH_AZIMUTH_RAD))
+    vecScale(pad.eastEci, Math.sin(flightAzimuthRad)),
+    vecScale(pad.northEci, Math.cos(flightAzimuthRad))
   );
   const radius = EARTH_RADIUS + APOLLO11_PARKING_ORBIT_ALT_M;
   const speed = Math.sqrt(EARTH_MU / radius);

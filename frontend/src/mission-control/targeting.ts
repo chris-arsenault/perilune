@@ -163,7 +163,7 @@ export function targetTranslunarInjection(
   parkingOrbit: TrajectoryState,
   massKg: number,
   earliestSec: number
-): (TargetedManeuver & { readonly perilune: TrajectoryState }) | null {
+): (TargetedManeuver & { readonly perilune: TrajectoryState; readonly acrossM: number }) | null {
   // Leave from the side of the Earth opposite where the Moon will be.
   const arrival = FLIGHT_PLAN.lunarArrivalSec;
   const antipode = vecScale(getMoonStateEci(arrival).positionEciM, -1);
@@ -201,6 +201,7 @@ export function targetTranslunarInjection(
     cutoff: burn(ignition, J2_ENGINE, massKg, deltaVMps, prograde),
     onTarget: result.converged,
     perilune,
+    acrossM: arrivalMiss(perilune).across,
   };
 }
 

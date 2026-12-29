@@ -3408,6 +3408,7 @@ function makeMockLvdc(overrides: Partial<LvdcSnapshot> = {}): LvdcSnapshot {
     targetOrbitAltKm: 185.2,
     velocityToGoMps: 4_120.5,
     timeToCutoffSec: 214.3,
+    injectionTimeSec: null,
     navSpeedMps: 3_672.1,
     navAltitudeM: 124_500,
     discreteFlags: {
@@ -3527,6 +3528,7 @@ describe("LVDC vs. AGC Authority UI & Inspectable Telemetry", () => {
       majorModeLabel: "TLI IGM",
       velocityToGoMps: 2_450.2,
       timeToCutoffSec: 185.0,
+      injectionTimeSec: null,
     });
     act(() => {
       root.render(
@@ -3562,6 +3564,7 @@ describe("LVDC vs. AGC Authority UI & Inspectable Telemetry", () => {
       majorModeLabel: "DETACHED",
       velocityToGoMps: 0,
       timeToCutoffSec: 0,
+      injectionTimeSec: null,
     });
     act(() => {
       root.render(
@@ -3605,7 +3608,7 @@ describe("LVDC vs. AGC Authority UI & Inspectable Telemetry", () => {
     act(() => {
       mock.emit({
         type: "READY",
-        romName: "COLOSSUS-249-PERILUNE",
+        romName: "COLOSSUS-249",
         romVersion: "1.0",
         terrainMeta: null,
         stage: LAUNCH_TLI_STAGE,
@@ -4146,7 +4149,7 @@ describe("Continuous Full-Mission Leg Tracking, Propellant Tree & LM-5 Hardware 
     act(() => {
       mock.emit({
         type: "READY",
-        romName: "COLOSSUS-249-CISLUNAR",
+        romName: "COLOSSUS-249",
         romVersion: "2.49",
         terrainMeta: null,
         stage: CISLUNAR_LOI_STAGE,

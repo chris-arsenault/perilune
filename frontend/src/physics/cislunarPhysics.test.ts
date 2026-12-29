@@ -22,7 +22,7 @@ import {
   type CislunarActuatorCommand,
 } from "./cislunarPhysics";
 import { getMoonStateEci } from "./ephemeris";
-import { vecAddScaled, vecDistance, vecNorm, vecNormalize, vecScale } from "./vecMath";
+import { quatMul, vecAddScaled, vecDistance, vecNorm, vecNormalize, vecScale } from "./vecMath";
 import { cislunarCheckpoint } from "../mission-control";
 import { referenceMission } from "../mission-control/referenceMission";
 import {
@@ -130,29 +130,49 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
     const massBeforeSep = postTli.state.mass.totalMassKg;
     const sepSnap = engine.step(0.025, {
       ...IDLE_CISLUNAR_ACTUATOR_COMMAND,
-      separateS4b: true,
+      separateLv: true,
     });
     expect(sepSnap.cislunar.stackConfig).toBe("CSM_FREE_TDE");
     expect(sepSnap.cislunar.slaPanelsDeployed).toBe(true);
     expect(sepSnap.cislunar.lmDocked).toBe(false);
     expect(sepSnap.companionBodies.map((c) => c.id)).toContain("s4b-spent");
     expect(sepSnap.companionBodies.map((c) => c.id)).toContain("lm-eagle-stowed");
-    expect(sepSnap.cislunar.dockingRangeM).toBeGreaterThan(5);
     expect(sepSnap.state.mass.totalMassKg).toBeCloseTo(
       CSM_SPEC.dryMassKg + CSM_SPEC.spsPropellantLoadedKg,
       0
     );
 
-    const dockSnap = engine.step(0.025, {
-      ...IDLE_CISLUNAR_ACTUATOR_COMMAND,
-      dockLm: true,
-    });
+    // Off the adapter, about face, and back onto the drogue
+    const push = (speedMps: number, seconds: number): void => {
+      const { totalMassKg } = engine.getSnapshot(false).state.mass;
+      const thrustN = 1_000;
+      for (let t = 0; t < (speedMps * totalMassKg) / thrustN; t += 0.025) {
+        engine.step(0.025, {
+          ...IDLE_CISLUNAR_ACTUATOR_COMMAND,
+          rcsTranslationCmdBodyN: [0, 0, thrustN],
+        });
+      }
+      for (let t = 0; t < seconds && !engine.getSnapshot(false).cislunar.lmDocked; t += 0.025) {
+        engine.step(0.025, IDLE_CISLUNAR_ACTUATOR_COMMAND);
+      }
+    };
+    push(0.4, 10);
+    expect(engine.getSnapshot(false).cislunar.dockingRangeM).toBeGreaterThan(5);
+    engine.setAttitude(quatMul(engine.getSnapshot(false).state.attitude, [0, 0, 1, 0]));
+    push(0.6, 200);
+    const latched = engine.getSnapshot(false).cislunar;
+    expect(latched.lmDocked).toBe(true);
+    expect(latched.stackConfig).toBe("CSM_FREE_TDE"); // Eagle is still held in the adapter
+    expect(latched.dockingContact).toMatchObject({ captured: true });
+
+    const dockSnap = engine.step(0.025, { ...IDLE_CISLUNAR_ACTUATOR_COMMAND, extractLm: true });
     expect(dockSnap.cislunar.stackConfig).toBe("CSM_LM_DOCKED");
     expect(dockSnap.cislunar.lmDocked).toBe(true);
     expect(dockSnap.companionBodies.map((c) => c.id)).toEqual(["s4b-spent"]);
     expect(dockSnap.state.mass.totalMassKg).toBeLessThan(massBeforeSep - 14_000);
+    const rcsUsedKg = postTli.cislunar.smRcsPropellantKg - dockSnap.cislunar.smRcsPropellantKg;
     expect(dockSnap.state.mass.totalMassKg).toBeCloseTo(
-      CSM_SPEC.dryMassKg + CSM_SPEC.spsPropellantLoadedKg + LM_STACK_MASS_KG,
+      CSM_SPEC.dryMassKg + CSM_SPEC.spsPropellantLoadedKg + LM_STACK_MASS_KG - rcsUsedKg,
       0
     );
 
@@ -165,7 +185,7 @@ describe("Apollo 11 Cislunar 3-Body 6-DOF Physics Engine", () => {
       afterDriftSnap.state.positionEnuM,
       afterDriftSnap.companionBodies[0].positionM
     );
-    expect(s4bDistLater).toBeGreaterThan(s4bDistStart + 50);
+    expect(s4bDistLater).toBeGreaterThan(s4bDistStart + 15); // Springs alone, 0.25 m/s
 
     // 4. A midcourse correction and LOI-1, each targeted from the tracked state
     const track = () => {

@@ -243,11 +243,17 @@ LC_VG:
         DXCH    EXT_VG_HI
         CA      LD_VH1
         MP      P_K1026
-        TS      I_TMP2
+        DXCH    LD_DPH
         CA      LD_VL1
         MP      P_K5210
-        AD      I_TMP2
-        AD      P_ONE                   # Both products were rounded down
+        DAS     LD_DPH                  # Fractions kept in the low word until the sum is whole
+        CA      ZERO
+        TS      I_TMP2
+        CA      P_8192                  # Half a pulse: round to the nearest
+        TS      I_TMP3
+        DCA     I_TMP2
+        DAS     LD_DPH
+        CA      LD_DPH
         TS      I_TMP2
         CA      ZERO
         LXCH    I_TMP2

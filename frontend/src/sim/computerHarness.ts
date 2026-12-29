@@ -107,10 +107,11 @@ export abstract class BaseAgcHarness<
     rom: AgcRomImage,
     createIo: (cpu: AgcCpu) => TInterface,
     dap: AgcDapRecorder,
-    executive: AgcExecutiveMonitor
+    executive: AgcExecutiveMonitor,
+    cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 })
   ) {
     this.rom = rom;
-    this.cpu = new AgcCpu({ traceCapacity: 128, channelWriteCapacity: 64 });
+    this.cpu = cpu;
     this.io = createIo(this.cpu);
     this.dap = dap;
     this.executive = executive;

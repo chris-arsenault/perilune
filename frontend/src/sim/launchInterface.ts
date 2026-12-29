@@ -1,5 +1,5 @@
 /**
- * Hardware I/O wiring between the Block II AGC (`COLOSSUS-249-PERILUNE`) and the
+ * Hardware I/O wiring between the Block II AGC (`COLOSSUS-249`) and the
  * 6-DOF Apollo 11 Saturn V launch vehicle (`SaturnVPhysicsEngine`).
  *
  * Strict Hardware Boundary:
@@ -14,18 +14,30 @@ import {
   AgcChannelIds,
   SATURN_V_STAGES,
   type LaunchVehicleTelemetry,
+  type Mat3,
   type SaturnVStageIndex,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
 import { LAUNCH_ENGINE_BITS, LAUNCH_MODE_BITS, LAUNCH_SCALES } from "../fsw";
-import { clamp, type SaturnVActuatorCommand } from "../physics";
+import type { AgcCpu } from "../agc";
+import { clamp, computeCislunarCmcGimbalAngles, type SaturnVActuatorCommand } from "../physics";
 import { BaseAgcHardwareInterface, decodeSigned7 } from "./agcInterfaceBase";
+import { launchStateEci } from "./instrumentUnit";
 
 export class LaunchVehicleInterface extends BaseAgcHardwareInterface {
   private holdDownReleased = false;
   private towerCleared = false;
+  private gimbalLockWarning = false;
   private activeStage: SaturnVStageIndex = 1;
+
+  constructor(
+    cpu: AgcCpu,
+    /** How the command module's platform is aligned (REF -> ECI). */
+    private readonly platform: () => Mat3
+  ) {
+    super(cpu);
+  }
 
   /** Decode Saturn V actuator & staging commands strictly from AGC output channels `0o06`, `0o12`, `0o14`. */
   public readActuators(): SaturnVActuatorCommand {
@@ -80,14 +92,19 @@ export class LaunchVehicleInterface extends BaseAgcHardwareInterface {
     };
   }
 
-  /** Push IMU PIPA pulses, 72 deg REFSMMAT CDU gimbal angles, and discrete switches to AGC hardware. */
+  /** Push IMU PIPA pulses, the command module platform's CDU angles, and discrete switches to AGC hardware. */
   public pushSensors(
     vehicle: VehicleState6Dof,
     pipaDeltaPulses: Vec3,
     launch?: LaunchVehicleTelemetry
   ): void {
-    // 1. Cycle-stealing PIPA pulses & 15-bit 72 deg Launch REFSMMAT IMU CDU gimbal angles
-    this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
+    // 1. PIPA pulses and CDU angles
+    const { gimbalAnglesRad, gimbalLockWarning } = computeCislunarCmcGimbalAngles(
+      launchStateEci(vehicle).attitudeEci,
+      this.platform()
+    );
+    this.gimbalLockWarning = gimbalLockWarning;
+    this.pushImuCounters({ ...vehicle.imu, gimbalAnglesRad }, pipaDeltaPulses);
 
     // 2. Discrete mode/liftoff/stage flags & RHC counters
     if (launch) {
@@ -95,17 +112,17 @@ export class LaunchVehicleInterface extends BaseAgcHardwareInterface {
       this.towerCleared = launch.towerCleared;
       this.activeStage = launch.activeStage;
     }
-    this.pushDiscretes(vehicle);
+    this.pushDiscretes();
   }
 
   /** Push active-low discrete flags (`CHAN_MODE_FLAGS 0o30`) and RHC counters (`P/Q/R_RHC`). */
-  public pushDiscretes(vehicle: VehicleState6Dof): void {
+  public pushDiscretes(): void {
     let modeWord = 0o77777; // active-low defaults (all unasserted = 1)
 
     if (this.switches.input.engineStop) {
       modeWord &= ~LAUNCH_MODE_BITS.ENG_STOP;
     }
-    if (vehicle.imu.gimbalLockWarning) {
+    if (this.gimbalLockWarning) {
       modeWord &= ~LAUNCH_MODE_BITS.GIMBAL_LOCK;
     }
     if (this.holdDownReleased) {

@@ -249,7 +249,7 @@ describe("SaturnVPhysicsEngine - Liftoff, Gravity, Presets & Sensors", () => {
     expect(orbitInsert.launch.activeStage).toBe(3);
     expect(orbitInsert.launch.interstageAttached).toBe(false);
     expect(orbitInsert.launch.lesAttached).toBe(false);
-    expect(orbitInsert.state.altitudeM).toBeCloseTo(182_000, 0);
+    expect(orbitInsert.state.altitudeM).toBeCloseTo(185_280, 0); // As the flight from the pad has it
   });
 
   it("quantizes specific force into PIPA pulses during burn and emits zero PIPA pulses in vacuum free-fall", () => {

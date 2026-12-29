@@ -72,5 +72,18 @@ export interface LgcUplink {
   };
 }
 
+/** Command uplink to the LVDC: when to relight the S-IVB and how much velocity to gain. */
+export interface LvdcInjectionCommand {
+  readonly kind: "LVDC_INJECTION_COMMAND";
+  readonly tIgnSec: number;
+  readonly deltaVMps: number;
+}
+
 export type GroundMessage =
-  ManeuverPad | NoBurnMessage | InjectionReport | DescentPad | NoDescentMessage | LgcUplink;
+  | ManeuverPad
+  | NoBurnMessage
+  | InjectionReport
+  | LvdcInjectionCommand
+  | DescentPad
+  | NoDescentMessage
+  | LgcUplink;

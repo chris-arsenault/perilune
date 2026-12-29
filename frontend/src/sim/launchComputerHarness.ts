@@ -1,55 +1,54 @@
 /**
- * Block II Apollo Guidance Computer harness for the Apollo 11 Saturn V Launch stage
- * (`COLOSSUS-249-PERILUNE` Program `P11` Earth Orbit Insertion + IGM + TVC DAP).
+ * The Command Module Computer (`COLOSSUS-249`) during launch: `P11` and its backup guidance.
  *
- * Extends `BaseAgcHarness<VehicleState6Dof, SaturnVActuatorCommand, KlumppState, LaunchVehicleInterface, LaunchVehicleTelemetry, void>`.
- * Strictly obeys the hardware boundary:
- * - Pre-flight ground uplink writes initial erasable state ONCE at preset load.
- * - Mid-flight, ZERO writes to AGC erasable memory ever occur.
- * - All downlink readers are strictly read-only telemetry decoders.
+ * It is the same computer the cislunar leg uses. On the pad the ground loads its launch data
+ * once. From there on it navigates by its own platform, and nothing writes its memory.
+ * `loadCheckpoint` sets it up part-way through an ascent, for jump-in presets only.
  */
 
 import { AgcAddr, fromAgc15, fromAgcDP, toAgc15, type AgcCpu } from "../agc";
 import {
   AgcChannelIds,
   APOLLO11_PARKING_ORBIT_ALT_M,
-  EARTH_KSC_FRAME_DESCRIPTOR,
   EARTH_MU,
   EARTH_RADIUS,
-  localEnuToBodyInertial,
   RAD_TO_DEG,
+  ZERO_VEC3,
   type AgcWaitlistEntry,
   type FlightComputerId,
   type GuidancePhase,
   type KlumppState,
   type LaunchVehicleTelemetry,
+  type Mat3,
+  type Quat,
   type SaturnVStageIndex,
-  type SimScenarioPreset,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
 import {
-  buildColossusLaunchRom,
+  buildColossusCislunarRom,
   cduWordToRad,
+  CISLUNAR_EXEC_LIMITS,
+  CISLUNAR_IDLE_LOOP_MCT,
+  CISLUNAR_SUBPHASE,
   LAUNCH_DAP_LAW,
   LAUNCH_ENGINE_BITS,
   LAUNCH_ERASABLE,
-  LAUNCH_EXEC_LIMITS,
-  LAUNCH_IDLE_LOOP_MCT,
   LAUNCH_SCALES,
   launchMetersToAgcPosDP,
   launchMpsToAgcVelDP,
-  radToCduWord,
 } from "../fsw";
 import {
-  cduAnglesToQuat,
   clamp,
+  cmcGimbalAnglesToAttitude,
+  eciToKscEnu,
   getEarthLocalUpUnitEnu,
   LAUNCH_REFSMMAT_TRANSPOSE,
-  mat3MulVec,
-  mat3Transpose,
+  kscEnuToEci,
+  platformAxes,
   vecDot,
   vecNorm,
+  vecSub,
   type SaturnVActuatorCommand,
 } from "../physics";
 import {
@@ -59,9 +58,9 @@ import {
   type AgcWaitlistTimerSpec,
 } from "./agcDownlinkBase";
 import { BaseAgcHarness, type ComputerProgramState } from "./computerHarness";
+import { launchPlatform, launchStateEci } from "./instrumentUnit";
 import { LaunchVehicleInterface } from "./launchInterface";
 
-const LAUNCH_REFSMMAT = mat3Transpose(LAUNCH_REFSMMAT_TRANSPOSE);
 const LAUNCH_X_REF_ENU: Vec3 = [
   LAUNCH_REFSMMAT_TRANSPOSE[0],
   LAUNCH_REFSMMAT_TRANSPOSE[1],
@@ -111,135 +110,87 @@ export function launchStageToPhase(activeStage: number): GuidancePhase {
   }
 }
 
-/**
- * Initialize `COLOSSUS-249-PERILUNE` erasable state vector & staging flags ONCE at preset load
- * (authentic pre-flight ground uplink; never called mid-flight).
- */
-export function uplinkLaunchInitialState(
+/** Where the pad is, and how fast it moves, on inertial axes at liftoff. */
+const padEci = () => kscEnuToEci(ZERO_VEC3, ZERO_VEC3, [1, 0, 0, 0], 0);
+
+/** An attitude on inertial axes, back on the Cape's axes. */
+function eciToKscAttitude(attitudeEci: Quat, { missionTimeSec }: VehicleState6Dof): Quat {
+  return eciToKscEnu(ZERO_VEC3, ZERO_VEC3, attitudeEci, missionTimeSec).attitudeEnu;
+}
+
+/** Pad load: where the pad is, how fast it turns with the Earth, and `P11` selected. */
+function loadPadData(cpu: AgcCpu): void {
+  const { memory } = cpu;
+  const e = memory.erasable;
+  const [vx, vy, vz] = onLaunchAxes(padEci().velocityEciMps);
+  writeVelocity(e, [vx, vy, vz]);
+  e[LAUNCH_ERASABLE.PAD_VX] = toAgc15(Math.round(vx));
+  e[LAUNCH_ERASABLE.PAD_VY] = toAgc15(Math.round(vy));
+  e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
+  e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(1);
+  e[LAUNCH_ERASABLE.SUBPHASE] = toAgc15(CISLUNAR_SUBPHASE.COAST); // Where P11 is left for
+  for (const [verb, noun] of [
+    [LAUNCH_ERASABLE.DISP_VERB, LAUNCH_ERASABLE.DISP_NOUN],
+    [LAUNCH_ERASABLE.DSKY_VERB, LAUNCH_ERASABLE.DSKY_NOUN],
+  ]) {
+    e[verb] = toAgc15(6);
+    e[noun] = toAgc15(62);
+  }
+}
+
+/** A velocity or offset on inertial axes, put on the launch platform's axes. */
+function onLaunchAxes(v: Vec3): Vec3 {
+  const [x, y, z] = platformAxes(launchPlatform());
+  return [vecDot(v, x), vecDot(v, y), vecDot(v, z)];
+}
+
+function writeVelocity(e: AgcCpu["memory"]["erasable"], v: Vec3): void {
+  [LAUNCH_ERASABLE.NAV_VX, LAUNCH_ERASABLE.NAV_VY, LAUNCH_ERASABLE.NAV_VZ].forEach((addr, i) => {
+    [e[addr], e[addr + 1]] = launchMpsToAgcVelDP(v[i]);
+  });
+}
+
+/** `P11` part-way up: navigation and sequencer set from the checkpoint's own state. */
+function loadAscentCheckpoint(
   cpu: AgcCpu,
   vehicle: VehicleState6Dof,
   launch: LaunchVehicleTelemetry
 ): void {
+  loadPadData(cpu);
   const e = cpu.memory.erasable;
-  const writeDP = (addr: number, pair: [number, number]): void => {
-    e[addr] = pair[0];
-    e[addr + 1] = pair[1];
-  };
+  const state = launchStateEci(vehicle);
+  const position = onLaunchAxes(vecSub(state.positionEciM, padEci().positionEciM));
+  [LAUNCH_ERASABLE.NAV_RX, LAUNCH_ERASABLE.NAV_RY, LAUNCH_ERASABLE.NAV_RZ].forEach((addr, i) => {
+    [e[addr], e[addr + 1]] = launchMetersToAgcPosDP(position[i]);
+  });
+  writeVelocity(e, onLaunchAxes(state.velocityEciMps));
 
-  const posRef = mat3MulVec(LAUNCH_REFSMMAT_TRANSPOSE, vehicle.positionEnuM);
-  const velRef = mat3MulVec(LAUNCH_REFSMMAT_TRANSPOSE, vehicle.velocityEnuMps);
-
-  writeDP(LAUNCH_ERASABLE.NAV_RX, launchMetersToAgcPosDP(posRef[0]));
-  writeDP(LAUNCH_ERASABLE.NAV_RY, launchMetersToAgcPosDP(posRef[1]));
-  writeDP(LAUNCH_ERASABLE.NAV_RZ, launchMetersToAgcPosDP(posRef[2]));
-  writeDP(LAUNCH_ERASABLE.NAV_VX, launchMpsToAgcVelDP(velRef[0]));
-  writeDP(LAUNCH_ERASABLE.NAV_VY, launchMpsToAgcVelDP(velRef[1]));
-  writeDP(LAUNCH_ERASABLE.NAV_VZ, launchMpsToAgcVelDP(velRef[2]));
-
-  const alt16 = Math.round(clamp(vehicle.altitudeM / LAUNCH_SCALES.ALT_LSB_M, 0, 16_383));
-  e[LAUNCH_ERASABLE.NAV_ALT_16] = toAgc15(alt16);
-
-  const inertial = localEnuToBodyInertial(
-    vehicle.positionEnuM,
-    vehicle.velocityEnuMps,
-    EARTH_KSC_FRAME_DESCRIPTOR
-  );
-  const localUp = getEarthLocalUpUnitEnu(vehicle.positionEnuM);
-  const viMag = vecNorm(inertial.vInertialMps);
-  const vr = vecDot(inertial.vInertialMps, localUp);
-  const vh = Math.sqrt(Math.max(0, viMag * viMag - vr * vr));
-
-  e[LAUNCH_ERASABLE.NAV_VI] = toAgc15(Math.round(clamp(viMag, 0, 16_383)));
-  e[LAUNCH_ERASABLE.NAV_VR] = toAgc15(Math.round(clamp(vr, -16_383, 16_383)));
-  e[LAUNCH_ERASABLE.NAV_VH] = toAgc15(Math.round(clamp(vh, 0, 16_383)));
-
-  const rMag = Math.hypot(posRef[0], posRef[1], posRef[2] + EARTH_RADIUS);
-  const rhatX = posRef[0] / rMag;
-  const rhatY = posRef[1] / rMag;
-  const rhatZ = (posRef[2] + EARTH_RADIUS) / rMag;
-  e[LAUNCH_ERASABLE.RHAT_X] = toAgc15(Math.round(clamp(rhatX * 16_384, -16_383, 16_383)));
-  e[LAUNCH_ERASABLE.RHAT_Y] = toAgc15(Math.round(clamp(rhatY * 16_384, -16_383, 16_383)));
-  e[LAUNCH_ERASABLE.RHAT_Z] = toAgc15(Math.round(clamp(rhatZ * 16_384, -16_383, 16_383)));
-  e[LAUNCH_ERASABLE.PHI_CDU] = radToCduWord(Math.atan2(rhatX, rhatZ));
-
-  const gLoc = EARTH_MU / (rMag * rMag);
-  e[LAUNCH_ERASABLE.GLOC_1024] = toAgc15(
-    Math.round(clamp(gLoc * LAUNCH_SCALES.ACCEL_LSB_PER_MPS2, 0, 16_383))
-  );
-  const sensedAt = launch.activeStage <= 3 ? Math.max(7.0, launch.axialGLoad * 9.80665) : 0;
-  e[LAUNCH_ERASABLE.AT_1024] = toAgc15(
-    Math.round(clamp(sensedAt * LAUNCH_SCALES.ACCEL_LSB_PER_MPS2, 0, 16_200))
-  );
-
-  // Program P11, V06 N62 display, staging & jettison flags matching preset initial condition
-  const activeStage = launch.activeStage;
-  const metTicks = Math.round(
-    clamp(vehicle.missionTimeSec * LAUNCH_SCALES.MET_TICKS_PER_SEC, 0, 16_000)
-  );
-  const stageStartSec =
-    activeStage === 1 ? 0 : activeStage === 2 ? 162 : activeStage === 3 ? 548 : 700;
-  const stageTicks = Math.max(
-    0,
-    Math.round((vehicle.missionTimeSec - stageStartSec) * LAUNCH_SCALES.MET_TICKS_PER_SEC)
-  );
-
-  e[LAUNCH_ERASABLE.PROG_ID] = toAgc15(11);
+  const { activeStage } = launch;
+  const { missionTimeSec } = vehicle;
+  const ticks = (sec: number) =>
+    toAgc15(Math.round(clamp(sec * LAUNCH_SCALES.MET_TICKS_PER_SEC, 0, 16_000)));
+  const flag = (on: boolean) => toAgc15(on ? 1 : 0);
+  e[LAUNCH_ERASABLE.LIFTOFF] = flag(launch.holdDownReleased);
   e[LAUNCH_ERASABLE.ACTIVE_STAGE] = toAgc15(activeStage);
-  e[LAUNCH_ERASABLE.MET_TICKS] = toAgc15(metTicks);
-  e[LAUNCH_ERASABLE.STAGE_TICKS] = toAgc15(stageTicks);
-  e[LAUNCH_ERASABLE.COAST_TICKS] = toAgc15(0);
-  e[LAUNCH_ERASABLE.TGO_SEC] = toAgc15(
-    activeStage === 4 ? 0 : Math.round(clamp(695 - vehicle.missionTimeSec, 5, 700))
-  );
+  e[LAUNCH_ERASABLE.MET_TICKS] = ticks(missionTimeSec);
+  e[LAUNCH_ERASABLE.STAGE_TICKS] = ticks(missionTimeSec - [0, 162, 548, 700][activeStage - 1]);
+  e[LAUNCH_ERASABLE.CECO_FLG] = flag(launch.centerEngineCutoff);
+  e[LAUNCH_ERASABLE.JETT_INT_FLG] = flag(!launch.interstageAttached);
+  e[LAUNCH_ERASABLE.JETT_LES_FLG] = flag(!launch.lesAttached);
+  e[LAUNCH_ERASABLE.ROLL_DONE] = flag(missionTimeSec >= 20);
 
-  const ignited = activeStage <= 3;
-  const ceco = launch.centerEngineCutoff;
-  const jettInt = !launch.interstageAttached;
-  const jettLes = !launch.lesAttached;
-
-  e[LAUNCH_ERASABLE.ENG_IGN_FLG] = toAgc15(ignited ? 1 : 0);
-  e[LAUNCH_ERASABLE.CECO_FLG] = toAgc15(ceco ? 1 : 0);
-  e[LAUNCH_ERASABLE.JETT_INT_FLG] = toAgc15(jettInt ? 1 : 0);
-  e[LAUNCH_ERASABLE.JETT_LES_FLG] = toAgc15(jettLes ? 1 : 0);
-  e[LAUNCH_ERASABLE.THROT_CMD] = toAgc15(ignited ? LAUNCH_SCALES.THROT_MAX_WORD : 0);
-  e[LAUNCH_ERASABLE.ROLL_DONE] = toAgc15(vehicle.missionTimeSec >= 20 ? 1 : 0);
-
-  // DSKY defaults: PROG 11, VERB 06, NOUN 62 (R1=Vi, R2=Hdot, R3=H in 0.1 km)
-  e[LAUNCH_ERASABLE.DISP_VERB] = toAgc15(6);
-  e[LAUNCH_ERASABLE.DISP_NOUN] = toAgc15(62);
-  e[LAUNCH_ERASABLE.DSKY_VERB] = toAgc15(6);
-  e[LAUNCH_ERASABLE.DSKY_NOUN] = toAgc15(62);
-  e[LAUNCH_ERASABLE.DSKY_R1] = toAgc15(Math.round(clamp(viMag, 0, 16_383)));
-  e[LAUNCH_ERASABLE.DSKY_R2] = toAgc15(Math.round(clamp(vr, -16_383, 16_383)));
-  e[LAUNCH_ERASABLE.DSKY_R3] = toAgc15(Math.round(clamp(vehicle.altitudeM / 100, 0, 16_383)));
-
-  // Align initial DAP attitude commands to initial vehicle attitude (zero initial transient)
-  const [ox, iy, mz] = vehicle.imu.gimbalAnglesRad;
-  const cx = radToCduWord(ox);
-  const cy = radToCduWord(iy);
-  const cz = radToCduWord(mz);
-  e[LAUNCH_ERASABLE.CDUX_CMD] = cx;
-  e[LAUNCH_ERASABLE.CDUY_CMD] = cy;
-  e[LAUNCH_ERASABLE.CDUZ_CMD] = cz;
-  e[LAUNCH_ERASABLE.CDUX_PREV] = cx;
-  e[LAUNCH_ERASABLE.CDUY_PREV] = cy;
-  e[LAUNCH_ERASABLE.CDUZ_PREV] = cz;
-  e[LAUNCH_ERASABLE.DAP_INIT_OK] = toAgc15(1);
-
-  // Pre-seed Channel 0o14 hardware discrete register to match initial stage/ignition state
+  // The booster is already running, on stage and ignition discretes the P11 would have set.
   let ch14 = ((activeStage - 1) << LAUNCH_ENGINE_BITS.STAGE_SHIFT) & LAUNCH_ENGINE_BITS.STAGE_MASK;
-  if (ignited) {
-    ch14 |= LAUNCH_ENGINE_BITS.IGN_BIT | LAUNCH_SCALES.THROT_MAX_WORD;
-  }
-  if (ceco) ch14 |= LAUNCH_ENGINE_BITS.CENTER_CUTOFF_BIT;
-  if (jettInt) ch14 |= LAUNCH_ENGINE_BITS.JETT_INTERSTAGE_BIT;
-  if (jettLes) ch14 |= LAUNCH_ENGINE_BITS.JETT_LES_BIT;
+  if (activeStage <= 3) ch14 |= LAUNCH_ENGINE_BITS.IGN_BIT | LAUNCH_SCALES.THROT_MAX_WORD;
+  if (launch.centerEngineCutoff) ch14 |= LAUNCH_ENGINE_BITS.CENTER_CUTOFF_BIT;
+  if (!launch.interstageAttached) ch14 |= LAUNCH_ENGINE_BITS.JETT_INTERSTAGE_BIT;
+  if (!launch.lesAttached) ch14 |= LAUNCH_ENGINE_BITS.JETT_LES_BIT;
   cpu.setExternalChannel(AgcChannelIds.CHAN_DPS_THROTTLE, ch14);
 }
 
 /**
- * Block II Command Module Computer (CMC) harness executing clean-room
- * `COLOSSUS-249-PERILUNE` for Apollo 11 Saturn V Launch.
+ * The Command Module Computer flying or monitoring the launch. Give it the cislunar leg's
+ * processor and platform to fly on with the same computer.
  */
 export class LaunchComputerHarness extends BaseAgcHarness<
   VehicleState6Dof,
@@ -251,10 +202,13 @@ export class LaunchComputerHarness extends BaseAgcHarness<
 > {
   public readonly computerId: FlightComputerId = "CMC_COLOSSUS";
 
-  constructor() {
+  constructor(
+    cpu?: AgcCpu,
+    private readonly platform: () => Mat3 = launchPlatform
+  ) {
     super(
-      buildColossusLaunchRom(),
-      (cpu) => new LaunchVehicleInterface(cpu),
+      buildColossusCislunarRom(),
+      (own) => new LaunchVehicleInterface(own, platform),
       new AgcDapRecorder({
         // Launch REFSMMAT axes: CDUY = Pitch, CDUX = Yaw, CDUZ = Roll
         axes: {
@@ -289,22 +243,38 @@ export class LaunchComputerHarness extends BaseAgcHarness<
         idleCntAddr: LAUNCH_ERASABLE.IDLE_CNT,
         coreSetsAddr: LAUNCH_ERASABLE.CORE_SETS,
         vacUsedAddr: LAUNCH_ERASABLE.VAC_USED,
-        idleLoopMct: LAUNCH_IDLE_LOOP_MCT,
-        limits: LAUNCH_EXEC_LIMITS,
-      })
+        idleLoopMct: CISLUNAR_IDLE_LOOP_MCT,
+        limits: CISLUNAR_EXEC_LIMITS,
+      }),
+      cpu
     );
   }
 
-  public resetWithUplink(
-    _preset: SimScenarioPreset,
+  /** Switched on at the pad, launch data loaded, its clock counting up to zero at liftoff. */
+  public powerUpOnPad(
     vehicle: VehicleState6Dof,
-    initialDeltaPulses: Vec3,
     launch: LaunchVehicleTelemetry
   ): ComputerProgramState {
-    this.latchedRestartCount = 0;
     this.cpu.loadRom(this.rom);
-    uplinkLaunchInitialState(this.cpu, vehicle, launch);
-    this.io.pushSensors(vehicle, initialDeltaPulses, launch);
+    loadPadData(this.cpu);
+    this.cpu.memory.erasable[AgcAddr.TIME1] = toAgc15(Math.round(vehicle.missionTimeSec * 100));
+    return this.start(vehicle, launch);
+  }
+
+  /** Jump-in checkpoint during ascent. A flight from the pad never calls this. */
+  public loadCheckpoint(
+    vehicle: VehicleState6Dof,
+    launch: LaunchVehicleTelemetry
+  ): ComputerProgramState {
+    this.cpu.loadRom(this.rom);
+    loadAscentCheckpoint(this.cpu, vehicle, launch);
+    this.cpu.runClockOnly(vehicle.missionTimeSec);
+    return this.start(vehicle, launch);
+  }
+
+  private start(vehicle: VehicleState6Dof, launch: LaunchVehicleTelemetry): ComputerProgramState {
+    this.latchedRestartCount = 0;
+    this.io.pushSensors(vehicle, ZERO_VEC3, launch);
     this.cpu.advanceMcts(1_000); // Execute GOJAM + complete DSKYMON + RELINT into EXEC_START
     this.resetTelemetryMonitors();
     return this.readProgramState();
@@ -322,13 +292,13 @@ export class LaunchComputerHarness extends BaseAgcHarness<
     this.io.pushSensors(vehicle, pipaDeltaPulses, launch);
   }
 
-  public pushDiscretes(vehicle: VehicleState6Dof): void {
-    this.io.pushDiscretes(vehicle);
+  public pushDiscretes(): void {
+    this.io.pushDiscretes();
   }
 
   public readProgramState(): ComputerProgramState {
     const e = this.cpu.memory.erasable;
-    const progId = fromAgc15(e[LAUNCH_ERASABLE.PROG_ID]) || 11;
+    const progId = fromAgc15(e[LAUNCH_ERASABLE.PROG_ID]);
     const activeStage = clamp(fromAgc15(e[LAUNCH_ERASABLE.ACTIVE_STAGE]), 1, 4);
     const alarm = e[LAUNCH_ERASABLE.LAST_ALARM] & 0o77777;
     return {
@@ -342,7 +312,7 @@ export class LaunchComputerHarness extends BaseAgcHarness<
   public readGuidance(vehicle: VehicleState6Dof): KlumppState {
     const e = this.cpu.memory.erasable;
     const progRaw = fromAgc15(e[LAUNCH_ERASABLE.PROG_ID]);
-    const program: KlumppState["program"] = progRaw === 15 ? 15 : 11;
+    const program = progRaw;
     const tgoSec = Math.max(0, fromAgc15(e[LAUNCH_ERASABLE.TGO_SEC]));
 
     const localUp = getEarthLocalUpUnitEnu(vehicle.positionEnuM);
@@ -385,7 +355,8 @@ export class LaunchComputerHarness extends BaseAgcHarness<
     const cmdOx = cduWordToRad(e[LAUNCH_ERASABLE.CDUX_CMD]);
     const cmdIy = cduWordToRad(e[LAUNCH_ERASABLE.CDUY_CMD]);
     const cmdMz = cduWordToRad(e[LAUNCH_ERASABLE.CDUZ_CMD]);
-    const commandedAttitude = cduAnglesToQuat([cmdOx, cmdIy, cmdMz], LAUNCH_REFSMMAT);
+    const eci = cmcGimbalAnglesToAttitude([cmdOx, cmdIy, cmdMz], this.platform());
+    const commandedAttitude = eciToKscAttitude(eci, vehicle);
 
     const commandedThrottle = clamp(
       fromAgc15(e[LAUNCH_ERASABLE.THROT_CMD]) / LAUNCH_SCALES.THROT_MAX_WORD,

@@ -93,6 +93,8 @@ describe("Columbia's stick in MANUAL", { timeout: 30_000 }, () => {
       push(sim, { pitchRateCmd: 1 });
       sim.step(12);
       push(sim, { pitchRateCmd: 0 });
+      // LOI-1 is due in one of these. The crew would key it in again, and P40 turn the ship.
+      (sim as unknown as { keyedBurn: null }).keyedBurn = null;
       sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
       expect(rateDegPerSec(sim)[1]).toBeGreaterThan(1);
       const held = sim.step(60);

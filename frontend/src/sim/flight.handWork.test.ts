@@ -192,7 +192,7 @@ describe("somebody at the page with the keyboard", () => {
     setMode(sim, "MANUAL");
     const pad = waitForPad(sim);
     const tIgnSec = pad.tIgnSec + 2_000;
-    press(sim, withoutP40({ ...pad, deltaVMps: 3, tIgnSec }));
+    press(sim, withoutP40({ ...pad, tIgnSec }));
     const titles = until(sim, tIgnSec - 290);
     expect(nowSec(sim)).toBeLessThan(tIgnSec - 200);
     press(sim, SELECT_P40_KEYS);
@@ -206,7 +206,7 @@ describe("somebody at the page with the keyboard", () => {
     setMode(sim, "MANUAL");
     const pad = waitForPad(sim);
     until(sim, pad.tIgnSec + 60);
-    press(sim, withoutP40({ ...pad, deltaVMps: 3, tIgnSec: pad.tIgnSec + 1_500 }));
+    press(sim, withoutP40({ ...pad, tIgnSec: pad.tIgnSec + 1_500 }));
     setMode(sim, "AUTO");
     sim.step(1);
     expect(sim.step(1).timeScale).toBeGreaterThan(64);

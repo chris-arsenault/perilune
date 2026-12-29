@@ -74,7 +74,7 @@ describe("a burn keyed for later than the PAD says", () => {
       const sim = start("TRANSEARTH_COAST");
       const pad = waitForPad(sim, "MCC5");
       const tIgnSec = pad.tIgnSec + lateSec;
-      keyIn(sim, { ...pad, deltaVMps: 3, tIgnSec });
+      keyIn(sim, { ...pad, tIgnSec });
       const seen = flyUntil(sim, tIgnSec + 60);
       expect(seen.get("MCC-5 IGNITION — AJ10-137 SPS")).toBeCloseTo(tIgnSec, -1);
       expect([...seen.keys()]).toContain("MCC-5 COMPLETE");
@@ -89,7 +89,7 @@ describe("a burn keyed for later than the PAD says", () => {
     const seen = flyUntil(sim, pad.tIgnSec + 60);
     expect([...seen.keys()]).toContain("CONTINUING WITHOUT MCC-5");
     const tIgnSec = sim.getSnapshot().vehicle.missionTimeSec + 900;
-    keyIn(sim, { ...pad, deltaVMps: 3, tIgnSec });
+    keyIn(sim, { ...pad, tIgnSec });
     const later = flyUntil(sim, tIgnSec + 60);
     expect(later.get("MCC-5 IGNITION — AJ10-137 SPS")).toBeCloseTo(tIgnSec, -1);
   }, 180_000);
@@ -98,7 +98,7 @@ describe("a burn keyed for later than the PAD says", () => {
     const sim = start("TRANSEARTH_COAST");
     const pad = waitForPad(sim, "MCC5");
     const tooSoonSec = sim.getSnapshot().vehicle.missionTimeSec + 45; // No time to turn the ship
-    keyIn(sim, { ...pad, gyroTorqueDeg: undefined, deltaVMps: 3, tIgnSec: tooSoonSec });
+    keyIn(sim, { ...pad, gyroTorqueDeg: undefined, tIgnSec: tooSoonSec });
     const seen = flyUntil(sim, pad.tIgnSec + 60);
     expect([...seen.keys()]).toContain("CONTINUING WITHOUT MCC-5");
     expect([...seen.keys()]).not.toContain("MCC-5 IGNITION — AJ10-137 SPS");
@@ -129,7 +129,7 @@ describe("a burn keyed for later than the PAD says", () => {
     flyUntil(sim, pad.tIgnSec + 60);
     sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4096 });
     const tIgnSec = sim.getSnapshot().vehicle.missionTimeSec + 5_000;
-    keyIn(sim, { ...pad, gyroTorqueDeg: undefined, deltaVMps: 3, tIgnSec });
+    keyIn(sim, { ...pad, gyroTorqueDeg: undefined, tIgnSec });
     let snap = sim.getSnapshot();
     while (snap.vehicle.missionTimeSec < tIgnSec + 60) {
       sim.handleCommand({ type: "SET_TIME_SCALE", timeScale: 4096 });
@@ -153,7 +153,7 @@ describe("a burn keyed for later than the PAD says", () => {
       expect(turnedSec).toBeGreaterThan(pad.tIgnSec + 40);
       const gap = flyUntil(sim, turnedSec + 60);
       const tIgnSec = turnedSec + 400;
-      keyIn(sim, { ...pad, gyroTorqueDeg: undefined, deltaVMps: 3, tIgnSec });
+      keyIn(sim, { ...pad, gyroTorqueDeg: undefined, tIgnSec });
       const titles = [...seen.keys(), ...gap.keys(), ...flyUntil(sim, tIgnSec + 60).keys()];
       expect(titles).toContain("MCC-5 COMPLETE");
       expect(titles).not.toContain("CONTINUING WITHOUT MCC-5");

@@ -4,5 +4,6 @@
  */
 export * from "./checkpoints";
 export * from "./flightPlan";
+export * from "./launchTargets";
 export * from "./missionControl";
 export type { TrajectoryState } from "./propagation";

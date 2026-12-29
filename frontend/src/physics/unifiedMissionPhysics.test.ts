@@ -15,12 +15,8 @@ import {
   type Quat,
   type Vec3,
 } from "../contracts";
-import {
-  LVDC_ROLL_TORQUE_FULL_SCALE_NM,
-  SaturnVLvdc,
-  type LvdcLaunchCommand,
-  type LvdcLaunchSensors,
-} from "../lvdc";
+import { LVDC_ROLL_TORQUE_FULL_SCALE_NM, type LvdcLaunchCommand } from "../lvdc";
+import { InstrumentUnit } from "../sim/instrumentUnit";
 import { CislunarPhysicsEngine } from "./cislunarPhysics";
 import { columbiaAt } from "../mission-control";
 import {
@@ -67,23 +63,6 @@ function lvdcToSaturnVActuator(cmd: LvdcLaunchCommand, snap: LvdcSnapshot): Satu
     gimbalPitchRad: cmd.gimbalPitchRad,
     gimbalYawRad: cmd.gimbalYawRad,
     rollTorqueCmd: rollNorm,
-  };
-}
-
-function buildLaunchSensors(step: SaturnVStepResult): LvdcLaunchSensors {
-  return {
-    missionTimeSec: step.state.missionTimeSec,
-    activeStage: step.launch.activeStage,
-    stagePropellantKg: step.launch.stagePropellantKg,
-    stagePropellantPct: step.launch.stagePropellantPct,
-    attitude: step.state.attitude,
-    angularVelocityBodyRadPerSec: step.state.angularVelocityBodyRadPerSec,
-    sensedSpecificForceBodyMps2: step.state.imu.sensedAccelBodyMps2,
-    holdDownReleased: step.launch.holdDownReleased,
-    interstageAttached: step.launch.interstageAttached,
-    lesAttached: step.launch.lesAttached,
-    centerEngineCutoff: step.launch.centerEngineCutoff,
-    engineStopDiscrete: false,
   };
 }
 
@@ -142,25 +121,28 @@ describe("Saturn V launch and the handoffs between frames", () => {
     expect(propTree.lmDpsOxKg).toBe(LM5_DPS_OXIDIZER_INITIAL_KG);
 
     // -----------------------------------------------------------------------
-    // LEG 1: Saturn V Launch on LC-39A (T+0) flown closed-loop by SaturnVLvdc -> SECO-1
+    // LEG 1: Saturn V Launch on LC-39A (T+0) flown closed-loop by the LVDC -> SECO-1
     // -----------------------------------------------------------------------
     const launchPreset: LaunchScenarioPreset = "LAUNCH_FULL";
     const saturnV = new SaturnVPhysicsEngine(launchPreset);
     let launchStep = saturnV.getSnapshot();
-    const lvdc = new SaturnVLvdc();
-    lvdc.resetForLaunch(
-      launchPreset,
-      launchStep.state.positionEnuM,
-      launchStep.state.velocityEnuMps,
-      launchStep.launch.activeStage
-    );
+    const unit = new InstrumentUnit();
+    unit.prepareForLaunch(launchStep.state);
 
     const launchDt = 0.05;
     let secoStep: SaturnVStepResult | null = null;
     for (let i = 0; i < Math.round(780 / launchDt); i++) {
-      const cmd = lvdc.stepLaunch(launchDt, buildLaunchSensors(launchStep), "LVDC_PRIMARY");
-      const lvdcSnap = lvdc.getSnapshot("LVDC_PRIMARY");
+      const { missionTimeSec } = launchStep.state;
+      const cmd = unit.stepLaunch(
+        launchDt,
+        missionTimeSec,
+        launchStep.launch,
+        false,
+        "LVDC_PRIMARY"
+      );
+      const lvdcSnap = unit.getSnapshot("LVDC_PRIMARY");
       launchStep = saturnV.step(launchDt, lvdcToSaturnVActuator(cmd, lvdcSnap));
+      unit.senseLaunch(launchDt, launchStep.state);
       if (launchStep.launch.activeStage === 4 && secoStep === null) {
         secoStep = launchStep;
         break;

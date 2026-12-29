@@ -22,6 +22,7 @@ export * from "./reentryPhysics";
 export * from "./rendezvousTargeting";
 export * from "./saturnVPhysics";
 export * from "./sensors";
+export * from "./st124m";
 export * from "./teiTargeting";
 export * from "./terrain";
 export * from "./unifiedMissionPhysics";

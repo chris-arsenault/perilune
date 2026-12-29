@@ -201,6 +201,10 @@ export class MissionControl {
     if (this.#answered.has(burn)) return;
     this.#answered.add(burn);
     const plan = solve();
+    if (plan && burn === "TLI") {
+      const { tIgnSec, deltaVMps } = plan;
+      this.#transmit({ kind: "LVDC_INJECTION_COMMAND", tIgnSec, deltaVMps }, now);
+    }
     this.#transmit(plan ? writePad(burn, plan, this.#platform) : { kind: "NO_BURN", burn }, now);
   }
 }

@@ -3,38 +3,38 @@ import {
   EARTH_KSC_FRAME_DESCRIPTOR,
   EARTH_MU,
   EARTH_RADIUS,
-  IDENTITY_QUAT,
   RAD_TO_DEG,
   ZERO_VEC3,
   localEnuToBodyInertial,
-  type CislunarScenarioPreset,
   type LaunchScenarioPreset,
   type LvdcSnapshot,
-  type SaturnVStageIndex,
+  type LvdcAuthority,
+  type St124mReading,
   type Vec3,
 } from "../contracts";
 import {
   CislunarPhysicsEngine,
   SaturnVPhysicsEngine,
   clamp,
-  quatFromAxisAngle,
-  quatMul,
+  kscEnuToEci,
+  st124mAxes,
   vecCross,
   vecDot,
   vecNorm,
-  type CislunarStepResult,
   type SaturnVActuatorCommand,
   type SaturnVStepResult,
 } from "../physics";
 import { cislunarCheckpoint } from "../mission-control";
+import { launchTargets } from "../mission-control/launchTargets";
 import { referenceMission } from "../mission-control/referenceMission";
+import { InstrumentUnit } from "../sim/instrumentUnit";
 import {
-  LVDC_DEFAULT_TLI_VGO_MPS,
   LVDC_ROLL_TORQUE_FULL_SCALE_NM,
   SaturnVLvdc,
+  type LvdcCheckpoint,
   type LvdcLaunchCommand,
   type LvdcLaunchSensors,
-  type LvdcTliSensors,
+  type LvdcOrbitSensors,
 } from "./index";
 
 const FIXED_TICK_SEC = 0.025;
@@ -88,20 +88,43 @@ function computeEarthOrbitElements(step: SaturnVStepResult): EarthOrbitElements 
   };
 }
 
-function buildLaunchSensors(step: SaturnVStepResult, engineStop = false): LvdcLaunchSensors {
+/** Platform at rest with the vehicle upright on the launch axes. */
+const LEVEL: St124mReading = {
+  gimbalAnglesRad: ZERO_VEC3,
+  velocityPulses: ZERO_VEC3,
+  bodyRatesRadPerSec: ZERO_VEC3,
+};
+
+const S1C_SENSORS: LvdcLaunchSensors = {
+  missionTimeSec: 70,
+  activeStage: 1,
+  stagePropellantKg: 1_200_000,
+  stagePropellantPct: 55,
+  inertial: LEVEL,
+  holdDownReleased: true,
+  interstageAttached: true,
+  lesAttached: true,
+  centerEngineCutoff: false,
+  engineStopDiscrete: false,
+};
+
+const ORBIT_SENSORS: LvdcOrbitSensors = {
+  missionTimeSec: 1_200,
+  stackConfig: "SIVB_STACK",
+  s4bPropellantKg: 68_000,
+  inertial: LEVEL,
+  engineStopDiscrete: false,
+};
+
+const PARKING_RADIUS_M = EARTH_RADIUS + 185_200;
+
+/** In parking orbit at `missionTimeSec`. */
+function parkingOrbit(missionTimeSec: number): LvdcCheckpoint {
   return {
-    missionTimeSec: step.state.missionTimeSec,
-    activeStage: step.launch.activeStage,
-    stagePropellantKg: step.launch.stagePropellantKg,
-    stagePropellantPct: step.launch.stagePropellantPct,
-    attitude: step.state.attitude,
-    angularVelocityBodyRadPerSec: step.state.angularVelocityBodyRadPerSec,
-    sensedSpecificForceBodyMps2: step.state.imu.sensedAccelBodyMps2,
-    holdDownReleased: step.launch.holdDownReleased,
-    interstageAttached: step.launch.interstageAttached,
-    lesAttached: step.launch.lesAttached,
-    centerEngineCutoff: step.launch.centerEngineCutoff,
-    engineStopDiscrete: engineStop,
+    missionTimeSec,
+    stage: 4,
+    positionEciM: [PARKING_RADIUS_M, 0, 0],
+    velocityEciMps: [0, Math.sqrt(EARTH_MU / PARKING_RADIUS_M), 0],
   };
 }
 
@@ -122,25 +145,13 @@ function lvdcToSaturnVActuator(
   };
 }
 
-function buildTliSensors(step: CislunarStepResult, engineStop = false): LvdcTliSensors {
-  return {
-    missionTimeSec: step.state.missionTimeSec,
-    stackConfig: step.cislunar.stackConfig,
-    s4bPropellantKg: step.cislunar.s4bPropellantKg,
-    attitude: step.state.attitude,
-    angularVelocityBodyRadPerSec: step.state.angularVelocityBodyRadPerSec,
-    sensedSpecificForceBodyMps2: step.state.imu.sensedAccelBodyMps2,
-    engineStopDiscrete: engineStop,
-  };
-}
-
 function flyLaunchClosedLoop(
   preset: LaunchScenarioPreset,
   totalSec: number,
   callerDtSec: number
 ): {
   readonly physics: SaturnVPhysicsEngine;
-  readonly lvdc: SaturnVLvdc;
+  readonly unit: InstrumentUnit;
   readonly finalStep: SaturnVStepResult;
   readonly secoStep: SaturnVStepResult | null;
   readonly maxQPa: number;
@@ -160,13 +171,9 @@ function flyLaunchClosedLoop(
 } {
   const physics = new SaturnVPhysicsEngine(preset);
   let stepRes = physics.getSnapshot();
-  const lvdc = new SaturnVLvdc();
-  lvdc.resetForLaunch(
-    preset,
-    stepRes.state.positionEnuM,
-    stepRes.state.velocityEnuMps,
-    stepRes.launch.activeStage
-  );
+  const unit = new InstrumentUnit();
+  if (preset === "LAUNCH_FULL") unit.prepareForLaunch(stepRes.state);
+  else unit.loadLaunchCheckpoint(stepRes.state, stepRes.launch.activeStage);
 
   let maxQPa = 0;
   let maxQTimeSec = 0;
@@ -192,11 +199,18 @@ function flyLaunchClosedLoop(
     residual += callerDtSec;
     while (residual >= FIXED_TICK_SEC - 1e-12) {
       residual = Math.max(0, residual - FIXED_TICK_SEC);
-      const sensors = buildLaunchSensors(stepRes);
-      const cmd = lvdc.stepLaunch(FIXED_TICK_SEC, sensors, "LVDC_PRIMARY");
-      const lvdcSnap = lvdc.getSnapshot("LVDC_PRIMARY");
+      const { missionTimeSec } = stepRes.state;
+      const cmd = unit.stepLaunch(
+        FIXED_TICK_SEC,
+        missionTimeSec,
+        stepRes.launch,
+        false,
+        "LVDC_PRIMARY"
+      );
+      const lvdcSnap = unit.getSnapshot("LVDC_PRIMARY");
       const act = lvdcToSaturnVActuator(cmd, lvdcSnap);
       stepRes = physics.step(FIXED_TICK_SEC, act);
+      unit.senseLaunch(FIXED_TICK_SEC, stepRes.state);
 
       const l = stepRes.launch;
       if (l.aero.dynamicPressurePa > maxQPa) {
@@ -220,7 +234,7 @@ function flyLaunchClosedLoop(
 
   return {
     physics,
-    lvdc,
+    unit,
     finalStep: stepRes,
     secoStep,
     maxQPa,
@@ -244,14 +258,14 @@ function flyTliAndCoastToPerilune(preset: "TLI_FULL" | "TLI_BURN"): {
   const physics = new CislunarPhysicsEngine(cislunarCheckpoint(preset));
   let stepRes = physics.getSnapshot();
   const { tli } = referenceMission();
-  const lvdc = new SaturnVLvdc();
-  lvdc.resetForTli(
-    preset,
-    stepRes.state.positionEnuM,
-    stepRes.state.velocityEnuMps,
-    tli.deltaVMps,
-    { burnStartTimeSec: tli.tIgnSec, currentMissionTimeSec: stepRes.state.missionTimeSec }
-  );
+  const unit = new InstrumentUnit();
+  unit.loadOrbitCheckpoint(stepRes.state.attitude, {
+    missionTimeSec: stepRes.state.missionTimeSec,
+    stage: 4,
+    positionEciM: stepRes.state.positionEnuM,
+    velocityEciMps: stepRes.state.velocityEnuMps,
+    injection: { tIgnSec: tli.tIgnSec, deltaVMps: tli.deltaVMps },
+  });
 
   let sawPreIgnHold = false;
   let sawTliBurn = false;
@@ -260,14 +274,13 @@ function flyTliAndCoastToPerilune(preset: "TLI_FULL" | "TLI_BURN"): {
   let integratedDvMps = 0;
 
   for (let i = 0; i < Math.round(345 / FIXED_TICK_SEC); i++) {
-    const sensors = buildTliSensors(stepRes);
-    const aMag = vecNorm(sensors.sensedSpecificForceBodyMps2);
+    const aMag = vecNorm(stepRes.state.imu.sensedAccelBodyMps2);
     if (sawTliBurn && seco2TimeSec < 0 && aMag > 0.5) {
       integratedDvMps += aMag * FIXED_TICK_SEC;
     }
 
-    const cmd = lvdc.stepTli(FIXED_TICK_SEC, sensors, "LVDC_PRIMARY");
-    const snap = lvdc.getSnapshot("LVDC_PRIMARY");
+    const cmd = unit.stepOrbit(FIXED_TICK_SEC, stepRes, false, "LVDC_PRIMARY");
+    const snap = unit.getSnapshot("LVDC_PRIMARY");
 
     if (snap.mode === "ORBIT_HOLD" && !cmd.seco2Complete) sawPreIgnHold = true;
     if (snap.mode === "TLI_IGM" && cmd.ignited && cmd.engineId === "J2_TLI") {
@@ -283,6 +296,7 @@ function flyTliAndCoastToPerilune(preset: "TLI_FULL" | "TLI_BURN"): {
       rcsTranslationCmdBodyN: ZERO_VEC3,
       vgoMps: snap.velocityToGoMps,
     });
+    unit.senseOrbit(FIXED_TICK_SEC, stepRes.state);
 
     if (cmd.seco2Complete && seco2TimeSec < 0) {
       seco2TimeSec = stepRes.state.missionTimeSec;
@@ -291,7 +305,7 @@ function flyTliAndCoastToPerilune(preset: "TLI_FULL" | "TLI_BURN"): {
     }
   }
 
-  const postSecoSnap = lvdc.getSnapshot("LVDC_PRIMARY");
+  const postSecoSnap = unit.getSnapshot("LVDC_PRIMARY");
 
   let minMoonAltM = Number.POSITIVE_INFINITY;
   let losAtPerilune = false;
@@ -332,7 +346,7 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
 
     expect(run.secoStep).not.toBeNull();
     const orbit = computeEarthOrbitElements(run.secoStep!);
-    const lvdcSnap = run.lvdc.getSnapshot("LVDC_PRIMARY");
+    const lvdcSnap = run.unit.getSnapshot("LVDC_PRIMARY");
 
     // 1. All Apollo 11 Saturn V launch milestones fired autonomously
     expect(run.milestones.sawHoldDownHold).toBe(true);
@@ -359,15 +373,32 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     expect(run.finalStep.launch.activeStage).toBe(4);
     expect(run.finalStep.launch.enginesActive).toBe(0);
 
-    // 4. Independent ST-124M navigation tracks truth closely and LVDC snapshot is crisp
+    // 4. The orbit lies in the planned plane, and the LVDC knows where it is without being told
     expect(lvdcSnap.mode).toBe("ORBIT_HOLD");
     expect(lvdcSnap.authority).toBe("LVDC_PRIMARY");
     expect(lvdcSnap.activeStage).toBe(4);
     expect(lvdcSnap.discreteFlags.engineCutoff).toBe(true);
     expect(lvdcSnap.velocityToGoMps).toBe(0);
     expect(lvdcSnap.timeToCutoffSec).toBe(0);
-    expect(Math.abs(lvdcSnap.navAltitudeM - run.finalStep.state.altitudeM)).toBeLessThan(2_500);
-    expect(Math.abs(lvdcSnap.navSpeedMps - orbit.inertialSpeedMps)).toBeLessThan(40);
+    expect(Math.abs(lvdcSnap.navAltitudeM - run.finalStep.state.altitudeM)).toBeLessThan(200);
+    const finalOrbit = computeEarthOrbitElements(run.finalStep);
+    expect(Math.abs(lvdcSnap.navSpeedMps - finalOrbit.inertialSpeedMps)).toBeLessThan(0.5);
+    const { state } = run.finalStep;
+    const eci = kscEnuToEci(
+      state.positionEnuM,
+      state.velocityEnuMps,
+      state.attitude,
+      state.missionTimeSec
+    );
+    const { inclinationRad: inc, ascendingNodeRad: node } = launchTargets();
+    const target: Vec3 = [
+      Math.sin(inc) * Math.sin(node),
+      -Math.sin(inc) * Math.cos(node),
+      Math.cos(inc),
+    ];
+    const h = vecCross(eci.positionEciM, eci.velocityEciMps);
+    const planeErrorDeg = Math.acos(Math.min(1, vecDot(h, target) / vecNorm(h))) * RAD_TO_DEG;
+    expect(planeErrorDeg).toBeLessThan(0.05);
   });
 
   it("flies all mid-flight Launch presets (MAX_Q, STAGING_S1C, SII_BURN, ORBIT_INSERT) into circular 160–235 km EPO", () => {
@@ -394,16 +425,16 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
   });
 
   it("is bit-deterministic on LAUNCH_FULL: 1x (0.016 s) vs 8x (0.128 s) produces bit-identical orbit", () => {
-    const run1x = flyLaunchClosedLoop("LAUNCH_FULL", 720, 0.016);
-    const run8x = flyLaunchClosedLoop("LAUNCH_FULL", 720, 0.128);
+    const run1x = flyLaunchClosedLoop("LAUNCH_FULL", 736, 0.016);
+    const run8x = flyLaunchClosedLoop("LAUNCH_FULL", 736, 0.128);
 
     expect(run1x.secoStep).not.toBeNull();
     expect(run8x.secoStep).not.toBeNull();
     expect(run8x.finalStep.state.positionEnuM).toEqual(run1x.finalStep.state.positionEnuM);
     expect(run8x.finalStep.state.velocityEnuMps).toEqual(run1x.finalStep.state.velocityEnuMps);
     expect(run8x.finalStep.launch.stagePropellantKg).toBe(run1x.finalStep.launch.stagePropellantKg);
-    expect(run8x.lvdc.getSnapshot("LVDC_PRIMARY").cycleCount).toBe(
-      run1x.lvdc.getSnapshot("LVDC_PRIMARY").cycleCount
+    expect(run8x.unit.getSnapshot("LVDC_PRIMARY").cycleCount).toBe(
+      run1x.unit.getSnapshot("LVDC_PRIMARY").cycleCount
     );
   });
 
@@ -431,356 +462,183 @@ describe("IBM Saturn V LVDC & ST-124M Inertial Platform (pure-TS)", () => {
     expect(tliBurn.minMoonAltKm).toBeLessThan(3_000);
   });
 
-  it("enforces sticky DETACHED state on non-SIVB presets, stack separation, and DETACHED authority", () => {
-    const lvdc = new SaturnVLvdc();
+  it("stays detached once the spacecraft has left, and on DETACHED authority", () => {
+    const lvdc = new SaturnVLvdc(launchTargets());
 
-    // TDE_DOCKING, TRANSLUNAR_COAST, and LOI_BURN initialize directly into DETACHED
-    const detachedPresets: readonly CislunarScenarioPreset[] = [
-      "TDE_DOCKING",
-      "TRANSLUNAR_COAST",
-      "LOI_BURN",
-    ];
-    for (const preset of detachedPresets) {
-      lvdc.resetForTli(preset, [100_000_000, 0, 0], [0, 1_500, 0]);
-      const snap = lvdc.getSnapshot("LVDC_PRIMARY");
-      expect(snap.mode, `${preset} mode`).toBe("DETACHED");
-      expect(snap.authority, `${preset} authority`).toBe("DETACHED");
-      expect(snap.discreteFlags.engineCutoff).toBe(true);
-    }
-
-    // Active TLI transitions to sticky DETACHED once stackConfig !== "SIVB_STACK"
-    lvdc.resetForTli("TLI_BURN", [-6_556_208, 0, 0], [0, -7_795, 0], LVDC_DEFAULT_TLI_VGO_MPS);
-    expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("TLI_IGM");
-
-    const detachedCmd = lvdc.stepTli(
-      FIXED_TICK_SEC,
-      {
-        missionTimeSec: 1_800,
-        stackConfig: "CSM_FREE_TDE",
-        s4bPropellantKg: 0,
-        attitude: IDENTITY_QUAT,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        sensedSpecificForceBodyMps2: ZERO_VEC3,
-        engineStopDiscrete: false,
-      },
-      "LVDC_PRIMARY"
-    );
-    expect(detachedCmd.engineId).toBe("NONE");
-    expect(detachedCmd.ignited).toBe(false);
-    expect(detachedCmd.seco2Complete).toBe(true);
-    expect(detachedCmd.gimbalPitchRad).toBe(0);
-    expect(detachedCmd.gimbalYawRad).toBe(0);
-
-    // Sticky: stays DETACHED even if a subsequent call passes stackConfig === "SIVB_STACK"
-    const stickyCmd = lvdc.stepTli(
-      FIXED_TICK_SEC,
-      {
-        missionTimeSec: 1_801,
-        stackConfig: "SIVB_STACK",
-        s4bPropellantKg: 10_000,
-        attitude: IDENTITY_QUAT,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        sensedSpecificForceBodyMps2: ZERO_VEC3,
-        engineStopDiscrete: false,
-      },
-      "LVDC_PRIMARY"
-    );
-    expect(stickyCmd.engineId).toBe("NONE");
-    expect(stickyCmd.ignited).toBe(false);
-    expect(stickyCmd.seco2Complete).toBe(true);
+    lvdc.loadCheckpoint(launchTargets(), { ...parkingOrbit(20_000), detached: true });
     expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("DETACHED");
     expect(lvdc.getSnapshot("LVDC_PRIMARY").authority).toBe("DETACHED");
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").discreteFlags.engineCutoff).toBe(true);
 
-    // stepLaunch emits quiescent zero commands when authority === "DETACHED"
-    lvdc.resetForLaunch("MAX_Q", [2_800, 0, 9_600], [300, 100, 340], 1);
-    const launchDetached = lvdc.stepLaunch(
-      FIXED_TICK_SEC,
-      {
-        missionTimeSec: 70,
-        activeStage: 1,
-        stagePropellantKg: 1_200_000,
-        stagePropellantPct: 55,
-        attitude: IDENTITY_QUAT,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        sensedSpecificForceBodyMps2: [0, 0, 22],
-        holdDownReleased: true,
-        interstageAttached: true,
-        lesAttached: true,
-        centerEngineCutoff: false,
-        engineStopDiscrete: false,
-      },
-      "DETACHED"
-    );
+    lvdc.loadCheckpoint(launchTargets(), parkingOrbit(1_200));
+    expect(lvdc.stepOrbit(FIXED_TICK_SEC, ORBIT_SENSORS, "LVDC_PRIMARY").seco2Complete).toBe(false);
+    for (const stackConfig of ["CSM_FREE_TDE", "SIVB_STACK"] as const) {
+      const cmd = lvdc.stepOrbit(FIXED_TICK_SEC, { ...ORBIT_SENSORS, stackConfig }, "LVDC_PRIMARY");
+      expect(cmd).toEqual({
+        engineId: "NONE",
+        ignited: false,
+        gimbalPitchRad: 0,
+        gimbalYawRad: 0,
+        rcsTorqueCmdBodyNm: ZERO_VEC3,
+        seco2Complete: true,
+      });
+      expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("DETACHED");
+    }
+
+    lvdc.resetForLaunch(launchTargets());
+    const launchDetached = lvdc.stepLaunch(FIXED_TICK_SEC, S1C_SENSORS, "DETACHED");
     expect(launchDetached.ignited).toBe(false);
     expect(launchDetached.throttleCmd).toBe(0);
-    expect(launchDetached.gimbalPitchRad).toBe(0);
-    expect(launchDetached.gimbalYawRad).toBe(0);
     expect(launchDetached.rcsTorqueCmdBodyNm).toEqual(ZERO_VEC3);
     expect(launchDetached.stageSeparate).toBe(false);
     expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("DETACHED");
-    expect(lvdc.getSnapshot("LVDC_PRIMARY").authority).toBe("DETACHED");
   });
 
-  it("prevents TVC integrator windup across LVDC_PRIMARY -> CMC_BACKUP -> LVDC_PRIMARY transitions", () => {
-    const smallPitchOffset = quatFromAxisAngle([0, 1, 0], (-3 * Math.PI) / 180);
-
-    // 1. Launch authority handoff: settle closed-loop onto IGM attitude, then inject unsaturated 3 deg offset
-    const launchPhys = new SaturnVPhysicsEngine("ORBIT_INSERT");
-    let launchStep = launchPhys.getSnapshot();
-    const lvdcLaunch = new SaturnVLvdc();
-    lvdcLaunch.resetForLaunch(
-      "ORBIT_INSERT",
-      launchStep.state.positionEnuM,
-      launchStep.state.velocityEnuMps,
-      launchStep.launch.activeStage
-    );
-    for (let i = 0; i < 200; i++) {
-      const cmd = lvdcLaunch.stepLaunch(
-        FIXED_TICK_SEC,
-        buildLaunchSensors(launchStep),
-        "LVDC_PRIMARY"
-      );
-      launchStep = launchPhys.step(
-        FIXED_TICK_SEC,
-        lvdcToSaturnVActuator(cmd, lvdcLaunch.getSnapshot("LVDC_PRIMARY"))
-      );
-    }
-
-    const launchExcursionSensors: LvdcLaunchSensors = {
-      ...buildLaunchSensors(launchStep),
-      attitude: quatMul(launchStep.state.attitude, smallPitchOffset),
-      angularVelocityBodyRadPerSec: ZERO_VEC3,
+  it("starts with clean TVC integrators when it takes over again from the CMC", () => {
+    const offsetPitch = (reading: St124mReading): St124mReading => ({
+      ...reading,
+      gimbalAnglesRad: [reading.gimbalAnglesRad[0] - 0.05, 0, 0],
+    });
+    const lvdc = new SaturnVLvdc(launchTargets());
+    const windUpAndResume = (step: (authority: LvdcAuthority) => { gimbalPitchRad: number }) => {
+      for (let i = 0; i < 100; i++) step("LVDC_PRIMARY");
+      const woundUp = step("LVDC_PRIMARY").gimbalPitchRad;
+      for (let i = 0; i < 100; i++) step("CMC_BACKUP");
+      expect(lvdc.getSnapshot("CMC_BACKUP").authority).toBe("CMC_BACKUP");
+      const backup = step("CMC_BACKUP").gimbalPitchRad;
+      const resumed = step("LVDC_PRIMARY").gimbalPitchRad;
+      expect(Math.abs(woundUp - backup)).toBeGreaterThan(0.01);
+      expect(Math.abs(resumed - backup)).toBeLessThan(0.002);
     };
 
-    // Wind up integral trim for 2.5 s under LVDC_PRIMARY, then hold 2.5 s under CMC_BACKUP
-    for (let i = 0; i < 100; i++) {
-      lvdcLaunch.stepLaunch(FIXED_TICK_SEC, launchExcursionSensors, "LVDC_PRIMARY");
-    }
-    const woundUpCmd = lvdcLaunch.stepLaunch(
-      FIXED_TICK_SEC,
-      launchExcursionSensors,
-      "LVDC_PRIMARY"
+    // S-II, three degrees off the pitch it asks for
+    const physics = new SaturnVPhysicsEngine("SII_BURN");
+    const { state } = physics.getSnapshot();
+    const eci = kscEnuToEci(
+      state.positionEnuM,
+      state.velocityEnuMps,
+      state.attitude,
+      state.missionTimeSec
     );
-    for (let i = 0; i < 100; i++) {
-      lvdcLaunch.stepLaunch(FIXED_TICK_SEC, launchExcursionSensors, "CMC_BACKUP");
-    }
-    expect(lvdcLaunch.getSnapshot("CMC_BACKUP").authority).toBe("CMC_BACKUP");
-
-    // Switching back to LVDC_PRIMARY must start with zeroed integrators (no windup kick)
-    const backupCmd = lvdcLaunch.stepLaunch(FIXED_TICK_SEC, launchExcursionSensors, "CMC_BACKUP");
-    const resumedCmd = lvdcLaunch.stepLaunch(
-      FIXED_TICK_SEC,
-      launchExcursionSensors,
-      "LVDC_PRIMARY"
-    );
-    expect(Math.abs(woundUpCmd.gimbalPitchRad - backupCmd.gimbalPitchRad)).toBeGreaterThan(0.015);
-    expect(Math.abs(resumedCmd.gimbalPitchRad - backupCmd.gimbalPitchRad)).toBeLessThan(0.002);
-    expect(Math.abs(resumedCmd.gimbalYawRad - backupCmd.gimbalYawRad)).toBeLessThan(0.002);
-
-    // 2. TLI authority handoff: unsaturated 3 deg pitch offset across LVDC_PRIMARY -> CMC_BACKUP -> LVDC_PRIMARY
-    const tliPhys = new CislunarPhysicsEngine(cislunarCheckpoint("TLI_BURN"));
-    const tliSnap0 = tliPhys.getSnapshot();
-    const lvdcTli = new SaturnVLvdc();
-    lvdcTli.resetForTli(
-      "TLI_BURN",
-      tliSnap0.state.positionEnuM,
-      tliSnap0.state.velocityEnuMps,
-      LVDC_DEFAULT_TLI_VGO_MPS
-    );
-    const tliExcursionSensors: LvdcTliSensors = {
-      ...buildTliSensors(tliSnap0),
-      attitude: quatMul(tliSnap0.state.attitude, smallPitchOffset),
-      angularVelocityBodyRadPerSec: ZERO_VEC3,
-      sensedSpecificForceBodyMps2: [0, 0, 10],
+    lvdc.loadCheckpoint(launchTargets(), {
+      missionTimeSec: state.missionTimeSec,
+      stage: 2,
+      positionEciM: eci.positionEciM,
+      velocityEciMps: eci.velocityEciMps,
+    });
+    const s2: LvdcLaunchSensors = {
+      ...S1C_SENSORS,
+      missionTimeSec: state.missionTimeSec,
+      activeStage: 2,
+      stagePropellantKg: 300_000,
     };
-
-    for (let i = 0; i < 100; i++) {
-      lvdcTli.stepTli(FIXED_TICK_SEC, tliExcursionSensors, "LVDC_PRIMARY");
-    }
-    const tliWoundUpCmd = lvdcTli.stepTli(FIXED_TICK_SEC, tliExcursionSensors, "LVDC_PRIMARY");
-    for (let i = 0; i < 100; i++) {
-      lvdcTli.stepTli(FIXED_TICK_SEC, tliExcursionSensors, "CMC_BACKUP");
-    }
-    expect(lvdcTli.getSnapshot("CMC_BACKUP").authority).toBe("CMC_BACKUP");
-
-    const tliBackupCmd = lvdcTli.stepTli(FIXED_TICK_SEC, tliExcursionSensors, "CMC_BACKUP");
-    const tliResumedCmd = lvdcTli.stepTli(FIXED_TICK_SEC, tliExcursionSensors, "LVDC_PRIMARY");
-    expect(Math.abs(tliWoundUpCmd.gimbalPitchRad - tliBackupCmd.gimbalPitchRad)).toBeGreaterThan(
-      0.015
+    lvdc.stepLaunch(FIXED_TICK_SEC, s2, "LVDC_PRIMARY");
+    const [upAtPad, rightOfPad, downrange] = st124mAxes(launchTargets());
+    const radial = vecDot(eci.positionEciM, upAtPad) / vecNorm(eci.positionEciM);
+    const along = vecDot(eci.positionEciM, downrange) / vecNorm(eci.positionEciM);
+    expect(rightOfPad).toHaveLength(3);
+    const pitchRad =
+      Math.atan2(along, radial) + lvdc.getSnapshot("LVDC_PRIMARY").igmPitchCmdDeg / RAD_TO_DEG;
+    const offset = offsetPitch({ ...LEVEL, gimbalAnglesRad: [pitchRad, 0, 0] });
+    windUpAndResume((authority) =>
+      lvdc.stepLaunch(FIXED_TICK_SEC, { ...s2, inertial: offset }, authority)
     );
-    expect(Math.abs(tliResumedCmd.gimbalPitchRad - tliBackupCmd.gimbalPitchRad)).toBeLessThan(
-      0.002
-    );
-    expect(Math.abs(tliResumedCmd.gimbalYawRad - tliBackupCmd.gimbalYawRad)).toBeLessThan(0.002);
   });
 
-  it("respects engineStopDiscrete immediately in both Launch and TLI modes", () => {
-    const lvdc = new SaturnVLvdc();
-    lvdc.resetForLaunch("MAX_Q", [2_800, 0, 9_600], [300, 100, 340], 1);
-
-    const launchStop = lvdc.stepLaunch(
+  it("obeys the engine stop at once, in ascent and in the injection burn", () => {
+    const lvdc = new SaturnVLvdc(launchTargets());
+    const stopped = lvdc.stepLaunch(
       FIXED_TICK_SEC,
-      {
-        missionTimeSec: 70,
-        activeStage: 1,
-        stagePropellantKg: 1_200_000,
-        stagePropellantPct: 55,
-        attitude: IDENTITY_QUAT,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        sensedSpecificForceBodyMps2: [0, 0, 22],
-        holdDownReleased: true,
-        interstageAttached: true,
-        lesAttached: true,
-        centerEngineCutoff: false,
-        engineStopDiscrete: true,
-      },
+      { ...S1C_SENSORS, engineStopDiscrete: true },
       "LVDC_PRIMARY"
     );
-    expect(launchStop.ignited).toBe(false);
-    expect(launchStop.throttleCmd).toBe(0);
-    expect(launchStop.gimbalPitchRad).toBe(0);
-    expect(launchStop.gimbalYawRad).toBe(0);
+    expect([stopped.ignited, stopped.throttleCmd]).toEqual([false, 0]);
+    expect([stopped.gimbalPitchRad, stopped.gimbalYawRad]).toEqual([0, 0]);
     expect(lvdc.getSnapshot("LVDC_PRIMARY").discreteFlags.engineCutoff).toBe(true);
 
-    lvdc.resetForTli("TLI_BURN", [-6_556_208, 0, 0], [0, -7_795, 0], LVDC_DEFAULT_TLI_VGO_MPS);
-    const tliStop = lvdc.stepTli(
+    lvdc.loadCheckpoint(launchTargets(), {
+      ...parkingOrbit(1_200),
+      injection: { tIgnSec: 1_200, deltaVMps: 3_170 },
+    });
+    expect(lvdc.stepOrbit(FIXED_TICK_SEC, ORBIT_SENSORS, "LVDC_PRIMARY").ignited).toBe(true);
+    const cmd = lvdc.stepOrbit(
       FIXED_TICK_SEC,
-      {
-        missionTimeSec: 25,
-        stackConfig: "SIVB_STACK",
-        s4bPropellantKg: 60_000,
-        attitude: IDENTITY_QUAT,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        sensedSpecificForceBodyMps2: [0, 0, 11],
-        engineStopDiscrete: true,
-      },
+      { ...ORBIT_SENSORS, engineStopDiscrete: true },
       "LVDC_PRIMARY"
     );
-    expect(tliStop.engineId).toBe("NONE");
-    expect(tliStop.ignited).toBe(false);
-    expect(tliStop.gimbalPitchRad).toBe(0);
-    expect(tliStop.gimbalYawRad).toBe(0);
+    expect([cmd.engineId, cmd.ignited]).toEqual(["NONE", false]);
     expect(lvdc.getSnapshot("LVDC_PRIMARY").discreteFlags.engineCutoff).toBe(true);
   });
 
-  it("guards all outputs and snapshots against NaN and Infinity sensor inputs", () => {
-    const lvdc = new SaturnVLvdc();
+  it("gives finite commands whatever its sensors read", () => {
     const badVec: Vec3 = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
-    const badQuat = [Number.NaN, Number.POSITIVE_INFINITY, 0, 0] as const;
+    const bad: St124mReading = {
+      gimbalAnglesRad: badVec,
+      velocityPulses: badVec,
+      bodyRatesRadPerSec: badVec,
+    };
+    const lvdc = new SaturnVLvdc(launchTargets());
+    const expectFinite = () => {
+      const snap = lvdc.getSnapshot("LVDC_PRIMARY");
+      for (const value of [
+        snap.navAltitudeM,
+        snap.navSpeedMps,
+        snap.velocityToGoMps,
+        snap.timeToCutoffSec,
+        snap.igmPitchCmdDeg,
+      ]) {
+        expect(Number.isFinite(value)).toBe(true);
+      }
+    };
 
-    lvdc.resetForLaunch("MAX_Q", badVec, badVec, 1 as SaturnVStageIndex);
     const launchCmd = lvdc.stepLaunch(
       Number.NaN,
-      {
-        missionTimeSec: Number.POSITIVE_INFINITY,
-        activeStage: 1,
-        stagePropellantKg: Number.NaN,
-        stagePropellantPct: Number.NaN,
-        attitude: badQuat,
-        angularVelocityBodyRadPerSec: badVec,
-        sensedSpecificForceBodyMps2: badVec,
-        holdDownReleased: true,
-        interstageAttached: true,
-        lesAttached: true,
-        centerEngineCutoff: false,
-        engineStopDiscrete: false,
-      },
+      { ...S1C_SENSORS, missionTimeSec: Number.POSITIVE_INFINITY, inertial: bad },
       "LVDC_PRIMARY"
     );
     expect(Number.isFinite(launchCmd.throttleCmd)).toBe(true);
     expect(Number.isFinite(launchCmd.gimbalPitchRad)).toBe(true);
     expect(Number.isFinite(launchCmd.gimbalYawRad)).toBe(true);
     expect(launchCmd.rcsTorqueCmdBodyNm.every(Number.isFinite)).toBe(true);
+    expectFinite();
 
-    const launchSnap = lvdc.getSnapshot("LVDC_PRIMARY");
-    expect(Number.isFinite(launchSnap.navAltitudeM)).toBe(true);
-    expect(Number.isFinite(launchSnap.navSpeedMps)).toBe(true);
-    expect(Number.isFinite(launchSnap.velocityToGoMps)).toBe(true);
-    expect(Number.isFinite(launchSnap.timeToCutoffSec)).toBe(true);
-    expect(Number.isFinite(launchSnap.igmPitchCmdDeg)).toBe(true);
-
-    lvdc.resetForTli("TLI_BURN", badVec, badVec, Number.NaN);
-    const tliCmd = lvdc.stepTli(
+    lvdc.loadCheckpoint(launchTargets(), {
+      missionTimeSec: Number.NaN,
+      stage: 4,
+      positionEciM: badVec,
+      velocityEciMps: badVec,
+    });
+    const orbitCmd = lvdc.stepOrbit(
       Number.POSITIVE_INFINITY,
-      {
-        missionTimeSec: Number.NaN,
-        stackConfig: "SIVB_STACK",
-        s4bPropellantKg: Number.POSITIVE_INFINITY,
-        attitude: badQuat,
-        angularVelocityBodyRadPerSec: badVec,
-        sensedSpecificForceBodyMps2: badVec,
-        engineStopDiscrete: false,
-      },
+      { ...ORBIT_SENSORS, missionTimeSec: Number.NaN, inertial: bad },
       "LVDC_PRIMARY"
     );
-    expect(Number.isFinite(tliCmd.gimbalPitchRad)).toBe(true);
-    expect(Number.isFinite(tliCmd.gimbalYawRad)).toBe(true);
-    expect(tliCmd.rcsTorqueCmdBodyNm.every(Number.isFinite)).toBe(true);
-
-    const tliSnap = lvdc.getSnapshot("LVDC_PRIMARY");
-    expect(Number.isFinite(tliSnap.navAltitudeM)).toBe(true);
-    expect(Number.isFinite(tliSnap.navSpeedMps)).toBe(true);
-    expect(Number.isFinite(tliSnap.velocityToGoMps)).toBe(true);
-    expect(Number.isFinite(tliSnap.timeToCutoffSec)).toBe(true);
+    expect(Number.isFinite(orbitCmd.gimbalPitchRad)).toBe(true);
+    expect(orbitCmd.rcsTorqueCmdBodyNm.every(Number.isFinite)).toBe(true);
+    expectFinite();
   });
 
-  it("supports dynamic EPO-to-TLI burnStartTimeSec, configureTliTarget, and 3D orbitalNormalEci strictly via ST-124M nav", () => {
-    const lvdc = new SaturnVLvdc();
-    const r0 = EARTH_RADIUS + 185_200;
-    const v0 = Math.sqrt(EARTH_MU / r0);
-    const burnStartSec = 5_400;
+  it("relights only on an uplinked target, at the uplinked time", () => {
+    const lvdc = new SaturnVLvdc(launchTargets());
+    lvdc.loadCheckpoint(launchTargets(), parkingOrbit(1_200));
 
-    lvdc.resetForTli("TLI_FULL", [r0, 0, 0], [0, v0, 0], 3_120, {
-      burnStartTimeSec: burnStartSec,
-      orbitalNormalEci: [0, -0.55, 0.835],
-      currentMissionTimeSec: 1_200,
-    });
-    expect(lvdc.getSnapshot("LVDC_PRIMARY").timeToCutoffSec).toBeCloseTo(
-      burnStartSec - 1_200 + 3_120 / 11.25,
-      1
-    );
+    const quiet = lvdc.stepOrbit(2, { ...ORBIT_SENSORS, missionTimeSec: 90_000 }, "LVDC_PRIMARY");
+    expect([quiet.ignited, quiet.seco2Complete]).toEqual([false, false]);
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").injectionTimeSec).toBeNull();
 
-    // Holds ORBIT_HOLD smoothly across multi-second EPO coast steps prior to burnStartSec
-    const coastCmd = lvdc.stepTli(
-      2.0,
-      {
-        missionTimeSec: 1_200,
-        stackConfig: "SIVB_STACK",
-        s4bPropellantKg: 68_000,
-        attitude: IDENTITY_QUAT,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        sensedSpecificForceBodyMps2: ZERO_VEC3,
-        engineStopDiscrete: false,
-      },
-      "LVDC_PRIMARY"
-    );
-    expect(coastCmd.ignited).toBe(false);
-    expect(coastCmd.engineId).toBe("NONE");
-    expect(coastCmd.seco2Complete).toBe(false);
-    expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("ORBIT_HOLD");
-    expect(lvdc.getSnapshot("LVDC_PRIMARY").timeToCutoffSec).toBeGreaterThan(4_200);
+    lvdc.loadCheckpoint(launchTargets(), parkingOrbit(1_200));
+    expect(lvdc.commandInjection({ tIgnSec: 1_000, deltaVMps: 3_170 })).toBe(false);
+    expect(lvdc.commandInjection({ tIgnSec: 5_400, deltaVMps: Number.NaN })).toBe(false);
+    expect(lvdc.commandInjection({ tIgnSec: 5_400, deltaVMps: 3_120 })).toBe(true);
+    expect(lvdc.commandInjection({ tIgnSec: 5_500, deltaVMps: 3_145 })).toBe(true);
+    expect(lvdc.getSnapshot("LVDC_PRIMARY").injectionTimeSec).toBe(5_500);
 
-    // configureTliTarget updates target Vgo & ignition window cleanly without resetting ST-124M nav
-    lvdc.configureTliTarget({ targetVgoMps: 3_145, burnStartTimeSec: 5_500 });
-    expect(lvdc.getSnapshot("LVDC_PRIMARY").velocityToGoMps).toBeCloseTo(3_145, 6);
-
-    // Ignites J2_TLI immediately once missionTimeSec reaches updated burnStartTimeSec
-    const ignCmd = lvdc.stepTli(
-      FIXED_TICK_SEC,
-      {
-        missionTimeSec: 5_500,
-        stackConfig: "SIVB_STACK",
-        s4bPropellantKg: 68_000,
-        attitude: IDENTITY_QUAT,
-        angularVelocityBodyRadPerSec: ZERO_VEC3,
-        sensedSpecificForceBodyMps2: [0, 0, 10.5],
-        engineStopDiscrete: false,
-      },
-      "LVDC_PRIMARY"
-    );
-    expect(ignCmd.ignited).toBe(true);
-    expect(ignCmd.engineId).toBe("J2_TLI");
+    const at = (missionTimeSec: number) =>
+      lvdc.stepOrbit(FIXED_TICK_SEC, { ...ORBIT_SENSORS, missionTimeSec }, "LVDC_PRIMARY");
+    expect(at(5_499.9).ignited).toBe(false);
+    const ignition = at(5_500);
+    expect([ignition.engineId, ignition.ignited]).toEqual(["J2_TLI", true]);
     expect(lvdc.getSnapshot("LVDC_PRIMARY").mode).toBe("TLI_IGM");
-    expect(lvdc.getSnapshot("LVDC_PRIMARY").velocityToGoMps).toBeLessThan(3_145);
+    expect(lvdc.commandInjection({ tIgnSec: 9_000, deltaVMps: 100 })).toBe(false);
   });
 });

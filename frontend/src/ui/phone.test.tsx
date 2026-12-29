@@ -223,6 +223,7 @@ describe("Phone layout", () => {
       targetOrbitAltKm: 185.2,
       velocityToGoMps: 7_200,
       timeToCutoffSec: 140,
+      injectionTimeSec: null,
       navSpeedMps: 450,
       navAltitudeM: 12_000,
       discreteFlags: {

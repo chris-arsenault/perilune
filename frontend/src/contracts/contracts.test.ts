@@ -598,6 +598,7 @@ describe("Perilune shared domain contracts", () => {
       targetOrbitAltKm: 185.2,
       velocityToGoMps: 7_200,
       timeToCutoffSec: 650,
+      injectionTimeSec: null,
       navSpeedMps: 600,
       navAltitudeM: 12_000,
       discreteFlags: {

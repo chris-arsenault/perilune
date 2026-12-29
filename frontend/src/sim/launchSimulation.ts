@@ -47,7 +47,7 @@ import {
   gimbalEquivalentStick,
   LAUNCH_PROCEDURES,
 } from "../crew";
-import { LVDC_ROLL_TORQUE_FULL_SCALE_NM, SaturnVLvdc, type LvdcLaunchSensors } from "../lvdc";
+import { LVDC_ROLL_TORQUE_FULL_SCALE_NM } from "../lvdc";
 import {
   clamp,
   computeEarthGravityEnu,
@@ -61,6 +61,7 @@ import {
 } from "../physics";
 import { BaseStageSimulation, type StageComputerHandle } from "./baseSimulation";
 import { FlightRecorder } from "./flightRecorder";
+import { InstrumentUnit } from "./instrumentUnit";
 import { LaunchComputerHarness } from "./launchComputerHarness";
 import { computeLaunchAutoTimeScale } from "./timeWarp";
 
@@ -206,7 +207,7 @@ export class LaunchSimulation extends BaseStageSimulation {
   public readonly terrainMeta: TerrainPatchMeta | null = null;
 
   private readonly computer: LaunchComputerHarness;
-  private readonly lvdc = new SaturnVLvdc();
+  private readonly instrumentUnit = new InstrumentUnit();
   private readonly crew = new AutomatedCrew(LAUNCH_PROCEDURES);
   private readonly recorder = new FlightRecorder({
     idPrefix: "launch-evt",
@@ -257,12 +258,8 @@ export class LaunchSimulation extends BaseStageSimulation {
     const stepRes = this.physics.loadPreset(launchPreset);
     this.latestStep = stepRes;
 
-    this.lvdc.resetForLaunch(
-      launchPreset,
-      stepRes.state.positionEnuM,
-      stepRes.state.velocityEnuMps,
-      stepRes.launch.activeStage
-    );
+    if (launchPreset === "LAUNCH_FULL") this.instrumentUnit.prepareForLaunch(stepRes.state);
+    else this.instrumentUnit.loadLaunchCheckpoint(stepRes.state, stepRes.launch.activeStage);
     this.crew.takeOver(stepRes.state.missionTimeSec);
 
     const { progId, phase } = this.computer.resetWithUplink(
@@ -319,7 +316,7 @@ export class LaunchSimulation extends BaseStageSimulation {
       stage: this.stage,
       companionBodies,
       launch,
-      lvdc: this.lvdc.getSnapshot(authority),
+      lvdc: this.instrumentUnit.getSnapshot(authority),
       simTimeSec: vehicle.missionTimeSec,
       paused: this.paused,
       timeScale: this.timeScale,
@@ -409,24 +406,14 @@ export class LaunchSimulation extends BaseStageSimulation {
 
     // 2. IBM LVDC + ST-124M runs on every tick strictly from sensed inertial & stage discretes
     const authority = this.getLvdcAuthority();
-    const curState = this.latestStep.state;
-    const curLaunch = this.latestStep.launch;
-    const lvdcSensors: LvdcLaunchSensors = {
-      missionTimeSec: curState.missionTimeSec,
-      activeStage: curLaunch.activeStage,
-      stagePropellantKg: curLaunch.stagePropellantKg,
-      stagePropellantPct: curLaunch.stagePropellantPct,
-      attitude: curState.attitude,
-      angularVelocityBodyRadPerSec: curState.angularVelocityBodyRadPerSec,
-      sensedSpecificForceBodyMps2: curState.imu.sensedAccelBodyMps2,
-      holdDownReleased: curLaunch.holdDownReleased,
-      interstageAttached: curLaunch.interstageAttached,
-      lesAttached: curLaunch.lesAttached,
-      centerEngineCutoff: curLaunch.centerEngineCutoff,
-      engineStopDiscrete: this.computer.switches.input.engineStop,
-    };
-    const lvdcCmd = this.lvdc.stepLaunch(dtSec, lvdcSensors, authority);
-    const lvdcSnap = this.lvdc.getSnapshot(authority);
+    const lvdcCmd = this.instrumentUnit.stepLaunch(
+      dtSec,
+      this.latestStep.state.missionTimeSec,
+      this.latestStep.launch,
+      this.computer.switches.input.engineStop,
+      authority
+    );
+    const lvdcSnap = this.instrumentUnit.getSnapshot(authority);
 
     // 3. Authentic Apollo 11 "LV Guidance" actuator mux: LVDC primary (AUTO) vs CMC backup (MANUAL)
     const agcActuator = this.computer.readActuators();
@@ -452,6 +439,7 @@ export class LaunchSimulation extends BaseStageSimulation {
     // 4. Step 6-DOF Saturn V physics
     const result = this.physics.step(dtSec, actuatorCmd);
     this.latestStep = result;
+    this.instrumentUnit.senseLaunch(dtSec, result.state);
 
     // 5. Block II AGC (CMC) runs on every tick strictly across hardware counters & channels
     this.computer.pushSensors(result.state, result.pipaDeltaPulses, result.launch);

@@ -352,7 +352,7 @@ describe("Crew tape", () => {
     expect(getActiveAscentCrewCallout(0)?.text).toContain("abort stage");
     expect(getActiveAscentCrewCallout(10)?.text).toContain("Pitchover");
     expect(getActiveAscentCrewCallout(435)?.text).toContain("back in lunar orbit");
-    expect(getActiveAscentCrewCallout(9_720)?.text).toContain("26.6 degrees");
+    expect(getActiveAscentCrewCallout(9_720)?.text).toContain("TPI ignition");
     expect(getActiveAscentCrewCallout(12_780)?.text).toContain("hard dock");
 
     const dynamicDock = buildAscentCrewCallout("HARD_DOCK", 460_500, 460_500);

@@ -11,7 +11,7 @@
  * `0o12`, `0o13`, `0o14`).
  */
 
-import { AgcAddr, fromAgc15, toAgc15 } from "../agc";
+import { AgcAddr, type AgcCpu, fromAgc15, toAgc15 } from "../agc";
 import {
   AgcChannelIds,
   CSM_SPEC,
@@ -58,12 +58,45 @@ export function computeTimeToLoiIgnitionSec(cislunar: CislunarTelemetry): number
   return cislunar.timeToPeriluneSec - 0.5 * NOMINAL_LOI_BURN_SEC;
 }
 
+const isSpsLit = (ch12: number): boolean =>
+  (ch12 & CISLUNAR_CH12_BITS.ENG_IGN_BIT) !== 0 &&
+  (ch12 & CISLUNAR_CH12_BITS.ENG_SEL_MASK) >>> CISLUNAR_CH12_BITS.ENG_SEL_SHIFT === 2;
+
 export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
   private lastCislunar: CislunarTelemetry | null = null;
   private lastStackConfig: CislunarStackConfig = "SIVB_STACK";
   private lastGimbalLockWarning = false;
   /** How the stable platform is really aligned (REF -> ECI). Only gyro pulses turn it. */
   private platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
+
+  /** Machine cycles the SPS ignition bit was on since the last sensor push, and up to when. */
+  private spsOnCycles = 0;
+  private spsSeenCycle = 0;
+  private sensorCycle = 0;
+
+  constructor(cpu: AgcCpu) {
+    super(cpu);
+    // The valves answer at once, so a cutoff between two reads has to be timed here
+    cpu.onChannelWrite(({ channel, cycle, prevValue }) => {
+      if (channel !== AgcChannelIds.CHAN_GIMBAL_CMD) return;
+      if (isSpsLit(prevValue)) this.spsOnCycles += cycle - this.spsSeenCycle;
+      this.spsSeenCycle = cycle;
+    });
+  }
+
+  private startSpsTiming(): void {
+    this.spsOnCycles = 0;
+    this.sensorCycle = this.spsSeenCycle = this.cpu.getCycles();
+  }
+
+  /** Part of the time since the last sensor push for which the computer had the SPS on. */
+  private spsOnFraction(): number {
+    const now = this.cpu.getCycles();
+    const lit = isSpsLit(this.cpu.getChannel(AgcChannelIds.CHAN_GIMBAL_CMD));
+    if (now <= this.sensorCycle) return Number(lit);
+    const on = this.spsOnCycles + (lit ? now - this.spsSeenCycle : 0);
+    return clamp(on / (now - this.sensorCycle), 0, 1);
+  }
 
   /** Align the platform before a flight, or for the checkpoint it starts from. */
   public resetPlatform(platform: Mat3): void {
@@ -102,12 +135,19 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     const ch13 = this.cpu.getChannel(AgcChannelIds.CHAN_RADAR_CTRL);
     const ch14 = this.cpu.getChannel(AgcChannelIds.CHAN_DPS_THROTTLE);
 
-    // 1. Engine select, ignition, throttle/tail-off, and PTC flag from CH12 & CH13
+    // 1. Engine select, ignition, J-2 thrust setting, and PTC flag from CH12 & CH13
     const engCode = (ch12 & CISLUNAR_CH12_BITS.ENG_SEL_MASK) >>> CISLUNAR_CH12_BITS.ENG_SEL_SHIFT;
-    const engineId: CislunarEngineId = engCode === 1 ? "J2_TLI" : engCode === 2 ? "SPS" : "NONE";
-    let ignited = (ch12 & CISLUNAR_CH12_BITS.ENG_IGN_BIT) !== 0 && engineId !== "NONE";
+    let spsOnFraction = this.spsOnFraction();
+    const engineId: CislunarEngineId =
+      engCode === 1 ? "J2_TLI" : engCode === 2 || spsOnFraction > 0 ? "SPS" : "NONE";
+    let ignited =
+      engineId === "SPS"
+        ? spsOnFraction > 0
+        : (ch12 & CISLUNAR_CH12_BITS.ENG_IGN_BIT) !== 0 && engineId !== "NONE";
     const throtInt = (ch13 & CISLUNAR_CH13_BITS.THROT_MASK) >>> CISLUNAR_CH13_BITS.THROT_SHIFT;
-    let throttleCmd = ignited ? clamp(throtInt / CISLUNAR_SCALES.THROT_MAX_INT, 0, 1) : 0;
+    // The J-2's thrust setting. The SPS is on or off.
+    const setting = engineId === "SPS" ? 1 : throtInt / CISLUNAR_SCALES.THROT_MAX_INT;
+    let throttleCmd = ignited ? clamp(setting, 0, 1) : 0;
     const ptcRollActive =
       (ch12 & CISLUNAR_CH12_BITS.PTC_ACTIVE_BIT) !== 0 ||
       (ch14 & CISLUNAR_CH14_BITS.PTC_ROLL_BIT) !== 0;
@@ -118,6 +158,8 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     ) {
       throttleCmd = clamp(this.switches.input.throttleOverride, 0, 1);
       ignited = !this.switches.input.engineStop && engineId !== "NONE" && throttleCmd > 0.01;
+      if (engineId === "SPS") throttleCmd = Number(ignited);
+      spsOnFraction = Number(ignited);
     }
 
     // 2. 2-axis TVC gimbal pitch (CH12 bits 6..0) & yaw (CH13 bits 6..0)
@@ -168,6 +210,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       engineId,
       ignited,
       throttleCmd,
+      spsOnFraction,
       gimbalPitchRad,
       gimbalYawRad,
       rcsTorqueCmdBodyNm: [txNm, tyNm, tzNm],
@@ -191,6 +234,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       this.lastStackConfig = cislunar.stackConfig;
     }
     this.pushDiscretes();
+    this.startSpsTiming();
   }
 
   /** Push active-low discretes (`CH30`, `CH31`, `CH33`) and RHC counters (`P/Q/R_RHC`). */
@@ -325,5 +369,6 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, ch30);
     this.cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, ch33);
     this.pushRhcCounters();
+    this.startSpsTiming();
   }
 }

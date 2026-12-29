@@ -5238,7 +5238,23 @@ PD_SLEW:
         CA      ZERO
         TS      BURN_DV
 
-${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
+${IGNITION_COUNTDOWN_SOURCE}        # Every gimbal within 5 deg of its keyed angle. The autopilot's own error will not do: it is
+        # cut short during a turn, and may be from before the angles were set
+        CA      P_TWO
+PX_AIM: TS      M_TMP0
+        INDEX   M_TMP0
+        CA      EXT_CDUX
+        EXTEND
+        INDEX   M_TMP0
+        MSU     CDUX
+        TC      PX_ABS
+        AD      PM_455
+        BZMF    PX_AIMED
+        TCF     PX_EXIT
+PX_AIMED:
+        CCS     M_TMP0
+        TCF     PX_AIM
+PX_IGNITE:
         INHINT                          # The crew may have just left P40
         CA      PROG_ID
         AD      PM_40

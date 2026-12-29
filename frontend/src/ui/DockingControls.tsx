@@ -45,7 +45,7 @@ interface DockingControlsProps {
 /** What the hand controllers do now. */
 function controllerNote(inP20: boolean, direct: boolean): string {
   if (!inP20) {
-    return `P20 is not running, so FWD, AFT, X and Y do nothing${direct ? "" : ", and neither does the stick"}. Select it to fly by hand.`;
+    return "P20 is not running, so FWD, AFT, X and Y do nothing. Select it to dock by hand.";
   }
   return direct
     ? "The stick fires the jets directly: the ship keeps turning until you stop it. ATT HOLD is easier."

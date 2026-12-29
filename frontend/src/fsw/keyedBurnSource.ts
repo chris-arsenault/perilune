@@ -383,18 +383,27 @@ PX_AT_TIG:
         CA      PX_T_LO
         AD      P_300
         BZMF    PX_REFUSE
-        CA      DAP_ERR_X
-        TC      PX_ABS
-        AD      PM_455
-        BZMF    PX_CHK_PITCH
-        TCF     PX_EXIT
-PX_CHK_PITCH:
-        CA      DAP_ERR_Y
-        TC      PX_ABS
-        AD      PM_455
-        BZMF    PX_IGNITE
-        TCF     PX_EXIT
+`;
 
+/**
+ * The CMC's pointing check: every gimbal within 5 degrees of its keyed angle. The autopilot's own
+ * error will not do: it is cut short during a turn, and may be from before the angles were set.
+ * Follows the countdown.
+ */
+export const CMC_POINTING_SOURCE = `        CA      P_TWO
+PX_AIM: TS      M_TMP0
+        INDEX   M_TMP0
+        CA      EXT_CDUX
+        EXTEND
+        INDEX   M_TMP0
+        MSU     CDUX
+        TC      PX_ABS
+        AD      PM_455
+        BZMF    PX_AIMED
+        TCF     PX_EXIT
+PX_AIMED:
+        CCS     M_TMP0
+        TCF     PX_AIM
 `;
 
 /** `PX_ABS`: A = |A|. */

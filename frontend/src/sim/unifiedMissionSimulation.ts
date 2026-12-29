@@ -338,8 +338,8 @@ const NEVER_SEC = 1e9;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
 /** Largest gap between perilune and apolune in an orbit called circular (m). */
 const CIRCULAR_ORBIT_SPREAD_M = 30_000;
-/** Smallest correction worth lighting the SPS for (m/s). */
-const MIN_SPS_BURN_MPS = 0.1;
+/** Shortest SPS burn (s): P40 lights the engine and looks at its accelerometers 0.1 s later. */
+const SHORTEST_SPS_BURN_SEC = 0.1;
 /** The landing-site alignment Eagle's platform is given before undocking. */
 const LM_PLATFORM = landingSitePlatform(FLIGHT_PLAN.landingSec);
 /** S-IVB propellant left when the J-2 can no longer run (kg). */
@@ -1760,6 +1760,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         timeToNextEventSec: this.estimateTimeToNextCislunarEventSec(),
         doiBurnActive: this.keyedBurn?.lit ?? false,
       });
+      if (this.isColumbiaFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
       return;
     }
 
@@ -1798,6 +1799,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         returnCoastElapsedSec: this.returnCoastElapsedSec,
         timeToNextEventSec: this.estimateReturnNextEventEtaSec(),
       });
+      if (this.isColumbiaFlownByHand()) this.timeScale = Math.min(this.timeScale, 1);
       return;
     }
 
@@ -2294,7 +2296,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     readonly budgetSec: number;
     readonly maxSubstepSec: number;
   } | null {
-    if (this.timeScale <= 16) return null;
+    // Long steps do not carry the CMC's attitude loop, which the stick works through
+    if (this.timeScale <= 16 || this.isColumbiaFlownByHand()) return null;
 
     if (this.cislunarMode === "EPO_COAST") {
       if (this.isCrewBusy() || this.cislunarComputer.readProgramState().progId === 15) return null;
@@ -2520,6 +2523,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.evaluateCislunarModeTransitions();
 
     return mctsAdvanced;
+  }
+
+  /** Whether the hand controllers are off centre on the coasting ship. */
+  private isColumbiaFlownByHand(): boolean {
+    const { input, translation } = this.cislunarComputer.switches;
+    return (
+      this.operationMode === "MANUAL" &&
+      this.reentryStep === null &&
+      [input.pitchRateCmd, input.rollRateCmd, input.yawRateCmd, ...translation].some((c) => c !== 0)
+    );
   }
 
   /** The crew is at the DSKY, or watching the PTC roll build up. */
@@ -2750,7 +2763,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
     }
-    if (pad.deltaVMps <= MIN_SPS_BURN_MPS) {
+    const smallestMps =
+      (SHORTEST_SPS_BURN_SEC * CSM_SPEC.spsThrustVacN) / this.cislunarStep.state.mass.totalMassKg;
+    // Under half of that, the burn would miss by more than leaving it out does
+    if (pad.deltaVMps < 0.5 * smallestMps) {
+      this.recordEvent(
+        "PHASE",
+        "info",
+        `${BURN_NAMES[burn]} NOT FLOWN — TOO SMALL FOR THE SPS`,
+        `${pad.deltaVMps.toFixed(2)} m/s is wanted. The SPS cannot give less than ${smallestMps.toFixed(2)} m/s at this weight.`
+      );
       if (burn === "LOI2") this.enterLunarParkingOrbit();
       if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
@@ -3343,7 +3365,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "PROP",
         "success",
         label,
-        `${c.activeEngine} ignited at T+${v.missionTimeSec.toFixed(1)} s (${(c.engineThrustN / 1000).toFixed(1)} kN thrust).`
+        `${c.activeEngine} ignited at T+${v.missionTimeSec.toFixed(1)} s.`
       );
     } else if (c.engineIgnited) {
       this.prevCislunarEngine = c.activeEngine;
@@ -5993,7 +6015,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     readonly budgetSec: number;
     readonly maxSubstepSec: number;
   } | null {
-    if (this.timeScale <= 16) return null;
+    if (this.timeScale <= 16 || this.isColumbiaFlownByHand()) return null;
     if (!this.returnCsm) return null;
     if (this.returnCoastElapsedSec < 8.0) return null;
 

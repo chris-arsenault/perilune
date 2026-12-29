@@ -69,6 +69,7 @@ import {
   type SimClient,
 } from "./ui";
 import { buildInspectorTabPopup } from "./ui/popupContentTopBar";
+import { dockingProgram } from "./ui/dockingProgram";
 
 export interface AppProps {
   /** Optional injected SimClient for headless / unit testing. */
@@ -927,9 +928,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       klumpp={snapshot?.klumpp ?? null}
       stageId={activeStage}
       smJettisoned={Boolean(activeReentry?.smJettisoned)}
-      dockingProgram={
-        snapshot?.mission?.propellants.lmUndocked ? undefined : snapshot?.agc.dsky.prog
-      }
+      dockingProgram={dockingProgram(snapshot)}
       onCommand={sendCommand}
     />
   );

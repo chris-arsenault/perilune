@@ -327,11 +327,16 @@ describe("the rendezvous", () => {
     const flight = start("TPI_RENDEZVOUS");
     const lit = await flight.fly((s) => s.phase === "TPI_BURN", 1_200);
     expect(lit.phase).toBe("TPI_BURN");
-    const { toGainMps } = flight.sim["descentComputer"].readRendezvous();
-    expect(toGainMps).toBeGreaterThan(3);
+    const toGain = () => flight.sim["descentComputer"].readRendezvous().toGainMps;
+    expect(toGain()).toBeGreaterThan(3);
     flight.sim.handleCommand({ type: "ENGINE_STOP" });
+    // The figure is a few seconds old
+    await flight.fly(() => false, 5);
+    const left = toGain();
+    expect(left).toBeGreaterThan(2);
     await flight.fly(() => false, 60);
-    expect(flight.sim["descentComputer"].readRendezvous().toGainMps).toBeGreaterThan(toGainMps - 1);
+    // What the attitude jets add is all that changes: no trim either
+    expect(Math.abs(toGain() - left)).toBeLessThan(0.4);
   }, 240_000);
 
   it("does not dock when the hand controllers are dead", async () => {

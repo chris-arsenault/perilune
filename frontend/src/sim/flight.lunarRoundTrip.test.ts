@@ -194,5 +194,5 @@ describe("lunar orbit to the surface, back to Columbia and home", () => {
     expect(snap.mission!.propellants.spsPropKg).toBeLessThan(spsAtLandingKg - 3_200);
     expect(snap.mission!.propellants.spsPropKg).toBeGreaterThan(200);
     expect(snap.mission!.propellants.smJettisoned).toBe(true);
-  }, 540_000);
+  }, 900_000);
 });

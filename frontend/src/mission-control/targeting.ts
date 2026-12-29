@@ -258,6 +258,20 @@ function siteCrossrangeM(s: TrajectoryState): number {
   );
 }
 
+/** Coast away from perilune until `radiusM` from the Moon's centre; at once if already there. */
+function coastToRadius(perilune: TrajectoryState, radiusM: number): TrajectoryState {
+  const radiusAt = (s: TrajectoryState) => vecNorm(relativeToMoon(s).posMciM);
+  if (radiusAt(perilune) >= radiusM) return perilune;
+  let lo = 0;
+  let hi = 900;
+  while (hi - lo > 0.5) {
+    const mid = 0.5 * (lo + hi);
+    if (radiusAt(coastTo(perilune, perilune.tSec + mid)) < radiusM) lo = mid;
+    else hi = mid;
+  }
+  return coastTo(perilune, perilune.tSec + hi);
+}
+
 /** First lunar orbit insertion: capture into a 111 x 315 km orbit over the landing site. */
 export function targetLunarOrbitInsertion(
   tracked: TrajectoryState,
@@ -265,14 +279,18 @@ export function targetLunarOrbitInsertion(
 ): TargetedManeuver | null {
   const perilune = coastToPerilune(tracked, 130 * 3600);
   if (!perilune) return null;
-  const { posMciM, velMciMps } = relativeToMoon(perilune);
+  // Arriving low, the approach only touches the wanted orbit once it has climbed back to the
+  // orbit's lowest point. A search that starts at perilune cannot see that far.
+  const meeting = coastToRadius(perilune, ARRIVAL_PERILUNE_RADIUS_M);
+  const { posMciM, velMciMps } = relativeToMoon(meeting);
   const axes = localAxes(posMciM, velMciMps);
-  const rPeri = vecNorm(posMciM);
-  const aGoal = 0.5 * (rPeri + MOON_RADIUS + LOI1_APOLUNE_ALT_M);
-  const dv0 = vecNorm(velMciMps) - Math.sqrt(MOON_MU * (2 / rPeri - 1 / aGoal));
-  const half = 0.5 * burnDurationSec(SPS_ENGINE, massKg, dv0);
+  const rMeet = vecNorm(posMciM);
+  const aGoal = 0.5 * (rMeet + MOON_RADIUS + LOI1_APOLUNE_ALT_M);
+  const dv0 = vecDot(velMciMps, axes[0]) - Math.sqrt(MOON_MU * (2 / rMeet - 1 / aGoal));
+  const climb = vecDot(velMciMps, axes[2]);
+  const half = 0.5 * burnDurationSec(SPS_ENGINE, massKg, Math.hypot(dv0, climb));
   const result = solveNewton({
-    start: [perilune.tSec - half, -dv0, 0, 0],
+    start: [meeting.tSec - half, -dv0, 0, -climb],
     scale: [10, 20, 20, 20],
     residuals: (x) => {
       const end = burnVector(coastTo(tracked, x[0]), SPS_ENGINE, massKg, combine(axes, x.slice(1)));

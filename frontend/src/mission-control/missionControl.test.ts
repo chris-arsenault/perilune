@@ -128,6 +128,21 @@ describe("targeting from an orbit nobody planned", () => {
     expect(tli.deltaVMps).not.toBeCloseTo(referenceMission().tli.deltaVMps, 3);
   });
 
+  it.each([-0.2, -0.05, 0.05, 0.2])(
+    "still reaches the lunar orbit wanted after a midcourse burn %s m/s off",
+    (errorMps) => {
+      // 0.1 m/s here moves the perilune about 12 km, above or below the orbit wanted
+      const { cutoff } = referenceMission().mcc2;
+      const [vx, vy, vz] = cutoff.velEciMps;
+      const arriving = { ...cutoff, velEciMps: [vx + errorMps, vy, vz] as const };
+      const loi1 = targetLunarOrbitInsertion(arriving, referenceMission().afterMcc2Kg)!;
+      expect(loi1.onTarget).toBe(true);
+      const orbit = lunarOrbit(loi1.cutoff);
+      expect(Math.abs(orbit.periluneAltM - 111_000)).toBeLessThan(600);
+      expect(Math.abs(orbit.apoluneAltM - 314_800)).toBeLessThan(1_100);
+    }
+  );
+
   it("brings a return that would miss the atmosphere back to the corridor", () => {
     const { cutoff } = referenceMission().tei;
     const paths = [-4, -2, 2, 4].map((mps) => ({

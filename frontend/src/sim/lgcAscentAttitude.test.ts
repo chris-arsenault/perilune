@@ -22,6 +22,7 @@ function inOrbit(preset: "CSI_BURN" | "TPI_RENDEZVOUS") {
     const { positionEciM, velocityEciMps } = flight.eagle.state;
     flight.eagle.carry(positionEciM, velocityEciMps, attitude);
     flight.coast(0.01);
+    erasable[FSW_ERASABLE.BA_NEXT] = 0; // Work out all the sines afresh: it keeps the old attitude's
     for (let i = 0; i < 3; i++) {
       erasable[FSW_ERASABLE.CDUX_PREV + i] = erasable[AgcAddr.CDUX + i];
       erasable[ASCENT_ERASABLE.WHX + i] = 0;

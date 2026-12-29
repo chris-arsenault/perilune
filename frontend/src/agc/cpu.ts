@@ -383,6 +383,8 @@ export class AgcCpu implements DskyCpuBus {
   private pendingStolenMcts = 0;
   private totalStolenMcts = 0;
   private restartCount = 0;
+  /** Writes to output channels since power-up. */
+  private channelWrites = 0;
 
   constructor(options: AgcCpuOptions = {}) {
     this.traceCapacity = options.traceCapacity ?? DEFAULT_TRACE_CAPACITY;
@@ -692,8 +694,8 @@ export class AgcCpu implements DskyCpuBus {
 
   /**
    * Advance the AGC by at least `mctBudget` Memory Cycle Times, accounting for any injected
-   * cycle-stealing counter stalls before executing CPU instructions. Stops early after an
-   * instruction for which `until` holds.
+   * cycle-stealing counter stalls before executing CPU instructions. Stops early once
+   * `until` holds, which is asked after each instruction that writes an output channel.
    */
   public advanceMcts(
     mctBudget: number,
@@ -723,12 +725,16 @@ export class AgcCpu implements DskyCpuBus {
       }
     }
 
+    let writesBefore = this.channelWrites;
     while (spent < mctBudget) {
       const cyclesBefore = this.cycles;
       this.stepInstruction();
       spent += this.cycles - cyclesBefore;
       executedInstructions += 1;
-      if (until?.()) break;
+      if (until && this.channelWrites !== writesBefore) {
+        if (until()) break;
+        writesBefore = this.channelWrites;
+      }
     }
 
     return { executedInstructions, mctsAdvanced: spent, stolenMcts: stolenThisSlice };
@@ -1398,6 +1404,7 @@ export class AgcCpu implements DskyCpuBus {
     const prevValue = this.channels[ch] & AGC_MASK_15;
     const stored = ch === AgcChannelIds.CHAN_SUPERBNK ? masked & 0o160 : masked;
     this.channels[ch] = stored;
+    this.channelWrites++;
 
     if (ch === AgcChannelIds.CHAN_SUPERBNK) {
       this.memory.setSuperbank(stored);

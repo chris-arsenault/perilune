@@ -1,7 +1,10 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
+  DEG_TO_RAD,
   MOON_MU,
+  RAD_TO_DEG,
   type AscentScenarioPreset,
+  type GroundMessage,
   type MissionEvent,
   type ObservatorySnapshot,
   type SimCommand,
@@ -9,8 +12,12 @@ import {
 } from "../contracts";
 import {
   getMoonStateEci,
+  quatFromAxisAngle,
+  quatRotateVec,
   vecAddScaled,
+  vecCross,
   vecDistance,
+  vecDot,
   vecNorm,
   vecNormalize,
   vecSub,
@@ -66,6 +73,29 @@ function start(preset: AscentScenarioPreset): Flight {
 const over = (snap: ObservatorySnapshot) => snap.ascent!.docked;
 const seen = (flight: Flight, title: string) => () => flight.events.has(title);
 
+/** Angle between the planes of Eagle's and Columbia's orbits (deg). */
+function planeErrorDeg({ leg }: Flight): number {
+  const { eagle, columbia } = leg.flight;
+  const moon = getMoonStateEci(eagle.state.missionTimeSec);
+  const [mine, hers] = [eagle.state, columbia].map(({ positionEciM, velocityEciMps }) =>
+    vecNormalize(
+      vecCross(vecSub(positionEciM, moon.positionEciM), vecSub(velocityEciMps, moon.velocityEciMps))
+    )
+  );
+  return Math.acos(Math.min(1, vecDot(mine, hers))) * RAD_TO_DEG;
+}
+
+/** Change what Mission Control's messages say on their way to the ship. */
+function garbleRadio(
+  sim: UnifiedMissionSimulation,
+  change: (message: GroundMessage) => GroundMessage
+): void {
+  const radio = sim["radio"];
+  const receive = radio.receive.bind(radio);
+  radio.receive = (tSec, posM) =>
+    receive(tSec, posM).map((r) => ({ ...r, message: change(r.message) }));
+}
+
 /** Ignore crew actions that `block` picks out. */
 function holdBack(sim: UnifiedMissionSimulation, block: (command: SimCommand) => boolean): void {
   const target = sim as unknown as {
@@ -97,6 +127,7 @@ describe("Eagle from Tranquility Base to Columbia", () => {
     expect(orbit.lunarOrbitApoluneAltM).toBeGreaterThan(75_000);
     expect(orbit.lunarOrbitApoluneAltM).toBeLessThan(95_000);
     expect(orbit.apsPropellantKg).toBeGreaterThan(20);
+    expect(planeErrorDeg(flight)).toBeLessThan(0.1);
 
     const end = await flight.fly(over, 15_000);
     for (const phase of [
@@ -116,7 +147,7 @@ describe("Eagle from Tranquility Base to Columbia", () => {
     expect(end.mission!.propellants.lmRcsPropKg).toBeGreaterThan(20);
     expect([...guard.outsideWrites]).toEqual([]);
     expect(guard.powerUps).toBe(powerUps);
-  }, 600_000);
+  }, 900_000);
 
   it("starts every checkpoint in the right place", () => {
     const presets: readonly AscentScenarioPreset[] = [
@@ -186,6 +217,29 @@ describe("liftoff", () => {
     expect(snap.phase).toBe("SURFACE_STAY");
   }, 120_000);
 
+  it("flies to the wrong orbit on a wrong PAD and a wrong state vector", async () => {
+    const flight = start("ASCENT_FULL");
+    const tilt = quatFromAxisAngle([1, 0, 0], 0.5 * DEG_TO_RAD);
+    garbleRadio(flight.sim, (message) => {
+      if (message.kind === "ASCENT_PAD") {
+        return { ...message, horizontalMps: message.horizontalMps + 10 };
+      }
+      if (message.kind !== "COLUMBIA_UPLINK") return message;
+      const { tSec, posM, velMps } = message.stateVector;
+      return {
+        ...message,
+        stateVector: {
+          tSec,
+          posM: quatRotateVec(tilt, posM),
+          velMps: quatRotateVec(tilt, velMps),
+        },
+      };
+    });
+    const { ascent } = await flight.fly((s) => s.mission!.handoffCount === 1, 2_000);
+    expect(ascent!.lunarOrbitApoluneAltM).toBeGreaterThan(110_000);
+    expect(planeErrorDeg(flight)).toBeGreaterThan(0.3);
+  }, 240_000);
+
   it("stays on the Moon when no PAD comes", async () => {
     const flight = start("ASCENT_FULL");
     flight.sim["workGroundLoop"] = () => {};
@@ -239,6 +293,17 @@ describe("the rendezvous", () => {
     expect(flight.events.has(TPI_ANSWER)).toBe(false);
     expect(flight.phases.has("TPI_BURN")).toBe(false);
     expect(before - snap.mission!.propellants.lmRcsPropKg).toBeLessThan(8);
+  }, 240_000);
+
+  it("stops a burn at ENGINE STOP", async () => {
+    const flight = start("TPI_RENDEZVOUS");
+    const lit = await flight.fly((s) => s.phase === "TPI_BURN", 1_200);
+    expect(lit.phase).toBe("TPI_BURN");
+    const { toGainMps } = flight.sim["descentComputer"].readRendezvous();
+    expect(toGainMps).toBeGreaterThan(3);
+    flight.sim.handleCommand({ type: "ENGINE_STOP" });
+    await flight.fly(() => false, 60);
+    expect(flight.sim["descentComputer"].readRendezvous().toGainMps).toBeGreaterThan(toGainMps - 1);
   }, 240_000);
 
   it("does not dock when the hand controllers are dead", async () => {

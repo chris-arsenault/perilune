@@ -35,11 +35,33 @@ export interface WhiteboardItemPatch {
 /** Map of stable Arconis item IDs to live whiteboard item patches. */
 export type WhiteboardPatchMap = Readonly<Record<string, WhiteboardItemPatch>>;
 
-/** Category of an interactive item on the Apollo 11 Mission Whiteboard. */
-export type WhiteboardConceptCategory = "sequence" | "vehicle" | "concept" | "live";
+/** Identifier of a learning whiteboard module in Perilune's Learning Studio. */
+export type WhiteboardModuleId = "mission" | "agc" | "rendezvous" | "reentry";
 
-/** Interactive mini-lab identifier associated with a concept or slide. */
-export type LearningLabId = "rocket" | "window";
+/** Category of an interactive item on a Perilune learning whiteboard. */
+export type WhiteboardConceptCategory =
+  "sequence" | "vehicle" | "concept" | "live" | "hardware" | "maneuver";
+
+/** Interactive mini-lab identifier associated with a concept, slide, or module. */
+export type LearningLabId =
+  "rocket" | "window" | "agc-exec" | "rendezvous-phasing" | "reentry-corridor";
+
+/** Tab descriptor for a module's interactive mini-lab drawer. */
+export interface WhiteboardLabTabSpec {
+  readonly id: LearningLabId;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+/** Common live-telemetry binding output produced by every learning whiteboard module. */
+export interface WhiteboardModuleBindingResult {
+  readonly patches: WhiteboardPatchMap;
+  /** Primary item ID to fly to when Follow Live is active. */
+  readonly activeFocusId: string;
+  readonly activeTopicId: string;
+  readonly activeSlideId: string;
+  readonly recommendedLab: LearningLabId;
+}
 
 /** Rich explanatory metadata displayed when a learner clicks a whiteboard block. */
 export interface WhiteboardConceptMeta {

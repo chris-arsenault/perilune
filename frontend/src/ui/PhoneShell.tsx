@@ -620,7 +620,7 @@ function MenuPanel({
           }}
           data-testid="phone-learn"
         >
-          LEARN · MISSION WHITEBOARD
+          LEARN · WHITEBOARDS
         </button>
         <button
           type="button"

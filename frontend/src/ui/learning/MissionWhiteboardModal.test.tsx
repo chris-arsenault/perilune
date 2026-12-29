@@ -10,9 +10,27 @@ import { createStageController } from "../../sim/stageDirector";
 import { ObservatoryPopupProvider } from "../ObservatoryPopup";
 import { PhoneShell } from "../PhoneShell";
 import { TopBar } from "../TopBar";
+import { AgcExecLab } from "./AgcExecLab";
 import { LaunchWindowLab } from "./LaunchWindowLab";
+import { ReentryCorridorLab } from "./ReentryCorridorLab";
+import { RendezvousPhasingLab } from "./RendezvousPhasingLab";
 import { RocketEquationLab } from "./RocketEquationLab";
+import { APOLLO11_AGC_WHITEBOARD_SOURCE, AGC_WHITEBOARD_SLIDES } from "./agcWhiteboardSource";
 import {
+  APOLLO11_REENTRY_WHITEBOARD_SOURCE,
+  REENTRY_WHITEBOARD_SLIDES,
+} from "./reentryWhiteboardSource";
+import {
+  APOLLO11_RENDEZVOUS_WHITEBOARD_SOURCE,
+  RENDEZVOUS_WHITEBOARD_SLIDES,
+} from "./rendezvousWhiteboardSource";
+import {
+  WHITEBOARD_MODULES,
+  getWhiteboardModule,
+  recommendWhiteboardModuleForSnapshot,
+} from "./whiteboardRegistry";
+import {
+  APOLLO11_WHITEBOARD_SOURCE,
   WHITEBOARD_FRAME_CHILDREN,
   WHITEBOARD_SLIDES,
   expandWhiteboardBrightIds,
@@ -74,6 +92,14 @@ const cislunarSnapshot: ObservatorySnapshot = createStageController(
   "TLI_FULL"
 ).getSnapshot();
 
+const descentSnapshot: ObservatorySnapshot = createStageController("POWERED_DESCENT").getSnapshot();
+
+const ascentSnapshot: ObservatorySnapshot =
+  createStageController("LUNAR_ASCENT_RENDEZVOUS").getSnapshot();
+
+const reentrySnapshot: ObservatorySnapshot =
+  createStageController("TEI_REENTRY_SPLASHDOWN").getSnapshot();
+
 function find(testId: string): HTMLElement | null {
   return document.querySelector(`[data-testid="${testId}"]`);
 }
@@ -94,6 +120,17 @@ function setRangeValue(el: HTMLInputElement, value: number): void {
   act(() => {
     setter.call(el, String(value));
     el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+function setSelectValue(el: HTMLSelectElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  if (!setter) {
+    throw new Error("Could not find HTMLSelectElement.value setter");
+  }
+  act(() => {
+    setter.call(el, value);
     el.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
@@ -609,5 +646,251 @@ describe("LEARN entry point wiring", () => {
     act(() => get("phone-learn").click());
     expect(onOpenPanel).toHaveBeenCalledWith(null);
     expect(onOpenLearn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Multi-Module Learning Studio Integration", () => {
+  it("switches across all 4 modules via desktop tabs with distinct sources, live patches, and clean state resets", () => {
+    act(() => {
+      root.render(
+        <MissionWhiteboardModal snapshot={descentSnapshot} phone={false} onClose={vi.fn()} />
+      );
+    });
+
+    // Starts on Module 01 (Mission & Stack), while recommending Module 02 (AGC) LIVE NOW for Powered Descent
+    expect(WHITEBOARD_MODULES).toHaveLength(4);
+    expect(latestViewerProps?.source).toBe(APOLLO11_WHITEBOARD_SOURCE);
+    expect(latestViewerProps?.patches?.live_craft_marker).toBeDefined();
+    expect(get("wb-module-tab-mission").getAttribute("aria-selected")).toBe("true");
+    expect(find("wb-module-live-agc")).not.toBeNull();
+    expect(find("wb-module-live-mission")).toBeNull();
+
+    // Advance slide, enable dimming, open a concept, and open the lab drawer
+    act(() => get("wb-slide-next").click());
+    expect(get("wb-slide-pill").textContent).toContain("2 / 7");
+    expect(latestViewerProps?.brightIds).not.toBeNull();
+    act(() => latestViewerProps?.onItemClick?.("seq_pdi"));
+    expect(find("wb-concept-inspector")).not.toBeNull();
+    act(() => get("wb-btn-lab").click());
+    expect(find("rocket-equation-lab")).not.toBeNull();
+
+    // Switch to Module 02 (AGC & Info Flow)
+    act(() => get("wb-module-tab-agc").click());
+    expect(get("wb-module-tab-agc").getAttribute("aria-selected")).toBe("true");
+    expect(latestViewerProps?.source).toBe(APOLLO11_AGC_WHITEBOARD_SOURCE);
+    expect(latestViewerProps?.patches?.agc_live_banner).toBeDefined();
+    expect(latestViewerProps?.patches?.core_live_ledger).toBeDefined();
+    expect(latestViewerProps?.brightIds).toBeNull();
+    expect(find("wb-concept-inspector")).toBeNull();
+    expect(get("wb-slide-pill").textContent).toContain(`1 / ${AGC_WHITEBOARD_SLIDES.length}`);
+    expect(find("agc-exec-lab")).not.toBeNull();
+    expect(find("wb-lab-tab-agc-exec")).not.toBeNull();
+
+    // Click an AGC concept and open its recommended lab via Concept Inspector
+    act(() => latestViewerProps?.onItemClick?.("topic_1202"));
+    expect(get("wb-concept-inspector").textContent).toContain("1202");
+    act(() => get("wb-concept-open-lab").click());
+    expect(find("agc-exec-lab")).not.toBeNull();
+
+    // Switch to Module 03 (Orbits & Rendezvous)
+    act(() => get("wb-module-tab-rendezvous").click());
+    expect(get("wb-module-tab-rendezvous").getAttribute("aria-selected")).toBe("true");
+    expect(latestViewerProps?.source).toBe(APOLLO11_RENDEZVOUS_WHITEBOARD_SOURCE);
+    expect(latestViewerProps?.patches?.orb_live_banner).toBeDefined();
+    expect(latestViewerProps?.patches?.orb_live_marker).toBeDefined();
+    expect(latestViewerProps?.brightIds).toBeNull();
+    expect(find("wb-concept-inspector")).toBeNull();
+    expect(get("wb-slide-pill").textContent).toContain(
+      `1 / ${RENDEZVOUS_WHITEBOARD_SLIDES.length}`
+    );
+    expect(find("rendezvous-phasing-lab")).not.toBeNull();
+    expect(find("wb-lab-tab-rendezvous-phasing")).not.toBeNull();
+
+    // Advance slide on Module 03, then switch to Module 04 (Reentry Corridor) and verify clean reset
+    act(() => get("wb-slide-next").click());
+    expect(latestViewerProps?.brightIds).not.toBeNull();
+    act(() => get("wb-module-tab-reentry").click());
+    expect(get("wb-module-tab-reentry").getAttribute("aria-selected")).toBe("true");
+    expect(latestViewerProps?.source).toBe(APOLLO11_REENTRY_WHITEBOARD_SOURCE);
+    expect(latestViewerProps?.patches?.ent_live_banner).toBeDefined();
+    expect(latestViewerProps?.patches?.ent_live_marker).toBeDefined();
+    expect(latestViewerProps?.brightIds).toBeNull();
+    expect(get("wb-slide-pill").textContent).toContain(`1 / ${REENTRY_WHITEBOARD_SLIDES.length}`);
+    expect(find("reentry-corridor-lab")).not.toBeNull();
+    expect(find("wb-lab-tab-reentry-corridor")).not.toBeNull();
+
+    // Switch back to Module 01 (Mission & Stack) and verify 2-tab lab drawer returns cleanly
+    act(() => get("wb-module-tab-mission").click());
+    expect(latestViewerProps?.source).toBe(APOLLO11_WHITEBOARD_SOURCE);
+    expect(find("wb-lab-tab-rocket")).not.toBeNull();
+    expect(find("wb-lab-tab-window")).not.toBeNull();
+  });
+
+  it("switches across all 4 modules via the phone <select> dropdown and swaps mobile LAB panes cleanly", () => {
+    act(() => {
+      root.render(
+        <MissionWhiteboardModal snapshot={reentrySnapshot} phone={true} onClose={vi.fn()} />
+      );
+    });
+
+    const select = get("wb-module-select") as HTMLSelectElement;
+    expect(select.value).toBe("mission");
+    expect(select.options).toHaveLength(4);
+    expect(select.options[3]?.textContent).toContain("LIVE NOW");
+
+    setSelectValue(select, "agc");
+    expect(latestViewerProps?.source).toBe(APOLLO11_AGC_WHITEBOARD_SOURCE);
+    act(() => get("wb-mobile-tab-lab").click());
+    expect(find("agc-exec-lab")).not.toBeNull();
+
+    setSelectValue(select, "rendezvous");
+    expect(find("rendezvous-phasing-lab")).not.toBeNull();
+
+    setSelectValue(select, "reentry");
+    expect(find("reentry-corridor-lab")).not.toBeNull();
+
+    act(() => get("wb-mobile-tab-board").click());
+    expect(latestViewerProps?.source).toBe(APOLLO11_REENTRY_WHITEBOARD_SOURCE);
+    expect(latestViewerProps?.patches?.ent_live_banner).toBeDefined();
+  });
+
+  it("recommends the live-relevant module across alarms, CPU overload, and all 5 mission stages", () => {
+    expect(recommendWhiteboardModuleForSnapshot(null)).toBe("mission");
+    expect(recommendWhiteboardModuleForSnapshot(launchSnapshot)).toBe("mission");
+    expect(recommendWhiteboardModuleForSnapshot(cislunarSnapshot)).toBe("mission");
+    expect(recommendWhiteboardModuleForSnapshot(descentSnapshot)).toBe("agc");
+    expect(recommendWhiteboardModuleForSnapshot(ascentSnapshot)).toBe("rendezvous");
+    expect(recommendWhiteboardModuleForSnapshot(reentrySnapshot)).toBe("reentry");
+
+    // Active 1202 alarm overrides any mission stage to recommend Module 02 (AGC)
+    const alarmOnLaunch: ObservatorySnapshot = {
+      ...launchSnapshot,
+      agc: {
+        ...launchSnapshot.agc,
+        dsky: { ...launchSnapshot.agc.dsky, alarmCode: 0o1202 },
+      },
+    };
+    expect(recommendWhiteboardModuleForSnapshot(alarmOnLaunch)).toBe("agc");
+
+    // High Executive CPU load (>= 85%) overrides any mission stage to recommend Module 02 (AGC)
+    const highExecOnAscent: ObservatorySnapshot = {
+      ...ascentSnapshot,
+      agc: {
+        ...ascentSnapshot.agc,
+        execLoadPct: 88,
+      },
+    };
+    expect(recommendWhiteboardModuleForSnapshot(highExecOnAscent)).toBe("agc");
+
+    // Registry lookup returns matching descriptor for every module ID
+    for (const mod of WHITEBOARD_MODULES) {
+      expect(getWhiteboardModule(mod.id)).toBe(mod);
+    }
+  });
+});
+
+describe("AgcExecLab", () => {
+  it("supports 1202 preset, Nominal P63 preset, Sync from Live AGC, and interactive DAP phase plane tab", () => {
+    act(() => {
+      root.render(<AgcExecLab snapshot={descentSnapshot} />);
+    });
+
+    // Starts on Apollo 11 1202 preset
+    expect(find("agc-exec-lab")).not.toBeNull();
+    expect(get("agc-alarm-badge").textContent).toContain("1202");
+
+    // Switch to Nominal P63 preset -> alarm clears
+    act(() => get("agc-preset-nominal").click());
+    expect(get("agc-alarm-badge").textContent).not.toContain("1202");
+
+    // Restore 1202 preset
+    act(() => get("agc-preset-1202").click());
+    expect(get("agc-alarm-badge").textContent).toContain("1202");
+
+    // Sync from Live AGC displays synced source banner
+    act(() => get("agc-sync-live").click());
+    expect(get("agc-synced-banner").textContent).toContain("SYNCED LIVE AGC");
+
+    // Switch to DAP Phase Plane tab -> renders SVG and toggles deadbands
+    act(() => get("agc-lab-tab-dap").click());
+    expect(find("dap-phase-svg")).not.toBeNull();
+    expect(get("dap-deadband-tight").getAttribute("aria-pressed")).toBe("true");
+    act(() => get("dap-deadband-wide").click());
+    expect(get("dap-deadband-wide").getAttribute("aria-pressed")).toBe("true");
+    act(() => get("dap-sync-live").click());
+    expect(get("dap-synced-banner").textContent).toContain("SYNCED LIVE DAP");
+  });
+});
+
+describe("RendezvousPhasingLab", () => {
+  it("snaps to Apollo 11 26.6° TPI, syncs from live sim, and renders the lunar orbit SVG", () => {
+    act(() => {
+      root.render(<RendezvousPhasingLab snapshot={ascentSnapshot} />);
+    });
+
+    expect(find("rendezvous-phasing-lab")).not.toBeNull();
+    expect(find("rendezvous-phasing-svg")).not.toBeNull();
+
+    // Snap Apollo 11 TPI opens the 26.6° TPI window immediately
+    act(() => get("phasing-snap-tpi").click());
+    expect(get("phasing-status-badge").textContent).toContain("26.6° TPI WINDOW OPEN");
+    expect(get("phasing-time-to-tpi").textContent).toBe("OPEN NOW");
+
+    // Trailing far behind (+30°) switches to catch-up regime
+    act(() => get("phasing-trailing-far").click());
+    expect(get("phasing-status-badge").textContent).toContain("COELLIPTIC CATCH-UP");
+
+    // Sync from Live Sim populates from ascent snapshot and displays banner
+    act(() => get("phasing-sync-live").click());
+    expect(get("phasing-synced-banner").textContent).toContain("SYNCED:");
+  });
+});
+
+describe("ReentryCorridorLab", () => {
+  it("supports Skip-Out, LEO, Nominal presets, Sync from Live Sim, and renders non-degenerate corridor wedge paths", () => {
+    act(() => {
+      root.render(<ReentryCorridorLab snapshot={reentrySnapshot} />);
+    });
+
+    expect(find("reentry-corridor-lab")).not.toBeNull();
+    const svg = get("reentry-corridor-svg");
+    expect(get("reentry-verdict-badge").textContent).toContain("NOMINAL");
+
+    // Verify all 3 filled corridor wedge <path> elements are non-degenerate closed polygons
+    const wedgePaths = Array.from(svg.querySelectorAll("path")).filter((p) => {
+      const fill = p.getAttribute("fill") ?? "";
+      return fill.startsWith("rgba(");
+    });
+    expect(wedgePaths).toHaveLength(3);
+    const uniqueDs = new Set<string>();
+    for (const pathEl of wedgePaths) {
+      const d = pathEl.getAttribute("d") ?? "";
+      expect(d.startsWith("M ")).toBe(true);
+      expect(d.endsWith("Z")).toBe(true);
+      expect(d).not.toContain("NaN");
+      expect(d).not.toContain("Infinity");
+      const vertices = d.match(/[ML]\s*-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?/g) ?? [];
+      expect(vertices.length).toBeGreaterThanOrEqual(3);
+      uniqueDs.add(d);
+    }
+    expect(uniqueDs.size).toBe(3);
+
+    // Skip-Out preset triggers skip-out verdict
+    act(() => get("reentry-preset-skip").click());
+    expect(get("reentry-verdict-badge").textContent).toContain("SKIP");
+    expect(get("reentry-hornet-miss").textContent).toContain("SKIPPED");
+
+    // LEO preset lowers specific kinetic energy to ~1.0x LEO
+    act(() => get("reentry-preset-leo").click());
+    expect(get("reentry-kpi-energy").textContent).toContain("1.00× LEO");
+
+    // Nominal preset restores Apollo 11 lunar return corridor capture (~2.0x LEO)
+    act(() => get("reentry-preset-nominal").click());
+    expect(get("reentry-verdict-badge").textContent).toContain("NOMINAL");
+    expect(get("reentry-kpi-energy").textContent).toContain("1.99× LEO");
+
+    // Sync from Live Sim displays synced banner
+    act(() => get("reentry-sync-live").click());
+    expect(get("reentry-synced-banner").textContent).toContain("SYNCED:");
   });
 });

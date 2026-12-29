@@ -1217,21 +1217,21 @@ CG_DSKY_NORM:
         CA      DISP_NOUN
         AD      GM_N65
         BZF     CG_FMT_N65
+        CS      DISP_NOUN
+        AD      G_N81
+        BZMF    CG_N81_UP
         CA      DISP_NOUN
         AD      GM_N67
         BZF     CG_FMT_N67
-        CA      DISP_NOUN
-        AD      GM_N81
-        BZF     CG_FMT_N81
-        BZMF    CG_FMT_N40
-        TCF     CG_CHK_N93
 
         # Default: NOUN 40 (Burn Monitor: R1=TIG/TGO s, R2=VG m/s, R3=dV m/s)
 CG_FMT_N40:
         CA      TGO_SEC
         TS      DSKY_R1
-        DCA     VG_MPS
-        DXCH    DSKY_R2
+        CA      VG_MPS
+        TS      DSKY_R2
+        CA      DV_MPS
+        TS      DSKY_R3
         QXCH    M_RET1
         RETURN
 
@@ -1325,12 +1325,13 @@ G_P65:          DEC     65
 GM_N62:         DEC     -62
 GM_N64:         DEC     -64
 GM_N65:         DEC     -65
+G_N81:          DEC     81
 GM_N67:         DEC     -67
-GM_N81:         DEC     -81
 G_BIT_STOP:     OCT     00002
 G_CH14_PTC:     OCT     00010           # PTC_ROLL
 
-CG_CHK_N93:
+CG_N81_UP:
+        BZF     CG_FMT_N81
         CA      DISP_NOUN
         AD      GM_N93
         BZF     CG_FMT_N93

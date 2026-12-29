@@ -369,12 +369,48 @@ function generateCislunarErasableEquates(): string {
 }
 
 /** `V25 N93`: platform torquing angles, a load only the CMC takes. */
-const GYRO_NOUN_TEST = `        CA      DSKY_NOUN
+const CMC_NOUN_TESTS = `        CA      DSKY_NOUN
         AD      PM_N93
         BZF     LC_GYRO
+        CA      DSKY_NOUN
+        AD      PM_N95
+        BZF     LC_VG_FPS
 `;
 
-const GYRO_NOUN_COMMIT = `# N93: platform torquing angles about X, Y, Z in 0.001 deg -> gyro pulses (5825.42 per deg)
+const CMC_NOUN_COMMITS = `# N95: velocity to be gained at injection in whole ft/s (second register) -> pulses (x 5.21026)
+LC_VG_FPS:
+        CA      LD_VS2
+        AD      PM_ONE
+        BZF     LV_POS
+        TCF     LD_ABANDON              # Injection only adds speed
+LV_POS: CA      LD_VH2
+        MP      P_521
+        DXCH    EXT_VG_HI
+        CA      LD_VH2
+        MP      P_K0256
+        DXCH    LD_DPH
+        CA      LD_VL2
+        MP      P_K2103
+        DAS     LD_DPH
+        CA      ZERO
+        TS      I_TMP2
+        CA      P_8192                  # Half a pulse: round to the nearest
+        TS      I_TMP3
+        DCA     I_TMP2
+        DAS     LD_DPH
+        CA      LD_VL2
+        MP      P_FIVE
+        LXCH    I_TMP2
+        CA      LD_DPH
+        ADS     I_TMP2
+        CA      ZERO
+        LXCH    I_TMP2
+        DAS     EXT_VG_HI
+        CA      P_ONE
+        TS      HAVE_VG
+        TCF     LD_FINISH
+
+# N93: platform torquing angles about X, Y, Z in 0.001 deg -> gyro pulses (5825.42 per deg)
 LC_GYRO:
         CA      LD_VH1
         TS      I_TMP2
@@ -854,6 +890,9 @@ CNAVINT_ENTRY:
         CA      ZERO
         XCH     PIPAZ
         TS      M_PZ
+        BZF     CNAV_SAMPLE
+        TS      LAST_PIPAZ              # Which way the thrust axis last counted
+CNAV_SAMPLE:
 
         # 2. Sample optical / navigation hardware input counters & discrete channels
         CA      OPTX
@@ -879,7 +918,6 @@ CNAVINT_ENTRY:
 
         CA      M_PZ
         BZMF    CNAV_CONV_MPS           # Ignore non-positive noise pulses during burn
-        TS      LAST_PIPAZ
 
         # 3a. Accumulate DP DV_HI/DV_LO += M_PZ (positive + positive -> always canonical via DAS)
         CA      ZERO
@@ -2702,7 +2740,7 @@ DIGIT_TBL:
         BANK    10
         SETLOC  2000
 
-${loadProcSource(["EXT_CDUZ", "EXT_CDUY", "EXT_CDUX"], GYRO_NOUN_TEST, GYRO_NOUN_COMMIT)}# ---- LD_GYRO: I_TMP2 = angle in 0.1 deg, I_TMP3 = thousandths -> LD_DPH/LD_DPL = pulses ----
+${loadProcSource(["EXT_CDUZ", "EXT_CDUY", "EXT_CDUX"], CMC_NOUN_TESTS, CMC_NOUN_COMMITS)}# ---- LD_GYRO: I_TMP2 = angle in 0.1 deg, I_TMP3 = thousandths -> LD_DPH/LD_DPL = pulses ----
 LD_GYRO:
         CA      I_TMP2
         MP      P_582
@@ -2883,13 +2921,21 @@ ${IGNITION_COUNTDOWN_SOURCE}PX_IGNITE:
         TS      GIMB_P_ACC
         TS      GIMB_Y_ACC
         TS      PHASE_TICKS
-        CA      P_FULL
-        TS      ENG_THROT
         CA      P_ONE
         TS      ENG_IGN_FLG
         CA      P_SP_BURN
         TS      SUBPHASE
-        TCF     PX_EXIT
+        # An accelerometer that last counted backwards moves up to two pulses before it counts one
+        # forwards, against up to one otherwise: gain a pulse less to come out the same
+        CA      LAST_PIPAZ
+        BZF     PX_BURN
+        BZMF    PX_IGN_BACK
+        TCF     PX_BURN
+PX_IGN_BACK:
+        CA      VG_LO
+        AD      PM_ONE
+        TS      VG_LO
+        # Fall in to set the throttle: a small burn must not start at full thrust
 
 PX_BURN:
         CA      SENS_CH30
@@ -2904,12 +2950,14 @@ PX_BURN:
         BZMF    PX_CHK_LO
         TCF     PX_TGO
 PX_CHK_LO:
-        # Velocity gained: cut off. Two counts early makes up for the part of a count not yet seen
-        # and for the thrust that comes before the engine obeys
-        CA      VG_LO
-        AD      PM_TWO
+        # Cut off at whichever 0.1 s pass comes nearest: with less to gain than half the last pass
+        CA      M_PZ
+        MP      P_8192                  # x 1/2
+        COM
+        AD      VG_LO
         BZMF    PX_END
-        AD      PM_30
+        CA      VG_LO
+        AD      PM_32
         BZMF    PX_FINE
         TCF     PX_TGO
 PX_FINE:
@@ -2950,8 +2998,12 @@ PX_EXIT:
 ${KEYED_BURN_ABS_SOURCE}${KEYED_BURN_CONSTANTS_SOURCE}P_16:           DEC     16
 PM_16:          DEC     ${-CISLUNAR_SUBPHASE.EXT_SLEW}
 P_SP_BURN:      DEC     ${CISLUNAR_SUBPHASE.EXT_BURN}
-PM_30:          DEC     -30
+PM_32:          DEC     -32
 PM_N93:         DEC     -93
+PM_N95:         DEC     -95
+P_521:          DEC     521
+P_K0256:        DEC     420             # 0.02564 x 16384
+P_K2103:        DEC     3445            # 0.21026 x 16384
 P_FIVE:         DEC     5
 P_320:          DEC     320
 PM_320:         DEC     -320

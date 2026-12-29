@@ -1,4 +1,4 @@
-import { maneuverPadKeys, platformTorqueKeys, SELECT_P40_KEYS } from "../crew";
+import { injectionPadKeys, maneuverPadKeys, platformTorqueKeys, SELECT_P40_KEYS } from "../crew";
 import { describe, expect, it } from "vitest";
 import { AgcAddr, AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac, toAgcDP } from "../agc";
 import {
@@ -928,6 +928,41 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     expect(Math.abs(pulses * 0.0585 - pad.deltaVMps)).toBeLessThan(0.1);
     expect(c.word(E.PROG_ID)).toBe(40);
     expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.EXT_SLEW);
+  });
+
+  const PULSE_MPS = AGC_PIPA_PULSE_MPS;
+  const FOOT = 0.3048;
+
+  it("holds the PAD's velocity to the nearest pulse, at every size", () => {
+    const errors: number[] = [];
+    for (const deltaVMps of [0.03, 0.1, 0.31, 1, 2.292, 9.7, 42.9, 98.94, 311.1, 880.2, 3_047]) {
+      const c = coasting(TIG_SEC - 200);
+      c.key(maneuverPadKeys({ ...pad, deltaVMps }));
+      const keyed = (Math.round((deltaVMps / FOOT) * 10) / 10) * FOOT;
+      const pulses = c.word(E.EXT_VG_HI) * 16_384 + c.word(E.EXT_VG_LO);
+      expect(Math.abs(pulses - keyed / PULSE_MPS), `${deltaVMps} m/s`).toBeLessThan(0.52);
+      errors.push(pulses - keyed / PULSE_MPS);
+    }
+    expect(Math.abs(errors.reduce((a, b) => a + b, 0) / errors.length)).toBeLessThan(0.25);
+  }, 30_000);
+
+  it("takes a whole injection in P15, to the nearest foot per second", () => {
+    for (const deltaVMps of [12.3, 2_000, 3_047.9, 3_049, 3_171.55, 3_999.9]) {
+      const c = coasting(9_000);
+      c.key(injectionPadKeys({ ...pad, burn: "TLI", tIgnSec: 9_879, deltaVMps }));
+      expect(c.word(E.DSKY_OPRERR)).toBe(0);
+      expect(c.word(E.PROG_ID)).toBe(15);
+      expect(c.word(E.HAVE_TIG) + c.word(E.HAVE_ATT) + c.word(E.HAVE_VG)).toBe(3);
+      c.seconds(0.5);
+      const target = (c.word(E.VG_HI) * 16_384 + c.word(E.VG_LO)) * PULSE_MPS;
+      expect(Math.abs(target - deltaVMps), `${deltaVMps} m/s`).toBeLessThan(0.5 * FOOT + 0.03);
+    }
+  }, 30_000);
+
+  it("is never given a number its registers cannot hold", () => {
+    expect(() => maneuverPadKeys({ ...pad, deltaVMps: 3_171.55 })).toThrow(/five digits/);
+    expect(() => injectionPadKeys({ ...pad, deltaVMps: 31_000 })).toThrow(/five digits/);
+    expect(() => maneuverPadKeys({ ...pad, deltaVMps: NaN })).toThrow(/five digits/);
   });
 
   it("ignites on its own clock and cuts off on its own accelerometer count", () => {

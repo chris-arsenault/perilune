@@ -153,11 +153,14 @@ export const REENTRY_MILESTONE_KEYS = {
   KEY_REL: KEY_REL_KEYS,
 } as const;
 
-/** Three five-digit registers keyed in with `V25`. */
+/** Three five-digit registers keyed in with `V25`. Throws on a value the registers cannot hold. */
 function loadKeys(noun: string, values: readonly number[]): DskyKey[] {
   const keys = ["VERB", "2", "5", "NOUN", ...noun, "ENTR"] as DskyKey[];
   for (const value of values) {
     const digits = Math.round(Math.abs(value)).toString().padStart(5, "0");
+    if (!/^\d{5}$/.test(digits)) {
+      throw new RangeError(`N${noun} cannot take ${value}: a DSKY register holds five digits`);
+    }
     keys.push(value < 0 ? "MINUS" : "PLUS", ...(digits.split("") as DskyKey[]), "ENTR");
   }
   return keys;
@@ -171,17 +174,12 @@ export function platformTorqueKeys(anglesDeg: Vec3): readonly DskyKey[] {
 
 const FEET_PER_METRE = 1 / 0.3048;
 
-/** `V25` loads of ignition time, gimbal angles and velocity to be gained from a PAD. */
-function padLoadKeys(pad: ManeuverPad): readonly DskyKey[] {
+/** `V25` loads of ignition time and gimbal angles from a PAD. */
+function padTimeAndAttitudeKeys(pad: ManeuverPad): DskyKey[] {
   const cs = Math.round(pad.tIgnSec * 100);
   const time = [Math.floor(cs / 360_000), Math.floor(cs / 6_000) % 60, cs % 6_000];
   const angles = pad.gimbalDeg.map((deg) => Math.round(deg * 100) % 36_000);
-  return [
-    ...loadKeys("33", time),
-    ...loadKeys("22", angles),
-    ...loadKeys("81", [pad.deltaVMps * FEET_PER_METRE * 10, 0, 0]),
-    ...MONITOR_N40_KEYS,
-  ];
+  return [...loadKeys("33", time), ...loadKeys("22", angles)];
 }
 
 /**
@@ -192,12 +190,23 @@ function padLoadKeys(pad: ManeuverPad): readonly DskyKey[] {
 export function maneuverPadKeys(pad: ManeuverPad): readonly DskyKey[] {
   return [
     ...(["VERB", "3", "7", "ENTR", "3", "0", "ENTR"] as const),
-    ...padLoadKeys(pad),
+    ...padTimeAndAttitudeKeys(pad),
+    ...loadKeys("81", [pad.deltaVMps * FEET_PER_METRE * 10, 0, 0]),
+    ...MONITOR_N40_KEYS,
     ...SELECT_P40_KEYS,
   ];
 }
 
-/** Key the injection PAD into `P15`, which counts down and measures the burn beside the LVDC. */
+/**
+ * Key the injection PAD into `P15`, which counts down and measures the burn beside the LVDC. The
+ * velocity goes in the second register of `N95` in whole ft/s: in the 0.1 ft/s of `N81` an
+ * injection has six digits.
+ */
 export function injectionPadKeys(pad: ManeuverPad): readonly DskyKey[] {
-  return [...SELECT_P15_KEYS, ...padLoadKeys(pad)];
+  return [
+    ...SELECT_P15_KEYS,
+    ...padTimeAndAttitudeKeys(pad),
+    ...loadKeys("95", [0, pad.deltaVMps * FEET_PER_METRE, 0]),
+    ...MONITOR_N40_KEYS,
+  ];
 }

@@ -49,6 +49,13 @@ export interface InjectionReport {
   readonly speedErrorMps: number;
 }
 
+/**
+ * Highest altitude from which powered descent can start (m). The LGC holds altitude in one word,
+ * in metres, which overflows at 16,384, and a ship past its perilune climbs about 500 m more after
+ * ignition. Mission Control plans by this limit, and P63 refuses to start above it.
+ */
+export const PDI_MAX_ALTITUDE_M = 15_700;
+
 /** What the crew is told about powered descent. */
 export interface DescentPad {
   readonly kind: "DESCENT_PAD";

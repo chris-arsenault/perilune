@@ -335,6 +335,8 @@ const PLATFORM_SIGHTINGS_SEC = 90;
 const SIGHTING_RATE_LIMIT_DPS = 0.25;
 /** An alignment this close needs no more turning (deg). */
 const ALIGNED_DEG = 0.02;
+/** The largest torquing angle a DSKY register takes. A longer turn is keyed in two goes (deg). */
+const TORQUE_LIMIT_DEG = 99.999;
 
 /** How long the gyros take to torque the platform by these angles (s). */
 const platformTurnSec = (torqueDeg: Vec3): number =>
@@ -362,6 +364,8 @@ const PLATFORM_TORQUE_MARGIN_SEC = 30;
 /** How long before separation the crew loads the entry PAD into P61, and goes on to P62 (s). */
 const P61_LEAD_SEC = 420;
 const P62_LEAD_SEC = 300;
+/** The latest that P62 may wait for a star sighting: the ship still has to turn (s before separation). */
+const P62_LATEST_LEAD_SEC = 100;
 /** Farthest from the Earth's surface that the capsule can be flown on its own (m). */
 const CAPSULE_MAX_ALTITUDE_M = 10_000_000;
 /** Event horizon while the platform turns in lunar orbit, which holds automatic warp at 8x (s). */
@@ -1751,7 +1755,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (mode === "AUTO") {
         this.returnCrew.resumeDynamic(t);
         this.resumeColumbiaKeys();
-        this.entryPlatformTurn?.lookAgain();
+        this.sightAgainBeforeEntry();
       }
       return;
     }
@@ -6920,7 +6924,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.operationMode === "AUTO") this.workEntryPreparation();
   }
 
-  /** Sight on stars, turn the platform to the alignment in the entry PAD, and sight again. */
+  /** The crew has the ship back, and somebody else may have turned the platform. */
+  private sightAgainBeforeEntry(): void {
+    if (this.returnEntryStep === "PLATFORM" || this.returnEntryStep === "DONE") return;
+    if (!this.crewPads.entryPad()) return;
+    this.entryPlatformTurn = new PlatformTurn();
+    this.entryPlatformTurns = 0;
+  }
+
+  /**
+   * Sight on stars, turn the platform to the alignment in the entry PAD, and sight again.
+   *
+   * Besides the sextant the crew uses two things here that come straight from the simulator: the
+   * ship's position, to choose stars the Earth does not hide, and its turn rate, to judge when it is
+   * steady. A real crew had these from the window and the rate needles.
+   */
   private workEntryPlatformTurn(turn: PlatformTurn, pad: EntryPad): void {
     const now = this.returnTimeSec;
     const { posEci, omegaBody } = this.returnCsm!;
@@ -6969,7 +6987,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.entryPlatformTurn = null;
       return;
     }
-    const torqueDeg = torqueToAlignment(alignment, pad.alignment);
+    const wholeDeg = torqueToAlignment(alignment, pad.alignment);
+    const torqueDeg = wholeDeg.map((deg) =>
+      clamp(deg, -TORQUE_LIMIT_DEG, TORQUE_LIMIT_DEG)
+    ) as unknown as Vec3;
+    const isPart = wholeDeg.some((deg) => Math.abs(deg) > TORQUE_LIMIT_DEG);
     const turnSec = platformTurnSec(torqueDeg) + PLATFORM_KEYING_SEC;
     if (now + turnSec > pad.tSeparationSec) {
       this.entryPlatformTurn = null;
@@ -6987,8 +7009,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       keys: platformTorqueKeys(torqueDeg),
     });
     turn.turnKeyed(now, turnSec);
-    this.entryPlatformTurns += 1;
-    if (this.entryPlatformTurns === 1) {
+    if (!isPart) this.entryPlatformTurns += 1;
+    if (isPart || this.entryPlatformTurns === 1) {
       this.recordEvent(
         "PHASE",
         "info",
@@ -7010,10 +7032,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const entryPad = this.crewPads.entryPad();
     if (this.entryPlatformTurn && entryPad) {
       this.workEntryPlatformTurn(this.entryPlatformTurn, entryPad);
-      // P61 waits for the platform, but the ship still has to turn before separation
-      if (this.entryPlatformTurn && this.returnTimeSec < entryPad.tSeparationSec - P62_LEAD_SEC) {
-        return;
-      }
+      // P61 waits for the platform, but the ship still has to turn before separation. If the crew
+      // got it back late, P62 waits for a sighting, which its turn would spoil.
+      const leadSec = this.entryPlatformTurn?.isFirstSighting ? P62_LATEST_LEAD_SEC : P62_LEAD_SEC;
+      if (this.entryPlatformTurn && this.returnTimeSec < entryPad.tSeparationSec - leadSec) return;
     }
     const dueSec = this.nextEntryStepSec();
     if (dueSec === null || this.returnTimeSec < dueSec) return;

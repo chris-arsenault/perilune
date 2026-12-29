@@ -1,4 +1,4 @@
-import { maneuverPadKeys, SELECT_P40_KEYS } from "../crew";
+import { maneuverPadKeys, platformTorqueKeys, SELECT_P40_KEYS } from "../crew";
 import { describe, expect, it } from "vitest";
 import { AgcAddr, AgcCpu, fromAgc15, fromAgc15Frac, toAgc15, toAgc15Frac } from "../agc";
 import { AGC_FIXED_WORDS, AgcChannelIds, type DskyKey, type ManeuverPad } from "../contracts";
@@ -1019,5 +1019,39 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     const c = coasting(1_000);
     c.key(["VERB", "2", "5", "NOUN", "3", "3", "ENTR", "7"]);
     expect(c.word(E.DSKY_OPRERR)).toBe(1);
+  });
+
+  it("torques each platform axis by the keyed angle at the gyro rate", () => {
+    const c = coasting(1_000);
+    c.key(platformTorqueKeys([-1.25, 0, 3.006]));
+    const turnedDeg = [0, 0, 0];
+    let lastPulseSec = 0;
+    for (let t = 0; t < 15; t += 0.025) {
+      const pulses = c.word(AgcAddr.GYROCMD);
+      if (pulses > 0) {
+        const ch14 = c.cpu.getChannel(0o14);
+        expect(ch14 & 0o1000).not.toBe(0);
+        turnedDeg[((ch14 >> 6) & 3) - 1] += ((ch14 & 0o400 ? -1 : 1) * pulses * 360) / 2 ** 21;
+        c.cpu.setInputCounter(AgcAddr.GYROCMD, 0);
+        lastPulseSec = t;
+      }
+      c.seconds(0.025);
+    }
+    // One axis is already under way while the crew's last key is still settling.
+    expect(turnedDeg[0]).toBeCloseTo(-1.25, 2);
+    expect(turnedDeg[1]).toBe(0);
+    expect(turnedDeg[2]).toBeCloseTo(3.006, 2);
+    expect(lastPulseSec).toBeGreaterThan(7);
+    expect(lastPulseSec).toBeLessThan(9);
+    expect(c.word(E.GY_STEP)).toBe(0);
+  });
+
+  it("refuses a negative ignition time", () => {
+    const c = coasting(1_000);
+    const load = ["PLUS", "0", "0", "0", "0", "1", "ENTR"] as const;
+    c.key(["VERB", "2", "5", "NOUN", "3", "3", "ENTR", "MINUS", ...load.slice(1), ...load]);
+    c.key(load);
+    expect(c.word(E.DSKY_OPRERR)).toBe(1);
+    expect(c.word(E.HAVE_TIG)).toBe(0);
   });
 });

@@ -60,6 +60,7 @@ import {
   DPS_MAX_THRUST_N,
   getEarthAltitudeM,
   getMoonStateEci,
+  GYRO_TORQUE_RATE_DPS,
   getTerrainMeta,
   getTranquilityBasisMci,
   isOccultedByMoon,
@@ -185,6 +186,7 @@ import {
   ASCENT_MILESTONE_KEYS,
   AutomatedCrew,
   maneuverPadKeys,
+  platformTorqueKeys,
   PadBook,
   buildAscentCrewCallout,
   buildContinuousCrewCallout,
@@ -228,7 +230,6 @@ import {
   type TrajectoryState,
 } from "../mission-control";
 import { RadioLink } from "../radio";
-import { CISLUNAR_LOI_APPROACH_LEAD_SEC, computeTimeToLoiIgnitionSec } from "./cislunarInterface";
 import { LuminaryLgcHarness } from "./computerHarness";
 import { FlightRecorder } from "./flightRecorder";
 import { LaunchComputerHarness } from "./launchComputerHarness";
@@ -303,6 +304,8 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
 /** Viewing hold in `DOCKED_LUNAR_ORBIT` before seamless `ASCENT -> RETURN` handoff (s). */
 const DOCKED_HOLD_BEFORE_RETURN_SEC = 15.0;
 
+type CoastBurnId = "MCC2" | "LOI1";
+
 const FLOWN_BY_SIMULATOR = "Flown by the simulator, not yet by the flight computer.";
 const BURN_NAMES: Readonly<Record<BurnId, string>> = {
   TLI: "TLI",
@@ -315,7 +318,9 @@ const BURN_NAMES: Readonly<Record<BurnId, string>> = {
 };
 /** When the crew starts keying a PAD into the CMC, before ignition (s). */
 const PAD_ENTRY_LEAD_SEC = 300;
-/** How long after a planned cutoff the crew stays with a burn before coasting on (s). */
+/** Margin around torquing the platform, for the keys and for settling (s). */
+const PLATFORM_TORQUE_MARGIN_SEC = 30;
+/** How long the crew stays after cutoff, or waits for a late ignition, before moving on (s). */
 const BURN_WATCH_SEC = 30;
 /** Ignition time that never comes (s). */
 const NEVER_SEC = 1e9;
@@ -379,11 +384,8 @@ const EPO_HANDOFF_SETTLE_SEC = 15.0;
 const HIGH_WARP_TRANSLUNAR_SUBSTEP_SEC = 10.0;
 const HIGH_WARP_ORBIT_SUBSTEP_SEC = 2.0;
 
-/** Lead time before LOI-1 TIG at which high-warp coast returns to 40 Hz closed-loop ticks (s). */
-const COAST_EXIT_BEFORE_LOI_SEC = CISLUNAR_LOI_APPROACH_LEAD_SEC + 30; // 210 s
-
 /** Lead time before MCC-2 at which high-warp coast returns to 40 Hz ticks (s). */
-const COAST_EXIT_BEFORE_MCC2_SEC = PAD_ENTRY_LEAD_SEC + 30;
+const COAST_EXIT_BEFORE_CREW_SEC = 30;
 
 /** Lead time before dynamic TLI ignition at which EPO coast hands off to 40 Hz pre-TLI countdown (s). */
 const EPO_COAST_EXIT_BEFORE_TLI_SEC = 30.0;
@@ -879,11 +881,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private radio = new RadioLink();
   private missionControl = new MissionControl(() => undefined);
   private crewPads = new PadBook();
-  private mcc2ScheduledTimeSec: number | null = null;
-  private mcc2Completed = false;
+  /** Burns still ahead on the way to the Moon that the crew keys into the CMC. */
+  private coastBurns: CoastBurnId[] = [];
+  /** The burn the crew has keyed in and is seeing through. */
+  private keyedBurn: { readonly pad: ManeuverPad; lit: boolean; cutoffSec: number | null } | null =
+    null;
+  /** The burn the platform was last turned for. */
+  private platformTurnedFor: BurnId | null = null;
   private mcc2DeltaVMps: number | null = null;
   private activeSpsManeuver: SpsManeuverState | null = null;
-  private loi1CaptureChecked = false;
   private epoCoastElapsedSec = 0;
   private doiWindowSec: number | null = null;
   private lvdcSeco2HandedOff = false;
@@ -895,8 +901,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private prevCislunarPhase: GuidancePhase = "EARTH_ORBIT";
   private prevCislunarIgnited = false;
   private prevCislunarEngine: CislunarEngineId = "NONE";
-  /** The burn under way was keyed in from a PAD (P30/P40). */
-  private keyedBurnLit = false;
   private prevStackConfig: CislunarStackConfig = "SIVB_STACK";
   private prevDominantBody: CelestialBodyId = "EARTH";
   private prevLosBehindMoon = false;
@@ -1078,7 +1082,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     state: TrajectoryState,
     burnMassKg: number
   ): void {
-    if (phase) this.missionControl.track(phase, state, burnMassKg);
+    if (phase) {
+      const platform = this.cislunarComputer.readPlatform();
+      this.missionControl.track(phase, state, burnMassKg, platform);
+    }
     for (const { message, sentSec } of this.radio.receive(state.tSec, state.posEciM)) {
       this.crewPads.copy(message);
       this.logGroundMessage(message, state.tSec - sentSec);
@@ -1093,7 +1100,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         message.onTarget ? "PHASE" : "ALARM",
         message.onTarget ? "info" : "warn",
         message.onTarget ? `${name} PAD RECEIVED` : `${name} PAD RECEIVED — OFF TARGET`,
-        `Ignition ${formatGet(message.tIgnSec)}, ${message.deltaVMps.toFixed(1)} m/s${message.onTarget ? "" : ", the best burn found, does not reach its target"}. Roll, pitch, yaw ${message.gimbalDeg.map((deg) => deg.toFixed(2)).join(", ")}°. ${delay}`
+        `Ignition ${formatGet(message.tIgnSec)}, ${message.deltaVMps.toFixed(1)} m/s${message.onTarget ? "" : ", the best burn found, does not reach its target"}. Roll, pitch, yaw ${message.gimbalDeg.map((deg) => deg.toFixed(2)).join(", ")}°${message.gyroTorqueDeg ? `, after torquing the platform ${message.gyroTorqueDeg.map((deg) => deg.toFixed(3)).join(", ")}°` : ""}. ${delay}`
       );
     } else if (message.kind === "NO_BURN") {
       this.recordEvent(
@@ -1125,7 +1132,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     } else {
       const coasting =
         this.cislunarMode === "AGC_TLI_TDE_COAST" &&
-        !this.mcc2Completed &&
         this.cislunarComputer.readProgramState().phase === "TRANSLUNAR_COAST";
       this.workGroundLoop(coasting ? "TRANSLUNAR_COAST" : null, state, totalMassKg);
     }
@@ -1148,11 +1154,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.resetTickAccumulators();
     this.handoffCount = 0;
     this.openMissionControl();
-    this.mcc2ScheduledTimeSec = null;
-    this.mcc2Completed = false;
+    this.coastBurns = [];
+    this.keyedBurn = null;
+    this.platformTurnedFor = null;
     this.mcc2DeltaVMps = null;
     this.activeSpsManeuver = null;
-    this.loi1CaptureChecked = false;
     this.epoCoastElapsedSec = 0;
     this.doiWindowSec = null;
     this.lmOrbital = null;
@@ -1212,7 +1218,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         if (this.activeLeg === "CISLUNAR") {
           const coastCap = this.computeHighWarpCoastBudget(remaining);
           if (coastCap !== null) {
-            const { budgetSec, maxSubstepSec, onBoundary } = coastCap;
+            const { budgetSec, maxSubstepSec } = coastCap;
             const legBefore = this.activeLeg;
             const modeBefore = this.cislunarMode;
             if (budgetSec >= maxSubstepSec - 1e-9) {
@@ -1230,14 +1236,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
             if (budgetSec > 1e-6) {
               totalMcts += this.stepCislunarHighWarpSubstep(budgetSec);
               remaining -= budgetSec;
-              onBoundary?.();
               this.refreshAutoTimeScale();
               if (this.activeLeg !== legBefore || (this.autoTimeScale && this.timeScale <= 16)) {
                 break;
               }
               continue;
             }
-            onBoundary?.();
             this.refreshAutoTimeScale();
             if (this.autoTimeScale && this.timeScale <= 16) {
               break;
@@ -1806,12 +1810,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       stepRes.state,
       [0, 0, 0],
       stepRes.cislunar,
-      { tliVgMps: tli.deltaVMps, loiVgMps: flightPlanPad("LOI1").deltaVMps }
+      { tliVgMps: tli.deltaVMps }
     );
 
-    this.cislunarMode = cislunarPreset === "LOI_BURN" ? "LOI1_AGC" : "AGC_TLI_TDE_COAST";
-    this.mcc2ScheduledTimeSec = FLIGHT_PLAN.mcc2Sec;
-    this.mcc2Completed = stepRes.state.missionTimeSec >= FLIGHT_PLAN.mcc2Sec;
+    this.cislunarMode = "AGC_TLI_TDE_COAST";
+    this.coastBurns =
+      stepRes.state.missionTimeSec < FLIGHT_PLAN.mcc2Sec ? ["MCC2", "LOI1"] : ["LOI1"];
+    // Behind the Moon by now, with the PAD read up before contact was lost.
+    if (cislunarPreset === "LOI_BURN") this.crewPads.copy(flightPlanPad("LOI1"));
 
     this.eventRecorder.reset(stepRes.state.positionEnuM);
     this.prevCislunarPhase = phase;
@@ -1829,6 +1835,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       `Preset Loaded: ${cislunarPreset}`,
       `CMC ${this.cislunarComputer.rom.name} initialized in P${String(progId).padStart(2, "0")} (${stepRes.cislunar.stackConfig}) at T+${stepRes.state.missionTimeSec.toFixed(1)} s.`
     );
+    if (cislunarPreset === "LOI_BURN") this.workNextCoastBurn();
   }
 
   private initLunarOrbitDoiPreset(): void {
@@ -1860,8 +1867,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       0
     );
     this.lvdcSeco2HandedOff = true;
-    this.mcc2Completed = true;
-    this.loi1CaptureChecked = true;
 
     this.cislunarComputer.resetWithUplink(
       "LOI_BURN",
@@ -2087,7 +2092,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.cislunarStep.cislunar,
       {
         tliVgMps: tliVgMps,
-        loiVgMps: flightPlanPad("LOI1").deltaVMps,
         epoCoastHold: true,
         countdownOverrideSec: tToTli,
       }
@@ -2108,9 +2112,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarMode = "EPO_COAST";
     this.epoCoastElapsedSec = 0;
     this.isDynamicContinuousCislunar = true;
-    this.mcc2ScheduledTimeSec = FLIGHT_PLAN.mcc2Sec;
-    this.mcc2Completed = false;
-    this.loi1CaptureChecked = false;
+    this.coastBurns = ["MCC2", "LOI1"];
     this.cachedPredictedArc = this.cislunarPhysics.predictTrajectory(80).pointsEciM;
 
     this.prevCislunarPhase = "EARTH_ORBIT";
@@ -2234,7 +2236,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private computeHighWarpCoastBudget(remaining: number): {
     readonly budgetSec: number;
     readonly maxSubstepSec: number;
-    readonly onBoundary?: () => void;
   } | null {
     if (this.timeScale <= 16) return null;
 
@@ -2255,32 +2256,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (phase !== "TRANSLUNAR_COAST") return null;
 
       const tNow = this.cislunarStep.state.missionTimeSec;
-      if (this.isCrewAtMcc2()) return null;
-      const tLoi = computeTimeToLoiIgnitionSec(this.cislunarStep.cislunar);
-      let maxBeforeEvent = remaining;
-      let hittingLoiBoundary = false;
-
-      if (!this.mcc2Completed && this.mcc2ScheduledTimeSec !== null) {
-        const distMcc = this.mcc2ScheduledTimeSec - COAST_EXIT_BEFORE_MCC2_SEC - tNow;
-        if (distMcc <= 1e-6) return null;
-        if (distMcc < maxBeforeEvent) {
-          maxBeforeEvent = distMcc;
-        }
-      }
-
-      if (tLoi !== null) {
-        const distLoi = tLoi - COAST_EXIT_BEFORE_LOI_SEC;
-        if (distLoi <= 1e-6) return null;
-        if (distLoi <= maxBeforeEvent) {
-          maxBeforeEvent = distLoi;
-          hittingLoiBoundary = true;
-        }
-      }
-
+      if (this.keyedBurn || this.isTurningPlatform()) return null;
+      const crewStartSec = this.nextCrewStartSec();
+      const dist =
+        crewStartSec === null ? remaining : crewStartSec - COAST_EXIT_BEFORE_CREW_SEC - tNow;
+      if (dist <= 1e-6) return null;
       return {
-        budgetSec: maxBeforeEvent,
+        budgetSec: Math.min(remaining, dist),
         maxSubstepSec: HIGH_WARP_TRANSLUNAR_SUBSTEP_SEC,
-        onBoundary: hittingLoiBoundary ? () => this.refreshCislunarPrediction(true) : undefined,
       };
     }
 
@@ -2556,69 +2539,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private evaluateCislunarModeTransitions(): void {
     const { phase } = this.cislunarComputer.readProgramState();
-    const state = this.cislunarStep.state;
 
     if (this.cislunarMode === "AGC_TLI_TDE_COAST") {
-      // Second scheduled midcourse correction
-      if (
-        phase === "TRANSLUNAR_COAST" &&
-        !this.mcc2Completed &&
-        this.mcc2ScheduledTimeSec !== null &&
-        state.missionTimeSec >= this.mcc2ScheduledTimeSec - PAD_ENTRY_LEAD_SEC
-      ) {
-        this.mcc2Completed = true;
-        const mcc2 = this.crewPads.pad("MCC2");
-        if (!mcc2) this.reportMissingPad("MCC2");
-        if (mcc2 && mcc2.deltaVMps > MIN_SPS_BURN_MPS) {
-          // The crew keys the PAD in; the CMC flies the burn.
-          this.cislunarCrew.scheduleProcedure({
-            id: "cont-mcc2-pad",
-            missionTimeSec: state.missionTimeSec,
-            keys: maneuverPadKeys(mcc2),
-          });
-          this.triggerContinuousCallout("MCC2_BURN");
-          return;
-        }
-      }
-
-      // Entering P40 LOI-1 approach/burn
-      if (phase === "LOI_BURN") {
-        this.cislunarMode = "LOI1_AGC";
-        if (this.isDynamicContinuousCislunar) {
-          this.cislunarCrew.scheduleProcedure({
-            id: "cont-loi1-n40",
-            missionTimeSec: state.missionTimeSec + 0.5,
-            keys: CONTINUOUS_MILESTONE_KEYS.LOI1_APPROACH,
-          });
-        }
-      }
+      if (this.keyedBurn) this.watchKeyedBurn(this.keyedBurn);
+      else if (phase === "TRANSLUNAR_COAST") this.workNextCoastBurn();
+      return;
     }
 
-    if (this.cislunarMode === "LOI1_AGC" && phase === "LUNAR_ORBIT" && !this.loi1CaptureChecked) {
-      this.loi1CaptureChecked = true;
-      const elems = computeLunarOrbitElements(
-        state.positionEnuM,
-        state.velocityEnuMps,
-        state.missionTimeSec
-      );
-
-      if (!elems.isClosedOrbit) {
-        this.recordEvent(
-          "ALARM",
-          "warn",
-          "NOT CAPTURED BY THE MOON",
-          "LOI-1 ended without a closed lunar orbit; the spacecraft is leaving the Moon."
-        );
-        return;
-      }
-
-      this.cislunarMode = "LOI2_COAST";
-      this.recordEvent(
-        "PHASE",
-        "info",
-        "COASTING TO LOI-2 PERILUNE",
-        `Captured lunar orbit (${Math.round(elems.periluneAltM / 1000)} x ${Math.round(elems.apoluneAltM / 1000)} km); coasting to perilune for LOI-2 circularization.`
-      );
+    if (this.cislunarMode === "LOI1_AGC") {
+      if (this.keyedBurn) this.watchKeyedBurn(this.keyedBurn);
       return;
     }
 
@@ -2630,6 +2559,113 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.cislunarMode === "CIRCULAR_ORBIT") {
       this.checkCircularOrbitUndockingWindow();
     }
+  }
+
+  /** Ignition time of a burn on the way to the Moon: from its PAD, or from the flight plan. */
+  private coastBurnTimeSec(burn: CoastBurnId): number {
+    const pad = this.crewPads.pad(burn);
+    if (pad) return pad.tIgnSec;
+    return burn === "MCC2" ? FLIGHT_PLAN.mcc2Sec : flightPlanPad("LOI1").tIgnSec;
+  }
+
+  /** When the crew next has something to key in on the way to the Moon, or `null`. */
+  private nextCrewStartSec(): number | null {
+    const burn = this.coastBurns[0];
+    if (!burn) return null;
+    const torque = this.crewPads.pad(burn)?.gyroTorqueDeg;
+    const torqueSec =
+      torque && this.platformTurnedFor !== burn
+        ? torque.reduce((sum, deg) => sum + Math.abs(deg), 0) / GYRO_TORQUE_RATE_DPS +
+          PLATFORM_TORQUE_MARGIN_SEC
+        : 0;
+    return this.coastBurnTimeSec(burn) - PAD_ENTRY_LEAD_SEC - torqueSec;
+  }
+
+  /** From the crew keying the torquing angles until they key the burn itself. */
+  private isTurningPlatform(): boolean {
+    return (
+      this.cislunarComputer.isTorquingPlatform() ||
+      (this.platformTurnedFor !== null && this.platformTurnedFor === this.coastBurns[0])
+    );
+  }
+
+  /** The crew turns the platform if the PAD says so, then keys the burn in. The CMC flies it. */
+  private workNextCoastBurn(): void {
+    const { missionTimeSec } = this.cislunarStep.state;
+    const burn = this.coastBurns[0];
+    const startSec = this.nextCrewStartSec();
+    if (!burn || startSec === null || missionTimeSec < startSec) return;
+
+    const pad = this.crewPads.pad(burn);
+    if (pad?.gyroTorqueDeg && this.platformTurnedFor !== burn) {
+      this.platformTurnedFor = burn;
+      this.cislunarCrew.scheduleProcedure({
+        id: `cont-${burn}-platform`,
+        missionTimeSec,
+        keys: platformTorqueKeys(pad.gyroTorqueDeg),
+      });
+      this.recordEvent(
+        "PHASE",
+        "info",
+        `TURNING THE PLATFORM FOR ${BURN_NAMES[burn]}`,
+        "The burn attitude would be too near gimbal lock at the present alignment."
+      );
+      return;
+    }
+
+    this.coastBurns.shift();
+    if (!pad) this.reportMissingPad(burn);
+    if (!pad || pad.deltaVMps <= MIN_SPS_BURN_MPS) return;
+    this.cislunarCrew.scheduleProcedure({
+      id: `cont-${burn}-pad`,
+      missionTimeSec,
+      keys: maneuverPadKeys(pad),
+    });
+    this.keyedBurn = { pad, lit: false, cutoffSec: null };
+    if (burn === "LOI1") this.cislunarMode = "LOI1_AGC";
+    else this.triggerContinuousCallout("MCC2_BURN");
+  }
+
+  /** See a keyed burn through to its cutoff, or give it up if the engine never lights. */
+  private watchKeyedBurn(burn: NonNullable<typeof this.keyedBurn>): void {
+    const { missionTimeSec } = this.cislunarStep.state;
+    const isLoi = burn.pad.burn === "LOI1";
+    if (burn.cutoffSec !== null) {
+      if (isLoi) this.checkLunarCapture();
+      else if (missionTimeSec < burn.cutoffSec + BURN_WATCH_SEC) return;
+    } else {
+      if (burn.lit || missionTimeSec < burn.pad.tIgnSec + BURN_WATCH_SEC) return;
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        `${BURN_NAMES[burn.pad.burn]} NOT FLOWN`,
+        "The ignition time passed and the engine did not light."
+      );
+      this.cislunarMode = "AGC_TLI_TDE_COAST";
+    }
+    this.keyedBurn = null;
+  }
+
+  private checkLunarCapture(): void {
+    const { positionEnuM, velocityEnuMps, missionTimeSec } = this.cislunarStep.state;
+    const orbit = computeLunarOrbitElements(positionEnuM, velocityEnuMps, missionTimeSec);
+    if (!orbit.isClosedOrbit) {
+      this.cislunarMode = "AGC_TLI_TDE_COAST";
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "NOT CAPTURED BY THE MOON",
+        "LOI-1 ended without a closed lunar orbit; the spacecraft is leaving the Moon."
+      );
+      return;
+    }
+    this.cislunarMode = "LOI2_COAST";
+    this.recordEvent(
+      "PHASE",
+      "info",
+      "COASTING TO LOI-2 PERILUNE",
+      `Captured lunar orbit (${Math.round(orbit.periluneAltM / 1000)} x ${Math.round(orbit.apoluneAltM / 1000)} km); coasting to perilune for LOI-2 circularization.`
+    );
   }
 
   /** Time the crew starts turning to the LOI-2 attitude, or `null` when there is no LOI-2. */
@@ -3323,7 +3359,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   private observeCislunar(): void {
-    const program = this.cislunarComputer.syncDisplayAlarms();
+    this.cislunarComputer.syncDisplayAlarms();
     if (this.lmOrbital) return;
 
     const v = this.cislunarStep.state;
@@ -3332,19 +3368,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (c.engineIgnited && !this.prevCislunarIgnited) {
       this.prevCislunarEngine = c.activeEngine;
       if (this.activeSpsManeuver === null) {
-        const keyedBurn = program.phase === "MCC_BURN";
-        this.keyedBurnLit = keyedBurn;
+        const keyed = this.keyedBurn;
+        if (keyed) keyed.lit = true;
         const label =
           c.activeEngine === "J2_TLI"
             ? "TLI IGNITION — S-IVB J-2"
-            : keyedBurn
-              ? "MCC-2 IGNITION — AJ10-137 SPS"
-              : "LOI-1 IGNITION — AJ10-137 SPS";
-        if (this.isDynamicContinuousCislunar && !keyedBurn) {
-          this.triggerContinuousCallout(
-            c.activeEngine === "J2_TLI" ? "TLI_IGNITION" : "LOI1_IGNITION"
-          );
-        }
+            : `${keyed ? BURN_NAMES[keyed.pad.burn] : "SPS"} IGNITION — AJ10-137 SPS`;
+        if (c.activeEngine === "J2_TLI") this.triggerContinuousCallout("TLI_IGNITION");
+        else if (keyed?.pad.burn === "LOI1") this.triggerContinuousCallout("LOI1_IGNITION");
         this.recordEvent(
           "PROP",
           "success",
@@ -3356,28 +3387,20 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.prevCislunarEngine = c.activeEngine;
     } else if (!c.engineIgnited && this.prevCislunarIgnited) {
       if (this.activeSpsManeuver === null) {
-        const keyedBurn = this.keyedBurnLit;
-        if (this.isDynamicContinuousCislunar && !keyedBurn) {
-          this.triggerContinuousCallout(
-            this.prevCislunarEngine === "J2_TLI" ? "TLI_SECO2" : "LOI1_SECO"
-          );
-        }
         if (this.prevCislunarEngine === "J2_TLI") {
+          this.triggerContinuousCallout("TLI_SECO2");
           this.reportInjection();
-        } else if (keyedBurn) {
-          this.mcc2DeltaVMps = this.cislunarComputer.readAccumulatedDeltaVMps();
-          this.recordEvent(
-            "PROP",
-            "success",
-            "MCC-2 CUTOFF",
-            `CMC P40 cut off after ${this.mcc2DeltaVMps.toFixed(1)} m/s on its accelerometers.`
-          );
         } else {
+          const gainedMps = this.cislunarComputer.readAccumulatedDeltaVMps();
+          const burn = this.keyedBurn?.pad.burn;
+          if (this.keyedBurn) this.keyedBurn.cutoffSec = v.missionTimeSec;
+          if (burn === "MCC2") this.mcc2DeltaVMps = gainedMps;
+          if (burn === "LOI1") this.triggerContinuousCallout("LOI1_SECO");
           this.recordEvent(
             "PROP",
             "success",
-            "LOI-1 CUTOFF",
-            `PIPA VG cutoff at T+${v.missionTimeSec.toFixed(1)} s, ${Math.round(c.moonRelativeSpeedMps)} m/s relative to the Moon.`
+            `${burn ? BURN_NAMES[burn] : "SPS"} CUTOFF`,
+            `CMC P40 cut off after ${gainedMps.toFixed(1)} m/s on its accelerometers.`
           );
         }
         this.refreshCislunarPrediction(true);
@@ -3441,7 +3464,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           "PHASE",
           "warn",
           "LOSS OF SIGNAL (FAR SIDE)",
-          "Passed behind the Moon — Earth occulted; CMC P40 flying autonomous LOI-1."
+          "Passed behind the Moon. No radio contact with Earth."
         );
       } else {
         this.recordEvent(
@@ -3454,22 +3477,23 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.prevLosBehindMoon = c.losBehindMoon;
     }
 
-    if (program.phase !== this.prevCislunarPhase) {
-      if (program.phase === "LUNAR_ORBIT") {
+    const phase = this.getEffectiveCislunarPhase();
+    if (phase !== this.prevCislunarPhase) {
+      if (this.cislunarMode === "LOI2_COAST") {
         this.recordEvent(
           "PHASE",
           "success",
           "LUNAR ORBIT ACHIEVED",
           `Captured into closed lunar orbit at alt ${(c.moonAltitudeM / 1000).toFixed(1)} km, SPS prop ${Math.round(c.spsPropellantKg)} kg remaining.`
         );
-      } else if (program.phase === "LOI_BURN") {
+      } else if (this.cislunarMode === "LOI1_AGC") {
         this.recordEvent(
           "PHASE",
           "info",
-          "CMC PROGRAM P40 — LOI-1",
-          "Autonomous retrograde slew and AJ10-137 SPS lunar orbit insertion initiated."
+          "KEYING IN LOI-1",
+          "The crew is entering the LOI-1 PAD. The CMC turns the ship, ignites and cuts off."
         );
-      } else if (program.phase === "TRANSLUNAR_COAST") {
+      } else if (phase === "TRANSLUNAR_COAST") {
         if (this.isDynamicContinuousCislunar) {
           this.triggerContinuousCallout("TRANSLUNAR_COAST");
         }
@@ -3480,7 +3504,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           "CMC Program P00 monitoring Translunar Coast in Passive Thermal Control."
         );
       }
-      this.prevCislunarPhase = program.phase;
+      this.prevCislunarPhase = phase;
     }
   }
 
@@ -3488,6 +3512,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     switch (this.cislunarMode) {
       case "EPO_COAST":
         return "EARTH_ORBIT";
+      case "LOI1_AGC":
       case "LOI2_BURN":
         return "LOI_BURN";
       case "LOI2_COAST":
@@ -3503,24 +3528,17 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
   }
 
-  /** The crew is keying in, watching or closing out MCC-2, so time runs at its normal rate. */
-  private isCrewAtMcc2(): boolean {
-    const pad = this.crewPads.pad("MCC2");
-    if (!pad) return false;
-    const t = this.cislunarStep.state.missionTimeSec;
-    return t >= pad.tIgnSec - PAD_ENTRY_LEAD_SEC && t < pad.tIgnSec + pad.burnSec + BURN_WATCH_SEC;
-  }
-
   private estimateTimeToNextCislunarEventSec(): number | null {
     if (this.cislunarMode === "EPO_COAST" && this.tliPlan) {
       return Math.max(0, this.tliPlan.tIgnSec - this.cislunarStep.state.missionTimeSec);
     }
     if (this.cislunarMode === "AGC_TLI_TDE_COAST") {
-      if (this.isCrewAtMcc2()) return 0;
-      if (!this.mcc2Completed && this.mcc2ScheduledTimeSec !== null) {
-        return Math.max(0, this.mcc2ScheduledTimeSec - this.cislunarStep.state.missionTimeSec);
-      }
-      return null;
+      if (this.keyedBurn) return 0;
+      if (this.isTurningPlatform()) return PAD_ENTRY_LEAD_SEC;
+      const crewStartSec = this.nextCrewStartSec();
+      return crewStartSec === null
+        ? null
+        : Math.max(0, crewStartSec + PAD_ENTRY_LEAD_SEC - this.cislunarStep.state.missionTimeSec);
     }
     if (this.cislunarMode === "LOI2_COAST") {
       return this.estimateTimeToLoi2Sec();

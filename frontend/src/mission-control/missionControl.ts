@@ -10,13 +10,19 @@ import {
   type BurnId,
   type GroundMessage,
   type ManeuverPad,
+  type Mat3,
   type Vec3,
 } from "../contracts";
 import {
   buildCislunarAttitude,
+  CISLUNAR_CMC_REFSMMAT,
   computeCislunarCmcGimbalAngles,
-  LUNAR_EQUATOR_FRAME,
+  platformAxes,
+  torquePlatform,
+  torqueToYAxis,
+  vecCross,
   vecNorm,
+  vecNormalize,
 } from "../physics";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
@@ -26,6 +32,7 @@ import {
   targetDescentOrbit,
   targetEntryCorridor,
   targetLunarArrival,
+  targetLunarOrbitInsertion,
   targetTransearthInjection,
   targetTranslunarInjection,
   type TargetedManeuver,
@@ -45,18 +52,43 @@ const MIDCOURSE_PAD_LEAD_SEC = 1_800;
 /** Earliest translunar injection, ahead of the flight-plan time (s). */
 const TLI_SEARCH_LEAD_SEC = 3_000;
 
+/** How long before arrival at the Moon the LOI-1 PAD is worked out, and when it is too late (s). */
+const LOI1_PAD_LEAD_SEC = 3 * 3600;
+const LOI1_PAD_CUTOFF_SEC = 3600;
+/** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
+const MIDDLE_GIMBAL_LIMIT_DEG = 45;
+
 /** Gimbal angles that point the engine along `directionEci`: roll, pitch, yaw. */
-function gimbalAnglesDeg(directionEci: Vec3): ManeuverPad["gimbalDeg"] {
-  const attitude = buildCislunarAttitude(directionEci, LUNAR_EQUATOR_FRAME.basisZ);
-  const [yaw, pitch, roll] = computeCislunarCmcGimbalAngles(attitude).gimbalAnglesRad;
+function gimbalAnglesDeg(directionEci: Vec3, platform: Mat3): ManeuverPad["gimbalDeg"] {
+  const attitude = buildCislunarAttitude(directionEci, platformAxes(platform)[1]);
+  const [yaw, pitch, roll] = computeCislunarCmcGimbalAngles(attitude, platform).gimbalAnglesRad;
   const degrees = (rad: number) => (((rad * RAD_TO_DEG) % 360) + 360) % 360;
   return [degrees(roll), degrees(pitch), degrees(yaw)];
 }
 
+/**
+ * Torquing angles that keep a burn clear of gimbal lock, or `null` if it already is. The new
+ * platform also suits a burn along `nextEci`, so one alignment serves both.
+ */
+function platformTorque(directionEci: Vec3, nextEci: Vec3, platform: Mat3): Vec3 | null {
+  const yaw = gimbalAnglesDeg(directionEci, platform)[2];
+  if (Math.min(yaw, 360 - yaw) <= MIDDLE_GIMBAL_LIMIT_DEG) return null;
+  const across = vecCross(directionEci, nextEci);
+  const axis = vecNorm(across) > 0.05 ? across : vecCross(directionEci, platformAxes(platform)[0]);
+  const [x, y, z] = torqueToYAxis(platform, vecNormalize(axis));
+  const keyed = (deg: number) => Math.round(deg * 1_000) / 1_000;
+  return [keyed(x), keyed(y), keyed(z)];
+}
+
 type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
-function writePad(burn: BurnId, plan: Solution): ManeuverPad {
+function writePad(burn: BurnId, plan: Solution, platform: Mat3): ManeuverPad {
   const { tIgnSec, deltaVMps, directionEci, burnSec, onTarget, perilune } = plan;
+  const torque =
+    burn === "MCC2" || burn === "LOI1"
+      ? platformTorque(directionEci, referenceMission().loi1.directionEci, platform)
+      : null;
+  const atBurn = torque ? torquePlatform(platform, torque) : platform;
   return {
     kind: "MANEUVER_PAD",
     burn,
@@ -64,7 +96,8 @@ function writePad(burn: BurnId, plan: Solution): ManeuverPad {
     deltaVMps,
     directionEci,
     burnSec,
-    gimbalDeg: gimbalAnglesDeg(directionEci),
+    ...(torque && { gyroTorqueDeg: torque }),
+    gimbalDeg: gimbalAnglesDeg(directionEci, atBurn),
     onTarget,
     ...(burn === "DOI" &&
       perilune && { perilune: { tSec: perilune.tSec, altitudeM: lunarAltitudeM(perilune) } }),
@@ -74,21 +107,32 @@ function writePad(burn: BurnId, plan: Solution): ManeuverPad {
 /** A burn as printed in the flight plan the crew carried aboard before launch. */
 export function flightPlanPad(burn: "TLI" | "LOI1" | "DOI" | "TEI"): ManeuverPad {
   const { tli, loi1, doi, tei } = referenceMission();
-  return writePad(burn, { TLI: tli, LOI1: loi1, DOI: doi, TEI: tei }[burn]);
+  const plan = { TLI: tli, LOI1: loi1, DOI: doi, TEI: tei }[burn];
+  return writePad(burn, plan, CISLUNAR_CMC_REFSMMAT);
 }
 
 export class MissionControl {
   readonly #transmit: (message: GroundMessage, sentSec: number) => void;
   readonly #answered = new Set<BurnId>();
   #injectionTarget: TrajectoryState | null = null;
+  #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
 
   constructor(transmit: (message: GroundMessage, sentSec: number) => void) {
     this.#transmit = transmit;
   }
 
-  /** Follow the flight. `massKg` is the mass of the vehicle that makes the next burn. */
-  public track(phase: TrackedPhase, state: TrajectoryState, massKg: number): void {
+  /**
+   * Follow the flight. `massKg` is the mass of the vehicle that makes the next burn, and
+   * `platform` the alignment its computer reports.
+   */
+  public track(
+    phase: TrackedPhase,
+    state: TrajectoryState,
+    massKg: number,
+    platform: Mat3 = CISLUNAR_CMC_REFSMMAT
+  ): void {
     const now = state.tSec;
+    this.#platform = platform;
     switch (phase) {
       case "PARKING_ORBIT":
         return this.#send("TLI", now, () => {
@@ -101,9 +145,17 @@ export class MissionControl {
           return plan;
         });
       case "TRANSLUNAR_COAST":
-        return this.#sendMidcourse("MCC2", now, FLIGHT_PLAN.mcc2Sec, () =>
+        this.#sendMidcourse("MCC2", now, FLIGHT_PLAN.mcc2Sec, () =>
           targetLunarArrival(state, FLIGHT_PLAN.mcc2Sec, massKg)
         );
+        // LOI-1 is made behind the Moon, so its PAD goes up well before.
+        if (
+          now >= FLIGHT_PLAN.lunarArrivalSec - LOI1_PAD_LEAD_SEC &&
+          now < FLIGHT_PLAN.lunarArrivalSec - LOI1_PAD_CUTOFF_SEC
+        ) {
+          this.#send("LOI1", now, () => targetLunarOrbitInsertion(state, massKg));
+        }
+        return;
       case "LUNAR_CAPTURE_ORBIT":
         return this.#send("LOI2", now, () => targetCircularization(state, massKg));
       case "LUNAR_PARKING_ORBIT":
@@ -136,6 +188,6 @@ export class MissionControl {
     if (this.#answered.has(burn)) return;
     this.#answered.add(burn);
     const plan = solve();
-    this.#transmit(plan ? writePad(burn, plan) : { kind: "NO_BURN", burn }, now);
+    this.#transmit(plan ? writePad(burn, plan, this.#platform) : { kind: "NO_BURN", burn }, now);
   }
 }

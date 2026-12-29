@@ -1,11 +1,16 @@
-/** How the CMC's stable platform is aligned, and the gimbal angles an attitude reads on it. */
+/** The CMC's stable platform: how it is aligned, how it is torqued, and the gimbal angles it reads. */
 
-import type { Mat3, Quat, Vec3 } from "../contracts";
+import { DEG_TO_RAD, type Mat3, type Quat, type Vec3 } from "../contracts";
 import { LUNAR_EQUATOR_FRAME } from "./ephemeris";
-import { clamp, quatRotateVec, vecDot, vecNormalize } from "./vecMath";
+import { clamp, mat3Mul, quatRotateVec, vecDot, vecNormalize } from "./vecMath";
+
+/** One gyro torquing pulse (rad): 2^21 to the turn. */
+export const GYRO_PULSE_RAD = (2 * Math.PI) / 2 ** 21;
+/** Torquing rate at 3200 pulses per second (deg/s). */
+export const GYRO_TORQUE_RATE_DPS = (3_200 * 360) / 2 ** 21;
 
 /**
- * Inertial orientation of the CMC stable platform (REF -> ECI). `Y_ref` is the lunar north pole,
+ * Alignment (REF -> ECI) the platform has when the CMC starts. `Y_ref` is the lunar north pole,
  * so attitudes in the Moon's equatorial plane are pure `CDUY` pitch, clear of gimbal lock.
  */
 export const CISLUNAR_CMC_REFSMMAT: Mat3 = (() => {
@@ -22,7 +27,10 @@ export const CISLUNAR_CMC_REFSMMAT: Mat3 = (() => {
  * - `+omega_y` (body pitch) -> increases `pitchY` (`CDUY`)
  * - `+omega_z` (body roll) -> increases `rollZ` (`CDUZ`)
  */
-export function computeCislunarCmcGimbalAngles(attitude: Quat): {
+export function computeCislunarCmcGimbalAngles(
+  attitude: Quat,
+  platform: Mat3 = CISLUNAR_CMC_REFSMMAT
+): {
   readonly gimbalAnglesRad: Vec3;
   readonly gimbalLockWarning: boolean;
 } {
@@ -30,24 +38,60 @@ export function computeCislunarCmcGimbalAngles(attitude: Quat): {
   const bY = quatRotateVec(attitude, [0, 1, 0]);
   const bZ = quatRotateVec(attitude, [0, 0, 1]);
 
-  const zPx = vecDot(bZ, LUNAR_EQUATOR_FRAME.basisX);
-  const zPy = vecDot(bZ, LUNAR_EQUATOR_FRAME.basisY);
-  const zPz = vecDot(bZ, LUNAR_EQUATOR_FRAME.basisZ);
+  const [refX, refYAxis, refZ] = platformAxes(platform);
+  const zPz = vecDot(bZ, refYAxis);
 
-  const pitchY = Math.atan2(zPx, -zPy);
+  const pitchY = Math.atan2(vecDot(bZ, refX), vecDot(bZ, refZ));
   const elev = Math.asin(clamp(zPz, -1, 1));
   const yawX = -elev;
 
   const refYRaw: Vec3 = [
-    LUNAR_EQUATOR_FRAME.basisZ[0] - zPz * bZ[0],
-    LUNAR_EQUATOR_FRAME.basisZ[1] - zPz * bZ[1],
-    LUNAR_EQUATOR_FRAME.basisZ[2] - zPz * bZ[2],
+    refYAxis[0] - zPz * bZ[0],
+    refYAxis[1] - zPz * bZ[1],
+    refYAxis[2] - zPz * bZ[2],
   ];
-  const refY = vecNormalize(refYRaw, LUNAR_EQUATOR_FRAME.basisZ);
+  const refY = vecNormalize(refYRaw, refYAxis);
   const rollZ = Math.atan2(vecDot(bX, refY), vecDot(bY, refY));
 
   return {
     gimbalAnglesRad: [yawX, pitchY, rollZ],
     gimbalLockWarning: Math.abs(elev) > (70 * Math.PI) / 180,
   };
+}
+
+/** The platform's X, Y and Z axes on inertial axes. */
+export function platformAxes(platform: Mat3): readonly [Vec3, Vec3, Vec3] {
+  const column = (i: 0 | 1 | 2): Vec3 => [platform[i], platform[i + 3], platform[i + 6]];
+  return [column(0), column(1), column(2)];
+}
+
+/** The alignment after turning the platform by `angleRad` about one of its own axes. */
+export function turnPlatform(platform: Mat3, axis: 0 | 1 | 2, angleRad: number): Mat3 {
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  const turn: Mat3 =
+    axis === 0
+      ? [1, 0, 0, 0, c, -s, 0, s, c]
+      : axis === 1
+        ? [c, 0, s, 0, 1, 0, -s, 0, c]
+        : [c, -s, 0, s, c, 0, 0, 0, 1];
+  return mat3Mul(platform, turn);
+}
+
+/** The alignment after the CMC torques by these angles (deg), in its order: Y, then Z, then X. */
+export function torquePlatform(platform: Mat3, [x, y, z]: Vec3): Mat3 {
+  const afterY = turnPlatform(platform, 1, y * DEG_TO_RAD);
+  return turnPlatform(turnPlatform(afterY, 2, z * DEG_TO_RAD), 0, x * DEG_TO_RAD);
+}
+
+/**
+ * Torquing angles (deg about X, Y, Z) that bring the platform's Y axis to `yAxisEci`, or its
+ * opposite if that is nearer. Thrust at right angles to `Y_ref` needs no middle gimbal at all.
+ */
+export function torqueToYAxis(platform: Mat3, yAxisEci: Vec3): Vec3 {
+  const [refX, refY, refZ] = platformAxes(platform);
+  const side = vecDot(yAxisEci, refY) < 0 ? -1 : 1;
+  const z = Math.atan2(-side * vecDot(yAxisEci, refX), side * vecDot(yAxisEci, refY));
+  const x = Math.asin(clamp(side * vecDot(yAxisEci, refZ), -1, 1));
+  return [x / DEG_TO_RAD, 0, z / DEG_TO_RAD];
 }

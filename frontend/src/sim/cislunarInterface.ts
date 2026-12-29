@@ -11,7 +11,7 @@
  * `0o12`, `0o13`, `0o14`).
  */
 
-import { AgcAddr, toAgc15 } from "../agc";
+import { AgcAddr, fromAgc15, toAgc15 } from "../agc";
 import {
   AgcChannelIds,
   CSM_SPEC,
@@ -19,6 +19,7 @@ import {
   type CislunarEngineId,
   type CislunarStackConfig,
   type CislunarTelemetry,
+  type Mat3,
   type ReentryTelemetry,
   type Vec3,
   type VehicleState6Dof,
@@ -34,8 +35,10 @@ import {
 } from "../fsw";
 import {
   clamp,
+  CISLUNAR_CMC_REFSMMAT,
   computeCislunarCmcGimbalAngles,
-  computeLunarOrbitElements,
+  GYRO_PULSE_RAD,
+  turnPlatform,
   NOMINAL_LOI_BURN_SEC,
   vecDot,
   vecSub,
@@ -49,9 +52,6 @@ const SM_RCS_QUAD_RADIUS_M = 1.98;
 const SM_RCS_MAX_TORQUE_XY_NM = 2 * CSM_SPEC.smRcsJetThrustN * SM_RCS_QUAD_RADIUS_M;
 const SM_RCS_MAX_TORQUE_Z_NM = 4 * CSM_SPEC.smRcsJetThrustN * SM_RCS_QUAD_RADIUS_M;
 const SM_RCS_MAX_TRANS_Z_N = 4 * CSM_SPEC.smRcsJetThrustN;
-
-/** Pre-LOI slew approach lead time before LOI-1 TIG (s). */
-export const CISLUNAR_LOI_APPROACH_LEAD_SEC = 180;
 
 /**
  * Compute target velocity-vector pitch bearing in CMC orbital-plane CDU angle (rad):
@@ -88,6 +88,34 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
   private lastGimbalLockWarning = false;
   private lvdcSeco2Discrete = false;
   private epoCoastHoldDiscrete = false;
+  /** How the stable platform is really aligned (REF -> ECI). Only gyro pulses turn it. */
+  private platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
+
+  /** Start from the alignment the platform is given before the CMC takes over. */
+  public resetPlatform(): void {
+    this.platform = CISLUNAR_CMC_REFSMMAT;
+  }
+
+  /** Platform alignment, as downlinked telemetry. */
+  public readPlatform(): Mat3 {
+    return this.platform;
+  }
+
+  /** Drain the gyro pulse counter into the platform, on the axis channel `0o14` selects. */
+  private driveGyros(): void {
+    const pulses = fromAgc15(this.cpu.memory.erasable[AgcAddr.GYROCMD]);
+    if (pulses <= 0) return;
+    this.cpu.setInputCounter(AgcAddr.GYROCMD, 0);
+    const ch14 = this.cpu.getChannel(AgcChannelIds.CHAN_DPS_THROTTLE);
+    const axis = (ch14 & CISLUNAR_CH14_BITS.GYRO_AXIS_MASK) >>> CISLUNAR_CH14_BITS.GYRO_AXIS_SHIFT;
+    if ((ch14 & CISLUNAR_CH14_BITS.GYRO_ENABLE_BIT) === 0 || axis === 0) return;
+    const sign = (ch14 & CISLUNAR_CH14_BITS.GYRO_MINUS_BIT) !== 0 ? -1 : 1;
+    this.platform = turnPlatform(
+      this.platform,
+      (axis - 1) as 0 | 1 | 2,
+      sign * pulses * GYRO_PULSE_RAD
+    );
+  }
 
   /**
    * Decode Cislunar 6-DOF actuator & pyro commands strictly from AGC output channels
@@ -180,9 +208,10 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
     cislunar?: CislunarTelemetry,
     lvdcSeco2Discrete = false,
     epoCoastHoldDiscrete = false,
-    countdownOverrideSec: number | null = null
+    countdownSec: number | null = null
   ): void {
-    const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude);
+    this.driveGyros();
+    const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude, this.platform);
     this.lastGimbalLockWarning = cmcCdu.gimbalLockWarning;
     this.lvdcSeco2Discrete = lvdcSeco2Discrete;
     this.epoCoastHoldDiscrete = epoCoastHoldDiscrete;
@@ -202,7 +231,9 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       this.lastStackConfig = cislunar.stackConfig;
 
       // 2. Optical/navigation hardware input counters (OPTX, OPTY, RNRAD, RADARVEL, INLINK, ALTM)
-      const targetPitchRad = computeCislunarTargetPitchRad(vehicle, cislunar);
+      // Velocity bearing for TLI and docking only: at the Moon the CMC has the keyed attitude.
+      const targetPitchRad =
+        cislunar.dominantBody === "MOON" ? 0 : computeCislunarTargetPitchRad(vehicle, cislunar);
       this.cpu.setInputCounter(AgcAddr.OPTX, radToCduWord(targetPitchRad));
 
       const dockRangeDeciM = Math.round(
@@ -227,21 +258,16 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       );
       this.cpu.setInputCounter(AgcAddr.INLINK, toAgc15(moonRange100Km));
 
-      const tCountdownSec =
-        countdownOverrideSec !== null
-          ? countdownOverrideSec
-          : computeTimeToLoiIgnitionSec(cislunar);
-      const tLoiWord =
-        tCountdownSec !== null ? Math.round(clamp(tCountdownSec, 0, 16_383)) : 16_383;
-      this.cpu.setInputCounter(AgcAddr.ALTM, toAgc15(tLoiWord));
+      const countdownWord = Math.round(clamp(countdownSec ?? 16_383, 0, 16_383));
+      this.cpu.setInputCounter(AgcAddr.ALTM, toAgc15(countdownWord));
     }
 
     // 3. Discrete input channels (CH30, CH33) & RHC counters
-    this.pushDiscretes(vehicle);
+    this.pushDiscretes();
   }
 
   /** Push active-low discrete flags (`CH30`, `CH33`) and RHC counters (`P/Q/R_RHC`). */
-  public pushDiscretes(vehicle: VehicleState6Dof): void {
+  public pushDiscretes(): void {
     let ch30 = 0o77777; // active-low defaults (all unasserted = 1)
     let ch33 = 0o77777;
 
@@ -254,30 +280,8 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
 
     const c = this.lastCislunar;
     if (c) {
-      const tLoiSec = computeTimeToLoiIgnitionSec(c);
-      const lunarOrbit =
-        c.dominantBody === "MOON"
-          ? computeLunarOrbitElements(
-              vehicle.positionEnuM,
-              vehicle.velocityEnuMps,
-              vehicle.missionTimeSec
-            )
-          : null;
-      const isCaptured = lunarOrbit !== null && lunarOrbit.isClosedOrbit;
-
       if (c.dominantBody === "MOON") {
         ch30 &= ~CISLUNAR_MODE_BITS.MOON_DOMINANT;
-      }
-      if (
-        c.dominantBody === "MOON" &&
-        !isCaptured &&
-        tLoiSec !== null &&
-        tLoiSec <= CISLUNAR_LOI_APPROACH_LEAD_SEC
-      ) {
-        ch30 &= ~CISLUNAR_MODE_BITS.LOI_APPROACH;
-      }
-      if (c.dominantBody === "MOON" && !isCaptured && tLoiSec !== null && tLoiSec <= 0.25) {
-        ch30 &= ~CISLUNAR_MODE_BITS.LOI_IGN_WIN;
       }
       if (c.losBehindMoon) {
         ch30 &= ~CISLUNAR_MODE_BITS.LOS_BEHIND_MOON;
@@ -300,9 +304,6 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       }
       if (c.spsPropellantKg < 500) {
         ch33 &= ~CISLUNAR_STATUS_BITS.SPS_PROP_LOW;
-      }
-      if (isCaptured) {
-        ch33 &= ~CISLUNAR_STATUS_BITS.ORBIT_CAPTURED;
       }
       if (this.lvdcSeco2Discrete) {
         ch33 &= ~CISLUNAR_STATUS_BITS.LVDC_SECO2;
@@ -350,7 +351,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       this.lastGimbalLockWarning = vehicle.imu.gimbalLockWarning;
       this.pushImuCounters(vehicle.imu, pipaDeltaPulses);
     } else {
-      const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude);
+      const cmcCdu = computeCislunarCmcGimbalAngles(vehicle.attitude, this.platform);
       this.lastGimbalLockWarning = cmcCdu.gimbalLockWarning;
       this.pushImuCounters(
         {
@@ -396,7 +397,7 @@ export class CislunarVehicleInterface extends BaseAgcHardwareInterface {
       ch30 &= ~CISLUNAR_MODE_BITS.GIMBAL_LOCK;
     }
     if (options?.spsIgnWin) {
-      ch30 &= ~CISLUNAR_MODE_BITS.LOI_IGN_WIN;
+      ch30 &= ~CISLUNAR_MODE_BITS.TEI_IGN_WIN;
     }
     if (options?.cislunar?.losBehindMoon) {
       ch30 &= ~CISLUNAR_MODE_BITS.LOS_BEHIND_MOON;

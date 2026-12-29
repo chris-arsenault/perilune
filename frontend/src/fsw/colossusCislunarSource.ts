@@ -102,6 +102,13 @@ export const CISLUNAR_CH14_BITS = {
   DOCK_LM_BIT: 0o00004,
   /** Bit 3: PTC roll enable discrete during coast. */
   PTC_ROLL_BIT: 0o00010,
+  /** Bits 7..6: platform axis to torque (`1 = X`, `2 = Y`, `3 = Z`). */
+  GYRO_AXIS_MASK: 0o00300,
+  GYRO_AXIS_SHIFT: 6,
+  /** Bit 8: torque in the negative sense. */
+  GYRO_MINUS_BIT: 0o00400,
+  /** Bit 9: send the pulses in `GYROCMD` to the platform gyros. */
+  GYRO_ENABLE_BIT: 0o01000,
 } as const;
 
 /** Channel `0o30` (`CHAN_MODE_FLAGS`) active-low discrete input bitmasks (`0 = asserted`, `1 = off`). */
@@ -115,10 +122,8 @@ export const CISLUNAR_MODE_BITS = {
   GIMBAL_LOCK: 0o00020,
   /** Bit 5: Dominant body discrete (`0 = MOON inside SOI`, `1 = EARTH`). */
   MOON_DOMINANT: 0o00040,
-  /** Bit 6: Within P40 pre-LOI slew approach window (`0 = enter P40`). */
-  LOI_APPROACH: 0o00100,
-  /** Bit 7: At/past LOI-1 ignition time TIG (`0 = ignite SPS`). */
-  LOI_IGN_WIN: 0o00200,
+  /** Bit 7: At/past TEI ignition time (`0 = ignite SPS`). Only the return leg still sends this. */
+  TEI_IGN_WIN: 0o00200,
   /** Bit 8: Far-side Earth LOS occlusion behind Moon (`0 = LOS`). */
   LOS_BEHIND_MOON: 0o00400,
   /** Bit 9: LM-5 Eagle hard-docked to CSM (`0 = docked`). */
@@ -137,8 +142,6 @@ export const CISLUNAR_STATUS_BITS = {
   S4B_PROP_LOW: 0o00002,
   /** Bit 2: SPS propellant low/depleted (`0 = low`). */
   SPS_PROP_LOW: 0o00004,
-  /** Bit 3: Closed lunar capture orbit achieved (`0 = captured`). */
-  ORBIT_CAPTURED: 0o00010,
   /** Bit 4: IU/LVDC S-IVB TLI SECO-2 cutoff discrete (`0 = cutoff complete`). */
   LVDC_SECO2: 0o00020,
   /** Bit 5: Earth Parking Orbit coast hold prior to dynamic TLI countdown (`0 = hold in P15 pre-TLI`). */
@@ -154,6 +157,7 @@ export const CISLUNAR_SUBPHASE = {
   TDE_CLOSE: 4,
   TDE_EXTRACT: 5,
   COAST: 6,
+  /** P40 without keyed data: only the return leg (TEI) still uses 7 and 8. */
   LOI_SLEW: 7,
   LOI_BURN: 8,
   LUNAR_ORBIT: 9,
@@ -352,6 +356,25 @@ export const CISLUNAR_ERASABLE = {
   PX_T_HI: 0o0272, // Time to ignition (DP, cs)
   PX_T_LO: 0o0273,
   E_HUND: 0o0274,
+
+  // Platform alignment by gyro torquing (V25 N93, V42)
+  LD_VS1: 0o0275, // Sign of each completed register (1 plus, 2 minus)
+  LD_VS2: 0o0276,
+  LD_VS3: 0o0277,
+  GY_REQ: 0o0300, // V42: start torquing the platform
+  GY_STEP: 0o0301, // Axis being torqued (0 none, 1 Y, 2 Z, 3 X)
+  GY_HI: 0o0302, // Pulses left on this axis (DP)
+  GY_LO: 0o0303,
+  GY_SEL: 0o0304, // Channel 0o14 gyro bits for this axis
+  GYX_HI: 0o0305, // Keyed torquing angles (DP pulses) and their sign bits
+  GYX_LO: 0o0306,
+  GYY_HI: 0o0307,
+  GYY_LO: 0o0310,
+  GYZ_HI: 0o0311,
+  GYZ_LO: 0o0312,
+  GYX_SGN: 0o0313,
+  GYY_SGN: 0o0314,
+  GYZ_SGN: 0o0315,
 } as const;
 
 /** Encode delta-V (m/s) into canonical positive AGC DP PIPA pulse count `[hi, lo]`. */
@@ -543,6 +566,10 @@ EXEC_RUN_SERV:
         CA      BB_BANK05
         TS      FB
         TC      CGUID_ENTRY
+        # Torque the platform gyros, last so CGUID's channel 0o14 writes are done (Bank 10)
+        CA      BB_BANK10
+        TS      FB
+        TC      GYRO_ENTRY
         INCR    SERV_CNT
         CA      KM_ONE
         ADS     CORE_SETS
@@ -1379,7 +1406,7 @@ SP_COAST:
         CA      G_CH14_COAST
         TS      PYRO_CH14
         WRITE   CHAN_DPS_THROTTLE
-        TCF     COAST_CHK_LOI
+        TCF     CG_UPDATE_DSKY
 
 COAST_IN_SOI:
         CA      ZERO
@@ -1388,35 +1415,7 @@ COAST_IN_SOI:
         TS      PYRO_CH14
         WRITE   CHAN_DPS_THROTTLE
 
-COAST_CHK_LOI:
-        # Auto-transition into Program P40 (LOI-1 Retrograde Slew) when LOI_APPROACH asserts (active-low)
-        CA      SENS_CH30
-        MASK    G_BIT_LOIAPP
-        BZF     COAST_ENTER_P40
         TCF     CG_UPDATE_DSKY
-
-COAST_ENTER_P40:
-        CA      G_P40
-        TS      PROG_ID
-        CA      G_SP_LOI_SLEW
-        TS      SUBPHASE
-        CA      ZERO
-        TS      PTC_FLG
-        TS      PHASE_TICKS
-        TS      DV_HI
-        TS      DV_LO
-        TS      GIMB_P_ACC
-        TS      GIMB_Y_ACC
-        # Load uplinked LOI-1 target VG pulse budget
-        CA      LOI_VG_HI
-        TS      VG_HI
-        CA      LOI_VG_LO
-        TS      VG_LO
-        # Switch display to V06 N40 Burn Monitor for LOI-1
-        CA      G_N40
-        TS      DISP_NOUN
-        TS      DSKY_NOUN
-        TCF     SP_LOI_SLEW
 
 # ------------------------------------------------------------------------------
 # SUBPHASE 7 (P40): LOI-1 Retrograde Attitude Slew & SPS Ullage Settling
@@ -1438,7 +1437,7 @@ SP_LOI_SLEW:
         CA      SENS_TLOI_SEC
         TS      TGO_SEC
 
-        # Check LOI_IGN_WIN discrete (CH30 bit 7 active-low == 0) -> Ignite SPS!
+        # Check TEI_IGN_WIN discrete (CH30 bit 7 active-low == 0) -> Ignite SPS!
         CA      SENS_CH30
         MASK    G_BIT_LOIIGN
         BZF     LOI_IGNITE
@@ -1745,7 +1744,6 @@ G_INV11:        DEC     1489            # (1/11) * 16384
 G_INV23:        DEC     7123            # (1/2.3) * 16384
 G_BIT_STOP:     OCT     00002
 G_BIT_MOONDOM:  OCT     00040
-G_BIT_LOIAPP:   OCT     00100
 G_BIT_LOIIGN:   OCT     00200
 G_BIT_LMDOCK:   OCT     01000
 G_BIT_DOCKCAP:  OCT     04000
@@ -2971,6 +2969,9 @@ KP_COMMIT_VN:
         AD      YM_V25
         BZF     KP_START_V25
         CA      DSKY_VERB
+        AD      YM_V42
+        BZF     KP_START_V42
+        CA      DSKY_VERB
         TS      DISP_VERB
         CA      DSKY_NOUN
         TS      DISP_NOUN
@@ -2982,6 +2983,11 @@ KP_COMMIT_VN:
         TS      DSKY_R1_OCT
 
         TCF     KP_REFRESH
+
+KP_START_V42:
+        CA      Y_ONE
+        TS      GY_REQ
+        TCF     KP_PROG_OK
 
 KP_START_V25:
         CA      Y_FOUR
@@ -3031,6 +3037,7 @@ YM_NINE:        DEC     -9
 Y_TEN:          DEC     10
 YM_V37:         DEC     -37
 YM_V25:         DEC     -25
+YM_V42:         DEC     -42
 Y_FOUR:         DEC     4
 YM_EXTDV:       DEC     ${-CISLUNAR_SUBPHASE.EXT_DV}
 Y_SP_EXTSLEW:   DEC     ${CISLUNAR_SUBPHASE.EXT_SLEW}
@@ -3121,6 +3128,9 @@ LOADPROC_ENTRY:
         AD      PM_KEY_PLUS
         BZF     LD_PLUS
         CA      I_TMP0
+        AD      PM_KEY_MINUS
+        BZF     LD_MINUS
+        CA      I_TMP0
         AD      PM_KEY_ENTR
         BZF     LD_ENTER
         CA      I_TMP0
@@ -3136,6 +3146,11 @@ LOADPROC_ENTRY:
 
 LD_PLUS:
         CA      P_ONE
+        TS      LD_SIGN
+        TCF     LD_DONE
+
+LD_MINUS:
+        CA      P_TWO
         TS      LD_SIGN
         TCF     LD_DONE
 
@@ -3203,7 +3218,14 @@ LD_SHOW_OUT:
         CA      LD_DPH
         INDEX   LD_IDX
         TS      DSKY_R1H
+        CA      LD_SIGN
+        AD      PM_TWO
+        BZF     LD_SHOW_NEG
         CA      LD_DPL
+        TCF     LD_SHOW_LO
+LD_SHOW_NEG:
+        CS      LD_DPL                  # The display routine takes the sign from this word
+LD_SHOW_LO:
         INDEX   LD_IDX
         TS      DSKY_R1
         TCF     LD_DONE
@@ -3220,6 +3242,9 @@ LD_STORE:
         CA      LD_LO
         INDEX   LD_IDX
         TS      LD_VL1
+        CA      LD_SIGN
+        INDEX   LD_IDX
+        TS      LD_VS1
         CA      ZERO
         TS      LD_CNT
         TS      LD_SIGN
@@ -3232,6 +3257,17 @@ LD_STORE:
         TCF     LD_DONE
 
 LD_COMMIT:
+        CA      DSKY_NOUN
+        AD      PM_N93
+        BZF     LC_GYRO
+        # The other nouns take no negative data
+        CA      LD_VS1
+        AD      LD_VS2
+        AD      LD_VS3
+        AD      PM_THREE
+        BZF     LD_COMMIT_POS
+        TCF     LD_ABANDON
+LD_COMMIT_POS:
         CA      DSKY_NOUN
         AD      PM_N33
         BZF     LC_TIG
@@ -3327,6 +3363,40 @@ LC_VG:
         TS      HAVE_VG
         TCF     LD_FINISH
 
+# N93: platform torquing angles about X, Y, Z in 0.001 deg -> gyro pulses (5825.42 per deg)
+LC_GYRO:
+        CA      LD_VH1
+        TS      I_TMP2
+        CA      LD_VL1
+        TS      I_TMP3
+        TC      LD_GYRO
+        DXCH    LD_DPH
+        DXCH    GYX_HI
+        CA      LD_VS1
+        TC      LD_GSIGN
+        TS      GYX_SGN
+        CA      LD_VH2
+        TS      I_TMP2
+        CA      LD_VL2
+        TS      I_TMP3
+        TC      LD_GYRO
+        DXCH    LD_DPH
+        DXCH    GYY_HI
+        CA      LD_VS2
+        TC      LD_GSIGN
+        TS      GYY_SGN
+        CA      LD_VH3
+        TS      I_TMP2
+        CA      LD_VL3
+        TS      I_TMP3
+        TC      LD_GYRO
+        DXCH    LD_DPH
+        DXCH    GYZ_HI
+        CA      LD_VS3
+        TC      LD_GSIGN
+        TS      GYZ_SGN
+        TCF     LD_FINISH
+
 LD_ABANDON:
         CA      P_ONE
         TS      DSKY_OPRERR
@@ -3376,6 +3446,135 @@ LA_SCALE:
         CA      I_TMP3
         MP      P_K9102
         AD      I_TMP5
+        RETURN
+
+# ---- LD_GYRO: I_TMP2 = angle in 0.1 deg, I_TMP3 = thousandths -> LD_DPH/LD_DPL = pulses ----
+LD_GYRO:
+        CA      I_TMP2
+        MP      P_582
+        DXCH    LD_DPH
+        CA      I_TMP2
+        MP      P_K542
+        TS      I_TMP4
+        CA      I_TMP3
+        MP      P_FIVE
+        LXCH    I_TMP5
+        CA      I_TMP3
+        MP      P_K825
+        AD      I_TMP4
+        AD      I_TMP5
+        TS      I_TMP2
+        CA      ZERO
+        LXCH    I_TMP2
+        DAS     LD_DPH
+        RETURN
+
+# ---- LD_GSIGN: A = sign (1 plus, 2 minus) -> A = gyro sign bit ----
+LD_GSIGN:
+        AD      PM_ONE
+        BZF     LG_PLUS
+        CA      P_GY_MINUS
+        RETURN
+LG_PLUS:
+        CA      ZERO
+        RETURN
+
+# ---- V42: torque the platform to its new alignment, axis by axis (10 Hz, main thread) ----
+        ROUTINE GYROTORQ
+GYRO_ENTRY:
+        QXCH    M_RET1
+        CA      GY_REQ
+        BZF     GY_RUN
+        CA      ZERO
+        TS      GY_REQ
+        CA      P_ONE
+        TS      GY_STEP
+        DCA     GYY_HI
+        DXCH    GY_HI
+        CA      GYY_SGN
+        AD      P_GY_Y
+        TS      GY_SEL
+        CA      ZERO
+        TS      GYY_HI
+        TS      GYY_LO
+GY_RUN:
+        CA      GY_STEP
+        BZF     GY_OUT
+        CA      GY_HI
+        BZMF    GY_LOW
+        TCF     GY_FULL
+GY_LOW:
+        CA      GY_LO
+        BZMF    GY_NEXT                 # This axis is done
+        AD      PM_320
+        BZMF    GY_LAST
+GY_FULL:
+        CA      P_320                   # 3200 pulses per second
+        TS      M_TMP0
+        CA      GY_LO
+        AD      PM_320
+        BZF     GY_LO_ZERO
+        BZMF    GY_BORROW
+        TS      GY_LO
+        TCF     GY_SEND
+GY_LO_ZERO:
+        CA      ZERO
+        TS      GY_LO
+        TCF     GY_SEND
+GY_BORROW:
+        AD      P_8192
+        AD      P_8192
+        TS      GY_LO
+        CA      GY_HI
+        AD      PM_ONE
+        TS      GY_HI
+        TCF     GY_SEND
+GY_LAST:
+        CA      GY_LO
+        TS      M_TMP0
+        CA      ZERO
+        TS      GY_LO
+GY_SEND:
+        CA      M_TMP0
+        TS      GYROCMD
+        CA      PYRO_CH14
+        AD      GY_SEL
+        WRITE   CHAN_DPS_THROTTLE
+        TCF     GY_OUT
+
+GY_NEXT:
+        INCR    GY_STEP
+        CA      GY_STEP
+        AD      PM_TWO
+        BZF     GY_LOAD_Z
+        AD      PM_ONE
+        BZF     GY_LOAD_X
+        CA      ZERO
+        TS      GY_STEP
+        CA      PYRO_CH14
+        WRITE   CHAN_DPS_THROTTLE
+        TCF     GY_OUT
+GY_LOAD_Z:
+        DCA     GYZ_HI
+        DXCH    GY_HI
+        CA      GYZ_SGN
+        AD      P_GY_Z
+        TS      GY_SEL
+        CA      ZERO
+        TS      GYZ_HI
+        TS      GYZ_LO
+        TCF     GY_OUT
+GY_LOAD_X:
+        DCA     GYX_HI
+        DXCH    GY_HI
+        CA      GYX_SGN
+        AD      P_GY_X
+        TS      GY_SEL
+        CA      ZERO
+        TS      GYX_HI
+        TS      GYX_LO
+GY_OUT:
+        QXCH    M_RET1
         RETURN
 
 # ---- P40 for a keyed burn: 10 Hz, main thread ----
@@ -3584,6 +3783,17 @@ PM_32:          DEC     -32
 PM_N33:         DEC     -33
 P_52:           DEC     52
 PM_N81:         DEC     -81
+PM_N93:         DEC     -93
+P_FIVE:         DEC     5
+P_320:          DEC     320
+PM_320:         DEC     -320
+P_582:          DEC     582
+P_K542:         DEC     8883            # 0.542 x 16384
+P_K825:         DEC     13524           # 0.82542 x 16384
+P_GY_MINUS:     OCT     00400
+P_GY_X:         OCT     01100
+P_GY_Y:         OCT     01200
+P_GY_Z:         OCT     01300
 P_91:           DEC     91
 PM_99:          DEC     -99
 P_HUND:         DEC     100
@@ -3605,6 +3815,7 @@ P_MAX:          DEC     16383
 P_LO5:          OCT     00037
 PM_KEY_ZERO:    DEC     -16
 PM_KEY_PLUS:    DEC     -26
+PM_KEY_MINUS:   DEC     -27
 PM_KEY_ENTR:    DEC     -28
 PM_KEY_CLR:     DEC     -30
 P_BIT_STOP:     OCT     00002

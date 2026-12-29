@@ -1,6 +1,6 @@
 /** DSKY key sequences and the timeline on which the scripted crew uses them. */
 
-import type { DskyKey, ManeuverPad } from "../contracts";
+import type { DskyKey, ManeuverPad, Vec3 } from "../contracts";
 
 /** `V37E 66E`: select P66 rate-of-descent. */
 export const SELECT_P66_KEYS: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "6", "6", "ENTR"];
@@ -187,10 +187,16 @@ export const REENTRY_PROCEDURES: readonly CrewProcedure[] = [
 function loadKeys(noun: string, values: readonly number[]): DskyKey[] {
   const keys = ["VERB", "2", "5", "NOUN", ...noun, "ENTR"] as DskyKey[];
   for (const value of values) {
-    const digits = Math.round(value).toString().padStart(5, "0");
-    keys.push("PLUS", ...(digits.split("") as DskyKey[]), "ENTR");
+    const digits = Math.round(Math.abs(value)).toString().padStart(5, "0");
+    keys.push(value < 0 ? "MINUS" : "PLUS", ...(digits.split("") as DskyKey[]), "ENTR");
   }
   return keys;
+}
+
+/** Turn the platform: torquing angles by `V25 N93` (0.001 deg about X, Y, Z), then `V42`. */
+export function platformTorqueKeys(anglesDeg: Vec3): readonly DskyKey[] {
+  const values = anglesDeg.map((deg) => Math.min(99_999, Math.max(-99_999, deg * 1_000)));
+  return [...loadKeys("93", values), "VERB", "4", "2", "ENTR"];
 }
 
 const FEET_PER_METRE = 1 / 0.3048;

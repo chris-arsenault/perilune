@@ -197,7 +197,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     const sim = new UnifiedMissionSimulation("LOI_BURN");
     let snap = sim.getSnapshot();
     expect(snap.phase).toBe("LOI_BURN");
-    expect(snap.agc.dsky.prog).toBe("40");
+    expect(snap.agc.dsky.prog).toBe("00"); // The crew has yet to key the burn in
 
     let sawSpsIgn = false;
     let sawLos = false;
@@ -245,7 +245,7 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
       TLI_BURN: "15",
       TDE_DOCKING: "20",
       TRANSLUNAR_COAST: "00",
-      LOI_BURN: "40",
+      LOI_BURN: "30",
     };
 
     for (const preset of presets) {

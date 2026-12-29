@@ -7,7 +7,7 @@ describe("LOI-1 flown at different frame rates", () => {
     // Stop during the burn: the coast that follows advances by whole frames, not by 25 ms ticks.
     const flyLoi = async (frameSec: number): Promise<ObservatorySnapshot> => {
       const sim = new UnifiedMissionSimulation("LOI_BURN");
-      const frames = Math.round(960 / frameSec);
+      const frames = Math.round(672 / frameSec);
       let snap = sim.getSnapshot();
       for (let i = 0; i < frames; i++) {
         snap = sim.step(frameSec);

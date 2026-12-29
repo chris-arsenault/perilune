@@ -19,6 +19,7 @@ import {
   type FlightComputerId,
   type GuidancePhase,
   type KlumppState,
+  type Mat3,
   type ReentryTelemetry,
   type SimScenarioPreset,
   type Vec3,
@@ -42,10 +43,8 @@ import {
 } from "../fsw";
 import {
   cduAnglesToQuat,
-  CISLUNAR_CMC_REFSMMAT,
   clamp,
   computeCislunarCmcGimbalAngles,
-  NOMINAL_LOI_DV_MPS,
   quatRotateVec,
   vecScale,
   type CislunarActuatorCommand,
@@ -56,11 +55,7 @@ import {
   readAgcWaitlist,
   type AgcWaitlistTimerSpec,
 } from "./agcDownlinkBase";
-import {
-  CislunarVehicleInterface,
-  computeCislunarTargetPitchRad,
-  computeTimeToLoiIgnitionSec,
-} from "./cislunarInterface";
+import { CislunarVehicleInterface, computeCislunarTargetPitchRad } from "./cislunarInterface";
 import { BaseAgcHarness, type ComputerProgramState } from "./computerHarness";
 
 /**
@@ -69,9 +64,6 @@ import { BaseAgcHarness, type ComputerProgramState } from "./computerHarness";
  * arrives at ~115 km far-side lunar perilune (historical Apollo 11 ~3,159 m/s TLI budget).
  */
 export const UPLINK_TLI_VG_MPS = 3_159.56;
-
-/** Calibrated closed-loop LOI-1 SPS retrograde PIPA VG budget (m/s). */
-export const UPLINK_LOI_VG_MPS = NOMINAL_LOI_DV_MPS;
 
 const CISLUNAR_WAITLIST_TIMERS: readonly AgcWaitlistTimerSpec[] = [
   {
@@ -152,7 +144,6 @@ export interface ReturnUplinkOptions {
 /** Optional uplink overrides when powering up CMC Cislunar FSW from a dynamic EPO handoff. */
 export interface CislunarUplinkOptions {
   readonly tliVgMps?: number;
-  readonly loiVgMps?: number;
   readonly epoCoastHold?: boolean;
   readonly countdownOverrideSec?: number | null;
   readonly initialSubphaseOverride?: number;
@@ -171,15 +162,11 @@ export function uplinkCislunarInitialState(
 ): void {
   const e = cpu.memory.erasable;
   const tliVgMps = options?.tliVgMps ?? UPLINK_TLI_VG_MPS;
-  const loiVgMps = options?.loiVgMps ?? UPLINK_LOI_VG_MPS;
 
-  // Uplink calibrated TLI and LOI-1 burn VG budgets in canonical DP PIPA pulse counts
+  // Uplink calibrated TLI burn VG budget in canonical DP PIPA pulse counts
   const [tliHi, tliLo] = cislunarMpsToPipaPulsesDP(tliVgMps);
-  const [loiHi, loiLo] = cislunarMpsToPipaPulsesDP(loiVgMps);
   e[CISLUNAR_ERASABLE.TLI_VG_HI] = tliHi;
   e[CISLUNAR_ERASABLE.TLI_VG_LO] = tliLo;
-  e[CISLUNAR_ERASABLE.LOI_VG_HI] = loiHi;
-  e[CISLUNAR_ERASABLE.LOI_VG_LO] = loiLo;
 
   let progId = 15;
   let subphase: number = CISLUNAR_SUBPHASE.TLI_PRE;
@@ -236,18 +223,17 @@ export function uplinkCislunarInitialState(
       vgHi = 0;
       vgLo = 0;
       dispNoun = 62;
-      tgoSec = Math.round(clamp(computeTimeToLoiIgnitionSec(cislunar) ?? 16_383, 0, 16_383));
+      tgoSec = 16_383;
       break;
 
     case "LOI_BURN":
-      progId = 40;
-      subphase = CISLUNAR_SUBPHASE.LOI_SLEW;
-      engId = 2; // SPS pre-selected
+      progId = 0;
+      subphase = CISLUNAR_SUBPHASE.COAST;
       ch14 = CISLUNAR_CH14_BITS.DEPLOY_SLA_BIT | CISLUNAR_CH14_BITS.DOCK_LM_BIT;
-      vgHi = loiHi;
-      vgLo = loiLo;
-      dispNoun = 40;
-      tgoSec = Math.round(clamp(computeTimeToLoiIgnitionSec(cislunar) ?? 416, 0, 16_383));
+      vgHi = 0;
+      vgLo = 0;
+      dispNoun = 62;
+      tgoSec = 16_383;
       break;
   }
 
@@ -420,6 +406,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     options?: CislunarUplinkOptions
   ): ComputerProgramState {
     this.latchedRestartCount = 0;
+    this.io.resetPlatform();
     this.cpu.loadRom(this.rom);
     uplinkCislunarInitialState(
       this.cpu,
@@ -440,6 +427,17 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     this.cpu.advanceMcts(2_000); // Execute GOJAM + full initial DSKYMON + RELINT into EXEC_START
     this.resetTelemetryMonitors();
     return this.readProgramState();
+  }
+
+  /** Alignment of the CMC's platform (REF -> ECI), as downlinked telemetry. */
+  public readPlatform(): Mat3 {
+    return this.io.readPlatform();
+  }
+
+  /** The CMC is torquing its platform to a new alignment. */
+  public isTorquingPlatform(): boolean {
+    const e = this.cpu.memory.erasable;
+    return e[CISLUNAR_ERASABLE.GY_REQ] !== 0 || e[CISLUNAR_ERASABLE.GY_STEP] !== 0;
   }
 
   /** Velocity change the CMC has counted in the current or latest burn (m/s). */
@@ -484,8 +482,8 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     );
   }
 
-  public pushDiscretes(vehicle: VehicleState6Dof): void {
-    this.io.pushDiscretes(vehicle);
+  public pushDiscretes(): void {
+    this.io.pushDiscretes();
   }
 
   public readProgramState(): ComputerProgramState {
@@ -520,6 +518,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const countdownSec = Math.round(clamp(options?.countdownSec ?? 0, 0, 16_383));
 
     this.latchedRestartCount = 0;
+    this.io.resetPlatform();
     this.cpu.loadRom(this.rom);
 
     const e = this.cpu.memory.erasable;
@@ -662,7 +661,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     const cmdOx = cduWordToRad(e[CISLUNAR_ERASABLE.CDUX_CMD]);
     const cmdIy = cduWordToRad(e[CISLUNAR_ERASABLE.CDUY_CMD]);
     const cmdMz = cduWordToRad(e[CISLUNAR_ERASABLE.CDUZ_CMD]);
-    const commandedAttitude = cduAnglesToQuat([cmdOx, cmdIy, cmdMz], CISLUNAR_CMC_REFSMMAT);
+    const commandedAttitude = cduAnglesToQuat([cmdOx, cmdIy, cmdMz], this.io.readPlatform());
 
     const commandedThrottle = clamp(
       fromAgc15(e[CISLUNAR_ERASABLE.ENG_THROT]) / CISLUNAR_SCALES.THROT_MAX_INT,

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManeuverPad } from "../contracts";
 import { AutomatedCrew } from "../crew";
+import { cduWordToRad } from "../fsw";
 import { RadioLink } from "../radio";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
@@ -11,14 +12,20 @@ function flyPastMcc2() {
   const sim = new UnifiedMissionSimulation("TDE_DOCKING");
   let snap = sim.step(0);
   let sawEngine = false;
+  let middleGimbalDeg = 0;
   while (snap.vehicle.missionTimeSec < AFTER_MCC2_SEC) {
     snap = sim.step(snap.timeScale > 16 ? snap.timeScale * 0.016 : 0.25);
-    sawEngine ||= snap.vehicle.missionTimeSec > 90_000 && (snap.cislunar?.engineIgnited ?? false);
+    if (snap.vehicle.missionTimeSec > 90_000 && snap.cislunar?.engineIgnited) {
+      sawEngine = true;
+      const yawDeg = (cduWordToRad(snap.agc.counters.cdux) * 180) / Math.PI;
+      middleGimbalDeg = Math.max(middleGimbalDeg, Math.abs(yawDeg));
+    }
   }
   return {
     titles: snap.events.map((e) => e.title),
     burnMps: snap.mission?.mcc2DeltaVMps ?? null,
     sawEngine,
+    middleGimbalDeg,
   };
 }
 
@@ -39,9 +46,11 @@ function alterMcc2Pad(change: Partial<ManeuverPad>): void {
 describe("MCC-2 is flown by the CMC from what the crew keys in", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("burns the velocity change on the PAD, right or wrong", () => {
+  it("burns the velocity change on the PAD, right or wrong, clear of gimbal lock", () => {
     alterMcc2Pad({ deltaVMps: 12 });
-    const { titles, burnMps } = flyPastMcc2();
+    const { titles, burnMps, middleGimbalDeg } = flyPastMcc2();
+    expect(titles).toContain("TURNING THE PLATFORM FOR MCC-2");
+    expect(middleGimbalDeg).toBeLessThan(5);
     expect(titles).toContain("MCC-2 CUTOFF");
     expect(titles).not.toContain("LOI-1 CUTOFF");
     expect(Math.abs((burnMps ?? 0) - 12)).toBeLessThan(0.5);
@@ -62,27 +71,4 @@ describe("MCC-2 is flown by the CMC from what the crew keys in", () => {
     expect(sawEngine).toBe(false);
     expect(burnMps).toBeNull();
   }, 60_000);
-
-  // The platform keeps one alignment all the way to the Moon; the real crew realigned it (P52).
-  it.fails(
-    "holds a burn attitude clear of gimbal lock",
-    () => {
-      const heard: ManeuverPad[] = [];
-      const real = RadioLink.prototype.receive;
-      vi.spyOn(RadioLink.prototype, "receive").mockImplementation(function (
-        this: RadioLink,
-        t,
-        pos
-      ) {
-        const messages = real.call(this, t, pos);
-        for (const { message } of messages)
-          if (message.kind === "MANEUVER_PAD") heard.push(message);
-        return messages;
-      });
-      flyPastMcc2();
-      const yaw = heard.find((pad) => pad.burn === "MCC2")?.gimbalDeg[2] ?? 0;
-      expect(Math.min(yaw, 360 - yaw)).toBeLessThan(70);
-    },
-    60_000
-  );
 });

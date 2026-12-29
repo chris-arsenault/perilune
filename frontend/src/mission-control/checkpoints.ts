@@ -42,7 +42,7 @@ import { lunarVelocity, massAfterSpsBurn, referenceMission } from "./referenceMi
 import { targetEntryCorridor, type EntryPrediction } from "./targeting";
 
 const TLI_LEAD_SEC = 10;
-const LOI_LEAD_SEC = 600;
+const LOI_LEAD_SEC = 300;
 const UNDOCK_BEFORE_DOI_SEC = 35;
 const LIFTOFF_LEAD_SEC = 120;
 const TEI_LEAD_SEC = 180;

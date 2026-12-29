@@ -1,4 +1,9 @@
-import { SOUNDTRACK_TRACKS, type SoundEngineState } from "../audio";
+import {
+  RIG_LAYER_LABELS,
+  SOUNDTRACK_TRACKS,
+  type RigLayerId,
+  type SoundEngineState,
+} from "../audio";
 import type {
   AscentRendezvousTelemetry,
   CameraMode,
@@ -1716,10 +1721,21 @@ export function buildTimeScalePopup(
   };
 }
 
+function formatRigLayerBadges(layers: readonly string[] | undefined): string {
+  if (!layers || layers.length === 0) return "";
+  return layers
+    .map((id) => RIG_LAYER_LABELS[id as RigLayerId] ?? id.replace(/_/g, " ").toUpperCase())
+    .join(" + ");
+}
+
 export function buildAudioPopup(
   kind: "MASTER" | "BGM" | "SFX",
   soundState: SoundEngineState
 ): PopupContent {
+  const layerSummary = formatRigLayerBadges(soundState.activeRigLayers);
+  const rigNowSuffix = layerSummary ? ` · LAYERS: ${layerSummary}` : "";
+  const stateTitleUpper = soundState.activeTrackTitle.toUpperCase();
+
   if (kind === "MASTER") {
     return {
       category: "TRANSPORT",
@@ -1728,17 +1744,19 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: `Master audio switch combining Apollo 11 radio, procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-track live real-time Voltaflora WebAssembly synth soundtrack.`,
-      howToRead: `Voltaflora synthesizes all ${SOUNDTRACK_TRACK_COUNT} mission cues live from bundled .vf patches—modulating filter cutoff, tape warmth, shimmer space, percussion, and tempo in real time with thrust, Max-Q, plasma blackout, and orbital coasts.`,
+      what: `Master audio switch combining Apollo 11 radio, procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-state live Voltaflora Dynamic Modular Rig soundtrack.`,
+      howToRead: `Voltaflora's Dynamic Modular Rig synthesizes all ${SOUNDTRACK_TRACK_COUNT} continuous mission states from one unified .vf rig—morphing seamlessly across staggered multi-bar transitions, reversible telemetry layers (High Thrust, 1202 Alarm, Lunar LOS, Comm Blackout), and real-time macros with unbroken reverb/delay tails.`,
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked
-          ? `PLAYING: ${soundState.activeTrackTitle}`
+          ? `STATE: ${stateTitleUpper}${rigNowSuffix}`
           : "AWAITING FIRST CLICK",
       means: soundState.muted
         ? "Radio, music and cockpit sounds are muted. Captions stay on."
         : soundState.unlocked
-          ? `Audio active — currently synthesizing the ${soundState.activeStage} mission phase.`
+          ? layerSummary
+            ? `Voltaflora Dynamic Rig active on ${soundState.activeStage} with live telemetry layers (${layerSummary}).`
+            : `Voltaflora Dynamic Rig active — synthesizing the ${soundState.activeStage} mission state.`
           : "Browsers require one click to unlock Web Audio. Click to enable audio.",
       tone: soundState.muted ? "muted" : "emerald",
     };
@@ -1747,14 +1765,16 @@ export function buildAudioPopup(
     const active = soundState.musicEnabled && !soundState.muted;
     return {
       category: "TRANSPORT",
-      title: "STAGE-REACTIVE SOUNDTRACK",
+      title: "VOLTAFLORA DYNAMIC RIG",
       badge: { label: soundState.musicEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-      what: `Toggles the ${SOUNDTRACK_TRACK_COUNT}-track live Voltaflora WebAssembly synth soundtrack spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with dynamic telemetry modulation and smooth dip-swaps.`,
+      what: `Toggles the ${SOUNDTRACK_TRACK_COUNT}-state live Voltaflora Dynamic Modular Rig spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with staggered transitions, reversible telemetry layers, milestone blooms, and real-time macros.`,
       howToRead:
         "Independent from cockpit SFX — mute music while keeping DSKY beeps and thruster audio.",
-      now: soundState.musicEnabled ? `ON (${soundState.activeTrackTitle})` : "OFF",
+      now: soundState.musicEnabled ? `STATE: ${stateTitleUpper}${rigNowSuffix}` : "OFF",
       means: active
-        ? "Adaptive stage soundtrack is active."
+        ? layerSummary
+          ? `Dynamic rig active with reversible layers (${layerSummary}) and unbroken shimmer/delay tails.`
+          : "Voltaflora Dynamic Modular Rig is synthesizing live with unbroken reverb/delay tails."
         : soundState.muted
           ? "Music is enabled but master audio is currently muted."
           : "Background music is turned off.",

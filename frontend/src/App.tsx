@@ -222,6 +222,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     sfxEnabled: true,
     activeStage: DEFAULT_STAGE_META.initialSoundTrackId,
     activeTrackTitle: DEFAULT_STAGE_META.initialSoundTrackTitle,
+    activeRigLayers: [],
   });
   const [cameraMode, setCameraMode] = useState<CameraMode>("CHASE_ORBIT");
   const [mapFocus, setMapFocus] = useState<MapFocusTarget>("SYSTEM");

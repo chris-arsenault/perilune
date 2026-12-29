@@ -1,4 +1,4 @@
-import { createSynth, type Synth, type SynthOptions } from "voltaflora/engine";
+import { createRig, type Rig, type RigOptions } from "voltaflora/rig";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CISLUNAR_LOI_STAGE,
@@ -20,11 +20,13 @@ import {
   type ReentryTelemetry,
 } from "../contracts";
 import {
+  APOLLO11_MISSION_RIG_DOCUMENT,
   PeriluneSoundEngine,
-  SOUNDTRACK_DOCUMENTS,
+  RIG_LAYER_IDS,
   SOUNDTRACK_TRACKS,
-  TRACK_ADAPTIVE_PROFILES,
-  computeAdaptiveSynthParams,
+  TRACK_RIG_BASELINES,
+  computeActiveRigLayers,
+  computeAdaptiveRigMacros,
   phaseToSoundtrackStage,
   selectTrackForSnapshot,
   type SoundtrackTrackId,
@@ -235,10 +237,10 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
 
     const tracks = Object.values(SOUNDTRACK_TRACKS);
     expect(tracks).toHaveLength(13);
+    expect(APOLLO11_MISSION_RIG_DOCUMENT).toContain("Voltaflora project 1");
     for (const track of tracks) {
-      expect(track.sourceDoc.endsWith(".vf.txt")).toBe(true);
-      expect(SOUNDTRACK_DOCUMENTS[track.id]).toContain("Voltaflora project 1");
-      expect(TRACK_ADAPTIVE_PROFILES[track.id].bpm).toBe(track.bpm);
+      expect(track.sourceDoc).toBe("apollo11-mission.vf.txt");
+      expect(TRACK_RIG_BASELINES[track.id].bpm).toBe(track.bpm);
       expect(track.phases.length).toBeGreaterThan(0);
       expect(track.bpm).toBeGreaterThanOrEqual(60);
     }
@@ -246,28 +248,28 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["ascent-liftoff"]).toMatchObject({
       id: "ascent-liftoff",
       title: "Tranquility Liftoff",
-      sourceDoc: "ascent-liftoff.vf.txt",
+      sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
       bpm: 88,
     });
     expect(SOUNDTRACK_TRACKS["ascent-rendezvous"]).toMatchObject({
       id: "ascent-rendezvous",
       title: "Columbia Rendezvous",
-      sourceDoc: "ascent-rendezvous.vf.txt",
+      sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "LUNAR_ASCENT_RENDEZVOUS",
       bpm: 70,
     });
     expect(SOUNDTRACK_TRACKS["return-reentry"]).toMatchObject({
       id: "return-reentry",
       title: "Homeward Plasma",
-      sourceDoc: "return-reentry.vf.txt",
+      sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "TEI_REENTRY_SPLASHDOWN",
       bpm: 84,
     });
     expect(SOUNDTRACK_TRACKS["return-splashdown"]).toMatchObject({
       id: "return-splashdown",
       title: "Pacific Homecoming",
-      sourceDoc: "return-splashdown.vf.txt",
+      sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "TEI_REENTRY_SPLASHDOWN",
       bpm: 66,
     });
@@ -431,14 +433,14 @@ describe("PeriluneSoundEngine & Voltaflora stage soundtrack mapping", () => {
     expect(SOUNDTRACK_TRACKS["cislunar-coast"]).toMatchObject({
       id: "cislunar-coast",
       title: "Translunar Drift",
-      sourceDoc: "cislunar-coast.vf.txt",
+      sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "CISLUNAR_LOI",
       bpm: 66,
     });
     expect(SOUNDTRACK_TRACKS["cislunar-loi"]).toMatchObject({
       id: "cislunar-loi",
       title: "Far Side Capture",
-      sourceDoc: "cislunar-loi.vf.txt",
+      sourceDoc: "apollo11-mission.vf.txt",
       primaryStage: "CISLUNAR_LOI",
       bpm: 82,
     });
@@ -1752,40 +1754,43 @@ function makeMockAudioContext() {
   return { ctx: ctx as unknown as AudioContext, raw: ctx, createdGains };
 }
 
-function makeMockSynth(): {
-  synth: Synth;
+function makeMockRig(): {
+  rig: Rig;
   play: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
+  state: ReturnType<typeof vi.fn>;
+  cue: ReturnType<typeof vi.fn>;
+  layer: ReturnType<typeof vi.fn>;
+  apply: ReturnType<typeof vi.fn>;
   set: ReturnType<typeof vi.fn>;
-  load: ReturnType<typeof vi.fn>;
-  setTempo: ReturnType<typeof vi.fn>;
 } {
   const play = vi.fn(async () => undefined);
   const stop = vi.fn();
   const dispose = vi.fn();
+  const state = vi.fn();
+  const cue = vi.fn();
+  const layer = vi.fn();
+  const apply = vi.fn();
   const set = vi.fn();
-  const load = vi.fn();
-  const setTempo = vi.fn();
-  const synth = {
+  const rig = {
+    synth: {} as Rig["synth"],
     play,
     stop,
     dispose,
+    state,
+    cue,
+    layer,
+    apply,
     set,
-    load,
-    setTempo,
-    setTranspose: vi.fn(),
-    setLoop: vi.fn(),
-    instrument: vi.fn(),
-    drums: { set: vi.fn(), setPattern: vi.fn() },
-    fx: vi.fn(),
-    sequence: { set: vi.fn() },
-  } as unknown as Synth;
-  return { synth, play, stop, dispose, set, load, setTempo };
+    snapshot: vi.fn(),
+    list: vi.fn(),
+  } as unknown as Rig;
+  return { rig, play, stop, dispose, state, cue, layer, apply, set };
 }
 
-describe("Voltaflora real engine document & adaptive knob validation", () => {
-  it("parses all 13 bundled .vf.txt documents through real createSynth and validates adaptive knobs across calm, intense, blackout, and NaN telemetry", () => {
+describe("Voltaflora real Dynamic Modular Rig validation", () => {
+  it("parses APOLLO11_MISSION_RIG_DOCUMENT through real createRig, verifies all 13 states, bench items, transitions, cue, 4 layers, and Tier-1 macros", () => {
     const trackIds = Object.keys(SOUNDTRACK_TRACKS) as SoundtrackTrackId[];
     expect(trackIds).toHaveLength(13);
 
@@ -1886,55 +1891,133 @@ describe("Voltaflora real engine document & adaptive knob validation", () => {
       degenerateNan,
     ];
 
-    for (const trackId of trackIds) {
-      const doc = SOUNDTRACK_DOCUMENTS[trackId];
-      const profile = TRACK_ADAPTIVE_PROFILES[trackId];
-      const synth = createSynth({ document: doc });
+    // Verify pure reversible-layer classifier across mission conditions
+    expect(computeActiveRigLayers(calmCoast)).toEqual([]);
+    expect(computeActiveRigLayers(intenseLaunch)).toEqual(["high_thrust"]);
+    expect(computeActiveRigLayers(terminalAlarm)).toEqual(["high_thrust", "program_alarm"]);
+    expect(computeActiveRigLayers(reentryClear)).toEqual(["high_thrust"]);
+    expect(computeActiveRigLayers(reentryBlackout)).toEqual(["high_thrust", "comm_blackout"]);
+    expect(computeActiveRigLayers(lunarFarSide)).toEqual(["high_thrust", "lunar_los"]);
+    expect(computeActiveRigLayers(degenerateNan)).toEqual([]);
 
-      try {
+    const rig = createRig({ document: APOLLO11_MISSION_RIG_DOCUMENT });
+    try {
+      const listed = rig.list();
+      expect(listed.states).toEqual(trackIds);
+      expect(listed.layers).toEqual([...RIG_LAYER_IDS]);
+      expect(listed.cues).toContain("milestone_bloom");
+      expect(listed.bench.patch).toEqual(["crystal_pad", "ignition_brass"]);
+      expect(listed.bench.fx).toEqual(["tranquil_hall"]);
+      expect(listed.bench.drums).toEqual(["liftoff_pulse", "terminal_pulse"]);
+      expect(listed.transitions).toEqual(["smooth", "staged_burn", "staged_coast", "layer_glide"]);
+
+      // Verify zero cross-boundary Map lines targeting console strips.*/summer.* so Voltaflora's
+      // canSplitConsole(g) stays true and Send A/B reverb & delay tails never cut off on Inst 1 swaps.
+      const crossBoundaryMaps = APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/).filter((line) =>
+        /^\s*Map\s+.+\s+to\s+(?:strips|summer)\./i.test(line)
+      );
+      expect(crossBoundaryMaps).toEqual([]);
+
+      // Verify Tier-1 computeAdaptiveRigMacros keys are STRICTLY disjoint from every Layer & Cue
+      // `set` target in apollo11-mission.vf.txt so rig.set(...) never clobbers layers or restoration.
+      const tier1Keys = new Set(
+        Object.keys(computeAdaptiveRigMacros("launch-ascent", intenseLaunch))
+      );
+      const layerAndCueLines = APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/).filter((line) =>
+        /^(?:Layer|Cue)\s+"[^"]+"\s+\{/.test(line.trim())
+      );
+      expect(layerAndCueLines.length).toBe(RIG_LAYER_IDS.length + 1);
+      for (const line of layerAndCueLines) {
+        const jsonStart = line.indexOf("{");
+        const parsed = JSON.parse(line.slice(jsonStart)) as { set?: Record<string, number> };
+        for (const key of Object.keys(parsed.set ?? {})) {
+          expect(tier1Keys.has(key)).toBe(false);
+        }
+      }
+
+      // Exercise every single one of the 13 states + Tier-1 macros on the REAL createRig
+      for (const trackId of trackIds) {
+        expect(() => rig.state(trackId)).not.toThrow();
+        const snapState = rig.snapshot();
+        expect(snapState.activeState).toBe(trackId);
+        expect(snapState.tempo).toBe(SOUNDTRACK_TRACKS[trackId].bpm);
+
         for (const snap of testSnapshots) {
-          const { knobs, tempoBpm } = computeAdaptiveSynthParams(trackId, snap);
-
-          expect(Number.isInteger(tempoBpm)).toBe(true);
-          expect(tempoBpm).toBeGreaterThanOrEqual(profile.bpm - 3);
-          expect(tempoBpm).toBeLessThanOrEqual(profile.bpm + 3);
-
-          if (profile.hasDrums) {
-            expect("strips.DrumsVol" in knobs).toBe(true);
-          } else {
-            expect("strips.DrumsVol" in knobs).toBe(false);
-          }
-
-          for (const value of Object.values(knobs)) {
+          const macros = computeAdaptiveRigMacros(trackId, snap);
+          expect(Object.keys(macros).sort()).toEqual([
+            "2/bassRig.A",
+            "3/arpRig.A",
+            "rig.A",
+            "rig.B",
+          ]);
+          for (const value of Object.values(macros)) {
             expect(Number.isFinite(value)).toBe(true);
             expect(value).toBeGreaterThanOrEqual(0.04);
             expect(value).toBeLessThanOrEqual(0.96);
           }
 
-          // Real Voltaflora knob & tempo validation — throws on unknown or automated knobs
-          expect(() => synth.set(knobs, { fade: 0.4 })).not.toThrow();
-          expect(() => synth.setTempo(tempoBpm, { quantize: "bar" })).not.toThrow();
+          // Real Voltaflora rig.set validation — throws on unknown or automated knobs
+          expect(() => rig.set(macros, { fade: 0.45 })).not.toThrow();
         }
 
-        // Verify blackout noticeably darkens lp.Cutoff vs clear reentry plasma
-        const clearParams = computeAdaptiveSynthParams(trackId, reentryClear);
-        const blackoutParams = computeAdaptiveSynthParams(trackId, reentryBlackout);
-        expect(blackoutParams.knobs["lp.Cutoff"]).toBeLessThan(
-          clearParams.knobs["lp.Cutoff"] - 0.15
-        );
-
-        // Verify coast opens shimmer reverb (summer.AVol) relative to intense burn
-        const coastParams = computeAdaptiveSynthParams(trackId, calmCoast);
-        const launchParams = computeAdaptiveSynthParams(trackId, intenseLaunch);
-        expect(coastParams.knobs["summer.AVol"]).toBeGreaterThan(launchParams.knobs["summer.AVol"]);
-      } finally {
-        synth.dispose();
+        // Verify intense launch raises rig.A relative to calm coast, and coast opens rig.B (space)
+        const coastMacros = computeAdaptiveRigMacros(trackId, calmCoast);
+        const launchMacros = computeAdaptiveRigMacros(trackId, intenseLaunch);
+        expect(launchMacros["rig.A"]).toBeGreaterThan(coastMacros["rig.A"]);
+        expect(coastMacros["rig.B"]).toBeGreaterThan(launchMacros["rig.B"]);
       }
+
+      // Verify TRACK_RIG_BASELINES[trackId].staggerBars matches each State's declared transition
+      const transitionMaxBar = new Map<string, number>();
+      for (const line of APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/)) {
+        const tm = /^Transition\s+"([^"]+)"\s+(\{.+\})$/.exec(line.trim());
+        if (!tm) continue;
+        const prof = JSON.parse(tm[2]) as { steps?: Array<{ atBar: number }> };
+        const maxBar = prof.steps?.reduce((acc, s) => Math.max(acc, s.atBar), 0) ?? 0;
+        transitionMaxBar.set(tm[1], maxBar);
+      }
+      for (const line of APOLLO11_MISSION_RIG_DOCUMENT.split(/\r?\n/)) {
+        const sm = /^State\s+"([^"]+)"\s+(\{.+\})$/.exec(line.trim());
+        if (!sm) continue;
+        const stateId = sm[1] as SoundtrackTrackId;
+        const parsed = JSON.parse(sm[2]) as { transition?: string };
+        const expectedBars = parsed.transition ? (transitionMaxBar.get(parsed.transition) ?? 0) : 0;
+        expect(TRACK_RIG_BASELINES[stateId].staggerBars).toBe(expectedBars);
+      }
+
+      // Exercise every reversible layer ON and OFF on the REAL createRig
+      rig.state("return-reentry");
+      for (const layerId of RIG_LAYER_IDS) {
+        expect(() => rig.layer(layerId, true)).not.toThrow();
+        expect(rig.snapshot().activeLayers).toContain(layerId);
+        // Tier-1 macros remain valid alongside every active layer (disjoint keys)
+        expect(() =>
+          rig.set(computeAdaptiveRigMacros("return-reentry", reentryBlackout), { fade: 0.45 })
+        ).not.toThrow();
+      }
+      for (const layerId of [...RIG_LAYER_IDS].reverse()) {
+        expect(() => rig.layer(layerId, false)).not.toThrow();
+        expect(rig.snapshot().activeLayers).not.toContain(layerId);
+      }
+      expect(rig.snapshot().activeLayers).toEqual([]);
+
+      // Verify state transition with keepLayers: true preserves active layers cleanly
+      rig.layer("lunar_los", true);
+      rig.state("cislunar-loi", { keepLayers: true });
+      expect(rig.snapshot().activeState).toBe("cislunar-loi");
+      expect(rig.snapshot().activeLayers).toEqual(["lunar_los"]);
+      rig.layer("lunar_los", false);
+      expect(rig.snapshot().activeLayers).toEqual([]);
+
+      // Exercise orthogonal milestone_bloom cue cleanly
+      expect(() => rig.cue("milestone_bloom")).not.toThrow();
+    } finally {
+      rig.dispose();
     }
   });
 });
 
-describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
+describe("PeriluneSoundEngine live Voltaflora Dynamic Rig lifecycle & modulation", () => {
   const originalWindow = globalThis.window;
 
   afterEach(() => {
@@ -1965,19 +2048,29 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
     return mock;
   }
 
-  it("shares AudioContext + musicGain, boots pending stage track on unlock, handles load/stop/play/mute, throttles adaptive modulation, and disposes synth before closing context", () => {
+  it("shares AudioContext + musicGain, boots pending state via rig.play(state), syncs layers BEFORE staggered rig.state, defers mid-transition layers/cues/macros until 2 onBar ticks, fires milestone_bloom once, throttles Tier-1 rig.set, and disposes rig before closing context", () => {
     const audioMock = installMockWindowAudioContext();
-    const synthMock = makeMockSynth();
-    const factoryOpts: SynthOptions[] = [];
-    const synthFactory = vi.fn((opts: SynthOptions) => {
+    const rigMock = makeMockRig();
+    const callSequence: string[] = [];
+    rigMock.layer.mockImplementation((id: string, active: boolean) => {
+      callSequence.push(`layer:${id}:${active}`);
+    });
+    rigMock.state.mockImplementation((name: string) => {
+      callSequence.push(`state:${name}`);
+    });
+    rigMock.cue.mockImplementation((name: string) => {
+      callSequence.push(`cue:${name}`);
+    });
+    const factoryOpts: RigOptions[] = [];
+    const rigFactory = vi.fn((opts: RigOptions) => {
       factoryOpts.push(opts);
-      return synthMock.synth;
+      return rigMock.rig;
     });
 
     let fakeNowMs = 1000;
     vi.spyOn(performance, "now").mockImplementation(() => fakeNowMs);
 
-    const engine = new PeriluneSoundEngine({ synthFactory });
+    const engine = new PeriluneSoundEngine({ rigFactory });
 
     // Queue a non-default stage track BEFORE unlock()
     const coastSnap = makeAudioTestSnapshot(
@@ -1989,53 +2082,28 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
     );
     expect(selectTrackForSnapshot(coastSnap)).toBe("cislunar-coast");
     engine.updateFromSnapshot(coastSnap);
-    expect(synthFactory).not.toHaveBeenCalled();
+    expect(rigFactory).not.toHaveBeenCalled();
+    expect(engine.getState().activeRigLayers).toEqual([]);
 
-    // First user gesture unlocks AudioContext and lazily boots Voltaflora with queued track
+    // First user gesture unlocks AudioContext and lazily boots unified Voltaflora Rig
     engine.unlock();
-    expect(synthFactory).toHaveBeenCalledTimes(1);
-    expect(factoryOpts[0].document).toBe(SOUNDTRACK_DOCUMENTS["cislunar-coast"]);
+    expect(rigFactory).toHaveBeenCalledTimes(1);
+    expect(factoryOpts[0].document).toBe(APOLLO11_MISSION_RIG_DOCUMENT);
     expect(factoryOpts[0].context).toBe(audioMock.ctx);
+    expect(typeof factoryOpts[0].onBar).toBe("function");
     // createdGains: [0]=master, [1]=musicGain, [2]=sfxGain, ...
     expect(factoryOpts[0].destination).toBe(audioMock.createdGains[1]);
-    expect(synthMock.play).toHaveBeenCalledTimes(1);
-    expect(synthMock.play).toHaveBeenCalledWith({ fade: 0.45 });
+    expect(rigMock.play).toHaveBeenCalledTimes(1);
+    expect(rigMock.play).toHaveBeenCalledWith("cislunar-coast", { fade: 0.45 });
+    expect(rigMock.layer).not.toHaveBeenCalled();
 
-    // On drumless cislunar-coast, any adaptive synth.set must omit strips.DrumsVol
-    for (const [knobs] of synthMock.set.mock.calls) {
-      expect("strips.DrumsVol" in (knobs as Record<string, number>)).toBe(false);
-    }
-
-    // Switch stage track -> calls synth.load with exact .vf.txt document & fade: 2.2
+    // Switch to staggered state (`return-reentry`, staged_burn -> 2 bars) + enter high_thrust & comm_blackout layers:
+    // syncRigLayers MUST run BEFORE rig.state(..., { keepLayers: true }) so staggered steps schedule LAST!
+    callSequence.length = 0;
+    rigMock.set.mockClear();
     fakeNowMs = 2000;
-    const reentryClearSnap = makeAudioTestSnapshot(
-      702_300,
-      "ENTRY_PLASMA",
-      undefined,
-      TEI_REENTRY_SPLASHDOWN_STAGE,
-      undefined,
-      1,
-      undefined,
-      undefined,
-      makeReentryAudioState({
-        smJettisoned: true,
-        plasmaIntensity: 0.9,
-        gLoad: 6.2,
-        dynamicPressurePa: 22_000,
-        commBlackout: false,
-      })
-    );
-    engine.updateFromSnapshot(reentryClearSnap);
-    expect(synthMock.load).toHaveBeenCalledTimes(1);
-    expect(synthMock.load).toHaveBeenCalledWith(SOUNDTRACK_DOCUMENTS["return-reentry"], {
-      fade: 2.2,
-    });
-
-    // During the swap commit window (< fade/2 + 120ms = 1220ms), adaptive modulation is deferred
-    synthMock.set.mockClear();
-    fakeNowMs = 2400;
     const reentryBlackoutSnap = makeAudioTestSnapshot(
-      702_302,
+      702_300,
       "ENTRY_PLASMA",
       undefined,
       TEI_REENTRY_SPLASHDOWN_STAGE,
@@ -2052,39 +2120,110 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
       })
     );
     engine.updateFromSnapshot(reentryBlackoutSnap);
-    expect(synthMock.set).not.toHaveBeenCalled();
+    expect(rigMock.state).toHaveBeenCalledTimes(1);
+    expect(rigMock.state).toHaveBeenCalledWith("return-reentry", { keepLayers: true });
+    expect(callSequence).toEqual([
+      "layer:high_thrust:true",
+      "layer:comm_blackout:true",
+      "state:return-reentry",
+    ]);
+    expect(engine.getState().activeRigLayers).toEqual(["high_thrust", "comm_blackout"]);
+    // Adaptive Tier-1 macros are paused during the 2-bar staggered transition (`atBar: 0..2`)
+    expect(rigMock.set).not.toHaveBeenCalled();
 
-    // Once past the swap commit window (>= 3220ms), adaptive modulation applies cleanly from baseline
-    fakeNowMs = 3300;
-    engine.updateFromSnapshot(reentryBlackoutSnap);
-    expect(synthMock.set).toHaveBeenCalledTimes(1);
-    const [blackoutKnobs, blackoutOpts] = synthMock.set.mock.calls[0] as [
+    // Mid-transition (bar 0 -> bar 1): exiting comm_blackout updates UI state but DEFERS rig.layer/rig.set
+    rigMock.layer.mockClear();
+    rigMock.set.mockClear();
+    fakeNowMs = 2400;
+    const reentryClearSnap = makeAudioTestSnapshot(
+      702_301,
+      "ENTRY_PLASMA",
+      undefined,
+      TEI_REENTRY_SPLASHDOWN_STAGE,
+      undefined,
+      1,
+      undefined,
+      undefined,
+      makeReentryAudioState({
+        smJettisoned: true,
+        plasmaIntensity: 0.9,
+        gLoad: 6.2,
+        dynamicPressurePa: 22_000,
+        commBlackout: false,
+      })
+    );
+    engine.updateFromSnapshot(reentryClearSnap);
+    expect(engine.getState().activeRigLayers).toEqual(["high_thrust"]);
+    expect(rigMock.layer).not.toHaveBeenCalled();
+    expect(rigMock.set).not.toHaveBeenCalled();
+
+    // Bar 1 arrives: still 1 bar remaining in 2-bar stagger -> still deferred
+    factoryOpts[0].onBar?.(1);
+    expect(rigMock.layer).not.toHaveBeenCalled();
+    expect(rigMock.set).not.toHaveBeenCalled();
+
+    // Bar 2 arrives: staggered atBar: 2 complete -> flushes deferred comm_blackout OFF + glides Tier-1 macros!
+    fakeNowMs = 2800;
+    factoryOpts[0].onBar?.(2);
+    expect(rigMock.layer).toHaveBeenCalledTimes(1);
+    expect(rigMock.layer).toHaveBeenCalledWith("comm_blackout", false);
+    expect(rigMock.set).toHaveBeenCalledTimes(1);
+    const [postStaggerMacros, postStaggerOpts] = rigMock.set.mock.calls[0] as [
       Record<string, number>,
       { fade?: number },
     ];
-    expect(blackoutOpts).toEqual({ fade: 0.45 });
-    expect(blackoutKnobs["lp.Cutoff"]).toBeLessThan(
-      TRACK_ADAPTIVE_PROFILES["return-reentry"].lpCutoff - 0.1
-    );
-    expect("strips.DrumsVol" in blackoutKnobs).toBe(true);
+    expect(postStaggerOpts).toEqual({ fade: 0.45 });
+    expect(postStaggerMacros["rig.A"]).toBeGreaterThan(TRACK_RIG_BASELINES["return-reentry"].rigA);
 
-    // Within < 250ms throttle window, another snapshot does NOT call synth.set
-    fakeNowMs = 3400;
+    // Within < 250ms throttle window, another snapshot does NOT call rig.set
+    rigMock.set.mockClear();
+    fakeNowMs = 2900;
     engine.updateFromSnapshot(reentryClearSnap);
-    expect(synthMock.set).toHaveBeenCalledTimes(1);
+    expect(rigMock.set).not.toHaveBeenCalled();
 
-    // After >= 250ms with identical blackout snapshot (delta < 0.012), skips synth.set
-    fakeNowMs = 3700;
-    engine.updateFromSnapshot(reentryBlackoutSnap);
-    expect(synthMock.set).toHaveBeenCalledTimes(1);
+    // After >= 250ms with identical snapshot (delta < 0.015), skips rig.set
+    fakeNowMs = 3200;
+    engine.updateFromSnapshot(reentryClearSnap);
+    expect(rigMock.set).not.toHaveBeenCalled();
 
-    // setMusicEnabled(false) stops synth; switching tracks while stopped uses { fade: 0 } on resume
-    engine.setMusicEnabled(false);
-    expect(synthMock.stop).toHaveBeenCalledWith({ fade: 0.35 });
+    // Continuous milestone transition into SPLASHDOWN (`staged_coast` -> 2 bars):
+    // calls layer(high_thrust, false) BEFORE state("return-splashdown") and DEFERS milestone_bloom until 2 bars finish!
+    callSequence.length = 0;
+    rigMock.cue.mockClear();
+    rigMock.state.mockClear();
+    fakeNowMs = 3600;
+    const splashSnap = makeAudioTestSnapshot(
+      702_302,
+      "SPLASHDOWN",
+      undefined,
+      TEI_REENTRY_SPLASHDOWN_STAGE,
+      undefined,
+      1,
+      undefined,
+      undefined,
+      makeReentryAudioState({
+        smJettisoned: true,
+        splashedDown: true,
+      })
+    );
+    engine.updateFromSnapshot(splashSnap);
+    expect(callSequence).toEqual(["layer:high_thrust:false", "state:return-splashdown"]);
+    expect(rigMock.cue).not.toHaveBeenCalled();
+    expect(engine.getState().activeRigLayers).toEqual([]);
+
+    // After 2 bars, deferred milestone_bloom fires ONCE cleanly without cancelling staged_coast!
+    factoryOpts[0].onBar?.(3);
+    expect(rigMock.cue).not.toHaveBeenCalled();
     fakeNowMs = 4000;
+    factoryOpts[0].onBar?.(4);
+    expect(rigMock.cue).toHaveBeenCalledTimes(1);
+    expect(rigMock.cue).toHaveBeenCalledWith("milestone_bloom");
+
+    // Staying in SPLASHDOWN does NOT re-trigger milestone_bloom
+    fakeNowMs = 4400;
     engine.updateFromSnapshot(
       makeAudioTestSnapshot(
-        702_600,
+        702_303,
         "SPLASHDOWN",
         undefined,
         TEI_REENTRY_SPLASHDOWN_STAGE,
@@ -2098,71 +2237,155 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
         })
       )
     );
-    expect(synthMock.load).toHaveBeenCalledTimes(1);
+    expect(rigMock.cue).toHaveBeenCalledTimes(1);
+
+    // Verify wall-clock fallback flushes deferred layers/cues/macros if onBar never fires (> 8 s)
+    rigMock.layer.mockClear();
+    rigMock.cue.mockClear();
+    rigMock.set.mockClear();
+    fakeNowMs = 4500;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_304,
+        "ENTRY_PLASMA",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          plasmaIntensity: 0.9,
+          gLoad: 6.2,
+          dynamicPressurePa: 22_000,
+          commBlackout: false,
+        })
+      )
+    );
+    expect(rigMock.state).toHaveBeenLastCalledWith("return-reentry", { keepLayers: true });
+    // Mid-transition (t + 500ms): comm_blackout turns ON -> deferred while stagger active
+    rigMock.layer.mockClear();
+    fakeNowMs = 5000;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_305,
+        "ENTRY_PLASMA",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          plasmaIntensity: 0.9,
+          gLoad: 6.2,
+          dynamicPressurePa: 22_000,
+          commBlackout: true,
+        })
+      )
+    );
+    expect(rigMock.layer).not.toHaveBeenCalled();
+    // Advance past 8000 ms wall-clock fallback without any onBar() tick -> flushes deferred layer + macros
+    fakeNowMs = 13_000;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(
+        702_306,
+        "ENTRY_PLASMA",
+        undefined,
+        TEI_REENTRY_SPLASHDOWN_STAGE,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        makeReentryAudioState({
+          smJettisoned: true,
+          plasmaIntensity: 0.9,
+          gLoad: 6.2,
+          dynamicPressurePa: 22_000,
+          commBlackout: true,
+        })
+      )
+    );
+    expect(rigMock.layer).toHaveBeenCalledWith("comm_blackout", true);
+    expect(rigMock.set).toHaveBeenCalled();
+
+    // Preset jump / reset into EARTH_ORBIT must NOT fire spurious milestone_bloom
+    rigMock.cue.mockClear();
+    fakeNowMs = 14_000;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(700, "EARTH_ORBIT", makeLaunchAudioState(4), LAUNCH_TLI_STAGE)
+    );
+    expect(rigMock.cue).not.toHaveBeenCalled();
+
+    // setMusicEnabled(false) stops rig; switching states while stopped resumes cleanly in new state via rig.play(nextState)
+    engine.setMusicEnabled(false);
+    expect(rigMock.stop).toHaveBeenCalledWith({ fade: 0.35 });
+    fakeNowMs = 5200;
+    engine.updateFromSnapshot(
+      makeAudioTestSnapshot(10, "S1C_BOOST", makeLaunchAudioState(1), LAUNCH_TLI_STAGE)
+    );
     engine.setMusicEnabled(true);
-    expect(synthMock.load).toHaveBeenCalledTimes(2);
-    expect(synthMock.load).toHaveBeenLastCalledWith(SOUNDTRACK_DOCUMENTS["return-splashdown"], {
-      fade: 0,
-    });
-    expect(synthMock.play).toHaveBeenCalledTimes(2);
-    expect(synthMock.play).toHaveBeenLastCalledWith({ fade: 0.45 });
+    expect(rigMock.play).toHaveBeenCalledTimes(2);
+    expect(rigMock.play).toHaveBeenLastCalledWith("launch-ascent", { fade: 0.45 });
 
-    // setMuted(true) stops synth; setMuted(false) resumes play
+    // setMuted(true) stops rig; setMuted(false) resumes play
     engine.setMuted(true);
-    expect(synthMock.stop).toHaveBeenCalledTimes(2);
+    expect(rigMock.stop).toHaveBeenCalledTimes(2);
     engine.setMuted(false);
-    expect(synthMock.play).toHaveBeenCalledTimes(3);
+    expect(rigMock.play).toHaveBeenCalledTimes(3);
 
-    // dispose() disposes Voltaflora synth BEFORE closing the host-owned AudioContext
+    // dispose() disposes Voltaflora rig BEFORE closing the host-owned AudioContext
     const callOrder: string[] = [];
-    synthMock.dispose.mockImplementation(() => callOrder.push("synth.dispose"));
+    rigMock.dispose.mockImplementation(() => callOrder.push("rig.dispose"));
     audioMock.raw.close.mockImplementation(async () => {
       callOrder.push("ctx.close");
     });
     engine.dispose();
-    expect(callOrder).toEqual(["synth.dispose", "ctx.close"]);
+    expect(callOrder).toEqual(["rig.dispose", "ctx.close"]);
   });
 
   it("ignores stale play() rejections across rapid play -> stop -> play without breaking subsequent stop()", async () => {
     installMockWindowAudioContext();
-    const synthMock = makeMockSynth();
+    const rigMock = makeMockRig();
 
     let rejectFirstPlay!: (err: Error) => void;
     const firstPlayPromise = new Promise<void>((_resolve, reject) => {
       rejectFirstPlay = reject;
     });
-    synthMock.play.mockReturnValueOnce(firstPlayPromise).mockResolvedValueOnce(undefined);
+    rigMock.play.mockReturnValueOnce(firstPlayPromise).mockResolvedValueOnce(undefined);
 
-    const engine = new PeriluneSoundEngine({ synthFactory: () => synthMock.synth });
+    const engine = new PeriluneSoundEngine({ rigFactory: () => rigMock.rig });
 
     // Play #1 starts (pending)
     engine.unlock();
-    expect(synthMock.play).toHaveBeenCalledTimes(1);
+    expect(rigMock.play).toHaveBeenCalledTimes(1);
 
     // Rapid stop -> play #2 supersedes play #1
     engine.setMusicEnabled(false);
-    expect(synthMock.stop).toHaveBeenCalledTimes(1);
+    expect(rigMock.stop).toHaveBeenCalledTimes(1);
     engine.setMusicEnabled(true);
-    expect(synthMock.play).toHaveBeenCalledTimes(2);
+    expect(rigMock.play).toHaveBeenCalledTimes(2);
 
-    // Stale play #1 rejects AFTER play #2 succeeded — must NOT clobber musicPlaying or dispose synth
+    // Stale play #1 rejects AFTER play #2 succeeded — must NOT clobber musicPlaying or dispose rig
     rejectFirstPlay(new Error("Stale interrupted play"));
     await Promise.resolve();
     await Promise.resolve();
-    expect(synthMock.dispose).not.toHaveBeenCalled();
+    expect(rigMock.dispose).not.toHaveBeenCalled();
 
     // Subsequent stop() still fires because musicPlaying remained true
     engine.setMusicEnabled(false);
-    expect(synthMock.stop).toHaveBeenCalledTimes(2);
+    expect(rigMock.stop).toHaveBeenCalledTimes(2);
     engine.dispose();
   });
 
-  it("falls back gracefully when AudioWorklet/createSynth fails, stops retry storms, and guards post-dispose resume()", async () => {
+  it("falls back gracefully when AudioWorklet/createRig fails, stops retry storms, and guards post-dispose resume()", async () => {
     const audioMock = installMockWindowAudioContext();
 
-    // Case 1: createSynth throws synchronously (e.g. stripped browser)
+    // Case 1: createRig throws synchronously (e.g. stripped browser)
     const engine1 = new PeriluneSoundEngine({
-      synthFactory: () => {
+      rigFactory: () => {
         throw new Error("AudioWorklet unsupported");
       },
     });
@@ -2174,29 +2397,29 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
     expect(audioMock.raw.createOscillator.mock.calls.length).toBeGreaterThan(oscCallsBefore);
     engine1.dispose();
 
-    // Case 2: synth.play() rejects asynchronously on a running AudioContext -> sets synthFailed,
-    // disposes failed synth, and prevents repeated retries on subsequent unlock() gestures
-    const rejectingSynth = makeMockSynth();
-    rejectingSynth.play.mockRejectedValue(new Error("AudioWorklet requires HTTPS"));
-    const failingFactory = vi.fn(() => rejectingSynth.synth);
-    const engine2 = new PeriluneSoundEngine({ synthFactory: failingFactory });
+    // Case 2: rig.play() rejects asynchronously on a running AudioContext -> sets rigFailed,
+    // disposes failed rig, and prevents repeated retries on subsequent unlock() gestures
+    const rejectingRig = makeMockRig();
+    rejectingRig.play.mockRejectedValue(new Error("AudioWorklet requires HTTPS"));
+    const failingFactory = vi.fn(() => rejectingRig.rig);
+    const engine2 = new PeriluneSoundEngine({ rigFactory: failingFactory });
     expect(() => engine2.unlock()).not.toThrow();
     await Promise.resolve();
     await Promise.resolve();
-    expect(rejectingSynth.dispose).toHaveBeenCalledTimes(1);
-    expect(rejectingSynth.play).toHaveBeenCalledTimes(1);
+    expect(rejectingRig.dispose).toHaveBeenCalledTimes(1);
+    expect(rejectingRig.play).toHaveBeenCalledTimes(1);
 
-    // Subsequent gesture unlocks do NOT retry synthFactory or synth.play(), while SFX keep working
+    // Subsequent gesture unlocks do NOT retry rigFactory or rig.play(), while SFX keep working
     engine2.unlock();
     engine2.unlock();
     expect(failingFactory).toHaveBeenCalledTimes(1);
-    expect(rejectingSynth.play).toHaveBeenCalledTimes(1);
+    expect(rejectingRig.play).toHaveBeenCalledTimes(1);
     const oscBefore2 = audioMock.raw.createOscillator.mock.calls.length;
     expect(() => engine2.playDskyKey("PRO")).not.toThrow();
     expect(audioMock.raw.createOscillator.mock.calls.length).toBeGreaterThan(oscBefore2);
     engine2.dispose();
 
-    // Case 3: dispose() while suspended AudioContext.resume() is pending does not boot synth
+    // Case 3: dispose() while suspended AudioContext.resume() is pending does not boot rig
     const suspendedMock = makeMockAudioContext();
     suspendedMock.raw.state = "suspended";
     let resolveResume!: () => void;
@@ -2219,8 +2442,8 @@ describe("PeriluneSoundEngine live Voltaflora lifecycle & modulation", () => {
       configurable: true,
       writable: true,
     });
-    const postDisposeFactory = vi.fn(() => makeMockSynth().synth);
-    const engine3 = new PeriluneSoundEngine({ synthFactory: postDisposeFactory });
+    const postDisposeFactory = vi.fn(() => makeMockRig().rig);
+    const engine3 = new PeriluneSoundEngine({ rigFactory: postDisposeFactory });
     engine3.unlock();
     engine3.dispose();
     resolveResume();

@@ -180,7 +180,7 @@ export const CISLUNAR_DAP_LAW = {
 } as const;
 
 /**
- * Exact unswitched erasable core addresses (`0o0061`..`0o0310`) shared between
+ * Exact unswitched erasable core addresses (`0o0061`..`0o0323`) shared between
  * `COLOSSUS-249` `.agc` flight software and the cislunar uplink / telemetry bridge.
  */
 export const CISLUNAR_ERASABLE = {

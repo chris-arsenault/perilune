@@ -1,0 +1,603 @@
+Voltaflora project 1 "Perilune — Apollo 11 Mission Rig"
+Master volume 0.72
+Instruments 3
+
+# Instrument 1: Horizon Pad — warm analog 3-oscillator sci-fi pad driven by `rig` macros.
+Patch "Horizon Pad"
+Voices 4
+Voice glide 18
+Add macro as rig
+Configure rig.names ["Intensity","Space","Warmth","Shimmer"]
+Set rig.A to 0.36
+Set rig.B to 0.48
+Set rig.C to 0.50
+Set rig.D to 0.36
+Add osc3 as pad
+Set pad.Wave1 to Tri
+Set pad.Tune1 to 0
+Set pad.Fine1 to -5
+Set pad.Level1 to 0.66
+Set pad.Wave2 to Saw
+Set pad.Tune2 to 0
+Set pad.Fine2 to 6
+Set pad.Level2 to 0.32
+Set pad.Wave3 to Sine
+Set pad.Tune3 to 12
+Set pad.Fine3 to 3
+Set pad.Level3 to 0.36
+Configure pad.analog {"on":true,"tol":0.14,"drift":0.20,"warmth":0.66}
+Add filter as lp
+Set lp.Mode to Ladder
+Set lp.Cutoff to 580 Hz
+Set lp.Res to 0.16
+Set lp.Amount to 0.28
+Configure lp.analog {"on":true,"circuit":"Ladder","tol":0.10,"drift":0.16,"warmth":0.60,"track":0.42}
+Add lfo as swell
+Configure swell.mode "Sine"
+Set swell.Rate to 0.14 Hz
+Set swell.Depth to 0.42
+Add env
+Set env.Attack to 220 ms
+Set env.Decay to 640 ms
+Set env.Sustain to 0.80
+Set env.Release to 620 ms
+Add vca
+Set vca.Level to 0.28
+Add tape
+Set tape.Drive to 0.18
+Set tape.Bump to 0.24
+Set tape.Flutter to 0.10
+Set tape.Glue to 0.34
+Connect note.Pitch to pad.Pitch
+Connect note.Pitch to lp.Pitch
+Connect pad.Out to lp.In
+Connect lp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to tape.In
+Connect tape.Out to instrument
+Map swell.Out to lp.Cutoff by 0.16
+Map rig.A to lp.Cutoff by 0.42 with {"slew":100}
+Map rig.A to lp.Res by 0.18 with {"slew":120}
+Map rig.A to tape.Drive by 0.28 with {"slew":110}
+Map rig.B to env.Release by 0.30 with {"slew":160}
+Map rig.C to tape.Bump by 0.26 with {"slew":120}
+Map rig.C to lp.Cutoff by -0.10 with {"slew":120}
+Map note.Velocity to vca.Level by 0.22
+
+# Shared Send A: luminous deep-space shimmer reverb (rings continuously across all transitions).
+Send A
+Add shimmer as shim in A
+Set shim.Size to 0.80
+Set shim.Decay to 7.8 s
+Set shim.Shimmer to 0.42
+Set shim.Shift to 12
+Set shim.Damp to 0.48
+Set shim.Mix to 100%
+Connect Ain.Stereo to shim.In
+Connect shim.Out to Aout.In
+Map rig.B to strips.MainSendA by 0.34 with {"slew":160}
+
+# Shared Send B: warm synced stereo tape echo (swapped to tranquil_hall on serene landing/splashdown).
+Send B
+Add delay as tapeDly in B
+Configure tapeDly.sync true
+Set tapeDly.Type to Tape
+Set tapeDly.Division to 1/8.
+Set tapeDly.DivisionR to 1/4
+Set tapeDly.Feedback to 0.42
+Set tapeDly.Cross to 0.58
+Set tapeDly.PingPong to 1
+Set tapeDly.Tone to 3200 Hz
+Set tapeDly.Age to 0.24
+Set tapeDly.Mix to 100%
+Connect Bin.Stereo to tapeDly.In
+Connect tapeDly.Pair to Bout.In
+
+Set strips.MainVol to 0.86
+Set strips.MainSendA to 0.42
+Set strips.MainSendB to 0.18
+Set strips.Inst2Vol to 0.78
+Set strips.Inst2SendA to 0.10
+Set strips.Inst2SendB to 0.10
+Set strips.Inst3Vol to 0.68
+Set strips.Inst3SendA to 0.42
+Set strips.Inst3SendB to 0.48
+Set strips.DrumsVol to 0.44
+Set strips.DrumsSendA to 0.14
+Set strips.DrumsSendB to 0.16
+Set summer.AVol to 0.80
+Set summer.BVol to 0.70
+
+# Instrument 2: Orbital Bass — warm sub/analog bass with smooth `bassRig` macro control.
+Instrument 2 "Orbital Bass"
+Voices 2
+Add macro as bassRig
+Configure bassRig.names ["Presence","Depth","Warmth","Body"]
+Set bassRig.A to 0.36
+Set bassRig.B to 0.45
+Add osc3 as sub
+Set sub.Wave1 to Sine
+Set sub.Tune1 to 0
+Set sub.Level1 to 0.84
+Set sub.Wave2 to Tri
+Set sub.Tune2 to 0
+Set sub.Fine2 to 4
+Set sub.Level2 to 0.32
+Set sub.Wave3 to Saw
+Set sub.Tune3 to 0
+Set sub.Fine3 to -4
+Set sub.Level3 to 0.18
+Add filter as sublp
+Set sublp.Mode to LP12
+Set sublp.Cutoff to 240 Hz
+Set sublp.Res to 0.14
+Add env
+Set env.Attack to 24 ms
+Set env.Decay to 340 ms
+Set env.Sustain to 0.68
+Set env.Release to 280 ms
+Add vca
+Set vca.Level to 0.44
+Connect note.Pitch to sub.Pitch
+Connect sub.Out to sublp.In
+Connect sublp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to instrument
+Map bassRig.A to sublp.Cutoff by 0.40 with {"slew":95}
+Map bassRig.B to env.Release by 0.35 with {"slew":140}
+Map note.Velocity to vca.Level by 0.28
+
+# Instrument 3: Telemetry Chimes — crisp dual-oscillator LPG arpeggio & starlight chimes.
+Instrument 3 "Telemetry Chimes"
+Voices 4
+Add macro as arpRig
+Configure arpRig.names ["Brightness","Decay","Sparkle","Air"]
+Set arpRig.A to 0.42
+Set arpRig.B to 0.38
+Add osc as pluck
+Set pluck.Wave to Tri
+Add osc as spark
+Set spark.Wave to Sine
+Set spark.Tune to 12
+Set spark.Fine to 4
+Add mix as pmix
+Set pmix.A to 0.68
+Set pmix.B to 0.32
+Add lpg
+Set lpg.Mode to Both
+Set lpg.Decay to 320 ms
+Set lpg.Res to 0.16
+Set lpg.Color to 0.36
+Set lpg.Offset to 0.01
+Add vca
+Set vca.Level to 0.38
+Connect note.Pitch to pluck.Pitch
+Connect note.Pitch to spark.Pitch
+Connect pluck.Out to pmix.A
+Connect spark.Out to pmix.B
+Connect pmix.Out to lpg.In
+Connect note.Trigger to lpg.Strike
+Connect lpg.Out to vca.In
+Connect vca.Out to instrument
+Map arpRig.A to lpg.Color by 0.44 with {"slew":90}
+Map arpRig.B to lpg.Decay by 0.42 with {"slew":130}
+Map note.Velocity to vca.Level by 0.40
+
+# Base Sketch: 4-bar loop with 6 musical patterns spanning launch, coast, descent, hover & homecoming.
+Sketch "Apollo 11 Mission Cycle"
+Bars 4
+Tempo 86
+Meter 4/4
+Loop bars 1 to 4
+
+Notes "Horizon Pad"
+Instrument order 1 2 4 6
+# Pattern 1: Heroic uplifting liftoff / ascent (Dmaj9 -> Aadd9)
+Pattern 1
+Play D3 at 0 for 7.5 velocity 0.72
+Play A3 at 0 for 7.5 velocity 0.66
+Play E4 at 0 for 7.5 velocity 0.64
+Play F#4 at 0 for 7.5 velocity 0.62
+Play C#3 at 8 for 7.5 velocity 0.70
+Play A3 at 8 for 7.5 velocity 0.64
+Play E4 at 8 for 7.5 velocity 0.62
+Play B4 at 8 for 7.5 velocity 0.58
+# Pattern 2: Soaring high-altitude climb / TLI / LOI pulse (Gmaj7 -> Em9)
+Pattern 2
+Play G3 at 0 for 7.5 velocity 0.72
+Play B3 at 0 for 7.5 velocity 0.64
+Play D4 at 0 for 7.5 velocity 0.66
+Play F#4 at 0 for 7.5 velocity 0.60
+Play E3 at 8 for 7.5 velocity 0.70
+Play B3 at 8 for 7.5 velocity 0.62
+Play D4 at 8 for 7.5 velocity 0.64
+Play F#4 at 8 for 7.5 velocity 0.58
+# Pattern 3: Weightless luminous orbital / cislunar drift (sustained Dmaj9)
+Pattern 3
+Play D3 at 0 for 15 velocity 0.66
+Play A3 at 0 for 15 velocity 0.60
+Play E4 at 0 for 15 velocity 0.58
+Play F#4 at 0 for 15 velocity 0.54
+# Pattern 4: Focused lunar descent braking / approach (Bm9 -> Gmaj7)
+Pattern 4
+Play B2 at 0 for 7.5 velocity 0.70
+Play F#3 at 0 for 7.5 velocity 0.64
+Play A3 at 0 for 7.5 velocity 0.62
+Play D4 at 0 for 7.5 velocity 0.60
+Play G3 at 8 for 7.5 velocity 0.68
+Play B3 at 8 for 7.5 velocity 0.62
+Play D4 at 8 for 7.5 velocity 0.60
+Play F#4 at 8 for 7.5 velocity 0.56
+# Pattern 5: Tactile terminal hover / reentry poised tension (F#m7add11 -> Em9)
+Pattern 5
+Play F#3 at 0 for 7.5 velocity 0.70
+Play A3 at 0 for 7.5 velocity 0.64
+Play B3 at 0 for 7.5 velocity 0.60
+Play E4 at 0 for 7.5 velocity 0.62
+Play E3 at 8 for 7.5 velocity 0.70
+Play G3 at 8 for 7.5 velocity 0.62
+Play B3 at 8 for 7.5 velocity 0.64
+Play D4 at 8 for 7.5 velocity 0.58
+# Pattern 6: Serene glowing resolution (Tranquility Base & Pacific Homecoming)
+Pattern 6
+Play G3 at 0 for 15 velocity 0.66
+Play A3 at 0 for 15 velocity 0.60
+Play D4 at 0 for 15 velocity 0.64
+Play F#4 at 0 for 15 velocity 0.56
+
+Instrument 2 notes
+Instrument order 1 2 4 6
+# Pattern 1: Driving rolling liftoff bass
+Pattern 1
+Play D2 at 0 for 1.8 velocity 0.74
+Play D2 at 2 for 1.5 velocity 0.52
+Play D2 at 4 for 1.8 velocity 0.66
+Play A1 at 6 for 1.5 velocity 0.54
+Play C#2 at 8 for 1.8 velocity 0.72
+Play C#2 at 10 for 1.5 velocity 0.52
+Play A1 at 12 for 1.8 velocity 0.66
+Play B1 at 14 for 1.5 velocity 0.54
+# Pattern 2: Soaring climb / TLI steady pulse
+Pattern 2
+Play G1 at 0 for 3.5 velocity 0.72
+Play G1 at 4 for 3.5 velocity 0.60
+Play E2 at 8 for 3.5 velocity 0.70
+Play B1 at 12 for 3.5 velocity 0.62
+# Pattern 3: Deep weightless orbital pedal
+Pattern 3
+Play D2 at 0 for 15 velocity 0.68
+# Pattern 4: Focused descent braking pulse
+Pattern 4
+Play B1 at 0 for 3.5 velocity 0.72
+Play B1 at 4 for 1.8 velocity 0.56
+Play F#1 at 6 for 1.8 velocity 0.54
+Play G1 at 8 for 3.5 velocity 0.70
+Play A1 at 12 for 3.5 velocity 0.60
+# Pattern 5: Tactile terminal hover / reentry ostinato
+Pattern 5
+Play F#1 at 0 for 1.8 velocity 0.72
+Play F#1 at 2 for 1.5 velocity 0.52
+Play F#1 at 4 for 1.8 velocity 0.66
+Play A1 at 6 for 1.5 velocity 0.54
+Play E1 at 8 for 1.8 velocity 0.72
+Play E1 at 10 for 1.5 velocity 0.52
+Play G1 at 12 for 1.8 velocity 0.64
+Play B1 at 14 for 1.5 velocity 0.54
+# Pattern 6: Calm glowing resolution pedal
+Pattern 6
+Play G1 at 0 for 7.5 velocity 0.68
+Play A1 at 8 for 7.5 velocity 0.66
+
+Instrument 3 notes
+Instrument order 1 2 4 6
+# Pattern 1: Heroic uplifting telemetry arpeggio
+Pattern 1
+Play D4 at 0 for 1.5 velocity 0.60
+Play F#4 at 2 for 1.5 velocity 0.50
+Play A4 at 4 for 1.5 velocity 0.56
+Play D5 at 6 for 1.5 velocity 0.52
+Play E5 at 8 for 1.5 velocity 0.58
+Play C#5 at 10 for 1.5 velocity 0.48
+Play A4 at 12 for 1.5 velocity 0.54
+Play E4 at 14 for 1.5 velocity 0.48
+# Pattern 2: Soaring high-altitude shimmer sequence
+Pattern 2
+Play G4 at 0 for 1.5 velocity 0.58
+Play B4 at 2 for 1.5 velocity 0.48
+Play D5 at 4 for 1.5 velocity 0.54
+Play F#5 at 6 for 1.5 velocity 0.50
+Play E5 at 8 for 1.5 velocity 0.56
+Play D5 at 10 for 1.5 velocity 0.48
+Play B4 at 12 for 1.5 velocity 0.52
+Play A4 at 14 for 1.5 velocity 0.46
+# Pattern 3: Sparse weightless starlight chimes
+Pattern 3
+Play F#5 at 2 for 2.5 velocity 0.44
+Play A5 at 10 for 2.5 velocity 0.40
+# Pattern 4: Focused descent radar telemetry ostinato
+Pattern 4
+Play B4 at 0 for 1.5 velocity 0.56
+Play D5 at 2 for 1.5 velocity 0.48
+Play F#5 at 4 for 1.5 velocity 0.54
+Play A4 at 6 for 1.5 velocity 0.46
+Play G4 at 8 for 1.5 velocity 0.56
+Play B4 at 10 for 1.5 velocity 0.48
+Play D5 at 12 for 1.5 velocity 0.52
+Play E5 at 14 for 1.5 velocity 0.48
+# Pattern 5: Crisp terminal hover / reentry beacon pulse
+Pattern 5
+Play F#4 at 0 for 1.2 velocity 0.58
+Play A4 at 2 for 1.2 velocity 0.48
+Play B4 at 4 for 1.2 velocity 0.56
+Play E5 at 6 for 1.2 velocity 0.50
+Play D5 at 8 for 1.2 velocity 0.58
+Play B4 at 10 for 1.2 velocity 0.48
+Play A4 at 12 for 1.2 velocity 0.54
+Play G4 at 14 for 1.2 velocity 0.48
+# Pattern 6: Serene glowing resolution chimes
+Pattern 6
+Play D5 at 4 for 2.5 velocity 0.46
+Play F#5 at 8 for 2.5 velocity 0.42
+Play A5 at 12 for 2.5 velocity 0.40
+
+Drums "Mission Pulse Kit"
+Pad 1 plays kick on 1/16 with {"level":0.56,"human":18}
+Pad 2 plays snare on 1/16 with {"level":0.16,"human":22}
+Pad 3 plays hat on 1/16 with {"level":0.28,"human":24}
+Drum order 1 2 1 2
+# Beat 1: Soft orbital / approach pulse
+Beat 1
+Hit 1 at 0 velocity 0.56
+Hit 1 at 8 velocity 0.48
+Hit 2 at 12 velocity 0.24
+Hit 3 at 2 velocity 0.22
+Hit 3 at 6 velocity 0.24
+Hit 3 at 10 velocity 0.22
+Hit 3 at 14 velocity 0.26
+# Beat 2: Focused descent / capture pulse
+Beat 2
+Hit 1 at 0 velocity 0.58
+Hit 1 at 6 velocity 0.34
+Hit 1 at 8 velocity 0.50
+Hit 2 at 12 velocity 0.28
+Hit 3 at 2 velocity 0.22
+Hit 3 at 4 velocity 0.30
+Hit 3 at 10 velocity 0.24
+Hit 3 at 12 velocity 0.32
+Hit 3 at 14 velocity 0.26 chance 85
+
+# ============================================================================
+# Tier 3 Bench: Hot-swappable voices, effects, and drum rhythms.
+# Every Instrument 1 bench patch preserves `Add macro as rig` so `rig.set(...)`
+# keeps modulating the active voice continuously across every swap.
+# ============================================================================
+
+Bench patch "crystal_pad"
+Voices 4
+Voice glide 28
+Add macro as rig
+Configure rig.names ["Intensity","Space","Warmth","Shimmer"]
+Set rig.A to 0.28
+Set rig.B to 0.70
+Set rig.C to 0.48
+Set rig.D to 0.55
+Add complex as glass
+Configure glass.carrier "Sine"
+Configure glass.modWave "Triangle"
+Set glass.Ratio to 2
+Set glass.Index to 0.24
+Set glass.Fold to 1.15
+Set glass.Blend to 0.42
+Add filter as lp
+Set lp.Mode to LP12
+Set lp.Cutoff to 780 Hz
+Set lp.Res to 0.12
+Add env
+Set env.Attack to 280 ms
+Set env.Decay to 720 ms
+Set env.Sustain to 0.84
+Set env.Release to 780 ms
+Add vca
+Set vca.Level to 0.28
+Add chorus as air
+Set air.Rate to 0.26 Hz
+Set air.Depth to 0.34
+Set air.Width to 0.82
+Set air.Feedback to 0.08
+Set air.Mix to 0.38
+Connect note.Pitch to glass.Pitch
+Connect note.Pitch to lp.Pitch
+Connect glass.Out to lp.In
+Connect lp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to air.In
+Connect air.Out to instrument
+Map rig.A to glass.Index by 0.32 with {"slew":110}
+Map rig.A to lp.Cutoff by 0.36 with {"slew":110}
+Map rig.B to env.Release by 0.26 with {"slew":160}
+Map rig.C to lp.Cutoff by -0.10 with {"slew":120}
+Map rig.D to glass.Blend by 0.28 with {"slew":140}
+Map note.Velocity to vca.Level by 0.20
+
+Bench patch "ignition_brass"
+Voices 4
+Voice glide 14
+Add macro as rig
+Configure rig.names ["Intensity","Space","Warmth","Shimmer"]
+Set rig.A to 0.52
+Set rig.B to 0.36
+Set rig.C to 0.54
+Set rig.D to 0.32
+Add osc3 as brass
+Set brass.Wave1 to Saw
+Set brass.Tune1 to 0
+Set brass.Fine1 to -7
+Set brass.Level1 to 0.58
+Set brass.Wave2 to Tri
+Set brass.Tune2 to 0
+Set brass.Fine2 to 7
+Set brass.Level2 to 0.52
+Set brass.Wave3 to Sine
+Set brass.Tune3 to 12
+Set brass.Fine3 to 4
+Set brass.Level3 to 0.34
+Configure brass.analog {"on":true,"tol":0.16,"drift":0.20,"warmth":0.66}
+Add drive as grit
+Set grit.Type to Tube
+Set grit.Drive to 0.16
+Set grit.Tone to 0.58
+Set grit.Mix to 100%
+Add filter as lp
+Set lp.Mode to Ladder
+Set lp.Cutoff to 660 Hz
+Set lp.Res to 0.20
+Set lp.Amount to 0.30
+Configure lp.analog {"on":true,"circuit":"Ladder","tol":0.10,"drift":0.16,"warmth":0.60,"track":0.45}
+Add lfo as swell
+Configure swell.mode "Sine"
+Set swell.Rate to 0.20 Hz
+Set swell.Depth to 0.44
+Add env
+Set env.Attack to 170 ms
+Set env.Decay to 600 ms
+Set env.Sustain to 0.78
+Set env.Release to 560 ms
+Add vca
+Set vca.Level to 0.26
+Add tape
+Set tape.Drive to 0.22
+Set tape.Bump to 0.28
+Set tape.Flutter to 0.08
+Set tape.Glue to 0.38
+Connect note.Pitch to brass.Pitch
+Connect note.Pitch to lp.Pitch
+Connect brass.Out to grit.In
+Connect grit.Mono to lp.In
+Connect lp.Out to vca.In
+Connect note.Gate to env.Gate
+Connect env.Env to vca.CV
+Connect vca.Out to tape.In
+Connect tape.Out to instrument
+Map swell.Out to lp.Cutoff by 0.20
+Map rig.A to lp.Cutoff by 0.44 with {"slew":90}
+Map rig.A to grit.Drive by 0.34 with {"slew":95}
+Map rig.A to tape.Drive by 0.24 with {"slew":110}
+Map rig.B to env.Release by 0.32 with {"slew":160}
+Map rig.C to tape.Bump by 0.28 with {"slew":120}
+Map rig.D to lp.Res by 0.14 with {"slew":130}
+Map note.Velocity to vca.Level by 0.24
+
+Bench fx "tranquil_hall"
+Add reverb as hall
+Set hall.Pre to 32 ms
+Set hall.Decay to 8.4 s
+Set hall.Damp to 0.48
+Set hall.Width to 0.96
+Set hall.Mix to 100%
+Connect fxin.Stereo to hall.In
+Connect hall.Out to fxout.In
+
+Bench drums "liftoff_pulse"
+Bars 4
+Meter 4/4
+Pad 1 plays kick on 1/16 with {"level":0.62,"human":16}
+Pad 2 plays snare on 1/16 with {"level":0.20,"human":22}
+Pad 3 plays hat on 1/16 with {"level":0.32,"human":24}
+Drum order 1 2 1 2
+Beat 1
+Hit 1 at 0 velocity 0.66
+Hit 1 at 6 velocity 0.34
+Hit 1 at 8 velocity 0.56
+Hit 2 at 12 velocity 0.30
+Hit 3 at 2 velocity 0.26
+Hit 3 at 4 velocity 0.36
+Hit 3 at 6 velocity 0.22
+Hit 3 at 10 velocity 0.28
+Hit 3 at 12 velocity 0.38
+Hit 3 at 14 velocity 0.24
+Beat 2
+Hit 1 at 0 velocity 0.64
+Hit 1 at 8 velocity 0.54
+Hit 1 at 10 velocity 0.38
+Hit 2 at 12 velocity 0.32
+Hit 3 at 2 velocity 0.24
+Hit 3 at 4 velocity 0.36
+Hit 3 at 8 velocity 0.26
+Hit 3 at 12 velocity 0.38
+Hit 3 at 14 velocity 0.28 chance 85
+
+Bench drums "terminal_pulse"
+Bars 4
+Meter 4/4
+Pad 1 plays kick on 1/16 with {"level":0.58,"human":14}
+Pad 2 plays snare on 1/16 with {"level":0.22,"human":18}
+Pad 3 plays hat on 1/16 with {"level":0.34,"human":20}
+Drum order 1 2 1 2
+Beat 1
+Hit 1 at 0 velocity 0.60
+Hit 1 at 4 velocity 0.42
+Hit 1 at 8 velocity 0.56
+Hit 1 at 14 velocity 0.36
+Hit 2 at 4 velocity 0.24
+Hit 2 at 12 velocity 0.32
+Hit 3 at 0 velocity 0.26
+Hit 3 at 2 velocity 0.22
+Hit 3 at 4 velocity 0.32
+Hit 3 at 6 velocity 0.24
+Hit 3 at 8 velocity 0.28
+Hit 3 at 10 velocity 0.24
+Hit 3 at 12 velocity 0.34
+Hit 3 at 14 velocity 0.26
+Beat 2
+Hit 1 at 0 velocity 0.62
+Hit 1 at 6 velocity 0.38
+Hit 1 at 8 velocity 0.54
+Hit 1 at 12 velocity 0.40
+Hit 2 at 12 velocity 0.34
+Hit 3 at 2 velocity 0.26
+Hit 3 at 4 velocity 0.32
+Hit 3 at 6 velocity 0.24
+Hit 3 at 10 velocity 0.26
+Hit 3 at 12 velocity 0.34
+Hit 3 at 14 velocity 0.30 chance 90
+
+# ============================================================================
+# Named Transitions: staggered multi-bar choreography with unbroken send tails.
+# ============================================================================
+
+Transition "smooth" {"quantize":"bar","fade":0.9}
+Transition "staged_burn" {"quantize":"bar","fade":0.8,"steps":[{"atBar":0,"apply":["set","fxB"],"fade":0.9},{"atBar":1,"apply":["drums","tempo"],"fade":0.7,"quantize":"bar"},{"atBar":2,"apply":["inst1","inst2","inst3"],"fade":0.9,"quantize":"bar"}]}
+Transition "staged_coast" {"quantize":"bar","fade":0.9,"steps":[{"atBar":0,"apply":["drums","set"],"fade":0.9},{"atBar":1,"apply":["tempo","fxB","inst3"],"fade":0.8,"quantize":"bar"},{"atBar":2,"apply":["inst1","inst2"],"fade":1.0,"quantize":"bar"}]}
+Transition "layer_glide" {"quantize":"immediate","fade":0.7}
+
+# ============================================================================
+# All 13 Named Mission States (1:1 mapping with SoundtrackTrackId).
+# ============================================================================
+
+State "launch-ascent" {"transition":"staged_burn","tempo":96,"loop":[1,4],"inst":{"1":{"patch":"ignition_brass","pattern":[1,2,1,6]},"2":{"pattern":[1,2,1,6]},"3":{"pattern":[1,2,1,6]}},"drums":{"beat":"liftoff_pulse","pattern":[1,2,1,2]},"fx":{"B":"$base"},"set":{"rig.A":0.56,"rig.B":0.34,"rig.C":0.54,"2/bassRig.A":0.56,"2/bassRig.B":0.38,"3/arpRig.A":0.58,"3/arpRig.B":0.36,"strips.MainVol":0.82,"strips.MainSendA":0.44,"strips.MainSendB":0.16,"strips.Inst2Vol":0.80,"strips.Inst3Vol":0.74,"strips.DrumsVol":0.68,"summer.AVol":0.79,"summer.BVol":0.74}}
+State "launch-climb" {"transition":"smooth","tempo":86,"loop":[1,4],"inst":{"1":{"patch":"$base","pattern":[2,1,2,6]},"2":{"pattern":[2,1,2,6]},"3":{"pattern":[2,1,2,6]}},"drums":{"beat":"$base","pattern":[1,2,1,2]},"fx":{"B":"$base"},"set":{"rig.A":0.48,"rig.B":0.46,"rig.C":0.48,"2/bassRig.A":0.48,"2/bassRig.B":0.44,"3/arpRig.A":0.54,"3/arpRig.B":0.42,"strips.MainVol":0.82,"strips.MainSendA":0.48,"strips.MainSendB":0.20,"strips.Inst2Vol":0.78,"strips.Inst3Vol":0.72,"strips.DrumsVol":0.62,"summer.AVol":0.81,"summer.BVol":0.75}}
+State "launch-orbit" {"transition":"staged_coast","tempo":68,"loop":[1,4],"inst":{"1":{"patch":"crystal_pad","pattern":[3,6,3,6]},"2":{"pattern":[3,6,3,6]},"3":{"pattern":[3,6,3,6]}},"drums":{"beat":"$base","pattern":0},"fx":{"B":"$base"},"set":{"rig.A":0.26,"rig.B":0.72,"rig.C":0.48,"2/bassRig.A":0.26,"2/bassRig.B":0.66,"3/arpRig.A":0.36,"3/arpRig.B":0.70,"strips.MainVol":0.84,"strips.MainSendA":0.60,"strips.MainSendB":0.24,"strips.Inst2Vol":0.72,"strips.Inst3Vol":0.60,"strips.DrumsVol":0.0,"summer.AVol":0.84,"summer.BVol":0.76}}
+State "cislunar-coast" {"transition":"staged_coast","tempo":66,"loop":[1,4],"inst":{"1":{"patch":"crystal_pad","pattern":[3,3,6,3]},"2":{"pattern":[3,3,6,3]},"3":{"pattern":[3,3,6,3]}},"drums":{"beat":"$base","pattern":0},"fx":{"B":"$base"},"set":{"rig.A":0.22,"rig.B":0.76,"rig.C":0.52,"2/bassRig.A":0.22,"2/bassRig.B":0.70,"3/arpRig.A":0.32,"3/arpRig.B":0.74,"strips.MainVol":0.84,"strips.MainSendA":0.64,"strips.MainSendB":0.26,"strips.Inst2Vol":0.70,"strips.Inst3Vol":0.58,"strips.DrumsVol":0.0,"summer.AVol":0.85,"summer.BVol":0.76}}
+State "cislunar-loi" {"transition":"staged_burn","tempo":82,"loop":[1,4],"inst":{"1":{"patch":"$base","pattern":[2,4,2,5]},"2":{"pattern":[2,4,2,5]},"3":{"pattern":[2,4,2,5]}},"drums":{"beat":"terminal_pulse","pattern":[1,2,1,2]},"fx":{"B":"$base"},"set":{"rig.A":0.50,"rig.B":0.44,"rig.C":0.50,"2/bassRig.A":0.52,"2/bassRig.B":0.42,"3/arpRig.A":0.54,"3/arpRig.B":0.40,"strips.MainVol":0.82,"strips.MainSendA":0.46,"strips.MainSendB":0.20,"strips.Inst2Vol":0.78,"strips.Inst3Vol":0.72,"strips.DrumsVol":0.64,"summer.AVol":0.80,"summer.BVol":0.75}}
+State "descent-braking" {"transition":"smooth","tempo":72,"loop":[1,4],"inst":{"1":{"patch":"$base","pattern":[4,3,4,6]},"2":{"pattern":[4,3,4,6]},"3":{"pattern":[4,3,4,6]}},"drums":{"beat":"$base","pattern":0},"fx":{"B":"$base"},"set":{"rig.A":0.38,"rig.B":0.56,"rig.C":0.50,"2/bassRig.A":0.38,"2/bassRig.B":0.54,"3/arpRig.A":0.44,"3/arpRig.B":0.52,"strips.MainVol":0.82,"strips.MainSendA":0.52,"strips.MainSendB":0.22,"strips.Inst2Vol":0.76,"strips.Inst3Vol":0.68,"strips.DrumsVol":0.0,"summer.AVol":0.82,"summer.BVol":0.75}}
+State "descent-approach" {"transition":"staged_burn","tempo":82,"loop":[1,4],"inst":{"1":{"patch":"$base","pattern":[4,2,4,5]},"2":{"pattern":[4,2,4,5]},"3":{"pattern":[4,2,4,5]}},"drums":{"beat":"$base","pattern":[1,2,1,2]},"fx":{"B":"$base"},"set":{"rig.A":0.48,"rig.B":0.44,"rig.C":0.48,"2/bassRig.A":0.48,"2/bassRig.B":0.42,"3/arpRig.A":0.54,"3/arpRig.B":0.38,"strips.MainVol":0.82,"strips.MainSendA":0.46,"strips.MainSendB":0.20,"strips.Inst2Vol":0.78,"strips.Inst3Vol":0.72,"strips.DrumsVol":0.63,"summer.AVol":0.80,"summer.BVol":0.75}}
+State "descent-terminal" {"transition":"staged_burn","tempo":92,"loop":[1,4],"inst":{"1":{"patch":"$base","pattern":[5,4,5,4]},"2":{"pattern":[5,4,5,4]},"3":{"pattern":[5,4,5,4]}},"drums":{"beat":"terminal_pulse","pattern":[1,2,1,2]},"fx":{"B":"$base"},"set":{"rig.A":0.60,"rig.B":0.36,"rig.C":0.46,"2/bassRig.A":0.58,"2/bassRig.B":0.36,"3/arpRig.A":0.64,"3/arpRig.B":0.32,"strips.MainVol":0.82,"strips.MainSendA":0.40,"strips.MainSendB":0.18,"strips.Inst2Vol":0.80,"strips.Inst3Vol":0.76,"strips.DrumsVol":0.68,"summer.AVol":0.78,"summer.BVol":0.76}}
+State "descent-tranquility" {"transition":"staged_coast","tempo":64,"loop":[1,4],"inst":{"1":{"patch":"crystal_pad","pattern":[6,6,3,6]},"2":{"pattern":[6,6,3,6]},"3":{"pattern":[6,6,3,6]}},"drums":{"beat":"$base","pattern":0},"fx":{"B":"tranquil_hall"},"set":{"rig.A":0.20,"rig.B":0.82,"rig.C":0.54,"2/bassRig.A":0.20,"2/bassRig.B":0.78,"3/arpRig.A":0.34,"3/arpRig.B":0.80,"strips.MainVol":0.84,"strips.MainSendA":0.66,"strips.MainSendB":0.44,"strips.Inst2Vol":0.70,"strips.Inst3Vol":0.60,"strips.DrumsVol":0.0,"summer.AVol":0.85,"summer.BVol":0.80}}
+State "ascent-liftoff" {"transition":"staged_burn","tempo":88,"loop":[1,4],"inst":{"1":{"patch":"ignition_brass","pattern":[1,2,4,1]},"2":{"pattern":[1,2,4,1]},"3":{"pattern":[1,2,4,1]}},"drums":{"beat":"terminal_pulse","pattern":[1,2,1,2]},"fx":{"B":"$base"},"set":{"rig.A":0.58,"rig.B":0.38,"rig.C":0.50,"2/bassRig.A":0.56,"2/bassRig.B":0.38,"3/arpRig.A":0.60,"3/arpRig.B":0.36,"strips.MainVol":0.82,"strips.MainSendA":0.46,"strips.MainSendB":0.18,"strips.Inst2Vol":0.80,"strips.Inst3Vol":0.74,"strips.DrumsVol":0.68,"summer.AVol":0.81,"summer.BVol":0.75}}
+State "ascent-rendezvous" {"transition":"staged_coast","tempo":70,"loop":[1,4],"inst":{"1":{"patch":"crystal_pad","pattern":[3,6,2,6]},"2":{"pattern":[3,6,2,6]},"3":{"pattern":[3,6,2,6]}},"drums":{"beat":"$base","pattern":0},"fx":{"B":"$base"},"set":{"rig.A":0.28,"rig.B":0.70,"rig.C":0.50,"2/bassRig.A":0.28,"2/bassRig.B":0.64,"3/arpRig.A":0.40,"3/arpRig.B":0.68,"strips.MainVol":0.84,"strips.MainSendA":0.60,"strips.MainSendB":0.24,"strips.Inst2Vol":0.72,"strips.Inst3Vol":0.64,"strips.DrumsVol":0.0,"summer.AVol":0.84,"summer.BVol":0.75}}
+State "return-reentry" {"transition":"staged_burn","tempo":84,"loop":[1,4],"inst":{"1":{"patch":"ignition_brass","pattern":[5,4,2,5]},"2":{"pattern":[5,4,2,5]},"3":{"pattern":[5,4,2,5]}},"drums":{"beat":"liftoff_pulse","pattern":[1,2,1,2]},"fx":{"B":"$base"},"set":{"rig.A":0.56,"rig.B":0.40,"rig.C":0.52,"2/bassRig.A":0.56,"2/bassRig.B":0.40,"3/arpRig.A":0.58,"3/arpRig.B":0.36,"strips.MainVol":0.82,"strips.MainSendA":0.46,"strips.MainSendB":0.18,"strips.Inst2Vol":0.80,"strips.Inst3Vol":0.74,"strips.DrumsVol":0.68,"summer.AVol":0.80,"summer.BVol":0.75}}
+State "return-splashdown" {"transition":"staged_coast","tempo":66,"loop":[1,4],"inst":{"1":{"patch":"crystal_pad","pattern":[6,3,6,6]},"2":{"pattern":[6,3,6,6]},"3":{"pattern":[6,3,6,6]}},"drums":{"beat":"$base","pattern":0},"fx":{"B":"tranquil_hall"},"set":{"rig.A":0.24,"rig.B":0.80,"rig.C":0.54,"2/bassRig.A":0.24,"2/bassRig.B":0.74,"3/arpRig.A":0.38,"3/arpRig.B":0.78,"strips.MainVol":0.84,"strips.MainSendA":0.64,"strips.MainSendB":0.46,"strips.Inst2Vol":0.72,"strips.Inst3Vol":0.62,"strips.DrumsVol":0.0,"summer.AVol":0.85,"summer.BVol":0.82}}
+
+# ============================================================================
+# Orthogonal Cues & 4 Reversible Stackable Telemetry Layers.
+# ============================================================================
+
+Cue "milestone_bloom" {"transition":"layer_glide","set":{"rig.B":0.86,"rig.D":0.76,"3/arpRig.A":0.72,"3/arpRig.B":0.78,"strips.MainSendA":0.74,"summer.AVol":0.88}}
+
+Layer "high_thrust" {"transition":"layer_glide","set":{"rig.A":0.74,"2/bassRig.A":0.72,"3/arpRig.A":0.68,"strips.MainVol":0.86,"strips.Inst2Vol":0.84}}
+Layer "program_alarm" {"transition":"layer_glide","transpose":2,"set":{"rig.A":0.78,"3/arpRig.A":0.82,"3/arpRig.B":0.28,"strips.Inst3Vol":0.84}}
+Layer "lunar_los" {"transition":"layer_glide","set":{"rig.A":0.16,"rig.B":0.86,"2/bassRig.A":0.24,"strips.MainSendA":0.74,"summer.AVol":0.88}}
+Layer "comm_blackout" {"transition":"layer_glide","set":{"rig.A":0.08,"rig.B":0.88,"2/bassRig.A":0.18,"3/arpRig.A":0.16,"strips.Inst3Vol":0.24,"strips.MainSendA":0.78,"summer.AVol":0.86}}

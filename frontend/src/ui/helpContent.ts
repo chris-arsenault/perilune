@@ -548,7 +548,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Sound",
         paragraphs: [
-          "Perilune pairs a live real-time Voltaflora WebAssembly synth engine—synthesizing 13 bundled .vf patches that react dynamically to thrust, Max-Q, reentry plasma blackout, and orbital coasts across all five Apollo 11 legs—with procedural Web Audio SFX: DSKY keypad tones, 1202/1201 caution warbles, F-1/J-2/SPS/DPS/APS engine shudders, RCS puffs, staging, docking latches, hypersonic plasma roar, S-band blackout static/AOS, drogue & main parachute blooms, and Pacific splashdown.",
+          "Perilune pairs a live real-time Voltaflora Dynamic Modular Rig—synthesizing 13 continuous mission states across all five Apollo 11 legs with staggered multi-bar transitions, reversible telemetry layers (High Thrust, 1202 Alarm, Lunar LOS, Comm Blackout), milestone blooms, and real-time macros over unbroken reverb and delay tails—with procedural Web Audio SFX: DSKY keypad tones, 1202/1201 caution warbles, F-1/J-2/SPS/DPS/APS engine shudders, RCS puffs, staging, docking latches, hypersonic plasma roar, S-band blackout static/AOS, drogue & main parachute blooms, and Pacific splashdown.",
           "Browsers keep a page silent until you click or press something. After that you can toggle music (BGM) and effects (SFX) separately, or mute everything.",
         ],
       },

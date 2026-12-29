@@ -5769,7 +5769,7 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       buildFdaiMetricsPopup("EULER", [0, 0, 0], [0, 0, 0], vehicle.imu, "CISLUNAR_LOI", "ECI").title
     ).toBe("EULER ATTITUDE ANGLES (ECI)");
 
-    // 5. Dynamic 13-track soundtrack count, Stage 1 PROG branch, Stage 4 CG Shift override, 5-stage DSKY key copy, CISLUNAR accent class & Phone tour copy
+    // 5. Dynamic 13-state Voltaflora Modular Rig popup copy, Stage 1 PROG branch, Stage 4 CG Shift override, 5-stage DSKY key copy, CISLUNAR accent class & Phone tour copy
     const audioPopup = buildAudioPopup("MASTER", {
       muted: false,
       unlocked: true,
@@ -5777,21 +5777,24 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       sfxEnabled: true,
       activeStage: "return-reentry",
       activeTrackTitle: "Homeward Plasma",
+      activeRigLayers: ["high_thrust", "comm_blackout"],
     });
-    expect(audioPopup.what).toContain("13-track");
-    expect(audioPopup.what).toContain("Voltaflora WebAssembly synth");
-    expect(audioPopup.howToRead).toContain("13 mission cues");
-    expect(audioPopup.howToRead).toContain(".vf patches");
-    expect(
-      buildAudioPopup("BGM", {
-        muted: false,
-        unlocked: true,
-        musicEnabled: true,
-        sfxEnabled: true,
-        activeStage: "ascent-liftoff",
-        activeTrackTitle: "Tranquility Liftoff",
-      }).what
-    ).toContain("13-track");
+    expect(audioPopup.what).toContain("13-state");
+    expect(audioPopup.what).toContain("Voltaflora Dynamic Modular Rig");
+    expect(audioPopup.howToRead).toContain("13 continuous mission states");
+    expect(audioPopup.howToRead).toContain("reversible telemetry layers");
+    expect(audioPopup.now).toBe("STATE: HOMEWARD PLASMA · LAYERS: HIGH THRUST + COMM BLACKOUT");
+    const bgmPopup = buildAudioPopup("BGM", {
+      muted: false,
+      unlocked: true,
+      musicEnabled: true,
+      sfxEnabled: true,
+      activeStage: "ascent-liftoff",
+      activeTrackTitle: "Tranquility Liftoff",
+      activeRigLayers: ["high_thrust"],
+    });
+    expect(bgmPopup.what).toContain("13-state");
+    expect(bgmPopup.now).toBe("STATE: TRANQUILITY LIFTOFF · LAYERS: HIGH THRUST");
 
     expect(
       buildDskyDisplayPopup("PROG", makeMockDsky({ prog: "11" }), "LAUNCH_TLI").what
@@ -5901,6 +5904,7 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
                 sfxEnabled: true,
                 activeStage: "launch-ascent",
                 activeTrackTitle: "Saturn Ignition",
+                activeRigLayers: [],
               }}
               cameraMode="CHASE_ORBIT"
               overlays={createDefaultOverlayFlags()}
@@ -6110,6 +6114,7 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
                 sfxEnabled: true,
                 activeStage: "launch-ascent",
                 activeTrackTitle: "Saturn Ignition",
+                activeRigLayers: [],
               }}
               cameraMode="CHASE_ORBIT"
               overlays={createDefaultOverlayFlags()}

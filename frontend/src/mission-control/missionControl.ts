@@ -35,6 +35,8 @@ import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
 import { DOI_ENGINE, referenceMission } from "./referenceMission";
 import {
+  entersWithinLeeway,
+  SPS_ENGINE,
   targetCircularization,
   targetDescentOrbit,
   targetEntryCorridor,
@@ -73,6 +75,9 @@ const LOI1_PAD_CUTOFF_SEC = 3600;
 /** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
 const MIDDLE_GIMBAL_LIMIT_DEG = 45;
 
+/** Shortest burn the CMC can time with the SPS: one pass of P40 (s). */
+const SHORTEST_SPS_BURN_SEC = 0.1;
+
 const degrees = (rad: number) => (((rad * RAD_TO_DEG) % 360) + 360) % 360;
 
 /** Gimbal angles that point the engine along `directionEci`: roll, pitch, yaw. */
@@ -102,6 +107,12 @@ function platformTorque(directionEci: Vec3, nextEci: Vec3, platform: Mat3): Vec3
   const keyed = (deg: number) => Math.round(deg * 1_000) / 1_000;
   return [keyed(x), keyed(y), keyed(z)];
 }
+
+const leastSpsBurnMps = (massKg: number) => (SHORTEST_SPS_BURN_SEC * SPS_ENGINE.thrustN) / massKg;
+
+/** Under half the least the SPS can give, a burn misses by more than leaving it out does. */
+const isTooSmallForSps = (plan: Solution, massKg: number) =>
+  plan.onTarget && plan.deltaVMps < 0.5 * leastSpsBurnMps(massKg);
 
 type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
@@ -175,8 +186,12 @@ export class MissionControl {
           return plan;
         });
       case "TRANSLUNAR_COAST":
-        this.#sendMidcourse("MCC2", now, FLIGHT_PLAN.mcc2Sec, () =>
-          targetLunarArrival(state, FLIGHT_PLAN.mcc2Sec, massKg)
+        this.#sendMidcourse(
+          "MCC2",
+          now,
+          FLIGHT_PLAN.mcc2Sec,
+          () => targetLunarArrival(state, FLIGHT_PLAN.mcc2Sec, massKg),
+          (plan) => isTooSmallForSps(plan, massKg)
         );
         // LOI-1 is made behind the Moon, so its PAD goes up well before.
         if (
@@ -187,7 +202,12 @@ export class MissionControl {
         }
         return;
       case "LUNAR_CAPTURE_ORBIT":
-        return this.#send("LOI2", now, () => targetCircularization(state, massKg));
+        return this.#send(
+          "LOI2",
+          now,
+          () => targetCircularization(state, massKg),
+          (plan) => isTooSmallForSps(plan, massKg)
+        );
       case "LUNAR_PARKING_ORBIT":
         return this.#send("DOI", now, () => targetDescentOrbit(state, DOI_ENGINE, massKg));
       case "DESCENT_ORBIT":
@@ -195,8 +215,14 @@ export class MissionControl {
       case "RENDEZVOUS_COMPLETE":
         return this.#send("TEI", now, () => targetTransearthInjection(state, massKg));
       case "TRANSEARTH_COAST":
-        this.#sendMidcourse("MCC5", now, FLIGHT_PLAN.mcc5Sec, () =>
-          targetEntryCorridor(state, FLIGHT_PLAN.mcc5Sec, massKg)
+        this.#sendMidcourse(
+          "MCC5",
+          now,
+          FLIGHT_PLAN.mcc5Sec,
+          () => targetEntryCorridor(state, FLIGHT_PLAN.mcc5Sec, massKg),
+          // Judged by where the entry comes out: a small velocity error grows large on the way home
+          (plan) =>
+            plan.onTarget && plan.deltaVMps < leastSpsBurnMps(massKg) && entersWithinLeeway(state)
         );
         if (now >= FLIGHT_PLAN.mcc5Sec + AFTER_MIDCOURSE_SEC) this.#sendEntry(state);
         return;
@@ -240,14 +266,31 @@ export class MissionControl {
     this.#transmit(plan.uplink, state.tSec);
   }
 
-  #sendMidcourse(burn: BurnId, now: number, tIgnSec: number, solve: () => Solution | null): void {
-    if (now >= tIgnSec - MIDCOURSE_PAD_LEAD_SEC && now < tIgnSec) this.#send(burn, now, solve);
+  #sendMidcourse(
+    burn: BurnId,
+    now: number,
+    tIgnSec: number,
+    solve: () => Solution | null,
+    isNotNeeded: (plan: Solution) => boolean
+  ): void {
+    if (now >= tIgnSec - MIDCOURSE_PAD_LEAD_SEC && now < tIgnSec) {
+      this.#send(burn, now, solve, isNotNeeded);
+    }
   }
 
-  #send(burn: BurnId, now: number, solve: () => Solution | null): void {
+  #send(
+    burn: BurnId,
+    now: number,
+    solve: () => Solution | null,
+    isNotNeeded: (plan: Solution) => boolean = () => false
+  ): void {
     if (this.#answered.has(burn)) return;
     this.#answered.add(burn);
     const plan = solve();
+    if (plan && isNotNeeded(plan)) {
+      this.#transmit({ kind: "BURN_NOT_NEEDED", burn, deltaVMps: plan.deltaVMps }, now);
+      return;
+    }
     if (plan && burn === "TLI") {
       const { tIgnSec, deltaVMps } = plan;
       this.#transmit({ kind: "LVDC_INJECTION_COMMAND", tIgnSec, deltaVMps }, now);

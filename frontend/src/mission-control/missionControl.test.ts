@@ -245,6 +245,34 @@ describe("Mission Control", () => {
     expect(sent).toMatchObject([{ burn: "MCC2", tIgnSec: FLIGHT_PLAN.mcc2Sec }]);
   });
 
+  it.each([
+    ["MCC2", "TRANSLUNAR_COAST", 46_000, [0.03, 0.4]],
+    ["MCC5", "TRANSEARTH_COAST", 13_500, [0.1, 0.8]],
+  ] as const)(
+    "tells the crew when %s is too small to be worth making, and only then",
+    (burn, phase, massKg, [little, much]) => {
+      const inbound = burn === "MCC5";
+      const tIgnSec = inbound ? FLIGHT_PLAN.mcc5Sec : FLIGHT_PLAN.mcc2Sec;
+      const start = coastTo(inbound ? plan.tei.cutoff : plan.tli.cutoff, tIgnSec - 1_200);
+      // Put it on a good path by a burn made at once
+      const correct = inbound ? targetEntryCorridor : targetLunarArrival;
+      const good = correct(start, start.tSec, massKg)!.cutoff;
+      const answerTo = (offMps: number) => {
+        const sent: GroundMessage[] = [];
+        const along = vecNormalize(good.velEciMps);
+        const velEciMps = vecAddScaled(good.velEciMps, along, offMps);
+        new MissionControl((m) => sent.push(m)).track(phase, { ...good, velEciMps }, massKg);
+        expect(sent).toHaveLength(1);
+        return sent[0];
+      };
+      expect(answerTo(0)).toMatchObject({ kind: "BURN_NOT_NEEDED", burn });
+      expect(answerTo(little)).toMatchObject({ kind: "BURN_NOT_NEEDED", burn });
+      const needed = answerTo(much);
+      expect(needed).toMatchObject({ kind: "MANEUVER_PAD", burn, onTarget: true });
+      expect(needed.kind === "MANEUVER_PAD" && needed.deltaVMps).toBeGreaterThan(little);
+    }
+  );
+
   it("sends Eagle its descent data once, and only in line of sight", () => {
     const sent: { message: GroundMessage; sentSec: number }[] = [];
     const ground = new MissionControl((message, sentSec) => sent.push({ message, sentSec }));

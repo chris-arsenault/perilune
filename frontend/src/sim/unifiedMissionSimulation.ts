@@ -354,8 +354,6 @@ const NEVER_SEC = 1e9;
 /** Time allowed to turn the docked stack to a burn attitude (s). */
 /** Largest gap between perilune and apolune in an orbit called circular (m). */
 const CIRCULAR_ORBIT_SPREAD_M = 30_000;
-/** Shortest SPS burn (s): P40 lights the engine and looks at its accelerometers 0.1 s later. */
-const SHORTEST_SPS_BURN_SEC = 0.1;
 /** The landing-site alignment Eagle's platform is given before undocking. */
 const LM_PLATFORM = landingSitePlatform(FLIGHT_PLAN.landingSec);
 /** S-IVB propellant left when the J-2 can no longer run (kg). */
@@ -1156,6 +1154,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "warn",
         `NO ${BURN_NAMES[message.burn]} SOLUTION`,
         `Mission Control found no burn from this trajectory. ${delay}`
+      );
+    } else if (message.kind === "BURN_NOT_NEEDED") {
+      this.recordEvent(
+        "PHASE",
+        "info",
+        `${BURN_NAMES[message.burn]} NOT NEEDED`,
+        `Mission Control: only ${message.deltaVMps.toFixed(2)} m/s is wanted, less than the SPS can give. The coast goes on without it. ${delay}`
       );
     } else if (message.kind === "DESCENT_PAD") {
       this.recordEvent(
@@ -2824,22 +2829,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
 
     this.coastBurns.shift();
-    if (!pad) this.reportMissingPad(burn);
     if (!pad) {
-      if (burn === "MCC5") this.finishReturnMidcourse(false);
-      return;
-    }
-    const smallestMps =
-      (SHORTEST_SPS_BURN_SEC * CSM_SPEC.spsThrustVacN) / this.cislunarStep.state.mass.totalMassKg;
-    // Under half of that, the burn would miss by more than leaving it out does
-    if (pad.deltaVMps < 0.5 * smallestMps) {
-      this.recordEvent(
-        "PHASE",
-        "info",
-        `${BURN_NAMES[burn]} NOT FLOWN — TOO SMALL FOR THE SPS`,
-        `${pad.deltaVMps.toFixed(2)} m/s is wanted. The SPS cannot give less than ${smallestMps.toFixed(2)} m/s at this weight.`
-      );
-      if (burn === "LOI2") this.enterLunarParkingOrbit();
+      if (!this.crewPads.isNotNeeded(burn)) this.reportMissingPad(burn);
+      else if (burn === "LOI2") this.enterLunarParkingOrbit();
       if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
     }

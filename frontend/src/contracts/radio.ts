@@ -34,6 +34,14 @@ export interface NoBurnMessage {
   readonly burn: BurnId;
 }
 
+/** The trajectory is already good enough: a burn would do more harm than leaving it out. */
+export interface BurnNotNeededMessage {
+  readonly kind: "BURN_NOT_NEEDED";
+  readonly burn: BurnId;
+  /** What the burn would have been (m/s). */
+  readonly deltaVMps: number;
+}
+
 /** Ground tracking's verdict on the translunar injection. */
 export interface InjectionReport {
   readonly kind: "INJECTION_REPORT";
@@ -114,6 +122,7 @@ export interface CmcStateUplink {
 export type GroundMessage =
   | ManeuverPad
   | NoBurnMessage
+  | BurnNotNeededMessage
   | InjectionReport
   | LvdcInjectionCommand
   | DescentPad

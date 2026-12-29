@@ -303,6 +303,8 @@ describe("Apollo 11 Cislunar & LOI Closed-Loop Autonomous Flight (IBM LVDC TLI -
     expect(n40.lvdc!.authority).toBe("LVDC_PRIMARY");
     const afterManual = sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
     expect(afterManual.lvdc!.authority).toBe("CMC_BACKUP");
+    expect(afterManual.controlMode).toBe("PGNS_ATT_HOLD");
+    sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "MANUAL_DIRECT" });
     sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { pitchRateCmd: 0.75 } });
     const afterStick = sim.step(0.25);
     expect(afterStick.controlMode).toBe("MANUAL_DIRECT");

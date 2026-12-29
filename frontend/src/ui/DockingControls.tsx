@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import type { CrewSwitchId, SimCommand, TranslationInput } from "../contracts";
+import type {
+  ControlMode,
+  CrewSwitchId,
+  DskyKey,
+  SimCommand,
+  TranslationInput,
+} from "../contracts";
 import { useExplain } from "./observatoryPopupContext";
+import { useKeySequence } from "./useKeySequence";
 
 const CENTRED: TranslationInput = [0, 0, 0];
 
@@ -26,9 +33,30 @@ const SWITCHES: readonly { id: CrewSwitchId; label: string; what: string }[] = [
   },
 ];
 
+const SELECT_P20: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "2", "0", "ENTR"];
+
+interface DockingControlsProps {
+  /** Program on Columbia's DSKY. */
+  program: string;
+  controlMode: ControlMode;
+  onCommand: (command: SimCommand) => void;
+}
+
+/** What the hand controllers do now. */
+function controllerNote(inP20: boolean, direct: boolean): string {
+  if (!inP20) {
+    return `P20 is not running, so FWD, AFT, X and Y do nothing${direct ? "" : ", and neither does the stick"}. Select it to fly by hand.`;
+  }
+  return direct
+    ? "The stick fires the jets directly: the ship keeps turning until you stop it. ATT HOLD is easier."
+    : "The stick sets how fast the ship turns. Let go and it holds that attitude.";
+}
+
 /** Columbia's translation controller and separation switches, for a person flying by hand. */
-export function DockingControls({ onCommand }: { onCommand: (command: SimCommand) => void }) {
+export function DockingControls({ program, controlMode, onCommand }: DockingControlsProps) {
   const explain = useExplain();
+  const typeKeys = useKeySequence(onCommand);
+  const inP20 = program === "20";
   const [held, setHeld] = useState<TranslationInput>(CENTRED);
   const heldRef = useRef(held);
   const sendRef = useRef(onCommand);
@@ -52,7 +80,20 @@ export function DockingControls({ onCommand }: { onCommand: (command: SimCommand
   );
 
   return (
-    <div className="obs-manual-strip" data-testid="docking-controls">
+    <div className="obs-manual-strip obs-manual-strip--docking" data-testid="docking-controls">
+      <div className="obs-auto-note" data-testid="docking-note">
+        {controllerNote(inP20, controlMode === "MANUAL_DIRECT")}
+      </div>
+      {!inP20 && (
+        <button
+          type="button"
+          className="obs-btn obs-btn--xxs obs-btn--amber"
+          onClick={() => typeKeys(SELECT_P20)}
+          data-testid="btn-select-p20"
+        >
+          SELECT P20 (V37E 20E)
+        </button>
+      )}
       <div className="obs-manual-actions" role="group" aria-label="Translation Controller">
         {PUSHES.map(({ label, name, push }) => (
           <button
@@ -71,6 +112,7 @@ export function DockingControls({ onCommand }: { onCommand: (command: SimCommand
             }}
             onKeyUp={() => hold(CENTRED)}
             onBlur={() => hold(CENTRED)}
+            onContextMenu={(e) => e.preventDefault()}
           >
             {label}
           </button>

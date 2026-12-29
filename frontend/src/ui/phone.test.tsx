@@ -134,6 +134,18 @@ describe("Phone layout", () => {
     expect(find("phone-sheet")).toBeNull();
   });
 
+  it("stays in MANUAL when another leg is loaded", () => {
+    act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
+    act(() => get("phone-tab-fly").click());
+    act(() => get("mode-toggle-manual").click());
+    act(() => get("phone-menu").click());
+    act(() => get("stage-toggle-CISLUNAR_LOI").click());
+    expect(sent.slice(-2)).toEqual([
+      { type: "LOAD_STAGE", stageId: "CISLUNAR_LOI", preset: "TLI_FULL" },
+      { type: "SET_OPERATION_MODE", mode: "MANUAL" },
+    ]);
+  });
+
   it("switches to CISLUNAR_LOI from the phone menu and exposes high-warp options (64×, 512×, 4096×)", () => {
     act(() => root.render(<App simClient={client} rendererFactory={createRenderer} />));
     act(() => get("phone-menu").click());
@@ -624,5 +636,82 @@ it("centres the hand controller if its panel closes mid-drag", () => {
   expect(sent.at(-1)).toEqual({
     type: "SET_MANUAL_INPUT",
     input: { pitchRateCmd: 0, rollRateCmd: 0, yawRateCmd: 0 },
+  });
+});
+
+describe("docking by hand", () => {
+  const show = (program: string | undefined, controlMode: "PGNS_ATT_HOLD" | "MANUAL_DIRECT") =>
+    act(() =>
+      root.render(
+        <ControlPanel
+          operationMode="MANUAL"
+          controlMode={controlMode}
+          perturbations={DEFAULT_PERTURBATIONS}
+          stick={null}
+          dps={null}
+          klumpp={null}
+          stageId="CISLUNAR_LOI"
+          dockingProgram={program}
+          onCommand={(command) => sent.push(command)}
+        />
+      )
+    );
+  const fire = (id: string, type: string) =>
+    act(() => {
+      get(id).dispatchEvent(new PointerEvent(type, { bubbles: true }));
+    });
+  const pushes = () => sent.flatMap((c) => (c.type === "SET_TRANSLATION" ? [c.translation] : []));
+
+  it.each([
+    ["FWD", [0, 0, 1]],
+    ["AFT", [0, 0, -1]],
+    ["X+", [1, 0, 0]],
+    ["X−", [-1, 0, 0]],
+    ["Y+", [0, 1, 0]],
+    ["Y−", [0, -1, 0]],
+  ])("thrusts %s only while the button is held", (label, push) => {
+    show("20", "PGNS_ATT_HOLD");
+    fire(`translate-${label}`, "pointerdown");
+    expect(pushes()).toEqual([push]);
+    fire(`translate-${label}`, "pointerup");
+    expect(pushes()).toEqual([push, [0, 0, 0]]);
+  });
+
+  it("is not offered once Eagle has gone", () => {
+    show(undefined, "MANUAL_DIRECT");
+    expect(find("docking-controls")).toBeNull();
+  });
+
+  it("lets go when the touch is cancelled, or the panel closes", () => {
+    show("20", "PGNS_ATT_HOLD");
+    fire("translate-FWD", "pointerdown");
+    fire("translate-FWD", "pointercancel");
+    expect(pushes().at(-1)).toEqual([0, 0, 0]);
+    fire("translate-AFT", "pointerdown");
+    act(() => root.render(null));
+    expect(pushes().at(-1)).toEqual([0, 0, 0]);
+  });
+
+  it("says when the controllers are dead, and types V37E 20E to wake them", () => {
+    vi.useFakeTimers();
+    show("00", "PGNS_ATT_HOLD");
+    expect(get("docking-note").textContent).toMatch(/P20 is not running.*neither does the stick/);
+    act(() => get("btn-select-p20").click());
+    act(() => void vi.advanceTimersByTime(1_000));
+    vi.useRealTimers();
+    expect(sent.flatMap((c) => (c.type === "DSKY_KEY" ? [c.key] : []))).toEqual([
+      "VERB",
+      "3",
+      "7",
+      "ENTR",
+      "2",
+      "0",
+      "ENTR",
+    ]);
+    show("20", "PGNS_ATT_HOLD");
+    expect(document.querySelector('[data-testid="btn-select-p20"]')).toBeNull();
+    expect(get("docking-note").textContent).toContain("holds that attitude");
+    show("20", "MANUAL_DIRECT");
+    expect(get("docking-note").textContent).toContain("keeps turning");
   });
 });

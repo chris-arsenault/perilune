@@ -1572,6 +1572,14 @@ body,
   border-bottom: 1px dashed rgba(30, 45, 69, 0.8);
 }
 
+.obs-manual-strip--docking {
+  flex-wrap: wrap;
+}
+
+.obs-manual-strip--docking > .obs-auto-note {
+  flex: 1 0 100%;
+}
+
 .obs-manual-actions {
   display: flex;
   gap: 3px;

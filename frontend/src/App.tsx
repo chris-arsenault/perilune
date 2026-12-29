@@ -658,6 +658,17 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     }
   }, [snapshot]);
 
+  /** A leg loads as a new simulation, which starts in AUTO whatever the page shows. */
+  const loadStage = useCallback(
+    (stageId: MissionStageId, preset: SimScenarioPreset) => {
+      sendCommand({ type: "LOAD_STAGE", stageId, preset });
+      if (operationModeRef.current === "MANUAL") {
+        sendCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+      }
+    },
+    [sendCommand]
+  );
+
   const handleSelectStage = useCallback(
     (stageId: MissionStageId) => {
       const preset = getDefaultPresetForStage(stageId);
@@ -668,9 +679,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       activeStageRef.current = stageId;
       setActiveStage(stageId);
       setActivePreset(preset);
-      sendCommand({ type: "LOAD_STAGE", stageId, preset });
+      loadStage(stageId, preset);
     },
-    [sendCommand]
+    [loadStage]
   );
 
   const handleSelectPreset = useCallback(
@@ -684,13 +695,13 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
         activeStageRef.current = targetStage;
         setActiveStage(targetStage);
         setActivePreset(preset);
-        sendCommand({ type: "LOAD_STAGE", stageId: targetStage, preset });
+        loadStage(targetStage, preset);
         return;
       }
       setActivePreset(preset);
       sendCommand({ type: "LOAD_PRESET", preset });
     },
-    [sendCommand]
+    [loadStage, sendCommand]
   );
 
   const handleToggleOverlay = useCallback((key: keyof RenderOverlayFlags) => {
@@ -916,6 +927,9 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       klumpp={snapshot?.klumpp ?? null}
       stageId={activeStage}
       smJettisoned={Boolean(activeReentry?.smJettisoned)}
+      dockingProgram={
+        snapshot?.mission?.propellants.lmUndocked ? undefined : snapshot?.agc.dsky.prog
+      }
       onCommand={sendCommand}
     />
   );

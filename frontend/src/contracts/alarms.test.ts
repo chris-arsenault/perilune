@@ -6,7 +6,7 @@ describe("program alarm meanings", () => {
     for (const code of [0o1201, 0o1202]) {
       expect(programAlarmMeaning(code).detail).toMatch(/It restarted/);
     }
-    for (const code of [0o1410, 0o1703]) {
+    for (const code of [0o1302, 0o1410, 0o1703]) {
       const { name, detail } = programAlarmMeaning(code);
       expect(name).not.toMatch(/overflow/i);
       expect(detail).toMatch(/did not restart/);

@@ -438,9 +438,14 @@ IT_TRIG:
         RETURN
 OP_ARCTAN:
         # Bring both to the larger exponent, halved so that neither is a full word
-${loadBoth}        CA      FA_E
+${loadBoth}        CA      FA_H
+        BZF     OP_ATN_B                # Zero has no size: use the other's
+        CA      FB_H
+        BZF     OP_ATN_A
+        CA      FA_E
         SU      FB_E
         BZMF    OP_ATN_B
+OP_ATN_A:
         CA      FA_E
         TCF     OP_ATN_E
 OP_ATN_B:
@@ -683,6 +688,8 @@ FMUL:   QXCH    IT_RET1
 
 # ---- FA = FA / FB: a quarter of the quotient in two divisions ----
 FDIV:   QXCH    IT_RET1
+        CA      FB_H
+        BZF     FD_BY_0
         CA      FA_H
         BZF     FD_ZERO
         CS      FB_E
@@ -726,6 +733,13 @@ FDIV:   QXCH    IT_RET1
         TC      FNORM
         QXCH    IT_RET1
         RETURN
+FD_BY_0:
+        # There is no answer. Light PROG, and go on with zero rather than a number out of nowhere
+        CA      IS_ALARM
+        TS      LAST_ALARM
+        CA      ZERO
+        TS      FA_H
+        TS      FA_L
 FD_ZERO:
         TC      FNORM
         QXCH    IT_RET1
@@ -779,7 +793,12 @@ FS_EVEN:
         TS      IT_D1 + 1
         DCA     IT_D1
         DAS     FA_H
-        CA      IT_SH
+        BZF     FS_FIT
+        # Just below a power of four the last place rounds up to a whole one
+        CA      IS_MAX
+        TS      FA_H
+        TS      FA_L
+FS_FIT: CA      IT_SH
         TS      FA_E
         TC      FNORM
         QXCH    IT_RET1
@@ -847,6 +866,7 @@ ISM_8191:       DEC     -8191
 IS_HALF:        DEC     8192
 IS_QUARTER:     DEC     4096
 IS_MAX:         DEC     16383
+IS_ALARM:       OCT     01302
 IS_V:           GENADR  IT_V
 IS_POW2:
 ${powersOfTwo}

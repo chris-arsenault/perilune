@@ -345,12 +345,8 @@ export class LuminaryLgcHarness extends BaseAgcHarness<
       this.cpu.getChannel(AgcChannelIds.CHAN_PYJETS) |
       (this.cpu.getChannel(AgcChannelIds.CHAN_ROLLJETS) << 8) |
       ((this.cpu.getChannel(AgcChannelIds.CHAN_DSALMOUT) & ENGINE_ON_BIT) << 8);
-    const start = this.cpu.getCycles();
     const before = outputs();
-    while (this.cpu.getCycles() - start < maxMcts && outputs() === before) {
-      this.cpu.stepInstruction();
-    }
-    return this.cpu.getCycles() - start;
+    return this.cpu.advanceMcts(maxMcts, () => outputs() !== before).mctsAdvanced;
   }
 
   public pushDiscretes(vehicle: VehicleState6Dof): void {

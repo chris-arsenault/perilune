@@ -104,8 +104,8 @@ export function guardLgcMemory(): LgcMemoryGuard {
     guard.powerUps++;
     expected.set(this, this.memory.erasable.slice());
   };
-  proto.advanceMcts = function (mcts) {
-    return watch(this, () => advanceMcts.call(this, mcts));
+  proto.advanceMcts = function (mcts, until) {
+    return watch(this, () => advanceMcts.call(this, mcts, until));
   };
   proto.runClockOnly = function (seconds) {
     watch(this, () => runClockOnly.call(this, seconds));

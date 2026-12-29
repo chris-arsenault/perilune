@@ -789,9 +789,9 @@ export function buildKlumppPopup(
           label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
           tone: "emerald",
         },
-        what: "Block II LGC Luminary (LUMINARY-099-PERILUNE) executing 100% primary closed-loop guidance across P12 Powered Ascent (linear-tangent PEG) and P32–P35 Coelliptic Rendezvous (CSI, CDH, 26.6° TPI Lambert intercept, TPF braking & docking).",
+        what: "Block II LGC Luminary (LUMINARY-099-PERILUNE) executing 100% primary closed-loop guidance across P12 Powered Ascent and the P32–P35 Coelliptic Rendezvous (CSI, CDH, 26.6° TPI intercept and its corrections). It navigates by accelerometers and rendezvous radar. The crew flies braking and docking by hand.",
         howToRead:
-          "P12 guides RS-18 APS insertion into ~16.7 × 87 km lunar orbit; P32 CSI and P33 CDH establish the 27.8 km coelliptic corridor; P34 TPI fires at 26.6° CSM elevation; P35 nulls relative velocity for hard dock.",
+          "P12 guides RS-18 APS insertion into ~16.7 × 87 km lunar orbit; P32 CSI and P33 CDH put Eagle on a level path below Columbia; P34 aims the intercept when Columbia stands 26.6° up; P35 corrects it on the way.",
         now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s`,
         means:
           tgoSec > 10
@@ -2048,7 +2048,7 @@ export function buildAscentStagingApsPopup(
       badge: { label: `${rcsPct.toFixed(1)}%`, tone: "cyan" },
       what: "Hypergolic propellant feeding the 16 Marquardt R-4D (445 N) attitude and translation thrusters across four Ascent Stage quads.",
       howToRead:
-        "During P12 ascent, RCS compensates for the non-gimbaled APS CG offset; in lunar orbit, RCS executes CSI, CDH, TPI, TPF braking, and docking burns.",
+        "During P12 ascent, RCS compensates for the non-gimbaled APS CG offset; in lunar orbit, RCS makes the CSI, CDH and TPI burns under P41, and the crew's braking and docking.",
       now: `${formatMass(rcsKg)} (${rcsPct.toFixed(1)}%)`,
       means: `Ascent Stage RCS holds ${formatMass(rcsKg)} across Systems A and B.`,
       tone: "cyan",
@@ -2089,7 +2089,7 @@ export function buildAscentRadarTrackPopup(
       badge: { label: ascent.activeManeuver, tone },
       what: "LM-5 Eagle's osculating perilune × apolune lunar orbit alongside active and upcoming coelliptic rendezvous burns (P12 → CSI → CDH → TPI → TPF → Docking).",
       howToRead:
-        "P12 inserts into ~16.7 × 87 km; CSI & CDH establish an ~82.2 km circular coelliptic orbit (Δh = 27.8 km below Columbia); TPI & TPF raise Eagle to match Columbia's ~110 km orbit.",
+        "P12 inserts into ~16.7 × 87 km; CSI & CDH establish a coelliptic orbit some 28 km below Columbia; TPI & TPF raise Eagle to match Columbia's ~110 km orbit.",
       now: `Pe ${formatDistance(ascent.lunarOrbitPeriluneAltM)} × Ap ${formatDistance(ascent.lunarOrbitApoluneAltM)} (e = ${safeFinite(ascent.lunarOrbitEccentricity, 0).toFixed(4)})`,
       means: hasNext
         ? `Next maneuver scheduled in ${Math.round(safeFinite(ascent.nextManeuverEtaSec!, 0))} s (planned ΔV ${safeFinite(ascent.nextManeuverDvMps!, 0).toFixed(1)} m/s).`
@@ -2118,7 +2118,7 @@ export function buildAscentRadarTrackPopup(
     },
     what: "Live transponder tracking of CSM-107 Columbia from LM-5 Eagle's Rendezvous Radar: slant range, range rate, LOS elevation angle (26.6° TPI trigger), orbital phase ahead, and Δh coelliptic altitude separation.",
     howToRead:
-      "In the lower 82.2 km coelliptic orbit, Eagle catches up to Columbia from behind and below. When Columbia rises to 26.6° elevation above local horizontal, LGC P34 fires the TPI Lambert intercept burn.",
+      "In the lower coelliptic orbit, Eagle catches up to Columbia from behind and below. When Columbia rises to 26.6° elevation above local horizontal, the LGC's P34 aims the TPI intercept burn.",
     now: `RNG ${formatDistance(ascent.csmRangeM)} · RATE ${formatSpeed(ascent.csmRangeRateMps, true)} · EL ${safeElevDeg.toFixed(1)}° · Δh ${formatDistance(ascent.deltaAltitudeM)}`,
     means: ascent.docked
       ? "CSM-107 Columbia hard-docked — zero range, zero relative velocity."

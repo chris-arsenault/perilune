@@ -689,7 +689,7 @@ export class AscentLeg {
         "PHASE",
         "info",
         "TERMINAL BRAKING",
-        "From here the crew flies by hand, from the radar tape, the needles and the view outside."
+        "From here the crew flies by hand, from the radar tape, the needles and the view outside. Columbia turns to face Eagle: that part is flown by the simulator."
       );
     }
     if (this.#approach === "BRAKING" && rangeM < DOCKING_RANGE_M) {

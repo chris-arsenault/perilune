@@ -306,9 +306,8 @@ const ASCENT_DSKY_MACROS: readonly StageDskyMacro[] = [
       title: "MACRO: VERB 16 NOUN 81 (RENDEZVOUS MONITOR)",
       badgeLabel: "N81 RNDZ",
       badgeTone: "emerald",
-      what: "Types the paced 7-key Apollo 11 Rendezvous sequence (V-1-6-N-8-1-E) through CH15 to monitor CSI/CDH/TPI/TPF ΔV and CSM-107 Columbia rendezvous tracking parameters.",
-      howToRead:
-        "Tracks active rendezvous burn components and line-of-sight closure onto CSM-107 Columbia in lunar orbit.",
+      what: "Types the paced 7-key Apollo 11 Rendezvous sequence (V-1-6-N-8-1-E) through CH15 to read the burn that P32 to P35 worked out.",
+      howToRead: "R1 forward, R2 right and R3 down, each in 0.1 m/s.",
       now: "READY — 7-KEY SEQUENCE",
       means: "Click to monitor live Coelliptic Rendezvous telemetry via genuine DSKY keystrokes.",
       tone: "emerald",
@@ -1301,11 +1300,11 @@ const ASCENT_META: StageUiMeta = {
     romWhat:
       "Identifies the Block II Lunar Guidance Computer (LGC LUMINARY-099-PERILUNE) executing 100% primary closed-loop guidance across P12 Powered Ascent and P32–P35 Coelliptic Rendezvous on the opcode emulator.",
     romActiveMeans:
-      "Block II LGC Luminary is 100% primary across P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI (26.6°), and P35 TPF / Docking, driving the RS-18 APS and 16-jet RCS through hardware I/O channels.",
+      "Block II LGC Luminary is 100% primary across P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI (26.6°) and P35 corrections, driving the RS-18 APS and 16-jet RCS through hardware I/O channels. The crew flies braking and docking by hand.",
     autoWhat:
-      "Lets Block II LGC Luminary fly 100% primary ascent & coelliptic rendezvous guidance (P12 → P32 → P33 → P34 → P35) while scripted AutomatedCrew enters real DSKY sequences (V16 N76, V16 N81, KEY REL).",
+      "Lets Block II LGC Luminary fly 100% primary ascent & coelliptic rendezvous guidance (P12 → P32 → P33 → P34 → P35) while the scripted crew keys the DSKY, throws the switches and flies the docking.",
     autoMeans:
-      "LGC Luminary is flying lunar liftoff, coelliptic catch-up, and Columbia docking hands-off while AutomatedCrew keys the DSKY.",
+      "The LGC flies liftoff and the burns that catch Columbia up. The scripted crew keys the DSKY and flies braking and docking by hand controller.",
     manualWhat:
       "Hands attitude and cutoff authority to manual pilot override (AutomatedCrew yields DSKY control to you) so your stick, keyboard, and DSKY inputs command Eagle's 16-jet LM RCS directly.",
     manualMeans:
@@ -1332,7 +1331,7 @@ const ASCENT_META: StageUiMeta = {
     guidanceTabWhat:
       "Visualizes the 3-axis LM Ascent DAP phase planes, Block II LGC P12 / P32–P35 active & upcoming maneuver targets, IMU gimbals, and Rendezvous Radar lock telemetry.",
     guidanceTabRead:
-      "Track active program progression (P12 → P32 CSI → P33 CDH → P34 TPI → P35 TPF), VGO / TGO countdowns, and CSM-107 radar lock.",
+      "Track active program progression (P12 → P32 CSI → P33 CDH → P34 TPI → P35 corrections), VGO / TGO countdowns, and CSM-107 radar lock.",
     guidanceTabMeans:
       "Currently displaying live LM Ascent DAP phase planes, P12 / P32–P35 rendezvous guidance, and IMU / Rendezvous Radar sensors.",
     vehicleTabWhat:

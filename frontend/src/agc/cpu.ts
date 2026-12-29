@@ -692,9 +692,13 @@ export class AgcCpu implements DskyCpuBus {
 
   /**
    * Advance the AGC by at least `mctBudget` Memory Cycle Times, accounting for any injected
-   * cycle-stealing counter stalls before executing CPU instructions.
+   * cycle-stealing counter stalls before executing CPU instructions. Stops early after an
+   * instruction for which `until` holds.
    */
-  public advanceMcts(mctBudget: number): {
+  public advanceMcts(
+    mctBudget: number,
+    until?: () => boolean
+  ): {
     executedInstructions: number;
     mctsAdvanced: number;
     stolenMcts: number;
@@ -724,6 +728,7 @@ export class AgcCpu implements DskyCpuBus {
       this.stepInstruction();
       spent += this.cycles - cyclesBefore;
       executedInstructions += 1;
+      if (until?.()) break;
     }
 
     return { executedInstructions, mctsAdvanced: spent, stolenMcts: stolenThisSlice };

@@ -9,6 +9,7 @@ import type {
   SimCommand,
   StickDeflection,
 } from "../contracts";
+import { DockingControls } from "./DockingControls";
 import { formatControlMode, formatSigned } from "./format";
 import { useExplain } from "./observatoryPopupContext";
 import {
@@ -519,6 +520,10 @@ export function ControlPanel({
             </button>
           </div>
         </div>
+      )}
+
+      {!isAuto && stageId === "LUNAR_ASCENT_RENDEZVOUS" && (
+        <DockingControls stageId={stageId} onCommand={onCommand} />
       )}
 
       {/* Collapsible Physics Perturbation Lab */}

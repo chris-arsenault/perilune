@@ -194,15 +194,15 @@ const PROG_MEANINGS: Record<string, string> = {
   "11": "P11 Earth Orbit Insertion Monitor — Block II CMC Colossus monitors Saturn V ascent on its own IMU while IBM LVDC steers (and takes over as CMC BACKUP in MANUAL).",
   "12": "P12 Powered Ascent Guidance — Block II LGC Luminary primary guidance for pyrotechnic staging, vertical rise, pitchover, and RS-18 APS lunar orbit insertion from Tranquility Base.",
   "15": "P15 Translunar Injection Monitor — Block II CMC Colossus monitors the IBM LVDC-steered S-IVB J-2 burn (and takes over as CMC BACKUP in MANUAL).",
-  "20": "P20 Universal Tracking / TD&E & Lunar Rendezvous — tracks CSM-107 Columbia via Rendezvous Radar or optical sightings in lunar orbit.",
+  "20": "P20 Rendezvous Navigation — points Eagle's radar at Columbia and corrects the computer's own estimate of Eagle's orbit with each radar reading.",
   "23": "P23 Cislunar Midcourse Navigation — translunar coast optical navigation and Passive Thermal Control (PTC) roll.",
   "30": "P30 External Delta-V / DOI — computes and targets the retrograde Descent Orbit Insertion (DOI) burn from 110 km lunar orbit down to 15.2 km perilune.",
-  "32": "P32 Concentric Sequence Initiation (CSI) — computes the first-apolune prograde burn establishing the coelliptic rendezvous corridor below Columbia.",
-  "33": "P33 Constant Delta Height (CDH) — circularizes Eagle at a constant ~27.8 km altitude separation below CSM-107 Columbia.",
-  "34": "P34 Terminal Phase Initiation (TPI) — computes the 26.6° elevation Lambert intercept burn closing onto CSM-107 Columbia.",
-  "35": "P35 Terminal Phase Finalization (TPF) — executes multi-gate RCS braking burns to null relative velocity for nose-to-nose lunar orbit docking.",
+  "32": "P32 Concentric Sequence Initiation (CSI) — works out the horizontal burn that will put Columbia 26.6° above the horizon at the planned TPI time.",
+  "33": "P33 Constant Delta Height (CDH) — works out the burn that keeps Eagle a constant height below Columbia.",
+  "34": "P34 Terminal Phase Initiation (TPI) — finds when Columbia will stand 26.6° above the horizon, and the burn that meets her 130° further round the Moon.",
+  "35": "P35 Transfer Phase Midcourse (TPM) — works out small corrections on the way to Columbia. The crew flies the braking and the docking by hand.",
   "40": "P40 SPS / DPS Thrusting — Block II AGC primary main-engine burn guidance for MCC-2, far-side LOI-1 lunar capture, Descent Orbit Insertion (DOI), and far-side Trans-Earth Injection (TEI).",
-  "41": "P41 RCS Thrusting — executes precision 16-jet LM RCS translational burns for CSI, CDH, TPI, and TPF.",
+  "41": "P41 RCS Thrusting — turns Eagle and makes the burn that P32 to P35 worked out, after the crew answers V99 with PROCEED.",
   "61": "P61 Entry Preparation — Block II CMC Colossus entry readiness check, CM-RCS pressurization, and Service Module separation preparation.",
   "62": "P62 CM/SM Separation & Pre-Entry Maneuver — commands Service Module jettison and rolls CM-107 blunt AVCOAT heat-shield forward on 12-jet CM-RCS.",
   "63": "P63 Powered Descent Braking — Block II LGC Luminary full-throttle orbital deceleration down to High Gate.",
@@ -234,6 +234,8 @@ const VERB_MEANINGS: Record<string, string> = {
   "06": "V06 — Display decimal data once in R1/R2/R3.",
   "16": "V16 — Continuously monitor decimal data in R1/R2/R3.",
   "37": "V37 — Change Major Program (follow with program number + ENTR).",
+  "25": "V25 — Load data into R1, R2 and R3.",
+  "99": "V99 — Please enable the engine: PROCEED lets it light.",
   "50": "V50 — Please perform crew checklist action (flashing Verb/Noun).",
 };
 
@@ -263,10 +265,22 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r3: "Lunar Altitude (km)",
   },
   "81": {
-    desc: "N81 — Delta-V components and target range telemetry for TLI, TD&E, LOI-1, and Lunar Rendezvous.",
-    r1: "ΔV X / CSM Range",
-    r2: "ΔV Y / Closure Rate",
-    r3: "ΔV Z / Elevation · Alt",
+    desc: "N81 — The next burn's size. In the rendezvous: forward, right and down, in 0.1 m/s.",
+    r1: "ΔV X / Forward",
+    r2: "ΔV Y / Right",
+    r3: "ΔV Z / Down",
+  },
+  "54": {
+    desc: "N54 — Rendezvous Monitor: range, range rate and elevation of Columbia, as the LGC knows them.",
+    r1: "Range (0.1 km)",
+    r2: "Range Rate (0.1 m/s)",
+    r3: "Elevation (0.1°)",
+  },
+  "74": {
+    desc: "N74 — Ignition countdown in P12 and P41.",
+    r1: "Time to Ignition / Cutoff (s)",
+    r2: "Velocity to Gain (0.1 m/s)",
+    r3: "Blank",
   },
   "63": {
     desc: "N63 — Braking Phase telemetry (TGO / altitude rate / altitude).",
@@ -342,7 +356,7 @@ export function buildDskyDisplayPopup(
           : isCislunar
             ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
             : isLunarAscent
-              ? "Two-digit electroluminescent code showing which Lunar Ascent & Rendezvous program is currently executing inside Block II LGC Luminary (P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI, P35 TPF / Docking)."
+              ? "Two-digit electroluminescent code showing which Lunar Ascent & Rendezvous program is currently executing inside Block II LGC Luminary (P12 Powered Ascent, P32 CSI, P33 CDH, P34 TPI, P35 midcourse correction, P41 burns)."
               : "Two-digit electroluminescent code showing which Apollo flight program is currently executing inside Block II LGC Luminary (P63 Braking, P64 Approach, P65 Auto Land, P66 Manual ROD, P68 Touchdown).",
       howToRead: isLaunch
         ? "Saturn V Launch runs P11 (EOI Monitor) from Pad 39A through S-IC/S-II/S-IVB staging into 185 km Earth Parking Orbit, then hands off into P15 TLI Monitor."
@@ -351,7 +365,7 @@ export function buildDskyDisplayPopup(
           : isCislunar
             ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
             : isLunarAscent
-              ? "Lunar Ascent progresses P12 (RS-18 APS Powered Ascent) → P32 (CSI) → P33 (CDH) → P34 (26.6° TPI) → P35 (TPF Braking & Hard Dock with Columbia)."
+              ? "Lunar Ascent progresses P12 (RS-18 APS Powered Ascent) → P32 (CSI) → P33 (CDH) → P34 (26.6° TPI) → P35 (midcourse corrections), with P20 tracking between and P41 making each burn. The crew flies the last 10 km."
               : "Lunar Powered Descent progresses P63 (Braking) → P64 (Approach) → P65/P66 (Terminal Landing) → P68 (Landed).",
       now: prog ? `PROG ${prog}` : "BLANK",
       means:

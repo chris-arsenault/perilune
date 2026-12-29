@@ -1,219 +1,124 @@
-import { describe, expect, it } from "vitest";
-import type { AscentScenarioPreset } from "../contracts";
+import { describe, expect, it, onTestFinished } from "vitest";
+import {
+  MOON_MU,
+  type AscentScenarioPreset,
+  type MissionEvent,
+  type ObservatorySnapshot,
+  type SimCommand,
+  type Vec3,
+} from "../contracts";
+import {
+  getMoonStateEci,
+  vecAddScaled,
+  vecDistance,
+  vecNorm,
+  vecNormalize,
+  vecSub,
+} from "../physics";
+import type { AscentLeg } from "./ascentLeg";
+import type { LuminaryLgcHarness } from "./computerHarness";
+import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
 import { createStageController } from "./stageDirector";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
-describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit Docking", () => {
-  it("flies ASCENT_FULL completely hands-off in AUTO from Tranquility Base SURFACE_STAY through pyrotechnic staging, 6-DOF P12 ASCENT_BURN, Handoff 3, CSI, CDH, TPI (~26.6 deg), TPF_BRAKING, and LUNAR_DOCKING to DOCKED_LUNAR_ORBIT", async () => {
-    const sim = new UnifiedMissionSimulation("ASCENT_FULL");
-    let snap = sim.getSnapshot();
+interface Flight {
+  readonly sim: UnifiedMissionSimulation;
+  readonly leg: AscentLeg;
+  readonly events: ReadonlyMap<string, MissionEvent>;
+  readonly phases: ReadonlySet<string>;
+  /** Fly until `done`, or for so many seconds of mission time at most. */
+  fly(done: (snap: ObservatorySnapshot) => boolean, forSec: number): Promise<ObservatorySnapshot>;
+  /** From now on, change what the LGC's outputs say before the ship reads them. */
+  spoilOutputs(change: Partial<Outputs>): void;
+}
 
-    expect(snap.stage.id).toBe("LUNAR_ASCENT_RENDEZVOUS");
-    expect(snap.stage.frame.id).toBe("MOON_TRANQUILITY_ENU");
-    expect(snap.phase).toBe("SURFACE_STAY");
-    expect(snap.ascent).toBeDefined();
-    expect(snap.ascent!.staged).toBe(false);
-    expect(snap.ascent!.apsIgnited).toBe(false);
-    expect(snap.ascent!.apsIspSec).toBe(311);
-    expect(snap.vehicle.dps.ignited).toBe(false);
-    expect(snap.mission!.activeLeg).toBe("ASCENT");
-    expect(snap.mission!.ascentWindowSec).not.toBeNull();
-    // Liftoff follows Columbia: within 15 minutes of the flight plan's 124:22 (447,721 s)
-    expect(snap.mission!.ascentWindowSec!).toBeGreaterThan(446_800);
-    expect(snap.mission!.ascentWindowSec!).toBeLessThan(448_650);
+type Outputs = ReturnType<LuminaryLgcHarness["readAscentStageOutputs"]>;
 
-    const initialApsKg = snap.ascent!.apsPropellantKg;
-    const initialRcsKg = snap.mission!.propellants.lmRcsPropKg;
-    let prevApsKg = initialApsKg;
-    let prevRcsKg = initialRcsKg;
-
-    let sawStagingAndDescentLeftBehind = false;
-    let sawAscentBurn = false;
-    let sawHandoff3Mci = false;
-    let sawCsiBurn = false;
-    let sawCdhBurn = false;
-    let sawTpiBurn = false;
-    let tpiTriggerElevDeg: number | null = null;
-    let sawTpfBraking = false;
-    let sawLunarDocking = false;
-    let sawCrewKeypress = false;
-    const seenDskyProgs = new Set<string>([snap.agc.dsky.prog]);
-    const seenDskyNouns = new Set<string>([snap.agc.dsky.noun]);
-
-    const maxIterations = 25_000;
-    for (let iter = 0; iter < maxIterations; iter++) {
-      const dt = snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1.0;
-      snap = sim.step(dt);
-
-      const a = snap.ascent!;
-      const m = snap.mission!;
-
-      // Shared Stage 4 contract: DPS is ALWAYS idle; APS Isp constant; no propellant refills!
-      expect(snap.vehicle.dps.ignited).toBe(false);
-      expect(a.apsIspSec).toBe(311);
-      expect(a.apsPropellantKg).toBeLessThanOrEqual(prevApsKg + 1e-6);
-      expect(m.propellants.lmRcsPropKg).toBeLessThanOrEqual(prevRcsKg + 1e-6);
-      prevApsKg = a.apsPropellantKg;
-      prevRcsKg = m.propellants.lmRcsPropKg;
-
-      seenDskyProgs.add(snap.agc.dsky.prog);
-      seenDskyNouns.add(snap.agc.dsky.noun);
-
-      if (snap.crew.lastKeypress?.by === "CREW") {
-        sawCrewKeypress = true;
+/** Start at a checkpoint, with everything written to the LGC from outside counted. */
+function start(preset: AscentScenarioPreset): Flight {
+  const sim = new UnifiedMissionSimulation(preset);
+  const events = new Map<string, MissionEvent>();
+  const phases = new Set<string>();
+  return {
+    sim,
+    leg: sim["ascentLeg"]!,
+    events,
+    phases,
+    async fly(done, forSec) {
+      let snap = sim.getSnapshot();
+      const untilSec = snap.simTimeSec + forSec;
+      for (let i = 1; !done(snap) && snap.simTimeSec < untilSec; i++) {
+        snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1);
+        phases.add(snap.phase);
+        for (const event of snap.events) events.set(event.title, event);
+        if (i % 30 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
+      return snap;
+    },
+    spoilOutputs(change) {
+      const lgc = sim["descentComputer"];
+      const read = lgc.readAscentStageOutputs.bind(lgc);
+      lgc.readAscentStageOutputs = () => ({ ...read(), ...change });
+    },
+  };
+}
 
-      if (snap.phase === "ASCENT_BURN") {
-        expect(snap.stage.frame.id).toBe("MOON_TRANQUILITY_ENU");
-        if (a.apsIgnited && a.apsThrustN > 10_000) {
-          sawAscentBurn = true;
-        }
-        if (
-          a.staged &&
-          snap.companionBodies?.some((b) => b.id === "lm-descent-stage") &&
-          snap.companionBodies?.some((b) => b.id === "csm-columbia")
-        ) {
-          sawStagingAndDescentLeftBehind = true;
-        }
-      }
+const over = (snap: ObservatorySnapshot) => snap.ascent!.docked;
+const seen = (flight: Flight, title: string) => () => flight.events.has(title);
 
-      if (m.handoffCount === 1 && !sawHandoff3Mci) {
-        sawHandoff3Mci = true;
-        expect(snap.stage.frame.id).toBe("MOON_INERTIAL");
-        expect(a.descentStagePosEnuM).toBeNull();
-        expect(snap.vehicle.radar.powered).toBe(false);
-        expect(snap.vehicle.radar.rangeLock).toBe(false);
-        expect(snap.companionBodies?.some((b) => b.id === "csm-columbia")).toBe(true);
-      }
+/** Ignore crew actions that `block` picks out. */
+function holdBack(sim: UnifiedMissionSimulation, block: (command: SimCommand) => boolean): void {
+  const target = sim as unknown as {
+    executeCommand(command: SimCommand, by: "CREW" | "USER"): void;
+  };
+  const execute = target.executeCommand.bind(sim);
+  target.executeCommand = (command, by) => {
+    if (!block(command)) execute(command, by);
+  };
+}
 
-      if (snap.phase === "CSI_BURN") sawCsiBurn = true;
-      if (snap.phase === "CDH_BURN") sawCdhBurn = true;
-      if (snap.phase === "TPI_BURN") {
-        if (!sawTpiBurn) {
-          tpiTriggerElevDeg = a.csmElevationDeg;
-        }
-        sawTpiBurn = true;
-      }
-      if (snap.phase === "TPF_BRAKING") sawTpfBraking = true;
-      if (snap.phase === "LUNAR_DOCKING") sawLunarDocking = true;
+describe("Eagle from Tranquility Base to Columbia", () => {
+  it("flies from the surface to docking on uplink, PAD, sensors and crew input alone", async () => {
+    const guard = guardLgcMemory();
+    onTestFinished(() => guard.remove());
+    const flight = start("ASCENT_FULL");
+    const first = flight.sim.getSnapshot();
+    expect(first.phase).toBe("SURFACE_STAY");
+    expect(first.ascent!.staged).toBe(false);
+    // The checkpoint itself is written into memory. Nothing after it may be.
+    await flight.fly(() => false, 1);
+    guard.outsideWrites.clear();
+    const powerUps = guard.powerUps;
 
-      if (snap.phase === "DOCKED_LUNAR_ORBIT" && a.docked) {
-        // Hold 5 s docked in lunar orbit to verify steady mated co-orbit
-        snap = sim.step(5.0);
-        break;
-      }
+    const inserted = await flight.fly((s) => s.mission!.handoffCount === 1, 2_000);
+    const orbit = inserted.ascent!;
+    expect(orbit.lunarOrbitPeriluneAltM).toBeGreaterThan(14_000);
+    expect(orbit.lunarOrbitPeriluneAltM).toBeLessThan(20_000);
+    expect(orbit.lunarOrbitApoluneAltM).toBeGreaterThan(75_000);
+    expect(orbit.lunarOrbitApoluneAltM).toBeLessThan(95_000);
+    expect(orbit.apsPropellantKg).toBeGreaterThan(20);
 
-      if ((iter + 1) % 30 === 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      }
+    const end = await flight.fly(over, 15_000);
+    for (const phase of [
+      "ASCENT_BURN",
+      "CSI_BURN",
+      "CDH_BURN",
+      "TPI_BURN",
+      "TPF_BRAKING",
+      "LUNAR_DOCKING",
+    ]) {
+      expect(flight.phases).toContain(phase);
     }
+    const { contact } = flight.leg.flight;
+    expect(end.ascent!.docked).toBe(true);
+    expect(contact!.captured).toBe(true);
+    expect(contact!.closingMps).toBeLessThan(0.31);
+    expect(end.mission!.propellants.lmRcsPropKg).toBeGreaterThan(20);
+    expect([...guard.outsideWrites]).toEqual([]);
+    expect(guard.powerUps).toBe(powerUps);
+  }, 600_000);
 
-    const finalA = snap.ascent!;
-    const finalM = snap.mission!;
-
-    expect(sawStagingAndDescentLeftBehind).toBe(true);
-    expect(sawAscentBurn).toBe(true);
-    expect(sawHandoff3Mci).toBe(true);
-    expect(sawCsiBurn).toBe(true);
-    expect(sawCdhBurn).toBe(true);
-    expect(sawTpiBurn).toBe(true);
-    expect(tpiTriggerElevDeg).not.toBeNull();
-    expect(tpiTriggerElevDeg!).toBeGreaterThan(24.0);
-    expect(tpiTriggerElevDeg!).toBeLessThan(31.0);
-    expect(sawTpfBraking).toBe(true);
-    expect(sawLunarDocking).toBe(true);
-    expect(sawCrewKeypress).toBe(true);
-
-    // Authentic LGC DSKY major-mode & monitor noun transitions keyed by AutomatedCrew
-    expect(seenDskyProgs.has("12")).toBe(true);
-    expect(seenDskyProgs.has("32")).toBe(true);
-    expect(seenDskyProgs.has("33")).toBe(true);
-    expect(seenDskyProgs.has("34")).toBe(true);
-    expect(seenDskyProgs.has("35")).toBe(true);
-    expect(seenDskyNouns.has("76")).toBe(true);
-    expect(seenDskyNouns.has("81")).toBe(true);
-
-    // Final hard-dock verification
-    expect(snap.stage.id).toBe("LUNAR_ASCENT_RENDEZVOUS");
-    expect(snap.stage.frame.id).toBe("MOON_INERTIAL");
-    expect(snap.phase).toBe("DOCKED_LUNAR_ORBIT");
-    expect(finalA.staged).toBe(true);
-    expect(finalA.docked).toBe(true);
-    expect(finalA.csmRangeM).toBeLessThan(2.0);
-    expect(Math.abs(finalA.csmRangeRateMps)).toBeLessThan(0.25);
-    expect(finalA.apsPropellantKg).toBeLessThan(initialApsKg - 1_800);
-    expect(finalA.apsPropellantKg).toBeGreaterThan(75);
-    expect(finalM.propellants.lmRcsPropKg).toBeLessThan(initialRcsKg - 20);
-    expect(finalM.propellants.lmRcsPropKg).toBeGreaterThan(50);
-    expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
-    expect(snap.vehicle.dps.ignited).toBe(false);
-
-    // Verify ENGINE_STOP & MANUAL safety during ASCENT_LIFTOFF (plus frame-0 P12 VGO/TGO)
-    const liftoffSim = new UnifiedMissionSimulation("ASCENT_LIFTOFF");
-    const liftoffInit = liftoffSim.getSnapshot();
-    expect(liftoffInit.ascent!.velocityToGoMps).toBeGreaterThan(1_500);
-    expect(liftoffInit.ascent!.timeToCutoffSec).toBeGreaterThan(350);
-    const burnSnap = liftoffSim.step(2.0);
-    expect(burnSnap.phase).toBe("ASCENT_BURN");
-    expect(burnSnap.ascent!.apsIgnited).toBe(true);
-    expect(burnSnap.ascent!.apsThrustN).toBeGreaterThan(14_000);
-    expect(burnSnap.vehicle.dps.ignited).toBe(false);
-
-    liftoffSim.handleCommand({ type: "ENGINE_STOP" });
-    const stoppedSnap = liftoffSim.step(0.5);
-    expect(stoppedSnap.ascent!.apsIgnited).toBe(false);
-    expect(stoppedSnap.ascent!.apsThrustN).toBeLessThan(100);
-
-    const manualSim = new UnifiedMissionSimulation("ASCENT_LIFTOFF");
-    manualSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
-    manualSim.handleCommand({
-      type: "SET_MANUAL_INPUT",
-      input: { pitchRateCmd: 0.6, throttleOverride: 0 },
-    });
-    const manualSnap = manualSim.step(0.5);
-    expect(manualSnap.crew.operationMode).toBe("MANUAL");
-    expect(manualSnap.crew.stick.pitch).toBe(0.6);
-    expect(manualSnap.ascent!.apsIgnited).toBe(false);
-
-    // Verify orbital MANUAL ACA attitude integration, ENGINE_STOP, and AUTO -> MANUAL -> AUTO resumeDynamic
-    const csiSim = new UnifiedMissionSimulation("CSI_BURN");
-    const csiBefore = csiSim.step(1.0);
-    expect(csiBefore.phase).toBe("CSI_BURN");
-    expect(csiBefore.vehicle.rcsJets.some((j) => j.firing)).toBe(true);
-    csiSim.handleCommand({ type: "ENGINE_STOP" });
-    const csiStopped = csiSim.step(0.5);
-    expect(csiStopped.phase).toBe("ASCENT_ORBIT");
-    expect(csiStopped.vehicle.rcsJets.every((j) => !j.firing)).toBe(true);
-
-    const dockManualSim = new UnifiedMissionSimulation("LUNAR_DOCKING");
-    dockManualSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
-    const attBefore = dockManualSim.getSnapshot().vehicle.attitude;
-    dockManualSim.handleCommand({
-      type: "SET_MANUAL_INPUT",
-      input: { pitchRateCmd: 1.0, rollRateCmd: 0, yawRateCmd: 0, throttleOverride: 0 },
-    });
-    const dockManualSnap = dockManualSim.step(2.0);
-    expect(dockManualSnap.vehicle.rcsJets.every((j) => !j.firing)).toBe(true);
-    const dotBeforeAfter = Math.abs(
-      attBefore[0] * dockManualSnap.vehicle.attitude[0] +
-        attBefore[1] * dockManualSnap.vehicle.attitude[1] +
-        attBefore[2] * dockManualSnap.vehicle.attitude[2] +
-        attBefore[3] * dockManualSnap.vehicle.attitude[3]
-    );
-    expect(dotBeforeAfter).toBeLessThan(0.995);
-
-    // AUTO -> MANUAL -> AUTO resumeDynamic preserves upcoming Stage 4 DSKY procedures
-    const resumeSim = new UnifiedMissionSimulation("ASCENT_FULL");
-    resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
-    resumeSim.step(0.5);
-    resumeSim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
-    const afterResume = resumeSim.step(5.0);
-    expect(afterResume.crew.lastKeypress?.by).toBe("CREW");
-    expect(afterResume.agc.dsky.prog).toBe("12");
-    expect(afterResume.agc.dsky.noun).toBe("76");
-  }, 180_000);
-
-  it("flies LUNAR_DOCKING preset cleanly to DOCKED_LUNAR_ORBIT and instantiates all 5 Stage 4 presets via StageDirector", async () => {
+  it("starts every checkpoint in the right place", () => {
     const presets: readonly AscentScenarioPreset[] = [
       "ASCENT_FULL",
       "ASCENT_LIFTOFF",
@@ -222,40 +127,143 @@ describe("Apollo 11 Stage 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit D
       "LUNAR_DOCKING",
     ];
     for (const preset of presets) {
-      const ctrl = createStageController("LUNAR_ASCENT_RENDEZVOUS", preset);
-      const snap = ctrl.getSnapshot();
-      expect(snap.stage.id).toBe("LUNAR_ASCENT_RENDEZVOUS");
-      expect(snap.ascent).toBeDefined();
-      expect(snap.vehicle.dps.ignited).toBe(false);
+      const snap = createStageController("LUNAR_ASCENT_RENDEZVOUS", preset).getSnapshot();
       expect(snap.mission!.activeLeg).toBe("ASCENT");
-      const expectedFrame =
-        preset === "ASCENT_FULL" || preset === "ASCENT_LIFTOFF"
-          ? "MOON_TRANQUILITY_ENU"
-          : "MOON_INERTIAL";
-      expect(snap.stage.frame.id).toBe(expectedFrame);
+      expect(snap.vehicle.dps.ignited).toBe(false);
+      expect(snap.stage.frame.id).toBe(
+        preset.startsWith("ASCENT") ? "MOON_TRANQUILITY_ENU" : "MOON_INERTIAL"
+      );
     }
+  });
+});
 
-    const dockSim = new UnifiedMissionSimulation("LUNAR_DOCKING");
-    let snap = dockSim.getSnapshot();
-    expect(snap.phase).toBe("LUNAR_DOCKING");
-    expect(snap.ascent!.csmRangeM).toBeGreaterThan(80);
-    expect(snap.ascent!.csmRangeM).toBeLessThan(160);
+describe("liftoff", () => {
+  const lit = (s: ObservatorySnapshot) => s.ascent!.apsThrustN > 10_000;
 
-    for (let iter = 0; iter < 600; iter++) {
-      snap = dockSim.step(1.0);
-      if (snap.phase === "DOCKED_LUNAR_ORBIT" && snap.ascent!.docked) {
-        break;
-      }
-      if ((iter + 1) % 30 === 0) {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      }
+  it("waits for the crew to press PROCEED", async () => {
+    const flight = start("ASCENT_LIFTOFF");
+    holdBack(flight.sim, (c) => c.type === "DSKY_KEY" && c.key === "PRO");
+    const snap = await flight.fly(lit, 90);
+    expect(snap.phase).toBe("SURFACE_STAY");
+    expect(snap.ascent!.apsPropellantKg).toBe(snap.ascent!.apsPropellantInitialKg);
+  }, 60_000);
+
+  it("needs the staging and engine-arm switches", async () => {
+    for (const blocked of ["LM_ABORT_STAGE_SEP", "LM_ENGINE_ARM_ASCENT"]) {
+      const flight = start("ASCENT_LIFTOFF");
+      holdBack(flight.sim, (c) => c.type === "OPERATE_SWITCH" && c.switch === blocked);
+      const snap = await flight.fly(lit, 90);
+      expect(snap.ascent!.apsThrustN).toBe(0);
     }
+  }, 60_000);
 
-    expect(snap.phase).toBe("DOCKED_LUNAR_ORBIT");
-    expect(snap.ascent!.docked).toBe(true);
-    expect(snap.ascent!.csmRangeM).toBeLessThan(2.0);
-    expect(Math.abs(snap.ascent!.csmRangeRateMps)).toBeLessThan(0.25);
-    expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
-    expect(snap.vehicle.dps.ignited).toBe(false);
-  }, 30_000);
+  it("stops at ENGINE STOP and does not light again", async () => {
+    const flight = start("ASCENT_LIFTOFF");
+    await flight.fly(lit, 60);
+    await flight.fly(() => false, 20);
+    flight.sim.handleCommand({ type: "ENGINE_STOP" });
+    const stopped = await flight.fly(() => false, 3);
+    expect(stopped.ascent!.apsThrustN).toBe(0);
+    const later = await flight.fly(() => false, 10);
+    expect(later.ascent!.apsThrustN).toBe(0);
+    expect(flight.sim["descentComputer"].readAscentStageOutputs().engineOn).toBe(false);
+  }, 60_000);
+
+  it("loses its steering when the LGC's jet commands are cut off", async () => {
+    const flight = start("ASCENT_LIFTOFF");
+    flight.spoilOutputs({ rcsChannel5: 0, rcsChannel6: 0 });
+    await flight.fly((s) => s.mission!.handoffCount === 1, 560);
+    expect(flight.events.has("INSERTION — LGC CUT THE ENGINE OFF")).toBe(false);
+  }, 120_000);
+
+  it("does not lift off without Columbia's state vector", async () => {
+    const flight = start("ASCENT_FULL");
+    // The words are lost on the way up; the PAD is read up by voice.
+    flight.sim["descentComputer"].receiveUplinkWord = () => {};
+    await flight.fly(seen(flight, "NO LIFTOFF — P12 IS NOT COUNTING"), 1_100);
+    expect(flight.events.has("NO LIFTOFF — P12 IS NOT COUNTING")).toBe(true);
+    const snap = await flight.fly(lit, 120);
+    expect(snap.phase).toBe("SURFACE_STAY");
+  }, 120_000);
+
+  it("stays on the Moon when no PAD comes", async () => {
+    const flight = start("ASCENT_FULL");
+    flight.sim["workGroundLoop"] = () => {};
+    const snap = await flight.fly(lit, 1_100);
+    expect(snap.phase).toBe("SURFACE_STAY");
+    expect(snap.agc.dsky.prog).toBe("00");
+  }, 120_000);
+});
+
+describe("the rendezvous", () => {
+  const TPI_ANSWER = "TPI SOLUTION";
+  const RADAR_SWITCH = "LM_RENDEZVOUS_RADAR";
+
+  /** How far wrong the LGC has the speed of Eagle's orbit (m/s), from its energy. */
+  const speedErrorMps = (flight: Flight): number => {
+    const energy = (posM: Vec3, velMps: Vec3) => vecNorm(velMps) ** 2 / 2 - MOON_MU / vecNorm(posM);
+    const { state } = flight.leg.flight.eagle;
+    const moon = getMoonStateEci(state.missionTimeSec);
+    const posM = vecSub(state.positionEciM, moon.positionEciM);
+    const velMps = vecSub(state.velocityEciMps, moon.velocityEciMps);
+    const lgc = flight.sim["descentComputer"].readRendezvous();
+    return Math.abs(energy(lgc.posM, lgc.velMps) - energy(posM, velMps)) / vecNorm(velMps);
+  };
+
+  it("navigates by the radar, and worse without it", async () => {
+    const errors: number[] = [];
+    for (const radar of [true, false]) {
+      const flight = start("CSI_BURN");
+      // Eagle is 3 m/s faster than her computer thinks, as after a poor ascent
+      const { eagle } = flight.leg.flight;
+      const { missionTimeSec, velocityEciMps } = eagle.state;
+      const { velocityEciMps: moonMps } = getMoonStateEci(missionTimeSec);
+      const along = vecNormalize(vecSub(velocityEciMps, moonMps));
+      eagle.strike(vecAddScaled(velocityEciMps, along, 3), [0, 0, 0]);
+      if (!radar) {
+        holdBack(flight.sim, (c) => c.type === "OPERATE_SWITCH" && c.switch === RADAR_SWITCH);
+        if (flight.leg.flight.switches.radarOn) flight.leg.flight.toggleRadar();
+      }
+      await flight.fly(() => false, 600);
+      errors.push(speedErrorMps(flight));
+    }
+    expect(errors[0]).toBeLessThan(1);
+    expect(errors[1]).toBeGreaterThan(2);
+  }, 240_000);
+
+  it("makes no burn when the crew does not press PROCEED", async () => {
+    const flight = start("TPI_RENDEZVOUS");
+    holdBack(flight.sim, (c) => c.type === "DSKY_KEY" && c.key === "PRO");
+    const before = flight.sim.getSnapshot().mission!.propellants.lmRcsPropKg;
+    const snap = await flight.fly(() => false, 1_200);
+    expect(flight.events.has(TPI_ANSWER)).toBe(false);
+    expect(flight.phases.has("TPI_BURN")).toBe(false);
+    expect(before - snap.mission!.propellants.lmRcsPropKg).toBeLessThan(8);
+  }, 240_000);
+
+  it("does not dock when the hand controllers are dead", async () => {
+    const flight = start("LUNAR_DOCKING");
+    holdBack(flight.sim, (c) => c.type === "SET_TRANSLATION");
+    const snap = await flight.fly(over, 900);
+    expect(snap.ascent!.docked).toBe(false);
+  }, 120_000);
+
+  it("docks from the last checkpoint and hands Columbia over for TEI", async () => {
+    const flight = start("LUNAR_DOCKING");
+    await flight.fly(over, 900);
+    const rcsKg = flight.leg.rcsPropellantKg;
+    expect(flight.leg.docked).toBe(true);
+    expect(rcsKg).toBeGreaterThan(50);
+
+    const home = await flight.fly((s) => s.mission!.activeLeg === "RETURN", 300);
+    expect(home.mission!.activeLeg).toBe("RETURN");
+    expect(home.mission!.propellants.lmRcsPropKg).toBeCloseTo(rcsKg, 3);
+    const csm = flight.sim["returnCsm"]!;
+    // Columbia flies on from where the ascent leg left her, a step ago at most
+    const left = flight.leg.flight.columbia;
+    expect(vecDistance(csm.velEci, left.velocityEciMps)).toBeLessThan(3);
+    expect(vecDistance(csm.posEci, left.positionEciM)).toBeLessThan(4_000);
+    expect(vecDistance(flight.sim["returnCompanion"]!.posEci, csm.posEci)).toBeLessThan(10);
+    expect(flight.events.get("TEI PAD RECEIVED")).toBeDefined();
+  }, 240_000);
 });

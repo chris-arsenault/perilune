@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AgcAddr, AgcCpu, fromAgc15 } from "../agc";
-import type { AgcRomImage, DskyKey, ManeuverPad } from "../contracts";
+import type { AgcRomImage, DskyKey, ManeuverPad, Vec3 } from "../contracts";
 import { ignitionTimeKeys, maneuverPadKeys, platformTorqueKeys } from "../crew";
 import { buildColossusCislunarRom, CISLUNAR_ERASABLE } from "./colossusCislunarSource";
 import { buildLuminaryRom, cduWordToRad, FSW_ERASABLE } from "./luminarySource";
@@ -217,4 +217,37 @@ it("V16 N93 shows the platform angles loaded, then how far V42 has turned it", (
   drained(1);
   expect(c.word(E.GY_STEP)).toBe(0);
   expect(shown().map(Math.abs)).toEqual([0, 0, 0]);
+});
+
+it("V16 N93 keeps the signs of a turn whatever is loaded during it or after it", () => {
+  const E = CISLUNAR_ERASABLE;
+  const c = computer(buildColossusCislunarRom);
+  const drained = (s: number) => {
+    for (let t = 0; t < s; t += 0.025) {
+      c.cpu.setInputCounter(AgcAddr.GYROCMD, 0);
+      c.seconds(0.025);
+    }
+  };
+  const load = (deg: Vec3) => c.key(platformTorqueKeys(deg).slice(0, -4));
+  const expectShown = (deg: readonly number[]) =>
+    ([E.DSKY_R1, E.DSKY_R2, E.DSKY_R3] as const).forEach((a, i) =>
+      expect(Math.abs(c.word(a) / 100 - deg[i])).toBeLessThanOrEqual(0.02)
+    );
+  c.key(keysOf("VERB 1 6 NOUN 9 3 ENTR"));
+  c.key(platformTorqueKeys([-2, -1, 1.5]));
+  drained(20);
+  expectShown([-2, -1, 1.5]);
+  load([0, 0, 0]);
+  drained(1);
+  expectShown([-2, -1, 1.5]);
+
+  // While X, the last axis, is turning
+  c.key(platformTorqueKeys([-30, -1, 1.5]));
+  while (c.word(E.GY_STEP) !== 3) drained(0.1);
+  load([5, 4, -3]);
+  drained(1);
+  expect(c.word(E.GY_STEP)).toBe(3);
+  expect(c.word(E.DSKY_R1)).toBeLessThan(0);
+  expect(Math.abs(c.word(E.DSKY_R2) / 100 + 1)).toBeLessThanOrEqual(0.02);
+  expect(Math.abs(c.word(E.DSKY_R3) / 100 - 1.5)).toBeLessThanOrEqual(0.02);
 });

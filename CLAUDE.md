@@ -62,6 +62,8 @@ Run the full CI gate locally from the repository root before committing or openi
 make ci
 ```
 
-Individual targets: `make lint`, `make lint-fix`, `make format`, `make format-check`, `make typecheck`, `make test`, `make build`, `make dev`.
+Individual targets: `make lint`, `make lint-fix`, `make format`, `make format-check`, `make typecheck`, `make test` (fast unit tests), `make test-sim` (multi-hour closed-loop flights & Monte-Carlo sweeps in `*.sim.test.ts(x)`), `make test-all`, `make build`, `make dev`.
+
+Keep `*.test.ts(x)` for fast unit and contract tests; put full closed-loop flights, multi-hour missions, and Monte-Carlo/exhaustive sweeps in `*.sim.test.ts(x)` so standard CI stays fast while `make test-sim` and `.github/workflows/sim-tests.yml` cover full-mission flights.
 
 After changing anything visible, also run `make phone-check`. It opens the built site at phone sizes in Chrome and checks for clipped text, small touch targets, overlap and touch behaviour.

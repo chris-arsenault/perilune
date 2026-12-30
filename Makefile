@@ -1,4 +1,4 @@
-.PHONY: ci lint lint-fix format format-check typecheck test build phone-check dev
+.PHONY: ci lint lint-fix format format-check typecheck test test-sim test-all build phone-check dev
 
 ci: lint format-check typecheck test build
 
@@ -19,6 +19,12 @@ typecheck:
 
 test:
 	pnpm --dir frontend test
+
+test-sim:
+	pnpm --dir frontend test:sim
+
+test-all:
+	pnpm --dir frontend test:all
 
 build:
 	pnpm --dir frontend build

@@ -252,7 +252,7 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
           cmRcsPropellantKg: init.cmRcsPropellantKg,
         });
 
-        // Without a computer to steer it the entry goes nowhere useful: `entryGuidance.test.ts`.
+        // Without a computer to steer it the entry goes nowhere useful: `entryGuidance.sim.test.ts`.
         if (preset === "ENTRY_INTERFACE") continue;
         let stepRes = eng.step(0.1);
         for (let i = 0; i < 3_000 && !stepRes.reentry.splashedDown; i++) {

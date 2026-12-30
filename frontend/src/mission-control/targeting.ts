@@ -446,7 +446,7 @@ const ENTRY_PERIGEE_RADIUS_M = EARTH_RADIUS + 38_500;
 
 /**
  * How far off the entry may be before the coast home has to be corrected. The CMC steers these
- * misses out: entryGuidance.test.ts flies to the ship from entries at least this far off.
+ * misses out: entryGuidance.sim.test.ts flies to the ship from entries at least this far off.
  */
 const ENTRY_LEEWAY = { flightPathDeg: 0.3, downrangeM: 200_000, crossrangeM: 30_000 };
 

@@ -2,6 +2,7 @@
 
 import type { CrewTask, DskyKey, EntryPad, GroundMessage, ManeuverPad, Vec3 } from "../contracts";
 import {
+  ascentPadKeys,
   entryPadKeys,
   ignitionTimeKeys,
   injectionPadKeys,
@@ -24,6 +25,9 @@ export const P61_LEAD_SEC = 420;
 export const P62_LEAD_SEC = 300;
 /** Pause between the end of the uplink and the crew's first key for powered descent (s). */
 export const AFTER_UPLINK_SEC = 2.0;
+/** When the crew loads P12 from the ascent PAD, before liftoff (s), and the latest useful time (s). */
+export const ASCENT_PAD_LEAD_SEC = 1_200;
+export const ASCENT_PAD_LATEST_SEC = 90;
 
 /** How long the gyros take to torque the platform by these angles (s). */
 export const platformTurnSec = (torqueDeg: Vec3): number =>
@@ -87,6 +91,15 @@ function tasksFor(message: GroundMessage, nowSec: number): CrewTask[] {
           message.selectP63Sec,
           message.tIgnSec - P63_MIN_LEAD_SEC,
           SELECT_P63_KEYS
+        ),
+      ];
+    case "ASCENT_PAD":
+      return [
+        task(
+          "KEY_ASCENT",
+          message.liftoffSec - ASCENT_PAD_LEAD_SEC,
+          message.liftoffSec - ASCENT_PAD_LATEST_SEC,
+          ascentPadKeys(message)
         ),
       ];
     case "ENTRY_PAD":

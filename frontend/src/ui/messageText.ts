@@ -49,6 +49,10 @@ export const TASK_TEXT: Readonly<Record<CrewTaskId, { title: string; why: string
     title: "Start the landing program",
     why: "Program 63 turns Eagle and lights the engine at the time you keyed in.",
   },
+  KEY_ASCENT: {
+    title: "Key in the liftoff PAD",
+    why: "Loads the liftoff time and target orbit into program 12. Before liftoff, stage Eagle, arm the ascent engine, and press PRO when V99 flashes.",
+  },
   KEY_ENTRY: {
     title: "Key in the entry angles",
     why: "These are the angles to separate at. Program 61 then prepares the entry.",
@@ -219,13 +223,16 @@ export function describeMessage(message: GroundMessage): MessageText {
 
 /** What happens at the moment a message is about. */
 export const eventLabel = (message: GroundMessage): string =>
-  message.kind === "ENTRY_PAD" ? "Separation" : "Ignition";
+  message.kind === "ENTRY_PAD"
+    ? "Separation"
+    : message.kind === "ASCENT_PAD"
+      ? "Liftoff"
+      : "Ignition";
 
 export const WAIT_TEXT: Readonly<Record<AwaitedMessage, string>> = {
   FINAL_PAD:
     "Do not key this in yet. Eagle goes behind the Moon first. A final PAD, and the data for its computer, follow when it comes back into sight of the Earth.",
-  DATA_LOADING:
-    "Wait, and leave the keys alone. Eagle's computer is taking in its position and landing site by radio.",
+  DATA_LOADING: "Wait, and leave the keys alone. Eagle's computer is taking in data by radio.",
 };
 
 /** Seconds that an engine may take to light, or a switch to be thrown, after its time. */

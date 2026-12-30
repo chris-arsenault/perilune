@@ -11,6 +11,7 @@ export type CrewTaskId =
   | "KEY_BURN"
   | "KEY_IGNITION_TIME"
   | "SELECT_P63"
+  | "KEY_ASCENT"
   | "KEY_ENTRY"
   | "SELECT_P62"
   | "SEPARATE";

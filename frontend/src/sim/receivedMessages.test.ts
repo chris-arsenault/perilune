@@ -196,6 +196,47 @@ describe("following the keys", () => {
     expect(at(received)).toMatchObject({ keysPressed: 0, wrongKey: null });
   });
 
+  it("tracks the ascent PAD and Columbia's uplink through liftoff", () => {
+    const received = new ReceivedMessages();
+    const ascentPad = {
+      kind: "ASCENT_PAD",
+      liftoffSec: 448_000,
+      horizontalMps: 1_687,
+      radialMps: 9.8,
+      csiSec: 451_600,
+      tpiSec: 458_900,
+    } as const;
+    const columbiaUplink = {
+      kind: "COLUMBIA_UPLINK",
+      stateVector: {
+        tSec: 444_400,
+        posM: [1_840_000, 0, 0],
+        velMps: [0, 1_630, 0],
+      },
+    } as const;
+    received.receive(columbiaUplink, 444_400);
+    received.receive(ascentPad, 444_400);
+    expect(received.view[0]).toMatchObject({ fate: "LOADING" });
+    expect(received.view[1]).toMatchObject({
+      fate: "OPEN",
+      eventSec: 448_000,
+      controlMode: "PGNS_AUTO",
+      waitingFor: "DATA_LOADING",
+      tasks: [],
+    });
+    received.columbiaData(true, 444_420);
+    expect(received.view[0]).toMatchObject({ fate: "TAKEN" });
+    expect(received.view[1]).toMatchObject({ fate: "OPEN", waitingFor: null });
+    expect(received.view[1].tasks.map((t) => t.id)).toEqual(["KEY_ASCENT"]);
+    received.actedOn("ASCENT");
+    expect(received.view[1]).toMatchObject({ fate: "DONE", tasks: [] });
+
+    const refused = new ReceivedMessages();
+    refused.receive(columbiaUplink, 444_400);
+    refused.columbiaData(false, 444_420);
+    expect(refused.view[0]).toMatchObject({ fate: "REFUSED" });
+  });
+
   it("knows what was done before a checkpoint", () => {
     const received = new ReceivedMessages();
     received.haveAboard(flightPlanPad("TLI"), 0, ["KEY_INJECTION"]);

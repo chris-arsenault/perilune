@@ -10,8 +10,23 @@ import type {
   OperationMode,
   SimCommand,
 } from "../contracts";
-import { entryPadKeys, ignitionTimeKeys, injectionPadKeys, maneuverPadKeys } from "../crew";
-import { platformTorqueKeys, SELECT_P62_KEYS, SELECT_P63_KEYS } from "../crew";
+import {
+  ascentPadKeys,
+  coellipticKeys,
+  entryPadKeys,
+  ignitionTimeKeys,
+  injectionPadKeys,
+  maneuverPadKeys,
+  platformTorqueKeys,
+  SELECT_P20_KEYS,
+  SELECT_P33_KEYS,
+  SELECT_P34_KEYS,
+  SELECT_P35_KEYS,
+  SELECT_P41_KEYS,
+  SELECT_P62_KEYS,
+  SELECT_P63_KEYS,
+  SELECT_P68_KEYS,
+} from "../crew";
 import { flightPlanPad } from "../mission-control";
 import { ReceivedMessages } from "../sim/receivedMessages";
 import { UnifiedMissionSimulation } from "../sim/unifiedMissionSimulation";
@@ -207,19 +222,67 @@ describe("what each line of keys means", () => {
   });
 
   it("leaves no line without a meaning, and loses no key", () => {
+    const ascent = {
+      kind: "ASCENT_PAD",
+      liftoffSec: 448_000,
+      horizontalMps: 1_687,
+      radialMps: 9.8,
+      csiSec: 451_600,
+      tpiSec: 458_900,
+    } as const;
     const entry = { gimbalDeg: [0, 150, 0] } as unknown as Parameters<typeof entryPadKeys>[0];
     for (const keys of [
       injectionPadKeys(burn),
       platformTorqueKeys([-1.5, 0, 40]),
       ignitionTimeKeys(368_000),
+      ascentPadKeys(ascent),
+      coellipticKeys(ascent),
       entryPadKeys(entry),
+      SELECT_P20_KEYS,
+      SELECT_P33_KEYS,
+      SELECT_P34_KEYS,
+      SELECT_P35_KEYS,
+      SELECT_P41_KEYS,
       SELECT_P62_KEYS,
       SELECT_P63_KEYS,
+      SELECT_P68_KEYS,
     ]) {
       expect(meanings(keys)).not.toContain("");
       expect(keyLines(keys).flatMap((l) => l.keys)).toHaveLength(keys.length);
     }
     expect(meanings(platformTorqueKeys([-1.5, 0, 40]))[1]).toBe("about X −1.500°");
+  });
+
+  it("shows the lunar liftoff PAD with Liftoff countdown and P12 key guide once Columbia's uplink is in", () => {
+    const received = new ReceivedMessages();
+    const ascentPad = {
+      kind: "ASCENT_PAD",
+      liftoffSec: 448_000,
+      horizontalMps: 1_687,
+      radialMps: 9.8,
+      csiSec: 451_600,
+      tpiSec: 458_900,
+    } as const;
+    received.receive(
+      {
+        kind: "COLUMBIA_UPLINK",
+        stateVector: {
+          tSec: 444_400,
+          posM: [1_840_000, 0, 0],
+          velMps: [0, 1_630, 0],
+        },
+      },
+      444_400
+    );
+    received.receive(ascentPad, 444_400);
+    show(at(444_405, received));
+    expect(find("message-current")?.textContent).toContain("LUNAR LIFTOFF PAD");
+    expect(find("message-countdown")?.textContent).toContain("Liftoff");
+    expect(find("message-wait")?.textContent).toContain("taking in data by radio");
+    received.columbiaData(true, 444_420);
+    show(at(447_000, received));
+    expect(find("task-KEY_ASCENT")?.textContent).toContain("Key in the liftoff PAD");
+    expect(find("message-keys")?.textContent).toContain("start program 12");
   });
 });
 

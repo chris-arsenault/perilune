@@ -30,6 +30,9 @@ function subject(message: GroundMessage): string {
     case "DESCENT_PAD":
     case "NO_DESCENT":
       return "DESCENT";
+    case "ASCENT_PAD":
+    case "NO_ASCENT":
+      return "ASCENT";
     default:
       return message.kind;
   }
@@ -38,6 +41,7 @@ function subject(message: GroundMessage): string {
 /** The moment a message is about (s). */
 function eventSec(message: GroundMessage): number | null {
   if ("tIgnSec" in message) return message.tIgnSec;
+  if (message.kind === "ASCENT_PAD") return message.liftoffSec;
   return message.kind === "ENTRY_PAD" ? message.tSeparationSec : null;
 }
 
@@ -52,7 +56,9 @@ function registerStart(keys: readonly DskyKey[], index: number): number | null {
 
 /** The computers turn the ship, and Eagle's lights the engine, only with the switch on AUTO. */
 function neededControlMode(message: GroundMessage): ControlMode | null {
-  return ["MANEUVER_PAD", "DESCENT_PAD", "ENTRY_PAD"].includes(message.kind) ? "PGNS_AUTO" : null;
+  return ["MANEUVER_PAD", "DESCENT_PAD", "ASCENT_PAD", "ENTRY_PAD"].includes(message.kind)
+    ? "PGNS_AUTO"
+    : null;
 }
 
 /** Follow one more key. One out of place spoils the entry it is in, which begins again at `VERB`. */
@@ -77,6 +83,7 @@ function followKey(task: CrewTask, key: DskyKey): CrewTask {
 export class ReceivedMessages {
   #messages: readonly ReceivedMessageView[] = [];
   #eagleWaitsFor: AwaitedMessage | null = null;
+  #columbiaWaitsFor: AwaitedMessage | null = null;
 
   /** Oldest first. The same array until something changes. */
   public get view(): readonly ReceivedMessageView[] {
@@ -94,17 +101,29 @@ export class ReceivedMessages {
       this.#add(message, nowSec, [], "LOADING");
       this.#eagleWaitsFor = "DATA_LOADING";
       this.#planDescent(nowSec);
+    } else if (message.kind === "COLUMBIA_UPLINK") {
+      this.#add(message, nowSec, [], "LOADING");
+      this.#columbiaWaitsFor = "DATA_LOADING";
+      this.#planAscent(nowSec);
     } else {
       this.#add(message, nowSec, crewTasks(message, nowSec));
       if (message.kind === "DESCENT_PAD") this.#planDescent(nowSec);
+      if (message.kind === "ASCENT_PAD") this.#planAscent(nowSec);
     }
   }
 
-  /** Eagle's computer has finished with the uplink. It is seen to have the data, or not. */
+  /** Eagle's computer has finished with the descent uplink. It is seen to have the data, or not. */
   public eagleData(taken: boolean, nowSec: number): void {
     this.#close("LGC_UPLINK", taken ? "TAKEN" : "REFUSED");
     this.#eagleWaitsFor = null;
     this.#planDescent(nowSec);
+  }
+
+  /** Eagle's computer has finished with Columbia's state vector uplink. */
+  public columbiaData(taken: boolean, nowSec: number): void {
+    this.#close("COLUMBIA_UPLINK", taken ? "TAKEN" : "REFUSED");
+    this.#columbiaWaitsFor = null;
+    this.#planAscent(nowSec);
   }
 
   /** This was aboard when the flight began, with these tasks already behind the crew. */
@@ -140,7 +159,7 @@ export class ReceivedMessages {
   }
 
   /** The engine lit for this, or the modules are apart. */
-  public actedOn(about: BurnId | "DESCENT" | "ENTRY_PAD"): void {
+  public actedOn(about: BurnId | "DESCENT" | "ASCENT" | "ENTRY_PAD"): void {
     this.#close(about, "DONE");
   }
 
@@ -150,6 +169,16 @@ export class ReceivedMessages {
       if (m.fate !== "OPEN" || m.message.kind !== "DESCENT_PAD") return m;
       if (m.message.stateVectorLater) return { ...m, waitingFor: "FINAL_PAD", tasks: [] };
       const waitingFor = this.#eagleWaitsFor;
+      const tasks = waitingFor ? [] : crewTasks(m.message, nowSec);
+      return { ...m, waitingFor, tasks };
+    });
+  }
+
+  /** Wait until Columbia's state vector has gone in before offering P12 keys. */
+  #planAscent(nowSec: number): void {
+    this.#messages = this.#messages.map((m) => {
+      if (m.fate !== "OPEN" || m.message.kind !== "ASCENT_PAD") return m;
+      const waitingFor = this.#columbiaWaitsFor;
       const tasks = waitingFor ? [] : crewTasks(m.message, nowSec);
       return { ...m, waitingFor, tasks };
     });

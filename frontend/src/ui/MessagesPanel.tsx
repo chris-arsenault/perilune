@@ -181,7 +181,9 @@ function CurrentMessage({
       )}
       {toDo && !next && !message.waitingFor && message.tasks.every((t) => t.done) && (
         <p className="obs-msg-note" data-testid="message-waiting">
-          Everything is keyed in. The computer does the rest at its time.
+          {message.message.kind === "ASCENT_PAD"
+            ? "Everything is keyed in. Before liftoff, stage Eagle, arm the ascent engine, and press PRO when V99 flashes."
+            : "Everything is keyed in. The computer does the rest at its time."}
         </p>
       )}
     </section>
@@ -190,6 +192,7 @@ function CurrentMessage({
 
 /** What goes wrong when the mode switch is left somewhere else. */
 function withoutAuto({ message }: ReceivedMessageView): string {
+  if (message.kind === "ASCENT_PAD") return "may not steer Eagle during ascent";
   const eagle =
     message.kind === "DESCENT_PAD" || (message.kind === "MANEUVER_PAD" && message.burn === "DOI");
   if (eagle) return "will not turn Eagle or light its engine";

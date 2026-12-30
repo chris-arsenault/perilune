@@ -110,6 +110,7 @@ import {
   TEI_REENTRY_SPLASHDOWN_STAGE,
   ZERO_VEC3,
   type AgcRomImage,
+  type AscentPad,
   type AscentScenarioPreset,
   type CelestialBodyId,
   type CislunarEngineId,
@@ -777,6 +778,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** Waiting for Eagle's LGC to finish clocking in and committing its descent uplink. */
   private eagleUplinkPending = false;
   private eagleUplinkIdleSec: number | null = null;
+  private columbiaUplinkPending = false;
+  private columbiaUplinkIdleSec: number | null = null;
   /** When the crew has finished keying in the descent ignition time, once they have started. */
   private descentPadKeyedSec: number | null = null;
   /** P63 was running in orbit when last seen, on its way to ignition. */
@@ -979,6 +982,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.eagleUplink = new UplinkReceiver();
     this.eagleUplinkPending = false;
     this.eagleUplinkIdleSec = null;
+    this.columbiaUplinkPending = false;
+    this.columbiaUplinkIdleSec = null;
     this.descentPadKeyedSec = null;
     this.awaitingPdi = false;
     this.eagleInP63 = false;
@@ -1006,6 +1011,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         if (message.kind === "LGC_UPLINK") {
           this.eagleUplinkPending = true;
           this.eagleUplinkIdleSec = null;
+        } else {
+          this.columbiaUplinkPending = true;
+          this.columbiaUplinkIdleSec = null;
         }
       }
       if (message.kind === "CMC_STATE_UPLINK") {
@@ -1018,7 +1026,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   /** A PAD that is aboard when a checkpoint begins, with these tasks behind the crew. */
-  private haveAboard(pad: ManeuverPad | EntryPad, tSec: number, ...done: CrewTaskId[]): void {
+  private haveAboard(
+    pad: ManeuverPad | EntryPad | AscentPad,
+    tSec: number,
+    ...done: CrewTaskId[]
+  ): void {
     this.crewPads.copy(pad);
     this.received.haveAboard(pad, tSec, done);
   }
@@ -4228,7 +4240,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     };
     // Read up before the checkpoint, except where the crew is still waiting for it
     if (preset !== "ASCENT_FULL") {
-      this.crewPads.copy(checkpoint.pad);
+      if (preset === "ASCENT_LIFTOFF") {
+        this.haveAboard(checkpoint.pad, checkpoint.missionTimeSec, "KEY_ASCENT");
+      } else {
+        this.crewPads.copy(checkpoint.pad);
+      }
       this.missionControl.trackAscentReady();
     }
     const start = loadAscentCheckpoint(this.descentComputer, checkpoint);
@@ -4340,6 +4356,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       massKg,
       leg.flight.eagle.state.positionEciM
     );
+    if (this.columbiaUplinkPending && !this.eagleUplink.busy) {
+      if (this.descentComputer.readDescentPreparation().hasColumbiaState) {
+        this.columbiaUplinkPending = false;
+        this.columbiaUplinkIdleSec = null;
+        this.received.columbiaData(true, leg.missionTimeSec);
+      } else {
+        this.columbiaUplinkIdleSec ??= leg.missionTimeSec;
+        if (leg.missionTimeSec - this.columbiaUplinkIdleSec >= 4) {
+          this.columbiaUplinkPending = false;
+          this.columbiaUplinkIdleSec = null;
+          this.received.columbiaData(false, leg.missionTimeSec);
+        }
+      }
+    }
+    if (leg.flight.eagle.state.aps.ignited || leg.inOrbit) this.received.actedOn("ASCENT");
     if (!leg.docked) return;
     // The crew stays docked until Mission Control has answered about the way home.
     this.dockedHoldElapsedSec += dtSec;

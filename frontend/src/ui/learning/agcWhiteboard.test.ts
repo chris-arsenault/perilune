@@ -131,7 +131,7 @@ function makeMinimalAgc(overrides?: Partial<AgcSnapshot>): AgcSnapshot {
     currentLocation: null,
     execLoadPct: 54,
     coreSetsUsed: 4,
-    coreSetsMax: 7,
+    coreSetsMax: 8,
     vacUsed: 2,
     vacMax: 5,
     restartCount: 0,
@@ -341,8 +341,8 @@ function makeAlarm1202Snapshot(): ObservatorySnapshot {
     agc: makeMinimalAgc({
       currentRoutine: "BAILOUT",
       execLoadPct: 98,
-      coreSetsUsed: 7,
-      coreSetsMax: 7,
+      coreSetsUsed: 8,
+      coreSetsMax: 8,
       vacUsed: 4,
       vacMax: 5,
       restartCount: 2,
@@ -616,6 +616,131 @@ describe("Module 02 AGC Live Telemetry Bindings", () => {
     expect(cislunarRes.patches.pipe_houston?.subtitle).toContain("Signal Blocked Behind Moon");
     expect(cislunarRes.patches.pipe_radio?.subtitle).toContain("FAR-SIDE LOS BLACKOUT");
     expect(cislunarRes.patches.live_boundaries_note?.name).toContain("FAR-SIDE LOS BLACKOUT");
+    expect(cislunarRes.patches.pipe_fsw?.subtitle).toContain("Colossus 249");
+    expect(cislunarRes.patches.agc_live_banner?.name).toContain("ACTIVE: CMC");
+  });
+
+  it("shows Eagle LGC (Luminary 099) and live DPS throttle during CISLUNAR_LOI LM_UNDOCKING and DOI_BURN", () => {
+    const baseCislunar: CislunarTelemetry = {
+      stackConfig: "CSM_FREE_TDE",
+      activeEngine: "NONE",
+      engineIgnited: false,
+      engineThrustN: 0,
+      engineIspSec: 0,
+      gimbalPitchRad: 0,
+      gimbalYawRad: 0,
+      s4bPropellantKg: 0,
+      s4bPropellantInitialKg: 69_700,
+      spsPropellantKg: 7_500,
+      spsPropellantInitialKg: 18_100,
+      smRcsPropellantKg: 480,
+      dominantBody: "MOON",
+      earthDistanceM: 384_400_000,
+      earthAltitudeM: 378_029_000,
+      earthSpeedMps: 1_050,
+      moonPositionEciM: [384_400_000, 0, 0],
+      moonVelocityEciMps: [0, 1_022, 0],
+      moonDistanceM: 1_847_400,
+      moonAltitudeM: 110_000,
+      moonRelativeSpeedMps: 1_629,
+      lunarPeriluneAltM: 15_240,
+      timeToPeriluneSec: 3_400,
+      losBehindMoon: false,
+      slaPanelsDeployed: true,
+      lmDocked: false,
+      dockingRangeM: 420,
+      dockingClosureMps: 0.4,
+      vgoMps: 18.2,
+      burnDurationSec: 30,
+      ptcRollActive: false,
+      coastIntegratorActive: false,
+    };
+
+    const doiVehicle = makeMinimalVehicle();
+    const doiSnap = makeSnapshot({
+      stage: CISLUNAR_LOI_STAGE,
+      phase: "DOI_BURN",
+      cislunar: baseCislunar,
+      vehicle: {
+        ...doiVehicle,
+        dps: {
+          ...doiVehicle.dps,
+          ignited: true,
+          throttleCmd: 0.4,
+          throttleActual: 0.4,
+          thrustN: 18_000,
+        },
+      },
+      agc: makeMinimalAgc({
+        currentRoutine: "P40DOI",
+        dsky: { ...makeMinimalAgc().dsky, prog: "40", verb: "06", noun: "40" },
+      }),
+      mission: {
+        continuousMission: true,
+        activeLeg: "CISLUNAR",
+        missionElapsedSec: 365_000,
+        handoffCount: 1,
+        tliWindowSec: 9_856,
+        mcc2DeltaVMps: 4.1,
+        doiWindowSec: 365_000,
+        ascentWindowSec: null,
+        teiWindowSec: null,
+        propellants: {
+          s1cPropKg: 0,
+          s2PropKg: 0,
+          s4bPropKg: 0,
+          spsPropKg: 7_500,
+          smRcsPropKg: 480,
+          lmDpsFuelKg: 3_100,
+          lmDpsOxKg: 4_960,
+          lmApsPropKg: 2_320,
+          lmRcsPropKg: 280,
+          lmGearDeployFrac: 1,
+          lmUndocked: true,
+        },
+      },
+      received: [
+        {
+          id: "pad-doi",
+          message: {
+            kind: "MANEUVER_PAD",
+            burn: "DOI",
+            tIgnSec: 365_000,
+            deltaVMps: 23,
+            directionEci: [1, 0, 0],
+            burnSec: 30,
+            gimbalDeg: [0, 0, 0],
+            onTarget: true,
+          },
+          receivedSec: 362_000,
+          fate: "OPEN",
+          eventSec: 365_000,
+          controlMode: "PGNS_AUTO",
+          waitingFor: null,
+          tasks: [],
+        },
+      ],
+    });
+
+    const doiRes = buildAgcWhiteboardPatches(doiSnap);
+    expect(doiRes.patches.agc_live_banner?.name).toContain("ACTIVE: LGC");
+    expect(doiRes.patches.pipe_fsw?.subtitle).toContain("Luminary 099");
+    expect(doiRes.patches.core_live_ledger?.name).toContain("LGC (LM-5 Eagle)");
+    expect(doiRes.patches.pipe_actuators?.subtitle).toContain("Throttle 40%");
+    expect(doiRes.patches.pipe_houston?.subtitle).toContain("1 Open PAD");
+
+    const undockSnap = makeSnapshot({
+      ...doiSnap,
+      phase: "LM_UNDOCKING",
+      vehicle: {
+        ...doiVehicle,
+        dps: { ...doiVehicle.dps, ignited: false, throttleCmd: 0, throttleActual: 0, thrustN: 0 },
+      },
+    });
+    const undockRes = buildAgcWhiteboardPatches(undockSnap);
+    expect(undockRes.patches.agc_live_banner?.name).toContain("ACTIVE: LGC");
+    expect(undockRes.patches.pipe_fsw?.subtitle).toContain("Luminary 099");
+    expect(undockRes.patches.pipe_actuators?.subtitle).toContain("Throttle 0%");
   });
 
   it("emits EXEC OVERLOAD (never ALARM CLEAR) when execLoadPct >= 85 with null alarmCode", () => {
@@ -670,7 +795,8 @@ describe("Module 02 AGC Live Telemetry Bindings", () => {
 });
 
 describe("Module 02 AGC Executive & DAP Phase-Plane Mini-Lab Engine", () => {
-  it("keeps Nominal P63 below alarm thresholds with all jobs running", () => {
+  it("keeps Nominal P63 below alarm thresholds with all jobs running and uses 8 Core Sets max", () => {
+    expect(AGC_CORE_SETS_MAX).toBe(8);
     const res = evaluateAgcExecLoad(AGC_EXEC_PRESET_NOMINAL_P63);
     expect(res.alarmCode).toBe("NONE");
     expect(res.bailoutTriggered).toBe(false);

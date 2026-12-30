@@ -37,7 +37,7 @@ export const REENTRY_BASE_SUBTITLES: Readonly<Record<ReentrySequenceId, string>>
   ent_sm_jet: "P62 · Expose AVCOAT Shield",
   ent_ei: "400,000 ft / 121.9 km · 11.0 km/s",
   ent_skip: "γ > -5.3° · Skip-Out to Space",
-  ent_plasma: "L/D 0.30 · ~2,750 K · S-Band Blackout",
+  ent_plasma: "L/D 0.30 · ~2,700 K · S-Band Blackout",
   ent_steep: "γ < -7.7° · >12 G Overload",
   ent_drogue: "24,000 ft · 2× Conical Ribbon",
   ent_mains: "10,000 ft · 3× Ringsail",

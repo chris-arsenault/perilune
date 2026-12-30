@@ -67,7 +67,7 @@ frame agc_core_frame "LIVE AGC CORE, HARDWARE COUNTERS & EXECUTIVE MONITOR" blue
   // Left Column: 5 Live Architectural Subsystems + Interrupt Vector Reference
   node core_regs "CPU Registers & Timing" / "A 000000 · L 00000 · Q 000000 · Z 04000 · 0 MCT" core_block at 80,624 size 570,110
   node core_counters "Cycle-Stealing Hardware Counters" / "PIPA X/Y/Z · CDU X/Y/Z · TIME1–6 · RNRAD" core_block at 80,754 size 570,110
-  node core_exec "Executive & WAITLIST Scheduler" / "Priority Jobs · 7 Core Sets · 5 VACs · BAILOUT Ready" core_block at 80,884 size 570,110
+  node core_exec "Executive & WAITLIST Scheduler" / "Priority Jobs · 8 Core Sets · 5 VACs · BAILOUT Ready" core_block at 80,884 size 570,110
   node core_dsky "DSKY Display & Keypad (Ch 0o10–0o15)" / "PROG 63 · VERB 06 · NOUN 68 · ALARMS CLEAR" core_block at 80,1014 size 570,110
   node core_dap_state "Digital Autopilot & RCS (Ch 0o05–0o06)" / "Deadband 0.3° · Pitch +0.0° · Jets COAST" core_block at 80,1144 size 570,110
 
@@ -87,8 +87,8 @@ frame agc_core_frame "LIVE AGC CORE, HARDWARE COUNTERS & EXECUTIVE MONITOR" blue
   node lbl_exec_load "EXEC CPU LOAD" gauge_label at 680,664 size 180,38
   node bar_exec_load "EXEC 18% · NOMINAL" bar_emerald at 872,664 size 360,38
 
-  node lbl_core_sets "CORE SETS (MAX 7)" gauge_label at 680,720 size 180,38
-  node bar_core_sets "CORE SETS 2/7 · 29%" bar_cyan at 872,720 size 360,38
+  node lbl_core_sets "CORE SETS (MAX 8)" gauge_label at 680,720 size 180,38
+  node bar_core_sets "CORE SETS 2/8 · 25%" bar_cyan at 872,720 size 360,38
 
   node lbl_vac_slots "VAC SLOTS (MAX 5)" gauge_label at 680,776 size 180,38
   node bar_vac_slots "VAC SLOTS 1/5 · 20%" bar_amber at 872,776 size 360,38
@@ -172,12 +172,12 @@ During Apollo 11's Powered Descent (P63/P64), the Rendezvous Radar power switch 
 
   node alarm_1202_recovery """
 ### Priority BAILOUT Restart Saved the Landing
-- **Alarm 1202 (Core Sets Full):** All **7 Executive Core Sets** saturated (Alarm **1201** = all **5 VAC** vector areas full).
+- **Alarm 1202 (Core Sets Full):** All **8 Executive Core Sets** saturated (Alarm **1201** = all **5 VAC** vector areas full).
 - **Graceful Shedding, Not a Crash:** Hal Laning's priority Executive fired a **~10 ms BAILOUT software restart**, flushing low-priority DSKY display jobs while preserving high-priority **P63/P64 guidance, `SERVICER`, and the 100 ms DAP**!
 - **Flight Director Call ("GO on 1202"):** Jack Garman & Steve Bales knew intermittent 1202s proved the restart protection was working.
 """ concept_body at 1944,1224 size 544,320
 
-  node live_1202_note "LIVE EXECUTIVE STATUS · CPU Load: 18% · Core Sets: 2/7 · VACs: 1/5 · BAILOUT Restarts: 0 · Alarm: CLEAR" live_note at 1372,1564 size 1116,108
+  node live_1202_note "LIVE EXECUTIVE STATUS · CPU Load: 18% · Core Sets: 2/8 · VACs: 1/5 · BAILOUT Restarts: 0 · Alarm: CLEAR" live_note at 1372,1564 size 1116,108
 }
 
 // Concept 4: Digital Autopilot Phase Plane

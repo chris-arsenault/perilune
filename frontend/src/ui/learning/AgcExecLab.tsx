@@ -2,9 +2,11 @@ import { useId, useMemo, useState } from "react";
 import type { ObservatorySnapshot } from "../../contracts";
 import { formatSigned, safeFinite } from "../format";
 import {
+  AGC_CORE_SETS_MAX,
   AGC_EXEC_PRESET_1202,
   AGC_EXEC_PRESET_NOMINAL_P63,
   AGC_EXEC_SLIDER_BOUNDS,
+  AGC_VAC_SLOTS_MAX,
   DAP_DEFAULT_K1_SEC,
   DAP_DEFAULT_K2_SEC2_PER_DEG,
   DAP_PHASE_SLIDER_BOUNDS,
@@ -254,7 +256,8 @@ export function AgcExecLab({ snapshot }: AgcExecLabProps) {
         <>
           <div className="wb-lab-intro">
             <div className="wb-lab-formula">
-              7 Core Sets → 1202 · 5 VACs → 1201 · BAILOUT ~10 ms
+              {AGC_CORE_SETS_MAX} Core Sets → 1202 · {AGC_VAC_SLOTS_MAX} VACs → 1201 · BAILOUT ~10
+              ms
             </div>
             <p className="wb-lab-caption">
               Inject Rendezvous Radar cycle-stealing pulses on top of P63/P64 descent guidance to
@@ -424,12 +427,16 @@ export function AgcExecLab({ snapshot }: AgcExecLabProps) {
 
             <div className="wb-bar-item">
               <div className="wb-bar-meta">
-                <span>Core Sets ({execResult.coreSetsUsed}/7)</span>
-                <span className="wb-mono">{execResult.coreSetsUsed > 7 ? "OVERFLOW!" : "OK"}</span>
+                <span>
+                  Core Sets ({execResult.coreSetsUsed}/{execResult.coreSetsMax})
+                </span>
+                <span className="wb-mono">
+                  {execResult.coreSetsUsed > execResult.coreSetsMax ? "OVERFLOW!" : "OK"}
+                </span>
               </div>
               <div className="wb-bar-track">
                 <div
-                  className={`wb-bar-fill ${execResult.coreSetsUsed > 7 ? "is-amber" : "is-cyan"}`}
+                  className={`wb-bar-fill ${execResult.coreSetsUsed > execResult.coreSetsMax ? "is-amber" : "is-cyan"}`}
                   style={{ width: `${coreBarWidthPct}%` }}
                 />
               </div>
@@ -437,7 +444,9 @@ export function AgcExecLab({ snapshot }: AgcExecLabProps) {
 
             <div className="wb-bar-item">
               <div className="wb-bar-meta">
-                <span>VAC Areas ({execResult.vacUsed}/5)</span>
+                <span>
+                  VAC Areas ({execResult.vacUsed}/{execResult.vacMax})
+                </span>
                 <span className="wb-mono">
                   {execResult.alarmCode === "1201" ? "OVERFLOW!" : "OK"}
                 </span>

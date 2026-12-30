@@ -14,7 +14,7 @@ import { safeFinite } from "../format";
 // ---------------------------------------------------------------------------
 
 /** Luminary 099 operational Executive Core Set capacity before Alarm 1202 overflow. */
-export const AGC_CORE_SETS_MAX = 7;
+export const AGC_CORE_SETS_MAX = 8;
 
 /** Luminary 099 Vector Accumulator (VAC) area capacity before Alarm 1201 overflow. */
 export const AGC_VAC_SLOTS_MAX = 5;
@@ -170,7 +170,7 @@ function clamp(value: number, min: number, max: number): number {
 // ---------------------------------------------------------------------------
 
 /**
- * Simulate Luminary 099's Executive resource pools (7 Core Sets + 5 VAC areas)
+ * Simulate Luminary 099's Executive resource pools (8 Core Sets + 5 VAC areas)
  * and BAILOUT priority-restart job survival under arbitrary CPU load mixes.
  */
 export function evaluateAgcExecLoad(input: AgcExecSimInput): AgcExecSimResult {
@@ -193,8 +193,8 @@ export function evaluateAgcExecLoad(input: AgcExecSimInput): AgcExecSimResult {
   const totalLoadPct = Math.round(rr + guidance + bg);
 
   // Core Set demand increases with guidance jobs, background displays, and RR cycle-steal stalls
-  const rawCoreDemand = guidance / 16 + bg / 15 + rr / 7.5;
-  let coreSetsUsed = Math.max(1, Math.min(8, Math.ceil(rawCoreDemand)));
+  const rawCoreDemand = guidance / 14 + bg / 13 + rr / 6.5;
+  let coreSetsUsed = Math.max(1, Math.min(AGC_CORE_SETS_MAX + 1, Math.ceil(rawCoreDemand)));
 
   // Vector Accumulator (VAC) demand is driven primarily by heavy guidance/radar vector math
   const rawVacDemand = Math.max(1, Math.ceil((guidance - 10) / 13.5 + (rr >= 18 ? 0.5 : 0)));
@@ -203,14 +203,15 @@ export function evaluateAgcExecLoad(input: AgcExecSimInput): AgcExecSimResult {
 
   let alarmCode: AgcExecAlarmCode = "NONE";
   if (coreSetsUsed > AGC_CORE_SETS_MAX || totalLoadPct >= 100) {
-    coreSetsUsed = 8;
+    coreSetsUsed = AGC_CORE_SETS_MAX + 1;
     alarmCode = "1202";
   } else if (vacOverflow) {
     alarmCode = "1201";
   }
 
   const bailoutTriggered = alarmCode !== "NONE";
-  const warningHighLoad = !bailoutTriggered && (totalLoadPct >= 85 || coreSetsUsed >= 6);
+  const warningHighLoad =
+    !bailoutTriggered && (totalLoadPct >= 85 || coreSetsUsed >= AGC_CORE_SETS_MAX - 1);
   const postRestartLoadPct = Math.round(guidance + rr);
 
   const alarmLabel =
@@ -282,7 +283,7 @@ export function evaluateAgcExecLoad(input: AgcExecSimInput): AgcExecSimResult {
       verdictDetail = `Even after BAILOUT sheds low-priority DSKY/telemetry jobs (${bg}%), critical guidance (${guidance}%) plus RR SLEW cycle-stealing (${rr}%) still exceeds 100% CPU (${postRestartLoadPct}%). Continuous non-recovering 1202 alarms trigger Mission Control's ABORT call.`;
     } else {
       verdictTitle = `ALARM 1202 · BAILOUT RESTART — GO TO LAND (${postRestartLoadPct}% POST-SHED)`;
-      verdictDetail = `All 7 Executive Core Sets saturated at ${totalLoadPct}% CPU (${rr}% stolen by RR SLEW pulses). Luminary triggers a ~10 ms BAILOUT restart, shedding low-priority DSKY/telemetry jobs (${bg}%) so P63/P64 guidance, SERVICER, and the 100 ms DAP survive intact.`;
+      verdictDetail = `All ${AGC_CORE_SETS_MAX} Executive Core Sets saturated at ${totalLoadPct}% CPU (${rr}% stolen by RR SLEW pulses). Luminary triggers a ~10 ms BAILOUT restart, shedding low-priority DSKY/telemetry jobs (${bg}%) so P63/P64 guidance, SERVICER, and the 100 ms DAP survive intact.`;
     }
   } else if (alarmCode === "1201") {
     if (postRestartLoadPct >= 100) {
@@ -290,14 +291,14 @@ export function evaluateAgcExecLoad(input: AgcExecSimInput): AgcExecSimResult {
       verdictDetail = `Even after shedding background displays (${bg}%), vector guidance and cycle-stealing demand stays at ${postRestartLoadPct}% CPU, risking continuous BAILOUT restarts.`;
     } else {
       verdictTitle = `ALARM 1201 · VAC OVERFLOW — BAILOUT RECOVERY (${postRestartLoadPct}% POST-SHED)`;
-      verdictDetail = `All 5 Vector Accumulator (VAC) areas saturated under ${guidance}% guidance vector math. BAILOUT flushes low-priority jobs and resumes critical guidance & DAP control.`;
+      verdictDetail = `All ${AGC_VAC_SLOTS_MAX} Vector Accumulator (VAC) areas saturated under ${guidance}% guidance vector math. BAILOUT flushes low-priority jobs and resumes critical guidance & DAP control.`;
     }
   } else if (warningHighLoad) {
     verdictTitle = `HIGH EXECUTIVE LOAD (${totalLoadPct}%) · LOW MARGIN`;
-    verdictDetail = `Executive is holding at ${coreSetsUsed}/7 Core Sets and ${vacUsed}/5 VACs with no BAILOUT yet, but any extra counter pulse burst (such as RR in SLEW) will trip Alarm 1202.`;
+    verdictDetail = `Executive is holding at ${coreSetsUsed}/${AGC_CORE_SETS_MAX} Core Sets and ${vacUsed}/${AGC_VAC_SLOTS_MAX} VACs with no BAILOUT yet, but any extra counter pulse burst (such as RR in SLEW) will trip Alarm 1202.`;
   } else {
     verdictTitle = `NOMINAL EXECUTIVE MARGIN (${totalLoadPct}% CPU)`;
-    verdictDetail = `All priority flight guidance, DAP, and DSKY display monitors fit comfortably inside ${coreSetsUsed}/7 Core Sets and ${vacUsed}/5 VAC areas.`;
+    verdictDetail = `All priority flight guidance, DAP, and DSKY display monitors fit comfortably inside ${coreSetsUsed}/${AGC_CORE_SETS_MAX} Core Sets and ${vacUsed}/${AGC_VAC_SLOTS_MAX} VAC areas.`;
   }
 
   return {

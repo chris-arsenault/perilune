@@ -51,7 +51,7 @@ export const RENDEZVOUS_BASE_SUBTITLES: Readonly<Record<RendezvousTrackId, strin
   orb_cdh: "Lock Δh = 27.8 km Coelliptic",
   orb_phase: "Lower = Faster! Overtake Below",
   orb_tpi: "26.6° LOS Elevation · 130° Transfer",
-  orb_tpf: "Match Speed · Station-Keep",
+  orb_tpf: "Midcourse Trims · Manual Braking",
   orb_dock: "Latch Capture · Sample Transfer",
 };
 

@@ -31,7 +31,7 @@ export const TPI_TARGET_ELEVATION_DEG = LM_ASCENT_SPEC.tpiElevationDeg;
 /** Acceptance band around 26.6° where the TPI optical/radar window is considered OPEN (deg). */
 export const TPI_WINDOW_TOLERANCE_DEG = 1.5;
 
-/** Nominal Apollo 11 orbital transfer arc from P34 TPI to P35 TPF braking (deg). */
+/** Nominal Apollo 11 orbital transfer arc from P34 TPI to TPF braking (deg). */
 export const TPI_TRANSFER_ARC_DEG = 130;
 
 /** Slider bounds & step sizes for the Coelliptic Phasing Lab. */
@@ -100,7 +100,7 @@ export interface RendezvousPhasingLabResult {
   readonly transferTimeMin: number;
   /** P34 TPI initial intercept burn magnitude across 130° arc (m / s). */
   readonly tpiBurnDeltaVMps: number;
-  /** P35 TPF terminal braking burn magnitude at intercept (m / s). */
+  /** Crew-flown Terminal Phase Finalization (TPF) braking burn magnitude at intercept (m / s). */
   readonly tpfBurnDeltaVMps: number;
   /** Combined 130° Lambert transfer Δv (`tpiBurnDeltaVMps + tpfBurnDeltaVMps`, m / s). */
   readonly transferDeltaVMps: number;
@@ -330,7 +330,7 @@ export function computeRendezvousPhasingLab(
   // Plain-English explanation
   let explanation: string;
   if (tpiWindowOpen) {
-    explanation = `TPI WINDOW OPEN! Columbia sits at ${losElevationDeg.toFixed(1)}° above Eagle's local horizontal (${slantRangeKm.toFixed(1)} km slant range). Fire P34 TPI (${tpiDvMps.toFixed(1)} m/s) to intercept Columbia 130° (~${transferTimeMin.toFixed(0)} min) downrange, then brake ${tpfDvMps.toFixed(1)} m/s at P35 TPF.`;
+    explanation = `TPI WINDOW OPEN! Columbia sits at ${losElevationDeg.toFixed(1)}° above Eagle's local horizontal (${slantRangeKm.toFixed(1)} km slant range). Fire P34 TPI via P41 RCS (${tpiDvMps.toFixed(1)} m/s) to intercept Columbia 130° (~${transferTimeMin.toFixed(0)} min) downrange, trim with P35 midcourse corrections (TPM), then hand-fly ${tpfDvMps.toFixed(1)} m/s TPF braking.`;
   } else if (tpiStatus === "PASSED") {
     explanation =
       csmPhaseAheadDeg < 0

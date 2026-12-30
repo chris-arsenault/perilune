@@ -45,7 +45,7 @@ export const PIPE_BASE_SUBTITLES: Readonly<Record<AgcPipelineId, string>> = {
 export const CORE_BASE_SUBTITLES: Readonly<Record<AgcCoreBlockId, string>> = {
   core_regs: "A 000000 · L 00000 · Q 000000 · Z 04000 · 0 MCT",
   core_counters: "PIPA X/Y/Z · CDU X/Y/Z · TIME1–6 · RNRAD",
-  core_exec: "Priority Jobs · 7 Core Sets · 5 VACs · BAILOUT Ready",
+  core_exec: "Priority Jobs · 8 Core Sets · 5 VACs · BAILOUT Ready",
   core_dsky: "PROG 63 · VERB 06 · NOUN 68 · ALARMS CLEAR",
   core_dap_state: "Deadband 0.3° · Pitch +0.0° · Jets COAST",
 };
@@ -240,12 +240,22 @@ export function buildAgcResourceBarPatch(
 
 type ActiveComputerKind = "LVDC" | "CMC" | "LGC";
 
+function isFreeFlyingLmCislunar(snapshot: ObservatorySnapshot): boolean {
+  return (
+    snapshot.stage.id === "CISLUNAR_LOI" &&
+    (Boolean(snapshot.mission?.propellants.lmUndocked) ||
+      snapshot.phase === "LM_UNDOCKING" ||
+      snapshot.phase === "DOI_BURN")
+  );
+}
+
 function resolveActiveComputer(snapshot: ObservatorySnapshot): ActiveComputerKind {
   if (snapshot.lvdc?.authority === "LVDC_PRIMARY") {
     return "LVDC";
   }
   if (
     snapshot.stage.id === "POWERED_DESCENT" ||
+    isFreeFlyingLmCislunar(snapshot) ||
     (snapshot.stage.id === "LUNAR_ASCENT_RENDEZVOUS" &&
       snapshot.phase !== "DOCKED_LUNAR_ORBIT" &&
       snapshot.phase !== "LM_JETTISON")
@@ -312,7 +322,7 @@ function buildNullAgcBindings(): WhiteboardModuleBindingResult {
   };
 
   patches.bar_exec_load = buildAgcResourceBarPatch(0.18, "EXEC 18% · NOMINAL", "18%", "emerald");
-  patches.bar_core_sets = buildAgcResourceBarPatch(2 / 7, "CORE SETS 2/7 · 29%", "29%", "cyan");
+  patches.bar_core_sets = buildAgcResourceBarPatch(2 / 8, "CORE SETS 2/8 · 25%", "25%", "cyan");
   patches.bar_vac_slots = buildAgcResourceBarPatch(1 / 5, "VAC SLOTS 1/5 · 20%", "20%", "amber");
 
   patches.core_live_ledger = {
@@ -341,7 +351,7 @@ function buildNullAgcBindings(): WhiteboardModuleBindingResult {
     look: LOOK_NOTE_NOMINAL,
   };
   patches.live_1202_note = {
-    name: "LIVE EXECUTIVE STATUS · CPU Load: 18% · Core Sets: 2/7 · VACs: 1/5 · BAILOUT Restarts: 0 · Alarm: CLEAR",
+    name: "LIVE EXECUTIVE STATUS · CPU Load: 18% · Core Sets: 2/8 · VACs: 1/5 · BAILOUT Restarts: 0 · Alarm: CLEAR",
     look: LOOK_NOTE_NOMINAL,
   };
   patches.live_dap_note = {
@@ -379,7 +389,7 @@ export function buildAgcWhiteboardPatches(
   // Executive & Alarm metrics
   const execLoadPct = Math.max(0, safeFinite(agc.execLoadPct, 0));
   const execPctInt = Math.round(execLoadPct);
-  const coreSetsMax = Math.max(1, Math.round(safeFinite(agc.coreSetsMax, 7)));
+  const coreSetsMax = Math.max(1, Math.round(safeFinite(agc.coreSetsMax, 8)));
   const coreSetsUsed = Math.max(0, Math.round(safeFinite(agc.coreSetsUsed, 0)));
   const vacMax = Math.max(1, Math.round(safeFinite(agc.vacMax, 5)));
   const vacUsed = Math.max(0, Math.round(safeFinite(agc.vacUsed, 0)));
@@ -430,6 +440,7 @@ export function buildAgcWhiteboardPatches(
     dap.pitch.current.firing !== 0 || dap.roll.current.firing !== 0 || dap.yaw.current.firing !== 0;
   const pyJetsWord = safeFinite(agc.channels.values[AgcChannelIds.CHAN_PYJETS] ?? 0, 0);
   const rollJetsWord = safeFinite(agc.channels.values[AgcChannelIds.CHAN_ROLLJETS] ?? 0, 0);
+  const freeFlyingLm = isFreeFlyingLmCislunar(snapshot);
   const activeThrottleFrac =
     snapshot.launch !== undefined
       ? snapshot.launch.engineThrustN > 0
@@ -438,7 +449,9 @@ export function buildAgcWhiteboardPatches(
       : snapshot.cislunar !== undefined
         ? snapshot.cislunar.engineIgnited
           ? 1
-          : 0
+          : snapshot.vehicle.dps.ignited || freeFlyingLm
+            ? safeFinite(snapshot.vehicle.dps.throttleActual, 0)
+            : 0
         : snapshot.reentry !== undefined
           ? snapshot.reentry.spsIgnited
             ? 1
@@ -450,6 +463,17 @@ export function buildAgcWhiteboardPatches(
             : safeFinite(snapshot.vehicle.dps.throttleActual, 0);
   const throttlePct = Math.round(clamp01(activeThrottleFrac) * 100);
 
+  // Mission Control PAD / UPRUPT messages received aboard
+  const receivedCount = snapshot.received?.length ?? 0;
+  const openMessagesCount =
+    snapshot.received?.filter((msg) => msg.fate === "OPEN" || msg.fate === "LOADING").length ?? 0;
+  const houstonNominalSubtitle =
+    receivedCount === 0
+      ? PIPE_BASE_SUBTITLES.pipe_houston
+      : openMessagesCount > 0
+        ? `${openMessagesCount} Open PAD${openMessagesCount === 1 ? "" : "s"} (${receivedCount} Rcvd) · Never Flies Craft`
+        : `${receivedCount} PAD${receivedCount === 1 ? "" : "s"} Rcvd · Never Flies Craft`;
+
   // ---- Pipeline Blocks (EVERY pipe_* ALWAYS gets a defined subtitle!) ----
   patches.pipe_houston = {
     look: inLos ? LOOK_PIPE_STANDBY : LOOK_PIPE_NOMINAL,
@@ -457,7 +481,7 @@ export function buildAgcWhiteboardPatches(
       ? "Plasma Sheath Blackout · Waiting AOS"
       : isLunarLos
         ? "Signal Blocked Behind Moon · Waiting AOS"
-        : PIPE_BASE_SUBTITLES.pipe_houston,
+        : houstonNominalSubtitle,
   };
   patches.pipe_radio = {
     look: inLos

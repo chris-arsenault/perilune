@@ -547,7 +547,7 @@ describe("Module 03 — buildRendezvousWhiteboardPatches", () => {
     ["Ascent P33 CDH Burn", makeAscentSnapshot("CDH_BURN")],
     ["Ascent Coelliptic Catch-Up", makeAscentSnapshot("ASCENT_ORBIT", { csmElevationDeg: 18.0 })],
     ["Ascent P34 TPI Burn", makeAscentSnapshot("TPI_BURN")],
-    ["Ascent P35 TPF Braking", makeAscentSnapshot("TPF_BRAKING")],
+    ["Ascent P35 TPM / Crew TPF Braking", makeAscentSnapshot("TPF_BRAKING")],
     ["Ascent Hard Docked", makeAscentSnapshot("DOCKED_LUNAR_ORBIT")],
     [
       "Return Transearth Coast",

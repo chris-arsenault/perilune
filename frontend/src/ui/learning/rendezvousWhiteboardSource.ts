@@ -100,7 +100,7 @@ export const RENDEZVOUS_BLOCK_ANCHORS: Readonly<Record<RendezvousTrackId, Sequen
   },
   orb_tpf: {
     id: "orb_tpf",
-    label: "P35 TPF",
+    label: "P35 TPM / TPF",
     x: 2336,
     y: 374,
     width: 376,
@@ -159,8 +159,9 @@ export const RENDEZVOUS_WHITEBOARD_SLIDES: readonly WhiteboardSlideMeta[] = [
     id: "slide_orb_tpi",
     deck: "walkthrough",
     number: 4,
-    title: "4 · 26.6° TPI Trigger, 130° Lambert Transfer & TPF",
-    subtitle: "Optical 26.6° elevation cue, 130° orbital intercept arc, braking, and hard dock",
+    title: "4 · 26.6° TPI Trigger, P35 TPM & Crew TPF Braking",
+    subtitle:
+      "Optical 26.6° cue, P34/P35 + P41 RCS burns on the 130° arc, and crew-flown braking & dock",
     focusIds: ["orb_tpi", "orb_tpf", "orb_dock", "topic_lambert", "topic_coelliptic"],
     recommendedLab: "rendezvous-phasing",
   },
@@ -226,7 +227,7 @@ export const RENDEZVOUS_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = 
     summary:
       "Fires near first apolune (~87 km) to raise Eagle's perilune and dial in the catch-up rate.",
     detail:
-      "Left untouched, Eagle's 18.3 km perilune is too eccentric for uniform coelliptic tracking. P32 CSI applies a horizontal RCS impulse near apolune to raise perilune toward ~82 km and set up constant altitude separation half an orbit later.",
+      "Left untouched, Eagle's 18.3 km perilune is too eccentric for uniform coelliptic tracking. P32 CSI computes a horizontal impulse near apolune — executed as a P41 RCS burn after crew V99/PRO confirmation — to raise perilune toward ~82 km and set up constant altitude separation half an orbit later.",
     keyTakeaway:
       "CSI raises the low side of the orbit so Eagle can circularize at the exact coelliptic Δh.",
     relatedIds: ["orb_p12", "orb_cdh", "topic_coelliptic"],
@@ -241,7 +242,7 @@ export const RENDEZVOUS_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = 
     summary:
       "Matches apsidal lines and locks Eagle into a concentric orbit Δh = 27.8 km below Columbia.",
     detail:
-      "Executed half an orbit after CSI, P33 CDH aligns Eagle's orbital shape with Columbia's so the altitude difference Δh remains constant (~15 nmi / 27.8 km) all the way around the Moon.",
+      "Computed half an orbit after CSI and executed via a P41 RCS burn after crew V99/PRO, P33 CDH aligns Eagle's orbital shape with Columbia's so the altitude difference Δh remains constant (~15 nmi / 27.8 km) all the way around the Moon.",
     keyTakeaway:
       "Coelliptic flight guarantees a constant closing rate and a predictable 26.6° TPI trigger.",
     relatedIds: ["orb_csi", "orb_phase", "topic_coelliptic"],
@@ -271,7 +272,7 @@ export const RENDEZVOUS_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = 
     summary:
       "When Columbia hits 26.6° elevation, Eagle fires ~7.4 m/s onto a 130° Lambert intercept arc.",
     detail:
-      "Because 26.6° ≈ arctan(1/2), the geometry is simple enough to verify visually through the Crewman Optical Alignment Sight (COAS). P34 solves Lambert's boundary-value problem to intercept Columbia 130° (~43 minutes) downrange.",
+      "Because 26.6° ≈ arctan(1/2), the geometry is simple enough to verify visually through the Crewman Optical Alignment Sight (COAS). P34 solves Lambert's boundary-value problem to intercept Columbia 130° (~43 minutes) downrange, and P41 executes the ~7.4 m/s RCS burn after crew V99/PRO.",
     keyTakeaway:
       "TPI converts coelliptic catch-up into a precision 130° transfer arc ending right beside Columbia.",
     relatedIds: ["orb_phase", "orb_tpf", "topic_coelliptic", "topic_lambert"],
@@ -280,15 +281,15 @@ export const RENDEZVOUS_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = 
   },
   {
     id: "orb_tpf",
-    title: "P35 Terminal Phase Finalization (TPF Braking)",
-    shortLabel: "P35 TPF",
+    title: "P35 Midcourse Corrections (TPM) & Crew TPF Braking",
+    shortLabel: "P35 TPM / TPF",
     category: "maneuver",
     summary:
-      "Brakes ~10 m/s along the line of sight to null relative velocity and station-keep beside Columbia.",
+      "P35 computes midcourse trims (TPM) executed by P41 RCS burns; crew hand-fly final TPF braking to station-keep.",
     detail:
-      "Arriving at Columbia's altitude after the 130° Lambert transfer, Eagle is still moving slightly differently from Columbia. P35 TPF and manual RCS braking step down closing speed smoothly until both vehicles hover in formation.",
+      "Along the 130° Lambert transfer, P35 computes small Midcourse Corrections (TPM) executed by P41 RCS burns after crew V99/PRO confirmation. Arriving at Columbia's altitude, the crew takes over on the hand controllers for Terminal Phase Finalization (TPF) braking (~10 m/s) to null relative velocity and hover in formation.",
     keyTakeaway:
-      "Rendezvous means matching both position AND velocity — arriving fast without braking means flying right past.",
+      "P35 handles midcourse trims via P41, while crew hand controllers execute final TPF braking so Eagle matches both position AND velocity.",
     relatedIds: ["orb_tpi", "orb_dock", "topic_lambert"],
     recommendedSlideId: "slide_orb_tpi",
     recommendedLab: "rendezvous-phasing",
@@ -395,7 +396,7 @@ export const RENDEZVOUS_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = 
     summary:
       "P34 solves the 2-point 130° Lambert transfer; gravity turns pitch horizontal early to beat gravity loss.",
     detail:
-      "Both powered ascent and orbital intercept bend with gravity rather than fighting it head-on. Gravity turns tilt early into horizontal orbital speed, while Lambert's solver computes the exact conic arc linking Eagle at TPI to Columbia 130° ahead.",
+      "Both powered ascent and orbital intercept bend with gravity rather than fighting it head-on. Gravity turns tilt early into horizontal orbital speed, while P34 (TPI) and P35 (midcourse TPM) compute conic transfers executed by P41 RCS burns after V99/PRO before crew-flown TPF braking and docking.",
     keyTakeaway:
       "Orbit is mostly sideways velocity — and intercepting another orbiting ship means aiming along a curved conic arc.",
     relatedIds: ["orb_p12", "orb_tpi", "orb_tpf"],

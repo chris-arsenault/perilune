@@ -181,7 +181,7 @@ export const AGC_WHITEBOARD_SLIDES: readonly WhiteboardSlideMeta[] = [
     number: 4,
     title: "4 · 1202 Executive Overflow & Priority BAILOUT Recovery",
     subtitle:
-      "Why Rendezvous Radar cycle-stealing filled 7 Core Sets — and how BAILOUT kept Eagle landing",
+      "Why Rendezvous Radar cycle-stealing filled 8 Core Sets — and how BAILOUT kept Eagle landing",
     focusIds: [
       "agc_core_frame",
       "core_exec",
@@ -225,7 +225,7 @@ export const AGC_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     summary:
       "Tracks Apollo via MSFN S-Band Doppler/range and computes burn PADs — but never flies the spacecraft directly.",
     detail:
-      "Houston's Real-Time Computer Complex (IBM System/360 mainframes) fits orbital state vectors from global tracking antennas and prepares maneuver PADs. Flight controllers voice-read targets or uplink state vectors, while all closed-loop steering remains strictly onboard.",
+      "Houston's Real-Time Computer Complex (IBM System/360 mainframes) fits orbital state vectors from global tracking antennas and sends maneuver PADs and digital UPRUPT state-vector uplinks (visible in the cockpit MESSAGES panel). Flight controllers voice-read PADs or uplink state vectors while all closed-loop steering remains strictly onboard.",
     keyTakeaway:
       "Houston is the strategic navigator and telemetry watchtower, never a remote joystick.",
     relatedIds: ["pipe_radio", "pipe_crew", "topic_boundaries"],
@@ -239,7 +239,7 @@ export const AGC_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     summary:
       "Carries voice, tracking range/Doppler, 51.2 kbps downlink telemetry, and crew-gated UPRUPT commands across 384,400 km.",
     detail:
-      "At lunar distance, radio waves take ~1.28 seconds each way (~2.56 s round trip) and drop completely during lunar far-side passes (LOI and TEI). Ground commands can only enter the AGC when the crew switches UP-TLM to ACCEPT.",
+      "At lunar distance, radio waves take ~1.28 seconds each way (~2.56 s round trip) and drop completely during lunar far-side passes (LOI and TEI) and reentry plasma blackout. Mission Control PADs arrive in the MESSAGES panel after light delay, and digital UPRUPT uplinks enter the AGC only when the crew enables UP-TLM ACCEPT.",
     keyTakeaway:
       "Light-speed delay and far-side radio blackouts forced Apollo to fly genuinely autonomous onboard guidance.",
     relatedIds: ["pipe_houston", "pipe_crew", "topic_boundaries"],
@@ -384,7 +384,7 @@ export const AGC_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     shortLabel: "Executive",
     category: "hardware",
     summary:
-      "Preemptive priority queue with 7 Core Sets (1202 limit) and 5 VAC vector areas (1201 limit) plus BAILOUT restart.",
+      "Preemptive priority queue with 8 Core Sets (1202 limit) and 5 VAC vector areas (1201 limit) plus BAILOUT restart.",
     detail:
       "Longer guidance and display jobs run under the Executive using Core Sets (and VAC areas for vector math), while short time-critical tasks dispatch from WAITLIST via T3RUPT. Saturating Core Sets triggers Alarm 1202 and flushes low-priority jobs.",
     keyTakeaway:
@@ -461,7 +461,7 @@ export const AGC_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     shortLabel: "1202 Alarm",
     category: "concept",
     summary:
-      "Rendezvous Radar in SLEW stole ~13% CPU; saturating 7 Core Sets triggered BAILOUT recovery that saved Tranquility Base.",
+      "Rendezvous Radar in SLEW stole ~13% CPU; saturating 8 Core Sets triggered BAILOUT recovery that saved Tranquility Base.",
     detail:
       "When cycle-stealing counter increments pushed total load past 100%, the Executive ran out of Core Sets (1202) or VAC areas (1201). Its built-in ~10 ms BAILOUT restart dropped low-priority display monitors while preserving SERVICER, Klumpp guidance, and the 100 ms DAP.",
     keyTakeaway:

@@ -42,14 +42,14 @@ frame seq_frame "APOLLO 11 · UNSCALED MISSION SEQUENCE (195 HR CONTINUOUS)" blu
   node seq_tli "Trans-Lunar Injection" / "S-IVB J-2 Restart" seq_block at 774,270 size 200,84
   node seq_tde "TD&E" / "Flip, Dock & Extract LM" seq_block at 1002,270 size 200,84
   node seq_tlc "Translunar Coast" / "~3 days · PTC · MCC-2" seq_block at 1230,270 size 200,84
-  node seq_loi "Far-Side LOI" / "SPS Capture · 110 km" seq_block at 1458,270 size 200,84 jump
+  node seq_loi "Far-Side LOI-1 & LOI-2" / "SPS Capture & 110 km Circ" seq_block at 1458,270 size 200,84 jump
 
   // Parallel Lunar Orbit Rendezvous Split (Columns 7..10)
   node seq_csm_orbit "CSM-107 Columbia" / "Orbits Overhead · Solo · 110 km" seq_split_csm at 1880,200 size 520,84
   node seq_undock_doi "LM Undock & DOI" / "Legs Out · Drop Perilune" seq_split_lm at 1686,358 size 200,84
   node seq_pdi "Powered Descent" / "P63–P66 · Tranquility Base" seq_split_lm at 1914,358 size 200,84 jump
   node seq_surface "Lunar Surface Stay" / "Await Ascent Window" seq_split_lm at 2142,358 size 200,84
-  node seq_ascent_rndz "Lunar Ascent & Rendezvous" / "Stage! P12 · CSI/CDH/TPI/TPF" seq_split_lm at 2370,358 size 200,84
+  node seq_ascent_rndz "Lunar Ascent & Rendezvous" / "Stage! P12 · P32–P35/P41 · TPF" seq_split_lm at 2370,358 size 200,84
 
   // Rejoin & Earth Return Sequence (Columns 11..15)
   node seq_dock_jet "Hard Dock & LM Jettison" / "Transfer Samples · Drop Eagle" seq_block at 2598,270 size 200,84
@@ -221,7 +221,7 @@ Landing the entire **CSM-107 Columbia** (with its heavy heat shield and Earth-re
 
   node aero_explain """
 ### Why Returning Costs ~0 m/s Braking Fuel
-- **Moon Arrival (LOI ≈ 890 m/s):** The Moon has no atmosphere, so the SPS engine must burn tonnes of hypergolic fuel to slow into capture orbit.
+- **Moon Arrival (LOI-1 & LOI-2 ≈ 890 m/s):** The Moon has no atmosphere, so the SPS engine must burn tonnes of hypergolic fuel on the far side to capture into ellipse (LOI-1) and circularize at 110 km (LOI-2).
 - **Earth Arrival (11.0 km/s → 0):** Earth's atmosphere + CM-107's **2,700 K AVCOAT** ablative shield + **L/D 0.30** bank-angle steering dissipate 99.9% of return kinetic energy into plasma heat — **zero retro-rockets required!**
 """ concept_body at 3180,1224 size 548,320
 

@@ -41,7 +41,7 @@ frame rndz_seq_frame "APOLLO 11 · COELLIPTIC RENDEZVOUS PLAYBOOK (RETROGRADE LU
   node orb_cdh "P33 CDH Burn" / "Lock Δh = 27.8 km Coelliptic" orb_block at 992,374 size 376,92 jump
   node orb_phase "Coelliptic Catch-Up" / "Lower = Faster! Overtake Below" orb_block at 1440,374 size 376,92 jump
   node orb_tpi "P34 TPI Intercept" / "26.6° LOS Elevation · 130° Transfer" orb_block at 1888,374 size 376,92 jump
-  node orb_tpf "P35 TPF Braking" / "Match Speed · Station-Keep" orb_block at 2336,374 size 376,92
+  node orb_tpf "P35 TPM & TPF Braking" / "Midcourse Trims · Manual Braking" orb_block at 2336,374 size 376,92
   node orb_dock "Hard Dock" / "Latch Capture · Sample Transfer" orb_block at 2784,374 size 376,92
 
   // Sequence Flow Connectors
@@ -149,9 +149,9 @@ frame topic_lambert "LAMBERT INTERCEPT & GRAVITY TURNS" topic_frame at 1080,1160
 At **P34 TPI** (`26.6°` elevation), Eagle does not fly straight at Columbia — both ships are curving around the Moon.
 
 **Lambert's Problem** solves the exact elliptical transfer velocity from Eagle's position `r₁` to Columbia's future position `r₂` **130° downrange** (~43 min later):
-- **TPI Burn:** `~7.4 m/s` upward & prograde impulse
-- **Midcourse Trims:** Small RCS corrections along the arc
-- **P35 TPF Braking:** `~10.3 m/s` to match Columbia's velocity
+- **P34 TPI + P41 RCS Burn:** `~7.4 m/s` upward & prograde impulse (crew `V99`/`PRO`)
+- **P35 Midcourse Corrections (TPM):** Small `P41` RCS trims along the transfer arc
+- **Crew TPF Braking & Docking:** `~10.3 m/s` hand-flown braking to station-keep & dock
 """ concept_body at 1112,1224 size 496,444
 
   node gravity_turn_explain """
@@ -195,6 +195,6 @@ orb_ledger_frame.right ..> topic_soi.left "66,183 km SOI" ref_wire
 slide slide_orb_overview "1 · Full Orbital & Rendezvous Playbook Overview" deck walkthrough 1 at 0,0 size 3260,1740
 slide slide_orb_phasing "2 · The Phasing Paradox (Lower Orbit = Faster!)" deck walkthrough 2 at 1020,160 size 1160,980
 slide slide_orb_coelliptic "3 · Ascent, CSI, CDH & Constant Δh = 27.8 km" deck walkthrough 3 at 40,160 size 3220,980
-slide slide_orb_tpi "4 · 26.6° TPI Trigger, 130° Lambert Transfer & TPF" deck walkthrough 4 at 1040,160 size 2220,1580
+slide slide_orb_tpi "4 · 26.6° TPI Trigger, P35 TPM & Crew TPF Braking" deck walkthrough 4 at 1040,160 size 2220,1580
 slide slide_orb_soi "5 · 3-Body Earth–Moon Gravity & Lunar SOI" deck walkthrough 5 at 2140,1120 size 1120,620
 slide slide_orb_ledger "6 · Live Orbital Elements & Rendezvous Radar" deck walkthrough 6 at 20,540 size 1040,1200

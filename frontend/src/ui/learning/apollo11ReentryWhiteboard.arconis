@@ -40,7 +40,7 @@ frame ent_seq_frame "APOLLO 11 · EARTH RETURN & 2.4° ENTRY CORRIDOR SEQUENCE" 
 
   // Three-Way Entry Corridor Fork at Entry Interface
   node ent_skip "Too Shallow · Skip-Out" / "γ > -5.3° · Skip-Out to Space" seq_hazard at 1618,172 size 470,80
-  node ent_plasma "Hypersonic Plasma & Lifting Bank" / "L/D 0.30 · ~2,750 K · S-Band Blackout" seq_block at 1618,316 size 470,92 jump
+  node ent_plasma "Hypersonic Plasma & Lifting Bank" / "L/D 0.30 · ~2,700 K · S-Band Blackout" seq_block at 1618,316 size 470,92 jump
   node ent_steep "Too Steep · G-Load Wall" / "γ < -7.7° · >12 G Overload" seq_hazard at 1618,452 size 470,80
 
   // Post-Plasma Earth Landing System & Pacific Recovery
@@ -187,7 +187,7 @@ frame topic_els "S-BAND PLASMA BLACKOUT & EARTH LANDING SYSTEM" topic_frame at 2
 ### Why Radio Dies in Hypersonic Plasma
 Above **15 W/cm²** stagnation heat flux, air behind the detached bow shock dissociates and ionizes into a dense envelope of free electrons around CM-107.
 
-- The plasma's electron cutoff frequency exceeds Apollo's **2.2 GHz S-band** carrier, blocking voice and telemetry with Houston for **~3–4 minutes** across peak heating (~2,750 K).
+- The plasma's electron cutoff frequency exceeds Apollo's **2.2 GHz S-band** carrier, blocking voice and telemetry with Houston for **~3–4 minutes** across peak heating (~2,700 K).
 - Below **~Mach 10**, the sheath cools and recombines, restoring S-band lock cleanly before parachute deployment.
 """ concept_body at 2612,1284 size 548,332
 
@@ -197,7 +197,7 @@ Deploying giant main chutes at supersonic speed would shred them instantly, so t
 
 - **24,000 ft (7.3 km):** Forward apex cover jettisons; **2× 5.0 m conical ribbon drogues** stabilize the capsule and brake it to subsonic speed.
 - **10,000 ft (3.0 km):** **3× 25.4 m Ringsail main chutes** open **reefed** first to limit G-shock, then disreef to full canopy.
-- **Splashdown:** Gentle **~8.5 m/s** ocean contact near **USS Hornet CV-12** (`13°19' N, 169°09' W`).
+- **Splashdown:** Gentle **~9.0 m/s** ocean contact near **USS Hornet CV-12** (`13°19' N, 169°09' W`).
 """ concept_body at 3184,1284 size 544,332
 
   node live_els_note "LIVE BLACKOUT & ELS · S-Band Link: NOMINAL · Drogues: STOWED (24k ft) · Mains: STOWED (10k ft) · Splashdown: PENDING" live_note at 2612,1636 size 1116,96

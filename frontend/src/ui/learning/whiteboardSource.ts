@@ -243,7 +243,7 @@ export const WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     category: "sequence",
     summary: "Five F-1 engines generate 33.85 MN to lift 2,948 tonnes off Kennedy Space Center.",
     detail:
-      "Saturn V SA-506 burns 2,149 tonnes of RP-1 kerosene and liquid oxygen in 161.6 seconds. Its liftoff thrust-to-weight ratio is just 1.17, climbing slowly off the tower before pitching downrange along a 72° launch azimuth.",
+      "Rolled out from the Vehicle Assembly Building (VAB) on the Crawler-Transporter to KSC LC-39A, Saturn V SA-506 ignites five F-1 engines over the water-sound deluge trench while four articulated hold-down clamps hold 33.85 MN of thrust until release. Umbilical swing arms and Tail Service Masts retract as the 2,948-tonne rocket (TWR 1.17) burns 2,149 tonnes of RP-1/LOX in 161.6 seconds before pitching downrange along a 72° azimuth.",
     keyTakeaway:
       "Nearly three-quarters of the entire rocket's liftoff mass is burned in the first 2.7 minutes.",
     relatedIds: ["veh_s1c", "bar_s1c", "topic_deltav"],
@@ -299,9 +299,10 @@ export const WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     title: "Transposition, Docking & Extraction (TD&E)",
     shortLabel: "TD&E",
     category: "sequence",
-    summary: "CSM-107 separates, flips 180°, docks with LM-5 inside the SLA, and pulls Eagle free.",
+    summary:
+      "Crew throws CSM/LV SEP, flies 180° flip and hand-flown P20 docking into LM-5, then throws SIVB/LM SEP to extract Eagle.",
     detail:
-      "During launch, fragile LM-5 Eagle rode tucked inside the tapered Spacecraft-LM Adapter (SLA) beneath the CSM. After TLI, four SLA panels hinge open, Columbia turns around, docks nose-to-nose with Eagle, and extracts it from the spent S-IVB.",
+      "During launch, fragile LM-5 Eagle rode tucked inside the tapered Spacecraft-LM Adapter (SLA) beneath the CSM. After TLI, the crew throws the guarded CSM/LV SEP switch, aligns under P20, and hand-flies attitude and translation controllers to dock probe-to-drogue with Eagle before throwing SIVB/LM SEP to extract it from the spent S-IVB.",
     keyTakeaway:
       "The S-IVB is now empty dead weight and is left behind on a solar/lunar-flyby trajectory.",
     relatedIds: ["veh_s4b", "veh_sm", "veh_lm_ascent", "veh_lm_descent"],
@@ -324,13 +325,13 @@ export const WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
   },
   {
     id: "seq_loi",
-    title: "Far-Side Lunar Orbit Insertion (LOI)",
-    shortLabel: "Far-Side LOI",
+    title: "Far-Side Lunar Orbit Insertion (LOI-1 & LOI-2)",
+    shortLabel: "LOI-1 & LOI-2",
     category: "sequence",
     summary:
-      "Out of radio contact behind the Moon, SPS fires retrograde (~890 m/s) to capture into 110 km orbit.",
+      "Out of radio contact behind the Moon, SPS fires LOI-1 (~890 m/s) for capture and LOI-2 two orbits later to circularize at 110 km.",
     detail:
-      "Because the Moon has no atmosphere to brake against, CSM-107's AJ10-137 SPS must fire against the direction of travel near closest approach on the lunar far side. Without this burn, Apollo would swing around the Moon and fall back toward Earth.",
+      "Because the Moon has no atmosphere to brake against, CSM-107's AJ10-137 SPS fires retrograde on the lunar far side (LOI-1) to capture into a ~110 × 313 km ellipse, then executes a shorter circularization burn (LOI-2) two revolutions later into the ~110 km lunar orbit.",
     keyTakeaway:
       "Capture at an airless world requires burning tonnes of propulsive Δv; Earth reentry will be free.",
     relatedIds: ["veh_sm", "bar_sps", "topic_lor_aero"],
@@ -402,9 +403,9 @@ export const WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     shortLabel: "Ascent & Rndz",
     category: "sequence",
     summary:
-      "Pyro bolts sever the Descent Stage; RS-18 APS fires P12 to orbit, then CSI/CDH/TPI/TPF close on Columbia.",
+      "Crew throws ABORT STAGE & ENG ARM ASC; RS-18 APS fires P12 to orbit, then P32–P35/P41 RCS burns and hand-flown TPF braking close on Columbia.",
     detail:
-      "Leaving the 2.0-tonne Descent Stage behind as a launchpad, the 4.7-tonne Ascent Stage climbs to 18.3 × 87 km orbit on a single non-throttleable hypergolic engine. Four precision RCS maneuvers (CSI, CDH, TPI at 26.6° elevation, TPF braking) bring Eagle gently to Columbia's docking probe.",
+      "Throwing the guarded ABORT STAGE and ENG ARM ASC switches severs the 2.0-tonne Descent Stage as a launchpad and arms the 4.7-tonne Ascent Stage's non-throttleable RS-18 APS to climb to 18.3 × 87 km orbit under P12. Luminary computes P32 CSI, P33 CDH, P34 TPI (at 26.6° elevation), and P35 midcourse corrections (TPM) — executed via P41 RCS burns after crew V99/PRO — before the crew hand-flies final TPF braking and docking.",
     keyTakeaway:
       "Shedding the Descent Stage on the Moon slashes the Δv mass needed to climb back to orbit.",
     relatedIds: ["veh_lm_ascent", "bar_lm_aps", "veh_lm_descent", "topic_lor_aero"],
@@ -463,7 +464,7 @@ export const WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     summary:
       "Service Module separates; CM-107's 2,700 K AVCOAT shield brakes from 11 km/s for ~0 m/s fuel.",
     detail:
-      "Just before Entry Interface (121.9 km), the Service Module is jettisoned, leaving only the 5.5-tonne Command Module. Its offset center of gravity generates L/D ≈ 0.30 lift, steered by rolling the capsule with 12 CM-RCS jets while the ablative shield dissipates massive kinetic energy into glowing plasma.",
+      "Just before Entry Interface (121.9 km) under P62, the crew throws the guarded CM/SM SEP switch to jettison the Service Module, leaving only the 5.5-tonne Command Module. Its offset center of gravity generates L/D ≈ 0.30 lift, steered by rolling the capsule with 12 CM-RCS jets while the ablative shield dissipates massive kinetic energy into glowing plasma.",
     keyTakeaway:
       "Earth's atmosphere provides ~11 km/s of braking Δv completely free of rocket propellant.",
     relatedIds: ["veh_cm", "veh_sm", "topic_lor_aero"],
@@ -477,7 +478,7 @@ export const WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     summary:
       "Two drogue chutes (7.3 km) and three 25.4 m Ringsail mains (3.0 km) set Columbia down near USS Hornet.",
     detail:
-      "After hypersonic deceleration drops CM-107 to subsonic speed, two ribbon drogues stabilize the capsule before three huge Ringsail main chutes slow vertical impact to ~9 m/s in the Pacific Recovery Zone — completing a 195-hour voyage with 0.19% of liftoff mass.",
+      "After hypersonic deceleration drops CM-107 to subsonic speed, two ribbon drogues stabilize the capsule before three huge Ringsail main chutes slow vertical impact to ~9.0 m/s in the Pacific Recovery Zone — completing a 195-hour voyage with 0.19% of liftoff mass.",
     keyTakeaway:
       "From 2,948 tonnes on Pad 39A, only the 5.5-tonne Command Module returns to Earth.",
     relatedIds: ["veh_cm", "stack_frame", "topic_lor_aero"],

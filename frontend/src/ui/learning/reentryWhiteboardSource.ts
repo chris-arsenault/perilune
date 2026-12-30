@@ -237,9 +237,9 @@ export const REENTRY_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     shortLabel: "SM Jettison",
     category: "sequence",
     summary:
-      "Minutes before EI, CM-107 severs the Service Module and turns its blunt AVCOAT shield forward.",
+      "Under P62 minutes before EI, crew throws CM/SM SEP to sever the Service Module and turn CM-107's blunt AVCOAT shield forward.",
     detail:
-      "Once the final corridor trim is complete, pyrotechnic guillotines sever the umbilical and separate SM-107. CM-107 switches to internal entry batteries and its 12-jet CM-RCS rings, exposing the 3.91 m ablative heat shield.",
+      "Once P61 corridor prep is complete, the crew throws the guarded CM/SM SEP switch under P62 to fire the pyrotechnic umbilical guillotines and separate SM-107. CM-107 switches to internal entry batteries and its 12-jet CM-RCS rings, exposing the 3.91 m ablative heat shield.",
     keyTakeaway:
       "After SM jettison, CM-107 has no main engine left — only atmospheric drag and bank-angle lift.",
     relatedIds: ["ent_ei", "topic_energy", "ent_aero_card"],
@@ -282,9 +282,9 @@ export const REENTRY_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     shortLabel: "Hypersonic Plasma",
     category: "sequence",
     summary:
-      "Detached ~2,750 K bow shock burns off 60 MJ/kg while bank rolls steer toward USS Hornet.",
+      "Detached ~2,700 K bow shock burns off 60 MJ/kg while COLOSSUS-249 bank rolls steer toward USS Hornet.",
     detail:
-      "Between 75 km and 35 km altitude, CM-107 experiences ~6.5 G deceleration, ~300–450 W/cm² peak stagnation heating, and a 3–4 minute S-band radio blackout while CMC guidance modulates roll bank angle to hit the Pacific recovery point.",
+      "Between 75 km and 35 km altitude, CM-107 experiences ~6.5 G deceleration, ~300–450 W/cm² peak stagnation heating, and a 3–4 minute S-band radio blackout while COLOSSUS-249 flies P61–P65 and P67 in real Block II AGC opcodes (from its UPRUPT state vector, with no P66 ballistic phase) to modulate roll bank angle toward the Pacific recovery point.",
     keyTakeaway:
       "Blunt-body aerobraking converts 11 km/s of kinetic energy into heat in the air, not in the cabin.",
     relatedIds: ["topic_energy", "topic_lifting", "ent_thermal_card", "ent_aero_card"],
@@ -327,7 +327,7 @@ export const REENTRY_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     shortLabel: "Main Chutes",
     category: "hardware",
     summary:
-      "Three 25.4 m Ringsail canopies open reefed, then disreef to slow descent to ~8.5 m/s.",
+      "Three 25.4 m Ringsail canopies open reefed, then disreef to slow descent to ~9.0 m/s.",
     detail:
       "Pilot chutes extract three orange-and-white Ringsail mains with 1,220 m² combined effective drag area. Reefing lines restrict initial inflation for several seconds to prevent canopy shred and excessive opening shock.",
     keyTakeaway:
@@ -342,7 +342,7 @@ export const REENTRY_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     shortLabel: "Splashdown",
     category: "sequence",
     summary:
-      "CM-107 touches down at ~8.5 m/s near 13°19' N, 169°09' W in the Pacific Recovery Zone.",
+      "CM-107 touches down at ~9.0 m/s near 13°19' N, 169°09' W in the Pacific Recovery Zone.",
     detail:
       "At water impact, main chutes automatically disconnect to keep trade winds from dragging the capsule. Upright flotation bags right CM-107 as Navy frogmen and helicopters from USS Hornet CV-12 arrive.",
     keyTakeaway:
@@ -391,7 +391,7 @@ export const REENTRY_WHITEBOARD_CONCEPTS: readonly WhiteboardConceptMeta[] = [
     summary:
       "Monitors Mach number, dynamic pressure q, G-load/peak G, actual vs commanded bank angle, L/D, and CM-RCS.",
     detail:
-      "Shows how CMC entry guidance (P63–P67) commands capsule roll angle using the 12-jet CM-RCS system to modulate vertical lift L·cos(φ) and steer range all the way to chute deployment.",
+      "Shows how COLOSSUS-249 runs real Block II AGC opcodes through P61–P65 and P67 (using its UPRUPT state vector, with no P66 ballistic phase) to roll CM-107 with 12 CM-RCS jets, modulating vertical lift L·cos(φ) all the way to chute deployment.",
     keyTakeaway:
       "Roll bank angle is CM-107's only steering wheel during hypersonic entry — zero wings required.",
     relatedIds: ["bar_ent_gload", "bar_ent_chutes", "topic_lifting"],

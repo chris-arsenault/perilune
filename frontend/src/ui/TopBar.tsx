@@ -61,6 +61,7 @@ import {
   buildLaunchGLoadPopup,
   buildLaunchStageBadgePopup,
   buildLayersButtonPopup,
+  buildLearnButtonPopup,
   buildLvdcAuthorityPopup,
   buildOperationModePopup,
   buildOverlayItemPopup,
@@ -103,6 +104,7 @@ export interface TopBarProps {
   onSelectGraphicsPreset?: (preset: GraphicsPresetChoice) => void;
   onToggleLeftDock: () => void;
   onToggleRightDock: () => void;
+  onOpenLearn: () => void;
   onOpenHelp: () => void;
 }
 
@@ -234,6 +236,7 @@ export function TopBar({
   onSelectGraphicsPreset,
   onToggleLeftDock,
   onToggleRightDock,
+  onOpenLearn,
   onOpenHelp,
 }: TopBarProps) {
   const [openPopover, setOpenPopover] = useState<"layers" | "graphics" | null>(null);
@@ -842,6 +845,16 @@ export function TopBar({
             )}
           >
             CORE
+          </button>
+
+          <button
+            type="button"
+            className="obs-btn obs-btn--learn"
+            onClick={onOpenLearn}
+            data-testid="btn-learn"
+            {...explain("btn-learn", () => buildLearnButtonPopup(activeStage), "bottom")}
+          >
+            LEARN
           </button>
 
           <button

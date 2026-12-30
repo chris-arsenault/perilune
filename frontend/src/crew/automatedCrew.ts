@@ -63,6 +63,7 @@ export class AutomatedCrew {
     this.landingConfirmed = false;
     this.keyQueue = [];
     this.underway = [];
+    this.retyped = null;
     this.nextKeySec = missionTimeSec;
     this.lampSeenSec = null;
     this.alarmAnswered = false;
@@ -76,6 +77,7 @@ export class AutomatedCrew {
     this.pendingProcedures = [];
     this.keyQueue = [];
     this.underway = [];
+    this.retyped = null;
     this.nextKeySec = missionTimeSec;
     this.lampSeenSec = null;
     this.alarmAnswered = false;
@@ -91,6 +93,7 @@ export class AutomatedCrew {
     );
     this.keyQueue = [];
     this.underway = [];
+    this.retyped = null;
     this.nextKeySec = missionTimeSec;
     this.lampSeenSec = null;
     this.alarmAnswered = false;

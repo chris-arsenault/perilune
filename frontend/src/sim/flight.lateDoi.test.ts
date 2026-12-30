@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PDI_MAX_ALTITUDE_M, type DskyKey, type ManeuverPad } from "../contracts";
+import { MOON_RADIUS, PDI_MAX_ALTITUDE_M, type DskyKey, type ManeuverPad } from "../contracts";
 import { maneuverPadKeys, type PadBook } from "../crew";
 import { FSW_ERASABLE } from "../fsw";
 import type { LuminaryLgcHarness } from "./computerHarness";
@@ -92,6 +92,32 @@ describe("DOI keyed for another time than the PAD says", () => {
     },
     180_000
   );
+
+  it("lands though it climbs past the most that the LGC's altitude word can hold", () => {
+    const { sim, pad } = takeOver();
+    // Perilune is well behind the ignition point, so Eagle is climbing at 10 m/s there
+    press(sim, maneuverPadKeys({ ...pad, tIgnSec: pad.tIgnSec - 542, deltaVMps: 23.7 }));
+    flyWhile(sim, (t) => t < pad.tIgnSec - 400);
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    let highestM = 0;
+    const wordsUpHigh: number[] = [];
+    const { snap } = flyWhile(sim, (t) => {
+      const { mission, vehicle } = sim.getSnapshot();
+      if (mission!.activeLeg === "DESCENT") {
+        const [east, north, up] = vehicle.positionEnuM;
+        const heightM = Math.hypot(east, north, up + MOON_RADIUS) - MOON_RADIUS;
+        highestM = Math.max(highestM, heightM);
+        const word = insides(sim).descentComputer.cpu.memory.erasable[FSW_ERASABLE.NAV_ALT];
+        if (heightM > 16_000) wordsUpHigh.push(word);
+      }
+      const down = /LANDED|CRASHED/.test(vehicle.touchdownStatus);
+      return !down && t < pad.tIgnSec + 6_000;
+    });
+    expect(highestM).toBeGreaterThan(16_384 + 100);
+    expect(Math.max(...wordsUpHigh)).toBe(16_383);
+    expect(Math.min(...wordsUpHigh)).toBeGreaterThan(15_000); // It used to start again from 0
+    expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
+  }, 180_000);
 
   it("flies 200 s late, and is told that descent would start too high", () => {
     const { sim, pad } = takeOver();

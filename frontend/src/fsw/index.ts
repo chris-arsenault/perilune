@@ -15,6 +15,7 @@ export {
   encodeUplink,
   ORBIT_NAV_ERASABLE,
   ORBIT_NAV_SCALES,
+  P63_MIN_LEAD_SEC,
   P63_STAGE,
   UPLINK_BLOCKS,
 } from "./orbitNavSource";

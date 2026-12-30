@@ -1,3 +1,4 @@
+import type { InspectorTab } from "./guidedTour";
 import {
   RIG_LAYER_LABELS,
   SOUNDTRACK_TRACKS,
@@ -2795,8 +2796,8 @@ export function buildCrewBannerPopup(
 }
 
 export function buildInspectorTabPopup(
-  tab: "AGC" | "GUIDANCE" | "VEHICLE",
-  activeTab: "AGC" | "GUIDANCE" | "VEHICLE",
+  tab: InspectorTab,
+  activeTab: InspectorTab,
   stageId: MissionStageId = "POWERED_DESCENT"
 ): PopupContent {
   const { popupCopy } = getStageUiMeta(stageId);
@@ -2812,6 +2813,19 @@ export function buildInspectorTabPopup(
       means: isActive
         ? "Currently displaying live Block II CPU registers, trace, and I/O bus."
         : "Switch to inspect the live opcode execution and hardware channels.",
+      tone: isActive ? "cyan" : "muted",
+    };
+  }
+  if (tab === "MESSAGES") {
+    return {
+      category: "MISSION",
+      title: "MESSAGES FROM MISSION CONTROL",
+      badge: { label: isActive ? "OPEN" : "TAB", tone: isActive ? "cyan" : "muted" },
+      what: "The messages that have reached the spacecraft by radio. The most important are PADs: lists of numbers for one engine burn, which the crew keys into the computer.",
+      howToRead:
+        "The message to act on comes first, with the time left and the keys to press in order. Nothing appears while it is still on its way or blocked by the Moon.",
+      now: isActive ? "ACTIVE INSPECTOR TAB" : "CLICK TO READ THE MESSAGES",
+      means: "In AUTO the scripted crew keys the numbers in. In MANUAL that is up to you.",
       tone: isActive ? "cyan" : "muted",
     };
   }

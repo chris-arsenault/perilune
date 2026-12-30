@@ -1076,7 +1076,7 @@ const CISLUNAR_META: StageUiMeta = {
     hasReentry: false,
     hasContactProbes: false,
     hasRrOverload: false,
-    manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
+    manualControlModes: ["PGNS_AUTO", "PGNS_ATT_HOLD", "MANUAL_DIRECT"],
     availablePerturbations: ["j2Gravity", "cgShiftWithBurn"],
     dskyMacros: CISLUNAR_DSKY_MACROS,
   },
@@ -1103,7 +1103,7 @@ const CISLUNAR_META: StageUiMeta = {
     autoMeans:
       "Autonomous cislunar flight active — LVDC steers S-IVB TLI until SECO-2, CMC Colossus flies TD&E, coast, and LOI-1, and AutomatedCrew keys the DSKY.",
     manualWhat:
-      "Hands attitude and cutoff authority to Block II CMC (switching to CMC BACKUP during S-IVB TLI, or manual CSM-107 override after detachment) and yields DSKY control from AutomatedCrew to you.",
+      "Gives you the stick and the DSKY. The scripted crew stops, so keying in each burn from MESSAGES is up to you. The rocket's own computer still flies the TLI burn unless P15 is running on Columbia's, which then takes over as CMC BACKUP.",
     manualMeans:
       "Manual override active through Block II CMC — your stick, keyboard, and DSKY inputs command SM RCS / TVC directly.",
     manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",
@@ -1175,7 +1175,7 @@ const DESCENT_META: StageUiMeta = {
     hasReentry: false,
     hasContactProbes: true,
     hasRrOverload: true,
-    manualControlModes: ["P66_ROD", "PGNS_ATT_HOLD", "MANUAL_DIRECT"],
+    manualControlModes: ["PGNS_AUTO", "P66_ROD", "PGNS_ATT_HOLD", "MANUAL_DIRECT"],
     availablePerturbations: [
       "j2Gravity",
       "coriolisAndCentrifugal",
@@ -1209,7 +1209,7 @@ const DESCENT_META: StageUiMeta = {
     autoMeans:
       "LGC Luminary 099 is flying Eagle hands-off; AutomatedCrew monitors V16 N68 and clears 1202/1201 alarms via KEY REL.",
     manualWhat:
-      "Switches Eagle into P66 manual Rate-of-Descent authority (AutomatedCrew yields DSKY control to you) so you can steer via the vector stick, keyboard, or DSKY keypad.",
+      "Gives you the stick and the DSKY, with Eagle in P66: you tilt it and set how fast it sinks. Before ignition, set the mode switch to PGNS AUTO, or the computer will not light the engine.",
     manualMeans:
       "Your stick, keyboard, and DSKY inputs are active through the AGC hardware hand-controller channel.",
     manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL · Q/E YAW",
@@ -1378,7 +1378,7 @@ const RETURN_META: StageUiMeta = {
     hasReentry: true,
     hasContactProbes: false,
     hasRrOverload: false,
-    manualControlModes: ["PGNS_ATT_HOLD", "MANUAL_DIRECT"],
+    manualControlModes: ["PGNS_AUTO", "PGNS_ATT_HOLD", "MANUAL_DIRECT"],
     availablePerturbations: ["j2Gravity", "coriolisAndCentrifugal"],
     dskyMacros: RETURN_DSKY_MACROS,
   },
@@ -1405,7 +1405,7 @@ const RETURN_META: StageUiMeta = {
     autoMeans:
       "CMC Colossus is flying far-side TEI, Transearth Coast, lifting bank-angle entry, and Pacific splashdown hands-off while AutomatedCrew keys the DSKY.",
     manualWhat:
-      "Hands attitude and bank-angle authority to manual pilot override (AutomatedCrew yields DSKY control to you) so your stick, keyboard, and DSKY inputs command Columbia's SM-RCS / 12-jet CM-RCS directly.",
+      "Gives you the stick and the DSKY, and your stick fires Columbia's thrusters directly. The scripted crew stops, so keying in each burn and the entry from MESSAGES is up to you.",
     manualMeans:
       "Manual override active — your stick, keyboard, and DSKY inputs command CM-107 Columbia's bank angle and attitude directly through the CMC hand-controller channel.",
     manualHint: "MANUAL KEYS: W/S PITCH · A/D ROLL (BANK) · Q/E YAW",

@@ -52,6 +52,10 @@ import {
   TopBar,
   VehicleInspector,
   ViewportCanvas,
+  KeyGuideStrip,
+  MessageNotice,
+  MessagesPanel,
+  UnreadBadge,
   computeRecommendedCameraForMissionState,
   createWorkerSimClient,
   getStageUiMeta,
@@ -62,6 +66,7 @@ import {
   saveGraphicsSettings,
   startGuidedTour,
   useExplain,
+  useMessageNews,
   usePhoneLayout,
   type GraphicsPresetChoice,
   type InspectorTab,
@@ -118,10 +123,12 @@ const HUD_THROTTLE_MS = 80; // ~12.5 Hz React DOM telemetry updates (WebGL2 runs
 function InspectorTabBar({
   inspectorTab,
   stageId,
+  unread,
   onSelect,
 }: {
   inspectorTab: InspectorTab;
   stageId: MissionStageId;
+  unread: number;
   onSelect: (tab: InspectorTab) => void;
 }) {
   const explain = useExplain();
@@ -151,7 +158,7 @@ function InspectorTabBar({
           "left"
         )}
       >
-        DAP &amp; GUIDANCE
+        GUIDANCE
       </button>
       <button
         type="button"
@@ -166,7 +173,23 @@ function InspectorTabBar({
           "left"
         )}
       >
-        VEHICLE &amp; 6-DOF
+        VEHICLE
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={inspectorTab === "MESSAGES"}
+        className={`obs-tab ${inspectorTab === "MESSAGES" ? "is-active" : ""}`}
+        onClick={() => onSelect("MESSAGES")}
+        data-testid="tab-messages"
+        {...explain(
+          "tab-messages",
+          () => buildInspectorTabPopup("MESSAGES", inspectorTab, stageId),
+          "left"
+        )}
+      >
+        MESSAGES
+        <UnreadBadge count={unread} />
       </button>
     </nav>
   );
@@ -242,6 +265,11 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     isIntroHidden() ? null : "SPLASH"
   );
   const [tour, setTour] = useState<TourSession | null>(null);
+
+  const messagesInView = phone
+    ? phonePanel === "MESSAGES"
+    : rightDockOpen && inspectorTab === "MESSAGES";
+  const messageNews = useMessageNews(snapshot?.received, messagesInView);
 
   const clientRef = useRef<SimClient | null>(null);
   const rendererHandleRef = useRef<VectorRendererHandle | null>(null);
@@ -440,6 +468,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             snap.lvdc?.authority !== prev.lvdc?.authority ||
             snap.lvdc?.mode !== prev.lvdc?.mode ||
             snap.controlMode !== prev.controlMode ||
+            snap.received?.length !== prev.received?.length ||
             snap.agc.dsky.alarmCode !== prev.agc.dsky.alarmCode ||
             snap.crew.lastKeypress?.seq !== prev.crew.lastKeypress?.seq ||
             snap.vehicle.contactLight !== prev.vehicle.contactLight ||
@@ -1002,6 +1031,30 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     />
   );
 
+  const messagesPanel = (
+    <MessagesPanel
+      snapshot={snapshot}
+      operationMode={operationMode}
+      onCommand={sendCommand}
+      onOpenDsky={phone ? () => setPhonePanel("DSKY") : undefined}
+    />
+  );
+  const messageNotice = (
+    <MessageNotice
+      notice={messageNews.notice}
+      nowSec={snapshot?.vehicle.missionTimeSec ?? 0}
+      onDismiss={messageNews.dismiss}
+      onRead={() => {
+        if (phone) {
+          setPhonePanel("MESSAGES");
+        } else {
+          setRightDockOpen(true);
+          setInspectorTab("MESSAGES");
+        }
+      }}
+    />
+  );
+
   const dialogs = (
     <>
       {dialog === "SPLASH" && (
@@ -1059,7 +1112,15 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
             flightStats={flightStats}
             mapFocusBar={mapFocusBar}
             scaleBar={scaleBar}
-            dsky={dskyPanel}
+            dsky={
+              <>
+                <KeyGuideStrip snapshot={snapshot} operationMode={operationMode} />
+                {dskyPanel}
+              </>
+            }
+            messages={messagesPanel}
+            messageNotice={messageNotice}
+            unreadMessages={messageNews.unread}
             attitude={fdaiBall}
             controls={controlPanel}
             agc={agcInspector}
@@ -1135,7 +1196,10 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
 
             {/* Central Open 3D Viewport HUD Overlay (pointer-events: none passes all drag/zoom through) */}
             <div className="obs-center-clear">
-              {flightStats}
+              <div className="obs-center-top">
+                {flightStats}
+                {messageNotice}
+              </div>
               <div className="obs-viewport-bottom-left">
                 {mapFocusBar}
                 {scaleBar}
@@ -1149,6 +1213,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
                   <InspectorTabBar
                     inspectorTab={inspectorTab}
                     stageId={activeStage}
+                    unread={messageNews.unread}
                     onSelect={setInspectorTab}
                   />
 
@@ -1156,6 +1221,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
                     {inspectorTab === "AGC" && agcInspector}
                     {inspectorTab === "GUIDANCE" && guidanceInspector}
                     {inspectorTab === "VEHICLE" && vehicleInspector}
+                    {inspectorTab === "MESSAGES" && messagesPanel}
                   </div>
                 </div>
               </aside>

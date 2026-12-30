@@ -42,10 +42,10 @@ const LAMP_DOCS: Record<
   },
   uplinkActy: {
     title: "UPLINK ACTY",
-    what: "Lights whenever Mission Control in Houston transmits telemetry updates or state vectors up to the AGC.",
-    read: "Flashes briefly during ground uplink bursts; normally dark during autonomous burns and coasting.",
-    litMeaning: "Receiving live uplink telemetry frames from Mission Control.",
-    darkMeaning: "No ground uplink transmission in progress.",
+    what: "Lights while Mission Control is typing data into Eagle's computer by radio, such as its position and the landing site.",
+    read: "Leave the keys alone while it is lit. It stays dark for messages the crew keys in, and for Columbia's computer, which this simulator loads in one go.",
+    litMeaning: "Data from Mission Control is going into the computer now.",
+    darkMeaning: "No data is coming in from the ground.",
     litTone: "cyan",
   },
   noAtt: {
@@ -975,7 +975,7 @@ export function buildManualActionPopup(
     PGNS_AUTO: {
       title: "PGNS FULL AUTO",
       what: "Full closed-loop Primary Guidance and Navigation System authority.",
-      read: "AGC controls both attitude and throttle.",
+      read: "The computer turns the ship and works the engine. Eagle's computer lights the descent engine only with the switch here.",
     },
     P66_ROD: {
       title: "P66 MANUAL ROD",
@@ -1032,14 +1032,14 @@ const PERTURB_DOCS: Record<
   sloshDamping: {
     title: "DPS PROPELLANT SLOSH DYNAMICS",
     what: "Simulates 2-axis pendulum slosh of liquid Aerozine-50 / N₂O₄ inside the four descent tanks generating disturbance torques.",
-    read: "Watch the SLOSH reticle in VEHICLE & 6-DOF react to pitchovers and RCS pulses.",
+    read: "Watch the SLOSH reticle in VEHICLE react to pitchovers and RCS pulses.",
     onMeans: "Live propellant slosh torques are exciting the spacecraft and DAP.",
     offMeans: "Frozen rigid propellant mass (no slosh torque).",
   },
   cgShiftWithBurn: {
     title: "DYNAMIC CG & INERTIA SHIFT",
     what: "Recomputes Eagle's center of mass and full 3×3 inertia tensor every step as ~8 tons of descent propellant burn away.",
-    read: "Watch the DPS slow trim gimbal track the shifting CG in VEHICLE & 6-DOF.",
+    read: "Watch the DPS slow trim gimbal track the shifting CG in VEHICLE.",
     onMeans: "Mass, CG offset, and inertia tensor evolve continuously as fuel burns.",
     offMeans: "Constant nominal CG offset (no burn-induced CG drift).",
   },
@@ -1097,7 +1097,7 @@ const EARTH_PERTURB_OVERRIDES: Partial<
   cgShiftWithBurn: {
     title: "DYNAMIC STACK CG & INERTIA SHIFT",
     what: "Recomputes Saturn V's center of mass and inertia tensor continuously as thousands of tonnes of propellant burn and stages separate.",
-    read: "Watch STACK MASS, CG & INERTIA in VEHICLE & 6-DOF shift continuously up the vehicle centerline.",
+    read: "Watch STACK MASS, CG & INERTIA in VEHICLE shift continuously up the vehicle centerline.",
     onMeans: "Mass, CG offset, and inertia tensor evolve continuously as fuel burns.",
     offMeans: "Constant nominal CG offset within each stage.",
   },
@@ -1148,7 +1148,7 @@ const ASCENT_PERTURB_OVERRIDES: Partial<
   cgShiftWithBurn: {
     title: "ASCENT STAGE CG & INERTIA SHIFT (RS-18 APS)",
     what: "Recomputes LM-5 Ascent Stage's center of mass and inertia tensor continuously as ~2.3 tonnes of hypergolic RS-18 APS propellant burn from the asymmetric twin ascent tanks. Because the RS-18 engine bell is fixed (no gimbal), the 16-jet LM RCS actively trims the CG offset torque.",
-    read: "Watch the 16-jet RCS pulses in VEHICLE & 6-DOF compensate for asymmetric APS tank burn-down throughout P12 powered ascent.",
+    read: "Watch the 16-jet RCS pulses in VEHICLE compensate for asymmetric APS tank burn-down throughout P12 powered ascent.",
     onMeans: "Asymmetric RS-18 APS burn CG shift is active and compensated by the 16-jet LM RCS.",
     offMeans: "Constant nominal Ascent Stage CG offset (no burn-induced CG drift).",
   },

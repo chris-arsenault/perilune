@@ -2,7 +2,7 @@ import { driver, type Driver } from "driver.js";
 import "driver.js/dist/driver.css";
 import type { PhonePanel } from "./PhoneShell";
 
-export type InspectorTab = "AGC" | "GUIDANCE" | "VEHICLE";
+export type InspectorTab = "AGC" | "GUIDANCE" | "VEHICLE" | "MESSAGES";
 
 export interface TourStep {
   /** Selector of the display being explained. */
@@ -21,6 +21,8 @@ const DSKY_TEXT =
   "The astronauts' keyboard and display. PROG is the program that is running, and the three rows of digits are its answers.";
 const AGC_TEXT =
   "The core readout of the Apollo Guidance Computer: its registers, the jobs it is juggling, and each instruction as it runs.";
+const MESSAGES_TEXT =
+  "Mission Control works out the numbers for each engine burn and radios them up. They appear here when they reach the spacecraft, with the exact keys to press. In AUTO a scripted crew keys them in; in MANUAL that is up to you.";
 const GUIDANCE_TEXT =
   "How the computer steers. The plots show how far off course it is pointing, and the numbers below show where it is trying to go.";
 
@@ -58,7 +60,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-controls",
     title: "Hand controller",
-    text: "In AUTO this mirrors what the autopilot is doing. Choose MANUAL in the top bar and the stick is yours.",
+    text: "In AUTO this mirrors what the autopilot is doing. Choose MANUAL in the top bar and both the stick and the keys are yours.",
   },
   {
     element: ".obs-inspector-shell",
@@ -77,6 +79,12 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
     title: "Vehicle",
     text: "The physical truth: weight, fuel, engines and a log of events. Compare it with what the computer believes.",
     inspectorTab: "VEHICLE",
+  },
+  {
+    element: ".obs-inspector-shell",
+    title: "Messages from Mission Control",
+    text: MESSAGES_TEXT,
+    inspectorTab: "MESSAGES",
   },
   {
     element: ".obs-crew-banner",
@@ -117,6 +125,12 @@ export const PHONE_TOUR: readonly TourStep[] = [
     title: "Fly",
     text: "The stick and the 8-ball, which shows where you are pointing. Choose MANUAL to fly it yourself.",
     phonePanel: "FLY",
+  },
+  {
+    element: ".obs-phone-sheet",
+    title: "Messages from Mission Control",
+    text: MESSAGES_TEXT,
+    phonePanel: "MESSAGES",
   },
   {
     element: ".obs-phone-sheet",

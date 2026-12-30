@@ -37,6 +37,7 @@ import {
   timeScalesForStage,
   touchdownStatusTone,
 } from "./missionControls";
+import { UnreadBadge } from "./MessageNotice";
 import { useExplain } from "./observatoryPopupContext";
 import {
   buildAscentStatusBadgePopup,
@@ -57,7 +58,7 @@ import {
 } from "./popupContentTopBar";
 import { getStageUiMeta } from "./stageRegistry";
 
-export type PhonePanel = "DSKY" | "FLY" | "AGC" | "MORE" | "MENU";
+export type PhonePanel = "DSKY" | "MESSAGES" | "FLY" | "AGC" | "MORE" | "MENU";
 
 export interface PhoneShellProps {
   romName: string | null;
@@ -90,6 +91,9 @@ export interface PhoneShellProps {
   mapFocusBar?: ReactNode;
   scaleBar: ReactNode;
   dsky: ReactNode;
+  messages?: ReactNode;
+  messageNotice?: ReactNode;
+  unreadMessages?: number;
   attitude: ReactNode;
   controls: ReactNode;
   agc: ReactNode;
@@ -100,6 +104,7 @@ export interface PhoneShellProps {
 const TABS: readonly { panel: PhonePanel | null; label: string }[] = [
   { panel: null, label: "VIEW" },
   { panel: "DSKY", label: "DSKY" },
+  { panel: "MESSAGES", label: "MSGS" },
   { panel: "FLY", label: "FLY" },
   { panel: "AGC", label: "AGC" },
   { panel: "MORE", label: "MORE" },
@@ -139,6 +144,7 @@ export function PhoneShell(props: PhoneShellProps) {
             commBlackout={Boolean(snapshot.reentry?.commBlackout)}
           />
         )}
+        {props.messageNotice}
         <PhoneTransport {...props} />
       </div>
 
@@ -150,6 +156,7 @@ export function PhoneShell(props: PhoneShellProps) {
           data-testid="phone-sheet"
         >
           {openPanel === "DSKY" && props.dsky}
+          {openPanel === "MESSAGES" && props.messages}
           {openPanel === "FLY" && (
             <>
               <OperationModeSwitch {...props} />
@@ -174,6 +181,7 @@ export function PhoneShell(props: PhoneShellProps) {
             data-testid={`phone-tab-${label.toLowerCase()}`}
           >
             {label}
+            {panel === "MESSAGES" && <UnreadBadge count={props.unreadMessages} />}
           </button>
         ))}
       </nav>

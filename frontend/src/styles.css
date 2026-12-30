@@ -1688,7 +1688,7 @@ body,
 
 .obs-tab-bar {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   border-bottom: 1px solid var(--border-hairline);
   background: rgba(5, 9, 16, 0.9);
   flex-shrink: 0;
@@ -2905,6 +2905,221 @@ body,
   color: #93a9ca;
   margin-top: 1px;
   white-space: normal;
+}
+
+/* ===========================
+   Messages from Mission Control
+   =========================== */
+
+.obs-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.obs-msg-text,
+.obs-msg-received,
+.obs-msg-countdown,
+.obs-msg-note,
+.obs-msg-note p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.obs-msg-text {
+  color: #b9c9e4;
+}
+
+.obs-msg-received {
+  font-size: 12px;
+  color: var(--line-muted);
+}
+
+.obs-msg-countdown strong {
+  color: var(--accent-cyan);
+  font-variant-numeric: tabular-nums;
+}
+
+.obs-msg-note {
+  padding: 6px 8px;
+  border-left: 2px solid var(--accent-cyan);
+  background: rgba(56, 232, 255, 0.06);
+}
+
+.obs-msg-note--warn {
+  border-left-color: var(--accent-amber);
+  background: rgba(255, 158, 44, 0.09);
+}
+
+.obs-msg-note .obs-btn {
+  margin-top: 6px;
+}
+
+.obs-msg-rows {
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.obs-msg-rows > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 10px;
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(30, 45, 69, 0.5);
+}
+
+.obs-msg-rows dt {
+  color: var(--line-muted);
+}
+
+.obs-msg-rows dd {
+  margin: 0;
+  margin-left: auto;
+}
+
+.obs-msg-tasks,
+.obs-msg-keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.obs-msg-tasks > li {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.obs-msg-tasks > li > .obs-btn {
+  align-self: flex-start;
+}
+
+.obs-msg-task-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.obs-msg-keys > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  padding: 3px 4px;
+  border-left: 2px solid transparent;
+}
+
+.obs-msg-keys > li.is-now {
+  border-left-color: var(--accent-amber);
+  background: rgba(255, 158, 44, 0.07);
+}
+
+.obs-msg-keycaps {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.obs-msg-keycaps kbd {
+  min-width: 20px;
+  padding: 1px 4px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  color: var(--line-primary);
+  background: rgba(12, 18, 30, 0.9);
+  border: 1px solid var(--border-hairline);
+}
+
+.obs-msg-keycaps kbd.is-done {
+  color: var(--accent-emerald);
+  border-color: rgba(50, 245, 154, 0.35);
+}
+
+.obs-msg-keycaps kbd.is-next {
+  color: #0b0f16;
+  background: var(--accent-amber);
+  border-color: var(--accent-amber);
+}
+
+.obs-msg-meaning {
+  font-size: 12.5px;
+  color: var(--line-muted);
+}
+
+.obs-msg-other {
+  border-top: 1px solid var(--border-hairline);
+  padding: 4px 0;
+}
+
+.obs-msg-other summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.obs-msg-other summary:focus-visible {
+  outline: 1px solid var(--accent-cyan);
+  outline-offset: 1px;
+}
+
+.obs-msg-badge {
+  display: inline-block;
+  position: relative;
+  margin-left: 5px;
+  padding: 0 5px;
+  line-height: 1.35;
+  font-size: 12px;
+  color: #0b0f16;
+  background: var(--accent-amber);
+}
+
+/* Stays in sight while the keypad is scrolled to */
+.obs-msg-strip {
+  position: sticky;
+  top: -8px;
+  z-index: 1;
+  margin: -8px -8px 8px;
+  padding: 8px;
+  background: var(--bg-panel-solid);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.obs-center-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+}
+
+.obs-msg-notice {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px 6px 12px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: rgba(22, 15, 6, 0.92);
+  border: 1px solid var(--accent-amber);
+}
+
+.obs-msg-notice-text {
+  flex: 1;
+  line-height: 1.35;
 }
 
 /* ===========================
@@ -4553,6 +4768,20 @@ body,
   align-self: flex-start;
 }
 
+.obs-root--phone .obs-msg-notice {
+  margin: 0 8px 6px;
+  padding: 2px 2px 2px 10px;
+}
+
+.obs-root--phone .obs-msg-other summary {
+  min-height: 44px;
+}
+
+.obs-root--phone .obs-phone-tab {
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
 .obs-root--phone .obs-crew-banner {
   position: static;
   transform: none;
@@ -4572,6 +4801,7 @@ body,
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   white-space: normal;
+  overflow: hidden;
 }
 
 .obs-root--phone .obs-error-banner {

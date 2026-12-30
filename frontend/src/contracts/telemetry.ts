@@ -24,6 +24,7 @@ import type {
   TerrainPatchMeta,
   VehicleState6Dof,
 } from "./physics";
+import type { ReceivedMessageView } from "./received";
 import type { ReentryPhase, ReentryScenarioPreset, ReentryTelemetry } from "./reentry";
 import type { CompanionBodyState, MissionStageDescriptor, MissionStageId } from "./stages";
 
@@ -177,6 +178,11 @@ export interface ObservatorySnapshot {
   agc: AgcSnapshot;
   crew: CrewTelemetry;
   events: readonly MissionEvent[];
+  /**
+   * Mission Control's messages that have reached the spacecraft, oldest first. Nothing that is
+   * still on its way, was lost, or exists only on the ground.
+   */
+  received?: readonly ReceivedMessageView[];
   activeCrewCallout: CrewTapeEvent | null;
   /** Downsampled historical flight path positions in ENU frame (m). */
   trajectoryHistoryEnuM: readonly Vec3[];

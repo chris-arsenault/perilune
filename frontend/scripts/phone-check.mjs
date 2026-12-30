@@ -17,7 +17,7 @@ const SCREENS = [
   { name: "portrait", width: 390, height: 844 },
   { name: "landscape", width: 844, height: 390 },
 ];
-const PANELS = ["view", "dsky", "fly", "agc", "more", "menu"];
+const PANELS = ["view", "dsky", "msgs", "fly", "agc", "more", "menu"];
 const MIN_TOUCH_PX = 44;
 
 const shotDir = process.argv[2];
@@ -95,8 +95,10 @@ function inspectPage(minTouchPx) {
   if (sheet && view.bottom > sheet.top + 1 && view.right > sheet.left + 1) {
     problems.push("sheet covers the 3D view");
   }
-  // Crew callouts come and go over the view, so they do not count against it
-  const clear = box(".obs-phone-clear").height + (box(".obs-crew-banner")?.height ?? 0);
+  // Crew callouts and notices come and go over the view, so they do not count against it
+  const passing = (selector) => box(selector)?.height ?? 0;
+  const clear =
+    box(".obs-phone-clear").height + passing(".obs-crew-banner") + passing(".obs-msg-notice-slot");
   if (clear < 60) problems.push(`only ${Math.round(clear)}px of view is clear`);
   return [...new Set(problems)];
 }
@@ -300,6 +302,22 @@ async function checkScreen({ name, width, height }, port) {
       `document.querySelector('[data-testid="translate-FWD"]').classList.contains("is-active")`
     );
     expect(!pushing, `${name}: FWD stayed on after release`);
+
+    // A burn to key in: the message, the mode switch it needs, and its keys beside the DSKY
+    await touch("phone-menu");
+    await touch("phone-preset-LUNAR_ORBIT_DOI");
+    await sleep(1500);
+    await touch("phone-tab-msgs");
+    expect(await exists("message-current"), `${name}: no message for DOI`);
+    await check("msgs-doi");
+    await touch("message-set-mode");
+    await sleep(500);
+    expect(!(await exists("message-set-mode")), `${name}: PGNS AUTO was not set`);
+    await touch("message-open-dsky");
+    await touch("dsky-key-VERB");
+    await check("msgs-dsky");
+    expect((await text("key-is-done")) === "VERB", `${name}: the key guide did not move on`);
+    await touch("phone-tab-dsky");
 
     const label = await text("btn-play-pause");
     await touch("btn-play-pause", 700);

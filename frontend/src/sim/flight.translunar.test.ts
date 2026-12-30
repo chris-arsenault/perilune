@@ -142,6 +142,24 @@ describe("a person has the S-IVB in parking orbit", () => {
     expect(log.has("SECO-2 — TRANSLUNAR INJECTION")).toBe(true);
   }, 120_000);
 
+  it("injects on the CMC, from the keys and the switch that the page shows", () => {
+    const { sim, tIgn } = beforeInjection(110);
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    const shown = sim.getSnapshot().received!.find((m) => m.eventSec === tIgn && m.tasks.length)!;
+    sim.handleCommand({ type: "SET_CONTROL_MODE", mode: shown.controlMode! });
+    key(sim, shown.tasks[0].keys);
+    const lit = fly(sim, ignited, tIgn + 5).snap;
+    expect(lit.agc.dsky.prog).toBe("15");
+    expect(lit.received!.find((m) => m.id === shown.id)!.fate).toBe("DONE");
+    const { log } = fly(
+      sim,
+      (s) => s.events.some((e) => e.title.startsWith("MISSION CONTROL — INJECTION")),
+      tIgn + 700
+    );
+    const missed = /^([\d.]+) m\/s/.exec(log.get("MISSION CONTROL — INJECTION TRACKED") ?? "")?.[1];
+    expect(Number(missed)).toBeLessThan(12);
+  }, 120_000);
+
   it("misses the injection, and says why, with P15 selected and no data in it", () => {
     const { sim, tIgn } = beforeInjection(1_500);
     sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });

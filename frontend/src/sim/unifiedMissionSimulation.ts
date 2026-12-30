@@ -61,7 +61,6 @@ import {
   createSaturnVPresetInitialCondition,
   getEarthAltitudeM,
   getMoonStateEci,
-  GYRO_TORQUE_RATE_DPS,
   lookThroughDockingSight,
   getTerrainMeta,
   getTranquilityBasisMci,
@@ -161,6 +160,7 @@ import {
   type CompanionBodyState,
   type CrewKeypress,
   type CrewTapeEvent,
+  type CrewTaskId,
   type DpsState,
   type DskyKey,
   type GuidancePhase,
@@ -256,6 +256,17 @@ import { LaunchComputerHarness } from "./launchComputerHarness";
 import { MissionLog } from "./missionLog";
 import { RendezvousRadarInterference } from "./rendezvousRadar";
 import { computeContinuousAutoTimeScale } from "./timeWarp";
+import {
+  AFTER_UPLINK_SEC,
+  P61_LEAD_SEC,
+  P62_LEAD_SEC,
+  PAD_ENTRY_LEAD_SEC,
+  PLATFORM_SIGHTINGS_SEC,
+  PLATFORM_TORQUE_MARGIN_SEC,
+  platformTurnSec,
+  TLI_PAD_ENTRY_LEAD_SEC,
+} from "./crewTimetable";
+import { ReceivedMessages } from "./receivedMessages";
 import { UplinkReceiver } from "./uplinkReceiver";
 
 // ---------------------------------------------------------------------------
@@ -330,8 +341,6 @@ const LM_DOCKED_ATTITUDE: Quat = [0, 1, 0, 0];
 
 /** Keying a turn of the platform, and the ship catching up with it (s). */
 const PLATFORM_KEYING_SEC = 15;
-/** Steadying the ship and sighting on two stars, before a turn and after it (s). */
-const PLATFORM_SIGHTINGS_SEC = 90;
 /** The ship is steady enough to sight on a star. Holding an attitude keeps it below this (deg/s). */
 const SIGHTING_RATE_LIMIT_DPS = 0.25;
 /** An alignment this close needs no more turning (deg). */
@@ -339,9 +348,9 @@ const ALIGNED_DEG = 0.02;
 /** The largest torquing angle a DSKY register takes. A longer turn is keyed in two goes (deg). */
 const TORQUE_LIMIT_DEG = 99.999;
 
-/** How long the gyros take to torque the platform by these angles (s). */
-const platformTurnSec = (torqueDeg: Vec3): number =>
-  torqueDeg.reduce((sum, deg) => sum + Math.abs(deg), 0) / GYRO_TORQUE_RATE_DPS;
+/** A gimbal angle as it is keyed in: to 0.01 deg, below 360. */
+const formatGimbalDeg = (deg: number): string =>
+  ((Math.round(deg * 100) % 36_000) / 100).toFixed(2);
 
 /** What the crew does next to prepare the entry. */
 type EntryCrewStep = "PLATFORM" | "P61" | "P62" | "SEPARATE" | "DONE";
@@ -358,13 +367,6 @@ const BURN_NAMES: Readonly<Record<BurnId, string>> = {
   TEI: "TEI",
   MCC5: "MCC-5",
 };
-/** When the crew starts keying a PAD into the CMC, before ignition (s). */
-const PAD_ENTRY_LEAD_SEC = 300;
-/** Margin around torquing the platform, for the keys and for settling (s). */
-const PLATFORM_TORQUE_MARGIN_SEC = 30;
-/** How long before separation the crew loads the entry PAD into P61, and goes on to P62 (s). */
-const P61_LEAD_SEC = 420;
-const P62_LEAD_SEC = 300;
 /** The latest that P62 may wait for a star sighting: the ship still has to turn (s before separation). */
 const P62_LATEST_LEAD_SEC = 100;
 /** Farthest from the Earth's surface that the capsule can be flown on its own (m). */
@@ -465,8 +467,6 @@ const EAGLE_HELD_RAD_S = (0.5 * Math.PI) / 180;
 const PTC_WOBBLE_RAD_S = (0.33 * Math.PI) / 180;
 /** Lead time before the crew or the LVDC next acts at which EPO coast returns to 40 Hz ticks (s). */
 const EPO_COAST_EXIT_BEFORE_EVENT_SEC = 10;
-/** When the crew starts keying the injection PAD into P15, before ignition (s). */
-const TLI_PAD_ENTRY_LEAD_SEC = 120;
 /** How long after the planned ignition the crew gives up on an injection that has not come (s). */
 const TLI_OVERDUE_SEC = 15;
 
@@ -474,8 +474,6 @@ const TLI_OVERDUE_SEC = 15;
 const PAD_REKEY_SEC = 30;
 /** Time needed to key in the DOI PAD (s). */
 const DOI_PAD_ENTRY_SEC = 30.0;
-/** Pause between the end of the uplink and the crew's first key for powered descent (s). */
-const AFTER_UPLINK_SEC = 2.0;
 /** Time allowed for keying in the descent ignition time (s). */
 const DESCENT_PAD_ENTRY_SEC = 15.0;
 /** 40 Hz ticks resume this long before P63, for the LGC to bring its state vector up to date (s). */
@@ -947,6 +945,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private radio = new RadioLink();
   private missionControl = new MissionControl(() => undefined);
   private crewPads = new PadBook();
+  /** What the page shows of the messages aboard. */
+  private received = new ReceivedMessages();
   /** Eagle's digital uplink, straight into the LGC. */
   private eagleUplink = new UplinkReceiver();
   /** When the crew has finished keying in the descent ignition time, once they have started. */
@@ -995,6 +995,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private prevStackConfig: CislunarStackConfig = "SIVB_STACK";
   private prevDominantBody: CelestialBodyId = "EARTH";
   private prevLosBehindMoon = false;
+  private prevPtcRolling = false;
 
   // Free-flying LM-5 Eagle & CSM-107 Columbia state during LM_UNDOCKING / DOI / DESCENT
   private lmOrbit: LmOrbitPhysicsEngine | null = null;
@@ -1187,6 +1188,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       radio.transmit(message, sentSec)
     );
     this.crewPads = new PadBook();
+    this.received = new ReceivedMessages();
     this.eagleUplink = new UplinkReceiver();
     this.descentPadKeyedSec = null;
     this.awaitingPdi = false;
@@ -1210,11 +1212,18 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       const accepted =
         message.kind !== "LVDC_INJECTION_COMMAND" || this.instrumentUnit.uplinkInjection(message);
       if (message.kind === "LGC_UPLINK") this.eagleUplink.accept(message);
+      this.received.receive(message, state.tSec, this.eagleUplink.remainingSec, accepted);
       if (message.kind === "CMC_STATE_UPLINK") {
         this.mctResidual -= this.cislunarComputer.uplinkState(message); // The next ticks owe it
       }
       this.logGroundMessage(message, state.tSec - sentSec, accepted);
     }
+  }
+
+  /** A PAD that is aboard when a checkpoint begins, with these tasks behind the crew. */
+  private haveAboard(pad: ManeuverPad | EntryPad, tSec: number, ...done: CrewTaskId[]): void {
+    this.crewPads.copy(pad);
+    this.received.haveAboard(pad, tSec, done);
   }
 
   private logGroundMessage(message: GroundMessage, delaySec: number, accepted: boolean): void {
@@ -1225,7 +1234,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         message.onTarget ? "PHASE" : "ALARM",
         message.onTarget ? "info" : "warn",
         message.onTarget ? `${name} PAD RECEIVED` : `${name} PAD RECEIVED — OFF TARGET`,
-        `Ignition ${formatGet(message.tIgnSec)}, ${message.deltaVMps.toFixed(1)} m/s${message.onTarget ? "" : ", the best burn found, does not reach its target"}. Roll, pitch, yaw ${message.gimbalDeg.map((deg) => deg.toFixed(2)).join(", ")}°${message.gyroTorqueDeg ? `, after torquing the platform ${message.gyroTorqueDeg.map((deg) => deg.toFixed(3)).join(", ")}°` : ""}. ${delay}`
+        `Ignition ${formatGet(message.tIgnSec)}, ${message.deltaVMps.toFixed(1)} m/s${message.onTarget ? "" : ", the best burn found, does not reach its target"}. Roll, pitch, yaw ${message.gimbalDeg.map(formatGimbalDeg).join(", ")}°${message.gyroTorqueDeg ? `, after torquing the platform ${message.gyroTorqueDeg.map((deg) => deg.toFixed(3)).join(", ")}°` : ""}. ${delay}`
       );
     } else if (message.kind === "NO_BURN") {
       this.recordEvent(
@@ -1269,7 +1278,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "PHASE",
         "info",
         "ENTRY PAD RECEIVED",
-        `Separate at ${formatGet(message.tSeparationSec)}, roll, pitch, yaw ${message.gimbalDeg.map((deg) => deg.toFixed(2)).join(", ")}°, after torquing the platform ${message.gyroTorqueDeg.map((deg) => deg.toFixed(3)).join(", ")}°. 400,000 ft at ${formatGet(message.tEntryInterfaceSec)}, ${Math.round(message.speedMps)} m/s, ${message.flightPathDeg.toFixed(2)}°, ${Math.round(message.rangeToGoM / 1_000)} km to go. ${delay}`
+        `Separate at ${formatGet(message.tSeparationSec)}, roll, pitch, yaw ${message.gimbalDeg.map(formatGimbalDeg).join(", ")}°, after torquing the platform ${message.gyroTorqueDeg.map((deg) => deg.toFixed(3)).join(", ")}°. 400,000 ft at ${formatGet(message.tEntryInterfaceSec)}, ${Math.round(message.speedMps)} m/s, ${message.flightPathDeg.toFixed(2)}°, ${Math.round(message.rangeToGoM / 1_000)} km to go. ${delay}`
       );
     } else if (message.kind === "CMC_STATE_UPLINK") {
       this.recordEvent(
@@ -1623,6 +1632,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   /** Build the complete immutable `ObservatorySnapshot` for the active leg. */
   public getSnapshot(): ObservatorySnapshot {
+    return { ...this.buildLegSnapshot(), received: this.received.view };
+  }
+
+  private buildLegSnapshot(): ObservatorySnapshot {
     if (this.activeLeg === "LAUNCH") {
       return this.buildLaunchSnapshot();
     }
@@ -1691,6 +1704,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   ): void {
     const t = this.getActiveVehicle().missionTimeSec;
     this.eventRecorder.addEvent(t, kind, severity, title, detail);
+  }
+
+  protected override pressDskyKey(key: DskyKey, by: CrewKeypress["by"]): void {
+    super.pressDskyKey(key, by);
+    this.received.keyPressed(key);
   }
 
   protected override defaultControlMode(mode: OperationMode): ControlMode {
@@ -2008,7 +2026,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.cislunarComputer.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
 
     const tli = flightPlanPad("TLI");
-    this.crewPads.copy(tli);
+    this.haveAboard(tli, cislunarCheckpoint(cislunarPreset).missionTimeSec, "KEY_INJECTION");
     this.injectionKeyed = true;
     const stepRes = this.cislunarPhysics.resetFromExactEciState(cislunarCheckpoint(cislunarPreset));
     this.cislunarStep = stepRes;
@@ -2034,6 +2052,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       detached: stepRes.cislunar.stackConfig !== "SIVB_STACK",
     });
     this.injectionFlown = stepRes.cislunar.stackConfig !== "SIVB_STACK";
+    if (this.injectionFlown || stepRes.cislunar.engineIgnited) this.received.actedOn("TLI");
     this.cislunarCrew.resetDynamic(stepRes.state.missionTimeSec);
     const { progId, phase } = this.cislunarComputer.loadCheckpoint(
       cislunarPreset,
@@ -2046,7 +2065,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.coastBurns =
       stepRes.state.missionTimeSec < FLIGHT_PLAN.mcc2Sec ? ["MCC2", "LOI1"] : ["LOI1"];
     // Behind the Moon by now, with the PAD read up before contact was lost.
-    if (cislunarPreset === "LOI_BURN") this.crewPads.copy(flightPlanPad("LOI1"));
+    if (cislunarPreset === "LOI_BURN") {
+      this.haveAboard(flightPlanPad("LOI1"), stepRes.state.missionTimeSec);
+    }
 
     this.eventRecorder.reset(stepRes.state.positionEnuM);
     this.prevCislunarPhase = phase;
@@ -2057,6 +2078,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.prevStackConfig = stepRes.cislunar.stackConfig;
     this.prevDominantBody = stepRes.cislunar.dominantBody;
     this.prevLosBehindMoon = stepRes.cislunar.losBehindMoon;
+    this.prevPtcRolling = this.cislunarComputer.isRollingForPtc();
 
     this.recordEvent(
       "PHASE",
@@ -2120,7 +2142,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "Apollo 11 in 110 km circular retrograde lunar orbit over Statio Tranquillitatis corridor; initiating LM-5 Eagle undocking."
     );
 
-    this.crewPads.copy(flightPlanPad("DOI"));
+    this.haveAboard(flightPlanPad("DOI"), this.cislunarStep.state.missionTimeSec);
     // Begin LM-5 Eagle undocking immediately so gear unfolds 0 -> 1 before DOI ignition
     this.beginLmUndocking();
   }
@@ -2309,6 +2331,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.prevStackConfig = "SIVB_STACK";
     this.prevDominantBody = "EARTH";
     this.prevLosBehindMoon = false;
+    this.prevPtcRolling = false;
 
     // Preserve unified mission event log while resetting trajectory history to the new ECI frame
     this.eventRecorder.resetHistoryOnly(this.cislunarStep.state.positionEnuM);
@@ -2915,8 +2938,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const torque = this.crewPads.pad(burn)?.gyroTorqueDeg;
     const torqueSec =
       torque && this.platformTurnedFor !== burn
-        ? torque.reduce((sum, deg) => sum + Math.abs(deg), 0) / GYRO_TORQUE_RATE_DPS +
-          PLATFORM_TORQUE_MARGIN_SEC
+        ? platformTurnSec(torque) + PLATFORM_TORQUE_MARGIN_SEC
         : 0;
     return this.coastBurnTimeSec(burn) - PAD_ENTRY_LEAD_SEC - torqueSec;
   }
@@ -2948,7 +2970,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.recordEvent(
         "PHASE",
         "info",
-        `TURNING THE PLATFORM FOR ${BURN_NAMES[burn]}`,
+        `${this.operationMode === "AUTO" ? "TURNING" : "TIME TO TURN"} THE PLATFORM FOR ${BURN_NAMES[burn]}`,
         "The burn attitude would be too near gimbal lock at the present alignment."
       );
       return;
@@ -2961,12 +2983,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (burn === "MCC5") this.finishReturnMidcourse(false);
       return;
     }
-    this.recordEvent(
-      "PHASE",
-      "info",
-      `KEYING IN ${BURN_NAMES[burn]}`,
-      `The crew is entering the ${BURN_NAMES[burn]} PAD. The CMC turns the ship, ignites and cuts off.`
-    );
+    this.reportPadDue(burn, "The CMC turns the ship, ignites and cuts off.");
     crew.scheduleProcedure({
       id: `cont-${burn}-pad`,
       missionTimeSec,
@@ -3013,6 +3030,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (this.keyedBurn) {
       if (!this.isLitFor(this.keyedBurn.pad)) return null;
       this.keyedBurn.lit = true;
+      this.received.actedOn(this.keyedBurn.pad.burn);
       return this.keyedBurn;
     }
     const next = this.coastBurns[0];
@@ -3027,6 +3045,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (pad.burn === "LOI1") this.cislunarMode = "LOI1_AGC";
     else if (pad.burn === "LOI2") this.cislunarMode = "LOI2_AGC";
     this.keyedBurn = { pad, lit: true, cutoffSec: null };
+    this.received.actedOn(pad.burn);
     return this.keyedBurn;
   }
 
@@ -3402,11 +3421,18 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     });
     this.keyedBurn = { pad, lit: false, cutoffSec: null };
     this.cislunarMode = "DOI_BURN";
+    this.reportPadDue("DOI", "The LGC turns Eagle, ignites and cuts off.");
+  }
+
+  /** The usual time to key a PAD in has come. In MANUAL nobody but the person at the page will. */
+  private reportPadDue(burn: BurnId, whatFollows: string): void {
+    const name = BURN_NAMES[burn];
+    const byCrew = this.operationMode === "AUTO";
     this.recordEvent(
       "PHASE",
       "info",
-      "KEYING IN DOI",
-      "The crew is entering the DOI PAD. The LGC turns Eagle, ignites and cuts off."
+      `${byCrew ? "KEYING" : "TIME TO KEY"} IN ${name}`,
+      `${byCrew ? `The crew is entering the ${name} PAD.` : `The ${name} PAD is yours to enter: see MESSAGES.`} ${whatFollows}`
     );
   }
 
@@ -3431,6 +3457,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.reportUnscheduledCutoff();
     // The PAD aboard and the keys planned from it belong to the old orbit
     this.crewPads.dropDescent();
+    this.received.voidDescent();
     this.cislunarCrew.cancelProcedure("cont-PDI-tig");
     this.cislunarCrew.cancelProcedure("cont-PDI-p63");
     this.descentPadKeyedSec = null;
@@ -3450,6 +3477,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.doiBurnDurationSec += dtSec;
       if (burn.lit) return;
       burn.lit = true;
+      this.received.actedOn("DOI");
       this.doiFlown = true;
       this.doiWindowSec = missionTimeSec;
       this.triggerContinuousCallout("DOI_IGNITION");
@@ -3725,6 +3753,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { dps, missionTimeSec, altitudeM } = this.lmVehicle;
     if (dps.thrustN > 0) {
       this.awaitingPdi = false;
+      this.received.actedOn("DESCENT");
       this.recordEvent(
         "PROP",
         "success",
@@ -3778,8 +3807,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (c.engineIgnited && !this.prevCislunarIgnited) {
       this.prevCislunarEngine = c.activeEngine;
       const burn = c.activeEngine === "SPS" ? this.takeUpKeyedBurn()?.pad.burn : null;
-      if (c.activeEngine === "J2_TLI") this.triggerContinuousCallout("TLI_IGNITION");
-      else if (burn === "LOI1") this.triggerContinuousCallout("LOI1_IGNITION");
+      if (c.activeEngine === "J2_TLI") {
+        this.triggerContinuousCallout("TLI_IGNITION");
+        this.received.actedOn("TLI");
+      } else if (burn === "LOI1") this.triggerContinuousCallout("LOI1_IGNITION");
       else if (burn === "LOI2") this.triggerContinuousCallout("LOI2_BURN");
       if (c.activeEngine === "SPS" && !burn) {
         this.reportUnscheduledIgnition();
@@ -3890,6 +3921,17 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       this.prevLosBehindMoon = c.losBehindMoon;
     }
 
+    const ptcRolling = this.cislunarComputer.isRollingForPtc();
+    if (ptcRolling && !this.prevPtcRolling) {
+      this.recordEvent(
+        "PHASE",
+        "info",
+        "PASSIVE THERMAL CONTROL ROLL",
+        "V79 has the CMC roll the ship slowly, so that the Sun warms every side alike."
+      );
+    }
+    this.prevPtcRolling = ptcRolling;
+
     const phase = this.getEffectiveCislunarPhase();
     if (phase !== this.prevCislunarPhase) {
       if (phase === "TRANSLUNAR_COAST") {
@@ -3899,8 +3941,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.recordEvent(
           "PHASE",
           "info",
-          "TRANSLUNAR COAST (PTC ROLL)",
-          "CMC Program P00 monitoring Translunar Coast in Passive Thermal Control."
+          "TRANSLUNAR COAST",
+          "Engines off, on the way to the Moon."
         );
       }
       this.prevCislunarPhase = phase;
@@ -6211,7 +6253,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
 
     const init = returnCheckpoint(preset);
-    if (preset === "TEI_FULL") this.crewPads.copy(flightPlanPad("TEI"));
+    if (preset === "TEI_FULL") this.haveAboard(flightPlanPad("TEI"), init.missionTimeSec);
     this.returnTimeSec = init.missionTimeSec;
     this.returnGetSec = init.missionTimeSec;
     this.returnLmJettisoned = init.lmJettisoned;
@@ -6364,7 +6406,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       if (!plan) throw new Error("The SM_JETTISON checkpoint does not reach the atmosphere");
       this.returnCsm = { ...this.returnCsm, attitude: plan.separationAttitude };
       this.flyReturnCsmFrom(this.returnCsm);
-      this.crewPads.copy(plan.pad);
+      this.haveAboard(plan.pad, init.missionTimeSec, "TURN_PLATFORM", "KEY_ENTRY");
       this.cislunarComputer.loadReturnCheckpoint({
         vehicle: this.buildReturnEciVehicleState(),
         cislunar: cis,
@@ -7081,6 +7123,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
     if (aligned) {
       this.entryPlatformTurn = null;
+      this.received.taskDone("TURN_PLATFORM"); // Perhaps not by the PAD's own angles
       return;
     }
     const wholeDeg = torqueToAlignment(alignment, pad.alignment);
@@ -7226,6 +7269,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private separateServiceModule(detail: string): void {
     const csm = this.returnCsm!;
     this.returnSmJettisoned = true;
+    this.received.actedOn("ENTRY_PAD");
     this.propTree.smJettisoned = true;
     this.returnSpsIgnited = false;
     this.returnSpsThrustN = 0;

@@ -35,7 +35,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "How real is it?",
         paragraphs: [
           "The computer's instructions, memory layout and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modelled on the originals, but they are not the 1969 code.",
-          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15 and takes over as CMC BACKUP if you switch to MANUAL. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, the lunar landing, lunar ascent & rendezvous, and TEI, atmospheric reentry & Pacific splashdown.",
+          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15. In MANUAL it takes over as CMC BACKUP: at once during the launch, and for the injection burn if P15 is running. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, the lunar landing, lunar ascent & rendezvous, and TEI, atmospheric reentry & Pacific splashdown.",
         ],
       },
     ],
@@ -223,6 +223,15 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         ],
       },
       {
+        heading: "Messages from Mission Control",
+        paragraphs: [
+          "The ground tracks the spacecraft, works out each engine burn and radios up the numbers. A list of numbers for one burn is called a PAD. The crew copies it down and keys it into the computer. Some data goes straight into a computer by radio instead, which is called an uplink.",
+          "Open MESSAGES (MSGS on a phone) to read what has arrived. The message to act on is at the top, with the time left and every key to press, in order. A notice tells you when a new one comes in.",
+          "You see a message only once it has reached the spacecraft. Radio takes over a second to come from the Moon, and none gets through while the Moon is in the way. Mission Control sends the numbers for each burn only once, so when the time for a burn has gone, the message says so.",
+          "Not every burn has a message yet: the ones that bring Eagle back up to Columbia are worked out on board.",
+        ],
+      },
+      {
         heading: "Radio calls",
         paragraphs: [
           "FULL MISSION opens at T−16 seconds on Pad 39A. NASA public affairs officer Jack King (PAO) calls the countdown and liftoff. Keep the speed at 1× to hear the count. At other speeds, the numbers follow the pad clock in captions.",
@@ -391,7 +400,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         terms: [
           {
             term: "P11 / P15",
-            text: "CMC Colossus Launch & TLI Monitor while IBM LVDC steers Saturn V (and CMC BACKUP in MANUAL).",
+            text: "CMC Colossus Launch & TLI Monitor while IBM LVDC steers Saturn V (and CMC BACKUP in MANUAL, for TLI only with P15 running).",
           },
           {
             term: "P20 / P30 / P40",
@@ -450,8 +459,10 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "AUTO and MANUAL",
         paragraphs: [
-          "In AUTO, the flight computer flies while a scripted AutomatedCrew presses real DSKY keys across all five legs (V16/V06 N62 during launch, V16 N40/N62 during cislunar flight, V16 N68 plus KEY REL alarm recovery during landing, V16 N76 / V16 N81 during lunar ascent & rendezvous, and V16 N40 / V16 N64 during TEI & atmospheric entry). The stick on screen moves to show what the active autopilot is doing.",
-          "In MANUAL, the stick is yours — drag it or use the keyboard. During Saturn V launch and S-IVB TLI, MANUAL transfers steering from IBM LVDC to Block II CMC BACKUP. During Lunar Descent, you fly P66 Rate-of-Descent with ±1 ft/s clicks while the AGC regulates the throttleable DPS. During Lunar Ascent, the RS-18 APS is fixed-thrust and non-throttleable — you steer with the 16-jet LM RCS (plus ENG STOP). During Earth Reentry after Service Module jettison, there is no main engine: A/D (or left/right stick) rolls CM-107's offset-CG lifting bank angle via the 12-jet CM-RCS to steer range and peak G-load.",
+          "In AUTO, the flight computer flies while a scripted crew presses the DSKY keys. It keys in the numbers that Mission Control sends, starts the programs, calls up displays and answers alarms. If a message never arrives, the crew has nothing to key in and the burn is not made. The stick on screen moves to show what the autopilot is doing.",
+          "In MANUAL, the scripted crew stops and both the stick and the keys are yours. Nobody keys in the next burn unless you do: open MESSAGES and follow the keys shown there.",
+          "The mode switch below the stick says how much the computer does. At PGNS AUTO it turns the ship itself. At ATT HOLD it holds the angle you leave it at. At MANUAL you fire the thrusters yourself. Choosing MANUAL at the top of the page moves this switch away from PGNS AUTO, and Eagle's computer will not light the descent engine until you set it back. MESSAGES reminds you and has a button for it.",
+          "Drag the stick or use the keyboard to fly by hand. During the Saturn V launch, MANUAL hands the steering from the rocket's own computer to Columbia's (CMC BACKUP). For the injection burn it does so only if P15 is running; otherwise the rocket's computer flies the burn. During Lunar Descent, unless the switch is at PGNS AUTO, you fly P66 Rate-of-Descent with ±1 ft/s clicks while the AGC regulates the throttleable DPS. During Lunar Ascent, the RS-18 APS is fixed-thrust and non-throttleable — you steer with the 16-jet LM RCS (plus ENG STOP). During Earth Reentry after Service Module jettison, there is no main engine: A/D (or left/right stick) rolls CM-107's offset-CG lifting bank angle via the 12-jet CM-RCS to steer range and peak G-load.",
         ],
       },
       {
@@ -505,14 +516,14 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     title: "Guidance and vehicle",
     blocks: [
       {
-        heading: "DAP & GUIDANCE",
+        heading: "GUIDANCE",
         paragraphs: [
           "DAP is the Digital Autopilot, the part of the software that keeps the vehicle pointing the right way. The three square phase-plane plots show angle error across and angular rate up; whenever the dot crosses a switching line, the autopilot fires thrusters or gimbals to push it back.",
           "Below the plots, the guidance panel adapts to each mission leg: IBM LVDC / ST-124M IGM steering & IU discretes during Launch and TLI, Klumpp landing guidance & 4-beam Landing Radar during Descent, P12 / P32–P35 Coelliptic Rendezvous & Rendezvous Radar during Lunar Ascent, and CMC P61–P67 lifting bank-angle guidance & Entry Interface (-6.48°) corridor predictions during Earth Return.",
         ],
       },
       {
-        heading: "VEHICLE & 6-DOF",
+        heading: "VEHICLE",
         paragraphs: [
           "This is the physical truth: 6-DOF mass, center of gravity, engines, RCS thruster matrices, and stage-specific hardware — Saturn V Max-Q aero & staging, CSM/LM TD&E docking, LM landing struts, Ascent Stage pyrotechnic separation, and CM-107's glowing AVCOAT heat shield, S-band comm blackout, and Earth Landing System (2× drogues & 3× Ringsail main chutes).",
           "At the bottom of every vehicle view, the Continuous Mission panel tracks the 5-leg progress strip, exact frame handoffs, the T+0 carried propellant tree across every tank in the stack, and the chronological event log.",

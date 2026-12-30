@@ -30,6 +30,11 @@ export class UplinkReceiver {
     return this.#words.length > 0;
   }
 
+  /** How long the words still to come will take (s). */
+  public get remainingSec(): number {
+    return this.#words.length * WORD_INTERVAL_SEC;
+  }
+
   /** The word that arrives during this tick, if any. */
   public step(dtSec: number): number | null {
     if (!this.busy) return null;

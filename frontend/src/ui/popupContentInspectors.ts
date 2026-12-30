@@ -1469,7 +1469,7 @@ export function buildSaturnAeroPopup(
     const tone: PopupTone = totalInc > 4 && qKpa > 10 ? "amber" : "cyan";
     return {
       category: "VEHICLE",
-      title: "AERODYNAMIC INCIDENCE (α / β) & JET-STREAM WIND",
+      title: "AERODYNAMIC INCIDENCE & JET-STREAM WIND",
       badge: { label: `α ${formatSigned(aero.angleOfAttackDeg, 1)}°`, tone },
       what: "Measures pitch Angle of Attack (α) and lateral Sideslip (β) relative to the air-relative velocity vector, plus ambient KSC wind shear speed.",
       howToRead:
@@ -2026,9 +2026,9 @@ export function buildAscentStagingApsPopup(
     const tone: PopupTone = pct < 5 ? "crimson" : pct < 15 ? "amber" : "emerald";
     return {
       category: "VEHICLE",
-      title: "RS-18 APS PROPELLANT (AEROZINE-50 / N₂O₄)",
+      title: "RS-18 APS PROPELLANT (AEROZINE-50 / NTO)",
       badge: { label: `${pct.toFixed(1)}%`, tone },
-      what: "Hypergolic propellant loaded in Eagle's Ascent Stage spherical tanks feeding the fixed 15.57 kN (3,500 lbf), 311 s Isp RS-18 Lunar Module Ascent Engine.",
+      what: "Hypergolic Aerozine-50 / N₂O₄ propellant loaded in Eagle's Ascent Stage spherical tanks feeding the fixed 15.57 kN (3,500 lbf), 311 s Isp RS-18 Lunar Module Ascent Engine.",
       howToRead:
         "Drains at ~5.105 kg/s throughout the ~434 s P12 powered ascent burn to reach ~16.7 × 87 km lunar orbit.",
       now: `${formatMass(ascent.apsPropellantKg)} / ${formatMass(ascent.apsPropellantInitialKg)} (${pct.toFixed(1)}%)`,

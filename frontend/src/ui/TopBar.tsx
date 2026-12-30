@@ -413,7 +413,7 @@ export function TopBar({
               "bottom"
             )}
           >
-            <span className="obs-brand-mark" data-testid="brand-mark">
+            <span className="obs-brand-mark perilune-title" data-testid="brand-mark">
               {stageMeta.brandTitle}
             </span>
             <span className="obs-rom-badge">{romName ?? "AGC ROM INIT"}</span>
@@ -705,7 +705,7 @@ export function TopBar({
             </button>
             {overlayOpen && (
               <div className="obs-popover" role="dialog" aria-label="Vector Overlay Layers">
-                <div className="obs-popover-title">VECTOR OVERLAYS</div>
+                <div className="obs-popover-title perilune-heading">VECTOR OVERLAYS</div>
                 <div className="obs-popover-list" role="group" aria-label="Overlay Layer Toggles">
                   {stageOverlays.map((item) => {
                     const enabled = overlays[item.key];
@@ -758,7 +758,7 @@ export function TopBar({
                 data-testid="graphics-popover"
               >
                 <div className="obs-gfx-header">
-                  <span className="obs-popover-title">RENDER ENGINE · GFX</span>
+                  <span className="obs-popover-title perilune-heading">RENDER ENGINE · GFX</span>
                   <span
                     className={`obs-gfx-badge obs-gfx-badge--${graphicsBadgeTone}`}
                     data-testid="gfx-mode-badge"

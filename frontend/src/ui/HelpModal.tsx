@@ -23,7 +23,7 @@ export function HelpModal({ phone, onClose, onTakeTour }: HelpModalProps) {
   return (
     <ModalDialog labelledBy="help-title" className="obs-help" testId="help-modal" onClose={onClose}>
       <header className="obs-help-header">
-        <h1 id="help-title" className="obs-help-title">
+        <h1 id="help-title" className="obs-help-title perilune-title">
           HELP
         </h1>
         <button type="button" className="obs-btn" onClick={onTakeTour} data-testid="help-tour">
@@ -75,10 +75,10 @@ export function HelpModal({ phone, onClose, onTakeTour }: HelpModalProps) {
           tabIndex={0}
           data-testid="help-content"
         >
-          <h2>{section.title}</h2>
+          <h2 className="perilune-title">{section.title}</h2>
           {section.blocks.map((block, i) => (
             <section key={`${section.id}-${i}`}>
-              {block.heading && <h3>{block.heading}</h3>}
+              {block.heading && <h3 className="perilune-heading">{block.heading}</h3>}
               {block.paragraphs?.map((text) => (
                 <p key={text}>{text}</p>
               ))}

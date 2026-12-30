@@ -223,8 +223,8 @@ export function ControlPanel({
       data-testid="control-panel"
     >
       <header className="obs-panel-header">
-        <span className="obs-panel-title">
-          {isAuto ? "AGC HAND CONTROLLER" : "MANUAL ACA STICK"}
+        <span className="obs-panel-title perilune-heading">
+          {isAuto ? "HAND CONTROLLER" : "ACA STICK"}
         </span>
         <span
           className={`obs-micro-tag ${isAuto ? "obs-micro-tag--cyan" : "obs-micro-tag--amber"}`}

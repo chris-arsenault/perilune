@@ -53,7 +53,7 @@ export function MessagesPanel({
   if (!snapshot || !current) {
     return (
       <div className="obs-subpanel" data-testid="messages-panel">
-        <h2 className="obs-subhead">MESSAGES FROM MISSION CONTROL</h2>
+        <h2 className="obs-msg-title perilune-heading">MESSAGES FROM MISSION CONTROL</h2>
         <p className="obs-msg-text">
           Nothing has been received yet. Mission Control radios up the numbers for each engine burn,
           and they appear here when they reach the spacecraft.
@@ -113,7 +113,7 @@ function CurrentMessage({
   return (
     <section className="obs-subpanel obs-msg" aria-label={title} data-testid="message-current">
       <div className="obs-subpanel-header">
-        <h2 className="obs-subhead">{title}</h2>
+        <h2 className="obs-msg-title perilune-heading">{title}</h2>
         <FateTag message={message} nowSec={nowSec} />
       </div>
       <p className="obs-msg-received">{received(message)}</p>

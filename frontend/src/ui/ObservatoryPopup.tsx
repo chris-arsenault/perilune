@@ -208,7 +208,7 @@ function PopupViewport({ target, liveRevision, onDismiss }: PopupViewportProps) 
       <div className="obs-popup-head">
         <div className="obs-popup-head-main">
           <span className="obs-popup-cat">{content.category}</span>
-          <span className="obs-popup-title">{content.title}</span>
+          <span className="obs-popup-title perilune-heading">{content.title}</span>
         </div>
         {content.badge && (
           <span className={`obs-popup-badge obs-popup-badge--${badgeTone}`}>

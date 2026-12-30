@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import "./fonts/Perilune.css";
 import "./styles.css";
 
 const rootEl = document.getElementById("root");

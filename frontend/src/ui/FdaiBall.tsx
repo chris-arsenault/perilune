@@ -207,7 +207,7 @@ export function FdaiBall({
       aria-label="3D Wireframe FDAI 8-Ball"
     >
       <header className="obs-panel-header">
-        <span className="obs-panel-title">FDAI // 8-BALL</span>
+        <span className="obs-panel-title perilune-heading">FDAI // 8-BALL</span>
         <div className="obs-panel-meta">
           {gimbalLock ? (
             <span className="obs-alarm-badge">GIMBAL LOCK &gt;70°</span>

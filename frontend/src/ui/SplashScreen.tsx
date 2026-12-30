@@ -18,7 +18,7 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
     >
       <div className="obs-splash-body">
         <DescentSketch />
-        <h1 id="splash-title" className="obs-splash-title">
+        <h1 id="splash-title" className="obs-splash-title perilune-title">
           PERILUNE
         </h1>
         <p className="obs-splash-lead">

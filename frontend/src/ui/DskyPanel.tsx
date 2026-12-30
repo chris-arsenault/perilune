@@ -121,7 +121,7 @@ export function DskyPanel({
   return (
     <section className="obs-panel obs-dsky" aria-label="Block II DSKY Interface">
       <header className="obs-panel-header">
-        <span className="obs-panel-title">BLOCK II DSKY</span>
+        <span className="obs-panel-title perilune-heading">BLOCK II DSKY</span>
         <div
           className="obs-panel-meta"
           {...explain("dsky-alarm-meta", () => buildDskyAlarmBadgePopup(state), "right")}

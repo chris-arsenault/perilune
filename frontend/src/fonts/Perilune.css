@@ -1,0 +1,18 @@
+@font-face {
+  font-family: "Perilune";
+  src:
+    url("./Perilune.woff") format("woff"),
+    url("./Perilune.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+.perilune-title,
+.perilune-heading {
+  font-family: "Perilune", sans-serif;
+  font-weight: 400;
+  font-kerning: normal;
+  font-synthesis: none;
+  letter-spacing: normal;
+  line-height: 1.18;
+}

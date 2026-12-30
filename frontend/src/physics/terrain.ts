@@ -65,10 +65,12 @@ function computeBoulderDensityAt(eastM: number, northM: number): number {
     const c = TRANQUILITY_CRATERS[i];
     const dx = eastM - c.centerEnuM[0];
     const dy = northM - c.centerEnuM[1];
-    const d = Math.hypot(dx, dy);
-    const u = d / c.radiusM;
-    // Ejecta boulder apron peaks along crater rim and extends out to ~2.1 R
-    if (u >= 0.7 && u <= 2.2) {
+    const r = c.radiusM;
+    const dSq = dx * dx + dy * dy;
+    const maxR = 2.2 * r;
+    const minR = 0.7 * r;
+    if (dSq >= minR * minR && dSq <= maxR * maxR) {
+      const u = Math.sqrt(dSq) / r;
       const apron = Math.exp(-Math.pow((u - 1.18) / 0.45, 2));
       // West Crater historical boulder field was especially dense on its western ejecta apron
       const westApronBoost = c.id === "west-crater" && dx < 0 ? 1.25 : 1.0;
@@ -95,10 +97,17 @@ function evaluateBoulderRelief(eastM: number, northM: number): number {
   const baseCy = Math.floor(northM / BOULDER_CELL_M);
   let maxRockH = 0;
 
+  const MAX_BOULDER_RADIUS_SQ = 3.2 * 3.2;
   for (let gx = baseCx - 1; gx <= baseCx + 1; gx++) {
     for (let gy = baseCy - 1; gy <= baseCy + 1; gy++) {
       const bx = (gx + 0.15 + 0.7 * hash2D(gx, gy, 23)) * BOULDER_CELL_M;
       const by = (gy + 0.15 + 0.7 * hash2D(gx, gy, 37)) * BOULDER_CELL_M;
+
+      // Radius is at most 0.8 + 2.4 = 3.2 m, so cull distant cells before computing crater density.
+      const dx = eastM - bx;
+      const dy = northM - by;
+      const rSq = dx * dx + dy * dy;
+      if (rSq >= MAX_BOULDER_RADIUS_SQ) continue;
 
       const cellDensity = computeBoulderDensityAt(bx, by);
       if (cellDensity <= 0.01) continue;
@@ -107,14 +116,10 @@ function evaluateBoulderRelief(eastM: number, northM: number): number {
       if (spawnRoll > cellDensity * 0.78) continue;
 
       const radius = 0.8 + 2.4 * hash2D(gx, gy, 53) * (0.5 + 0.5 * cellDensity);
+      if (rSq >= radius * radius) continue;
 
       // Keep the entire 14 m Tranquility Base clear pad free of boulder edges too
-      if (Math.hypot(bx, by) < 14 + radius) continue;
-
-      const dx = eastM - bx;
-      const dy = northM - by;
-      const rSq = dx * dx + dy * dy;
-      if (rSq >= radius * radius) continue;
+      if (bx * bx + by * by < (14 + radius) * (14 + radius)) continue;
 
       const height = 0.45 + 2.35 * hash2D(gx, gy, 71) * (0.4 + 0.6 * cellDensity);
       const t = 1 - rSq / (radius * radius);

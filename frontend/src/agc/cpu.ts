@@ -597,6 +597,10 @@ export class AgcCpu implements DskyCpuBus {
    * `INDEX`, `EXTEND`, and advancing hardware timers by the instruction's MCT cost).
    */
   public stepInstruction(): AgcTraceEntry {
+    return this.executeInstruction(true)!;
+  }
+
+  private executeInstruction(recordTrace: boolean): AgcTraceEntry | null {
     // Service highest-priority pending interrupt if no inhibit condition is active.
     this.tryServiceInterrupt();
 
@@ -612,8 +616,7 @@ export class AgcCpu implements DskyCpuBus {
       this.hasPendingBrupt = false;
     } else {
       const pc = this.memory.z & 0o7777;
-      const resolved = this.memory.resolveCpuAddress(pc);
-      flatAddr = resolved.flat;
+      flatAddr = recordTrace ? this.memory.resolveCpuAddress(pc).flat : 0;
       rawWord = this.memory.read15(pc);
       this.memory.z = (pc + 1) & 0o7777;
     }
@@ -635,6 +638,10 @@ export class AgcCpu implements DskyCpuBus {
 
     // Advance cycles and hardware timers.
     this.advanceHardwareClock(mctCost);
+
+    if (!recordTrace) {
+      return null;
+    }
 
     const dis = this.disassembleCached(effWord, extended, wasIndexed ? -1 : flatAddr);
 
@@ -725,10 +732,11 @@ export class AgcCpu implements DskyCpuBus {
       }
     }
 
+    const traceTailStart = until ? 0 : mctBudget - this.traceCapacity * 8;
     let writesBefore = this.channelWrites;
     while (spent < mctBudget) {
       const cyclesBefore = this.cycles;
-      this.stepInstruction();
+      this.executeInstruction(this.traceCapacity > 0 && spent >= traceTailStart);
       spent += this.cycles - cyclesBefore;
       executedInstructions += 1;
       if (until && this.channelWrites !== writesBefore) {

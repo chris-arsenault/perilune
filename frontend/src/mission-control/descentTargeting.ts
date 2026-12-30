@@ -22,7 +22,14 @@ import { coastTo, lunarAltitudeM, relativeToMoon, type TrajectoryState } from ".
 const PDI_RANGE_M = 480_000;
 /** An orbit whose ground track passes the site farther off than this does not come over it (m). */
 const MAX_PASSING_DISTANCE_M = 50_000;
-/** How far ahead to look for the ignition point (s): a little over one revolution. */
+/**
+ * Least time from the PAD to ignition (s): P63's lead, and two minutes to receive the data and key
+ * the time in. With less, descent waits for the next revolution.
+ */
+export const DESCENT_NOTICE_SEC = 300;
+/** Further ahead of ignition than this, Eagle has yet to go behind the Moon once more (s). */
+const LAST_PASS_SEC = 2_000;
+/** How far ahead to look for the ignition point (s): one revolution and the notice before it. */
 const SEARCH_SEC = 7_500;
 const SEARCH_STEP_SEC = 60;
 /** The crew selects P63 this long before ignition, for the turn to ignition attitude (s). */
@@ -47,8 +54,8 @@ function passingDistanceM(s: TrajectoryState): number {
 }
 
 /**
- * The next time the orbit brings the landing site within the ignition range, and the lowest it
- * comes on the way there (m).
+ * The next time the orbit brings the landing site within the ignition range with enough notice, and
+ * the lowest it comes on the way there (m).
  */
 function ignitionPoint(
   start: TrajectoryState
@@ -68,8 +75,10 @@ function ignitionPoint(
         if (rangeToSiteM(coastTo(before, mid)) > PDI_RANGE_M) lo = mid;
         else hi = mid;
       }
-      const point = coastTo(before, hi);
-      return passingDistanceM(point) <= MAX_PASSING_DISTANCE_M ? { point, lowestM } : null;
+      if (hi >= start.tSec + DESCENT_NOTICE_SEC) {
+        const point = coastTo(before, hi);
+        return passingDistanceM(point) <= MAX_PASSING_DISTANCE_M ? { point, lowestM } : null;
+      }
     }
     lowestM = Math.min(lowestM, lunarAltitudeM(after));
     before = after;
@@ -92,6 +101,7 @@ export function descentPad(state: TrajectoryState): DescentPad | NoDescentMessag
     tIgnSec: start.tSec,
     selectP63Sec: start.tSec - P63_LEAD_SEC,
     altitudeM,
+    stateVectorLater: start.tSec - state.tSec > LAST_PASS_SEC,
   };
 }
 

@@ -59,6 +59,13 @@ const WIDE_DEADBAND_CDU = 182;
 const MARK_INTERVAL_SEC = 60;
 /** Inside this range P20 follows the radar alone (m). */
 const CLOSE_RANGE_M = 10_000;
+/** It goes back to the state beyond this range (m), or after this long without a reading (s). */
+const FAR_AGAIN_M = 12_000;
+const LOCK_LOST_SEC = 10;
+/** Eagle stands beside Columbia before docking within this range (m). */
+const BESIDE_M = 200;
+/** Time over which it works out how Columbia moves across the line of sight (s). */
+const NEAR_SPEED_SEC = 10;
 /** Burns at least this big are made with the four Z jets, after a turn (m/s). */
 const TURN_FOR_BURN_MPS = 2;
 const RCS_EXHAUST_MPS = LM_ASCENT_SPEC.rcsIspVacSec * 9.80665;
@@ -69,12 +76,13 @@ const AIM_COLUMNS = [7, 8, 9] as const;
 export const RENDEZVOUS_CELLS = {
   vector: `${COMPILER_TEMPS.vector} LR LV CR CV PR PV GR GA K1 K2 K3 POLE SITEP LG DV UR UH UF PN DIR
     ${[...COLUMNS, ...AIM_COLUMNS].map((c) => `W${c}R W${c}V`).join(" ")}
-    UM UX BR BV DR DVEL XR XV AIM VG LOS CDR CDV AIMT XB YB ZB SHV`,
+    UM UX BR BV DR DVEL XR XV AIM VG LOS CDR CDV AIMT XB YB ZB SHV
+    NEARR NEARV NEARA`,
   scalar: `${COMPILER_TEMPS.scalar} NOW LT CT PT PTE H G1 G2 G3 GM RM SN CN AN A2
     VR VH VY YP GE TGO TAU DVM TRE X S0 S1 Q0 Q1 DET AR BRR AY BY FR FY VRT VHT RT TIG TALIGN
     RHO RD Q VAR S ALPH Z1 Z2 Z3 Z4 Z5 Z6 WR WV
     XT XT2 TCSI TCDH TTPI TTPF DVX DVX0 F F0 DH AC AL PHI CDT
-    RNG RDOT ELV TMARK MASSA TBURN TRM`,
+    RNG RDOT ELV TMARK MASSA TBURN TRM TNEAR TNEARA`,
   double: "",
   word: "COLS TERM ST HAVC HAVT HAVCSI HAVTPI UP99 VGOK NEAR SETTLE READY BDX BDY BDZ",
 } as const;
@@ -301,18 +309,22 @@ P12TGO:
   goto P12TGO
 P12LIN:
   if TGO < 12 goto P12TERM
+  # The straight line in time is for what the thrust does beyond holding Eagle up, and the pull of
+  # the moment is added to it. Its mean over the burn is far too little in the first minutes.
+  TRE = VRT - VR
+  GE = (VH * VH - ${MOON_MU} / RM) / RM
   S0 = DVM
   S1 = S0 * TAU - ${APS_EXHAUST_MPS} * TGO
   Q0 = S0 * TGO - S1
   Q1 = Q0 * TAU - ${APS_EXHAUST_MPS / 2} * TGO * TGO
   DET = S0 * Q1 - S1 * Q0
-  X = RT - RM - VR * TGO - 0.5 * GE * TGO * TGO
+  X = RT - RM - VR * TGO
   BRR = (S0 * X - Q0 * TRE) / DET
   AR = (TRE - S1 * BRR) / S0
   X = -YP - VY * TGO
   BY = (S0 * X + Q0 * VY) / DET
   AY = (-VY - S1 * BY) / S0
-  FR = AR + BRR
+  FR = AR + BRR - GE * TAU / ${APS_EXHAUST_MPS}
   FY = AY + BY
   goto P12DIR
 P12TERM:
@@ -658,10 +670,22 @@ TRACKS:
   if PNEW is 0 goto TRACK1
   AVGON := 0
   RR_NEW := 0
-  NEAR := 0
   TMARK = NOW
+  if NEAR is 0 goto TRACK1
+  # P20 was left with a lock. Beside Columbia that was to dock: she is still where she was
+  A2 = dot(NEARR, NEARR)
+  if A2 > ${BESIDE_M ** 2} goto TRACK0
+  NEARV = 0 * NEARV
+  TNEAR = NOW
+TRACK0:
+  call ADRIFT
 TRACK1:
   if RR_NEW is 1 goto TRACKR
+  if NEAR is 0 goto TRACKA
+  X = NOW - TNEAR
+  if X < ${LOCK_LOST_SEC} goto TRACKA
+  call ADRIFT
+TRACKA:
   if NOW < TMARK goto TRACKP
   native RRASK
 TRACKP:
@@ -696,14 +720,44 @@ TRACKS1:
   if PROG_ID is 20 goto TRACK2
   goto TRACKM
 TRACK2:
-  if RHO > ${CLOSE_RANGE_M} goto TRACKM
   # Close in, the crew are thrusting by hand: follow the radar and leave the state alone
+  DR = RHO * LOS
+  if NEAR is 1 goto TRACK3
+  if RHO > ${CLOSE_RANGE_M} goto TRACKM
   NEAR := 1
+  NEARV = RD * LOS
+  goto TRACK4
+TRACK3:
+  X = NOW - TNEARA
+  if X < ${NEAR_SPEED_SEC} goto TRACK5
+  NEARV = (1 / X) * (DR - NEARA)
+TRACK4:
+  NEARA = DR
+  TNEARA = NOW
+TRACK5:
+  NEARR = DR
+  TNEAR = NOW
+  if RHO > ${FAR_AGAIN_M} goto ADRIFT
   RNG = RHO
   RDOT = RD
   DIR = LOS
   TMARK = NOW
   call POINTX
+  return
+# ---- No longer close, or the lock is lost: the state again, from where the radar last had Columbia
+ADRIFT:
+  NEAR := 0
+  TMARK = NOW
+  COLS := 0
+  PR = CR
+  PV = CV
+  PT = CT
+  PTE = TNEAR
+  call COAST
+  LR = PR - NEARR
+  LV = PV - NEARV
+  LT = TNEAR
+  call WINIT
   return
 TRACKM:
   TMARK = NOW + ${MARK_INTERVAL_SEC}
@@ -712,7 +766,7 @@ TRACKM:
 
 # ---- P32 to P35: a first answer at once, and the one to burn after PROCEED ----
 SOLVE:
-  if ST is 2 goto SOLVEX
+  if ST is 2 goto SOLVE1
   if ST is 1 goto SOLVE1
   VGOK := 0
   if PROG_ID is 32 goto SOLVEC
@@ -727,12 +781,16 @@ SOLVEC:
   if HAVCSI is 0 goto SOLVEX
   goto SOLVET
 SOLVE1:
+  # Each PROCEED asks for a new answer, whoever pressed the one before
   if PRO_KEY is 0 goto SOLVEX
   PRO_KEY := 0
   DSKY_FLASH := 0
+  READY := 0
+  VGOK := 0
   call BURNS
-  VGOK := 1
   ST := 2
+  if PRO_KEY is 1 goto SOLVE1
+  VGOK := 1
 SOLVEX:
   TGO = TIG - NOW
   return
@@ -766,7 +824,10 @@ BURNSH:
   SHV.Z = -dot(VG, UR)
   READY := 2
   return
+`;
 
+/** P41: a burn with the RCS jets. */
+export const RCS_BURN_LISTING = `
 # ---- P41: an RCS burn of VG, centred on TIG ----
 P41RUN:
   if ST is 1 goto P41CNT
@@ -1139,8 +1200,13 @@ const LISTINGS = [
   [0o25, "P12SEQ", ASCENT_CONTROL_LISTING, "P12, its sequence"],
   [0o22, "RVTRACK", TRACKING_LISTING, "P20, radar navigation"],
   [0o23, "RVTARGET", TARGETING_LISTING, "P32 and shared targeting"],
-  [0o26, "RVINTCPT", INTERCEPT_LISTING, "P33 to P35, intercept targeting"],
-  [0o24, "RVBURNS", RENDEZVOUS_LISTING, "tracking, solving and P41"],
+  [
+    0o26,
+    "RVINTCPT",
+    INTERCEPT_LISTING + RCS_BURN_LISTING,
+    "P33 to P35, intercept targeting, and P41",
+  ],
+  [0o24, "RVBURNS", RENDEZVOUS_LISTING, "tracking and solving"],
 ] as const;
 
 /** Every listing in its own switched bank. */

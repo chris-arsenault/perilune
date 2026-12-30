@@ -53,6 +53,34 @@ describe("the ascent crew's typing", () => {
     expect(keys.slice(released + 1, released + 1 + SELECT_P34.length)).toEqual(SELECT_P34);
   });
 
+  it("does not take the last noun's small numbers for the end of the count to a burn", () => {
+    const crew = new AscentCrew(() => {}, 0);
+    crew.takeOver(0, { next: "MCC1" });
+    const reg = (value: number) =>
+      ({ sign: value < 0 ? "-" : "+", digits: String(Math.abs(value)).padStart(5, "0") }) as const;
+    const pressedAt: number[] = [];
+    let armedSec = 0;
+    for (let t = 0; t < 150; t += 0.1) {
+      const { task } = crew;
+      if (task === "ARM") armedSec ||= t;
+      const toGo = 190 - Math.round(t);
+      const shown: Partial<DskyState> =
+        task === "ARM" || task === "BURN"
+          ? // N81's -0.1 m/s is still there under N74 for a while
+            { prog: "41", noun: "74", r1: reg(t < armedSec + 12 ? -1 : toGo) }
+          : task === "READ"
+            ? { prog: "35", noun: "81", r1: reg(-1), r2: reg(0), r3: reg(-3) }
+            : { prog: "35", noun: "74", r1: reg(toGo), verbNounFlash: true };
+      for (const action of crew.step(cabin(t, shown))) {
+        if (action.type === "DSKY_KEY" && action.key === "PRO") pressedAt.push(t);
+      }
+    }
+    expect(armedSec).toBeGreaterThan(0);
+    // Only the one that asked for the final answer
+    expect(pressedAt).toHaveLength(1);
+    expect(pressedAt[0]).toBeLessThan(armedSec);
+  });
+
   it("presses PROCEED no second time for a procedure that began with it", () => {
     const crew = new AscentCrew(() => {}, 0);
     crew.takeOver(0, "COUNTDOWN");

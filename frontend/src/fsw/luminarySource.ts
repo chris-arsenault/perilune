@@ -4879,6 +4879,15 @@ KP_ERROR:
         TCF     KP_REFRESH
 
 KP_SET_PROG:
+        # The ascent programs start afresh at every selection, even of the one that was running, or
+        # when the program changes and comes back between two looks. Not with the engine burning.
+        CA      ENG_BIT
+        BZF     KP_SELECTED
+        TCF     KP_TO_PROG
+KP_SELECTED:
+        CS      Y_ONE
+        TS      PLAST
+KP_TO_PROG:
         CA      KEY_BUF
         TS      PROG_ID                 # Switch active Luminary program!
         AD      YM_P68

@@ -121,6 +121,27 @@ function holdBack(sim: UnifiedMissionSimulation, block: (command: SimCommand) =>
 }
 
 describe("Eagle from Tranquility Base to Columbia", () => {
+  it("climbs as Apollo 11 did", async () => {
+    const flight = start("ASCENT_LIFTOFF");
+    await flight.fly((s) => s.ascent!.burnElapsedSec > 0, 60);
+    const rise: number[] = [];
+    // Aldrin's readings on the way up (seconds, ft/s, ft)
+    for (const [sec, upFps, altitudeFt] of [
+      [96, 150, 9_000],
+      [125, 170, 14_000],
+    ]) {
+      const s = await flight.fly((snap) => snap.ascent!.burnElapsedSec >= sec, 200);
+      const up = s.vehicle.velocityEnuMps[2];
+      expect(Math.abs(up - upFps * 0.3048)).toBeLessThan(5);
+      expect(Math.abs(s.vehicle.altitudeM - altitudeFt * 0.3048)).toBeLessThan(500);
+    }
+    await flight.fly((s) => {
+      if (s.ascent!.burnElapsedSec > 20 && s.vehicle.velocityEnuMps[2] < 25) rise.push(1);
+      return s.ascent!.burnElapsedSec >= 200;
+    }, 100);
+    expect(rise).toHaveLength(0);
+  }, 60_000);
+
   it("flies from the surface to docking on uplink, PAD, sensors and crew input alone", async () => {
     const guard = guardLgcMemory();
     onTestFinished(() => guard.remove());
@@ -139,9 +160,9 @@ describe("Eagle from Tranquility Base to Columbia", () => {
     expect(orbit.lunarOrbitPeriluneAltM).toBeLessThan(20_000);
     expect(orbit.lunarOrbitApoluneAltM).toBeGreaterThan(75_000);
     expect(orbit.lunarOrbitApoluneAltM).toBeLessThan(95_000);
-    // 61 to 79 kg are left, by how the liftoff falls between two passes of the guidance
-    expect(orbit.apsPropellantKg).toBeGreaterThan(50);
-    expect(orbit.apsPropellantKg).toBeLessThan(95);
+    // 83 kg are left from a liftoff on time
+    expect(orbit.apsPropellantKg).toBeGreaterThan(75);
+    expect(orbit.apsPropellantKg).toBeLessThan(100);
     expect(planeErrorDeg(flight)).toBeLessThan(0.1);
 
     const end = await flight.fly(over, 15_000);

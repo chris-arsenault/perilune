@@ -112,6 +112,63 @@ describe("the crew carries on after MANUAL", () => {
   });
 });
 
+describe("the LGC and the crew find each other again", () => {
+  it("makes the burn when a person has already asked for the final answer", async () => {
+    const flight = start("TPI_RENDEZVOUS");
+    await flight.fly(() => crewOf(flight).task === "WAIT", 400);
+    interrupt(flight, ["PRO"]);
+    expect(await flight.fly(() => flight.events.has("TPI COMPLETE"), 1_200)).toBe(true);
+    expect(flight.events.has("TPI NOT FLOWN")).toBe(false);
+  }, 120_000);
+
+  it("solves again however quickly another program is selected and left", () => {
+    for (const afterSec of [140, 146, 152]) {
+      const { sim } = start("TPI_RENDEZVOUS");
+      sim.step(afterSec);
+      sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+      const keys = "VERB 3 7 ENTR 2 0 ENTR VERB 3 7 ENTR 3 4 ENTR VERB 1 6 NOUN 7 4 ENTR";
+      for (const key of keys.split(" ") as DskyKey[]) {
+        sim.handleCommand({ type: "DSKY_KEY", key });
+        sim.step(0.1);
+      }
+      expect(sim.getSnapshot().agc.dsky.verbNounFlash).toBe(false);
+      let flashing = false;
+      for (let t = 0; t < 120 && !flashing; t++) {
+        flashing = sim.step(1).agc.dsky.verbNounFlash;
+      }
+      expect(flashing, `selected ${afterSec} s in`).toBe(true);
+    }
+  }, 120_000);
+
+  it("docks after drifting round behind Columbia, who turns to face Eagle again", async () => {
+    const flight = start("LUNAR_DOCKING");
+    await flight.fly(() => crewOf(flight).task === "BRAKE", 60);
+    const radar: SimCommand = { type: "OPERATE_SWITCH", switch: "LM_RENDEZVOUS_RADAR" };
+    flight.sim.handleCommand(radar);
+    await flight.fly(() => crewOf(flight).task === "STUCK", 300);
+    // By now Eagle has drifted past Columbia, who is behind her
+    await flight.fly(() => false, 60);
+    interrupt(flight, NOTHING);
+    expect(await flight.fly(docked, 2_400)).toBe(true);
+  }, 120_000);
+
+  it("finds Columbia again when Eagle has been turned away before docking", async () => {
+    const flight = start("LUNAR_DOCKING");
+    await flight.fly(() => crewOf(flight).task === "DOCK", 600);
+    await flight.fly(() => false, 20);
+    const { sim } = flight;
+    const turn = (pitchRateCmd: number) =>
+      sim.handleCommand({ type: "SET_MANUAL_INPUT", input: { pitchRateCmd } });
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    turn(1);
+    await flight.fly(() => false, 40);
+    turn(0);
+    await flight.fly(() => false, 3);
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    expect(await flight.fly(docked, 1_500)).toBe(true);
+  }, 120_000);
+});
+
 describe("what the crew reports", () => {
   const change = ({ sim }: Flight, spoil: (command: SimCommand) => SimCommand | null): void => {
     const target = sim as unknown as { executeCommand(c: SimCommand, by: "CREW" | "USER"): void };

@@ -79,6 +79,8 @@ const LATEST_LOAD_SEC = 90;
 const RADAR_WARMUP_SEC = 10;
 /** With the countdown on display, PROCEED is due from here on even if V99 has been typed over (s). */
 const PROCEED_DUE_SEC = 9;
+/** Without a noted ignition time, the crew trusts the count only after watching it this long (s). */
+const UNKNOWN_COUNT_SEC = 10;
 /** No ignition this long after the PAD's liftoff time means that there will be none (s). */
 const LIFTOFF_OVERDUE_SEC = 15;
 
@@ -100,6 +102,8 @@ const BURNS: readonly BurnStep[] = [
 const SELECT = { CSI: -900, CDH_AFTER_CSI: 600, TPI: -900, MCC1: 600, MCC2: 1_500 } as const;
 /** The longest a solution can take before the crew gives up on it (s). */
 const SOLUTION_LIMIT_SEC = 400;
+/** Time before ignition that still allows for a new solution, and for reading and loading it (s). */
+const NEW_ANSWER_SEC = 150;
 /** Corrections smaller than this are left alone (0.1 m/s). */
 const SMALLEST_BURN_TENTHS = 2;
 const BRAKING_RANGE_M = 9_500;
@@ -237,7 +241,7 @@ export class AscentCrew {
     if (this.#pilot.task !== "REST") actions.push(...this.#pilot.step(now, cabin));
     // Waiting times count from the last key
     if (this.#keyboard.isTyping(now, 0)) this.#sinceSec = now;
-    else if (this.#typing) this.#typeAgain(now);
+    else if (this.#typing) this.#typeAgain(cabin);
     else this.#work(cabin, actions);
     const keyed = this.#keyboard.step({ missionTimeSec: now, progLampLit: cabin.dsky.lamps.prog });
     for (const action of keyed) this.#count(action);
@@ -253,11 +257,19 @@ export class AscentCrew {
   }
 
   /** `MANUAL` or an alarm cut a procedure short: key it again, but never a second PROCEED. */
-  #typeAgain(now: number): void {
+  #typeAgain({ missionTimeSec: now, dsky }: AscentCabin): void {
     const { keys, pressed, tries } = this.#typing!;
     this.#typing = null;
     if (tries >= TYPING_TRIES) return; // Each task has its own time limit
-    this.#type(now, `again-${now}`, keys[0] === "PRO" && pressed > 0 ? keys.slice(1) : keys);
+    // Selecting a program again would start it again
+    const chosen = keys.slice(0, 4).join() === "VERB,3,7,ENTR" ? keys.slice(4, 6).join("") : null;
+    const left =
+      keys[0] === "PRO" && pressed > 0
+        ? keys.slice(1)
+        : chosen === dsky.prog && pressed > 6
+          ? keys.slice(7)
+          : keys;
+    this.#type(now, `again-${now}`, left);
     this.#typing!.tries = tries + 1;
   }
 
@@ -343,9 +355,18 @@ export class AscentCrew {
       case "WAIT":
         if (noun !== "74") this.#type(now, "n74", MONITOR_N74_KEYS);
         return;
-      case "READ":
+      case "READ": {
+        // Somebody may have asked for another answer, which N81 does not tell: ask again if there is
+        // time, so that what is read and flown is known to be complete
+        const ignitionSec = this.#ignition.get(step.burn);
+        if (ignitionSec !== undefined && ignitionSec - now > NEW_ANSWER_SEC) {
+          this.#typing = null;
+          if (noun !== "74") this.#type(now, "n74", MONITOR_N74_KEYS);
+          return this.#begin("WAIT", now);
+        }
         if (noun !== "81" && !this.#typing) this.#type(now, "n81", MONITOR_N81_KEYS);
         return;
+      }
       case "FINAL":
         if (!this.#typing) {
           if (noun !== "74") this.#selectAgain(now);
@@ -369,9 +390,18 @@ export class AscentCrew {
   #proceedDue(cabin: AscentCabin, elapsed: number): boolean {
     const { dsky } = cabin;
     if (dsky.verb === "99" && dsky.verbNounFlash) return true;
-    // The registers may still hold the last noun's numbers
     const toGo = elapsed > 3 ? this.#countdown(cabin) : null;
-    return toGo !== null && toGo < PROCEED_DUE_SEC;
+    return toGo !== null && toGo < PROCEED_DUE_SEC && this.#isNearIgnition(cabin, elapsed);
+  }
+
+  /**
+   * Ignition is close by the crew's own notes. The registers can still hold the last noun's numbers,
+   * which look like the end of a count when a correction is small.
+   */
+  #isNearIgnition({ pad, landed, missionTimeSec: now }: AscentCabin, elapsed: number): boolean {
+    const burn = this.burn;
+    const dueSec = landed ? pad?.liftoffSec : burn && this.#ignition.get(burn);
+    return dueSec == null ? elapsed > UNKNOWN_COUNT_SEC : now > dueSec - PROCEED_DUE_SEC - 5;
   }
 
   /** Let go of an ENGINE STOP that someone pressed: with it in, nothing would burn. */
@@ -587,7 +617,12 @@ export class AscentCrew {
           return this.#begin("BURN", now);
         }
         // Someone else pressed PROCEED: the count stands at zero
-        if (elapsed > 5 && dsky.noun === "74" && reading(dsky.r1) === 0) {
+        if (
+          elapsed > 5 &&
+          dsky.noun === "74" &&
+          reading(dsky.r1) === 0 &&
+          this.#isNearIgnition(cabin, elapsed)
+        ) {
           this.#lastVg = null;
           this.#firstToGo = now;
           return this.#begin("BURN", now);

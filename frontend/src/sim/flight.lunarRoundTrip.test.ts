@@ -130,9 +130,9 @@ describe("lunar orbit to the surface, back to Columbia and home", () => {
     expect(snap.mission!.handoffCount).toBe(2); // Handoff 2 (DOI->PDI) + Handoff 3 (Ascent->MCI)
     expect(snap.mission!.propellants.spsPropKg).toBeCloseTo(spsAtLandingKg, 4);
     expect(snap.mission!.propellants.lmApsPropKg).toBeLessThan(apsAtLandingKg - 1_800);
-    expect(snap.mission!.propellants.lmApsPropKg).toBeGreaterThan(20);
+    expect(snap.mission!.propellants.lmApsPropKg).toBeGreaterThan(75);
     expect(snap.mission!.propellants.lmRcsPropKg).toBeLessThan(rcsAtLandingKg - 20);
-    expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(20);
+    expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(65);
     expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
 
     // Continue seamlessly right past DOCKED_LUNAR_ORBIT -> Stage 5 LM_JETTISON -> TEI_BURN ->

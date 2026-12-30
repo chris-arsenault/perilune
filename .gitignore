@@ -5,3 +5,4 @@ coverage
 *.tsbuildinfo
 .DS_Store
 .sulion-paste/
+frontend/audio-previews/

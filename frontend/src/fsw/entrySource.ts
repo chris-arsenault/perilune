@@ -460,6 +460,7 @@ function quantitiesBank(): string {
   const bank = new EquationBank("NB");
   slice(bank, "EN_NAV3", () => {
     const wind = cross(25, POLE, R);
+    const denom = cell("EN_T1", 17);
     bank
       .setVector(
         W,
@@ -467,7 +468,10 @@ function quantitiesBank(): string {
       )
       .set(SPEED, root(dot(28, W, W)))
       .set(RDOT, dot(14, W, U))
-      .set(DRAG, over(minus(dot(24, D, W)), times(SPEED, DT), 8));
+      .set(DRAG, num(0, 8))
+      .set(denom, times(SPEED, DT))
+      .ifNotPositive(sum(17, denom, num(-1)), "EN_NAV3X") // Guard near-zero SPEED or DT (splashdown)
+      .set(DRAG, over(minus(dot(24, D, W)), denom, 8));
   });
   slice(bank, "EN_NAV4", () => {
     const level = cell("EN_T1", 14);
@@ -757,12 +761,11 @@ function referenceBank(): string {
         TCF     ND_FIND
 ND_FOUND:`
       )
-      .set(cell("EN_FRAC", 2), over(sum(14, SPEED, minus(below)), sum(14, above, minus(below)), 2))
-      .ifNotPositive(sum(2, cell("EN_FRAC", 2), num(-1)), "ND_LOW")
       .set(cell("EN_FRAC", 2), num(1, 2))
-      .raw("ND_LOW:")
-      .ifNotPositive(minus(cell("EN_FRAC", 2)), "ND_COLS")
+      .ifNotPositive(sum(14, above, minus(SPEED)), "ND_COLS") // SPEED >= above -> clamp before dividing
       .set(cell("EN_FRAC", 2), num(0, 2))
+      .ifNotPositive(sum(14, SPEED, minus(below)), "ND_COLS") // SPEED <= below -> clamp before dividing
+      .set(cell("EN_FRAC", 2), over(sum(14, SPEED, minus(below)), sum(14, above, minus(below)), 2))
       .raw("ND_COLS:");
     columns.slice(1).forEach((target, i) => {
       const [hi, lo] = fetch(i + 1, target.scale);
@@ -854,6 +857,8 @@ ${dotSource(...facing)}
         ROUTINE ENTRYDAP
 ED_ENTRY:
         QXCH    ED_RET
+        CA      EN_SEP                  # The service module's autopilot has the vehicle until then
+        BZF     ED_DONE
 ${keep}
 ${sines}
         CA      ED_CX                   # Body Z axis in platform axes
@@ -899,8 +904,6 @@ ${sines}
         MP      ED_SY
         ADS     ED_BYZ
 
-        CA      EN_SEP                  # The service module's autopilot has the vehicle until then
-        BZF     ED_DONE
         CA      ZERO
         TS      ED_OUT
         CA      SENS_CH30
@@ -1397,9 +1400,12 @@ ENTRYJOB_ENTRY:
         CA      EJ_BANKA
         TS      FB
         TC      EN_HEAD
+        CA      EN_SEP                  # Skip Bank 34 autopilot completely before CM/SM separation
+        BZF     EJ_NAV
         CA      EJ_BANKE
         TS      FB
         TC      ED_ENTRY
+EJ_NAV:
         INDEX   EN_STEP
         CA      EJ_BANKS
         TS      FB

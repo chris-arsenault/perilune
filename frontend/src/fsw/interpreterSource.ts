@@ -11,6 +11,9 @@
 
 import { INTERPRETIVE_OPS } from "./interpretive";
 
+/** Maximum nested `CALL` frames in `IT_STK` (2 words per frame). */
+export const INTERPRETER_STACK_FRAMES = 10;
+
 /** Unswitched cells of the interpreter. */
 export const INTERPRETER_ERASABLE = {
   IP_ON: 0o1040,
@@ -37,7 +40,7 @@ export const INTERPRETER_ERASABLE = {
   IT_RET1: 0o1067,
   IT_RET2: 0o1070,
   IT_SP: 0o1071, // Words in use on the return stack
-  IT_STK: 0o1072, // 12 words
+  IT_STK: 0o0600, // 20 words (10 frames, unswitched E1: 0o0600..0o0623)
   IT_V: 0o1106, // Vector scratch, 9 words
   IT_ACC: 0o1117, // Running sum, 3 words
   IT_NEXT: 0o1122,
@@ -317,6 +320,13 @@ OP_SETI:
         TS      0
         TCF     EXEC_LOOP
 OP_CALL:
+        CA      IT_SP
+        AD      ISM_STK
+        BZMF    OP_CALL_OK
+        CA      IS_ALARM                # Return stack full: raise PROG 01302 and yield safely
+        TS      LAST_ALARM
+        TCF     OP_YIELD
+OP_CALL_OK:
         CA      IP_PC
         INDEX   IT_SP
         TS      IT_STK
@@ -866,6 +876,7 @@ ISM_8191:       DEC     -8191
 IS_HALF:        DEC     8192
 IS_QUARTER:     DEC     4096
 IS_MAX:         DEC     16383
+ISM_STK:        DEC     ${-(INTERPRETER_STACK_FRAMES - 1) * 2}
 IS_ALARM:       OCT     01302
 IS_V:           GENADR  IT_V
 IS_POW2:

@@ -26,8 +26,9 @@
  *   `V37E 66E`, `V06N68E`, `V16N64E`, `KEY_REL`, `RSET`, `CLR`).
  * - Switched Fixed Bank `0o11`: `LOADPROC` (`V25` data loads) & `P40DPS` (`P00`, `P30`, `P40` in
  *   lunar orbit: descent orbit insertion on the computer's own clock and accelerometers).
- * - Switched Fixed Banks `0o12`, `0o13` (`orbitNavSource.ts`): `ORBNAV` (orbital navigation from the
+ * - Switched Fixed Bank `0o12`, `0o13` (`orbitNavSource.ts`): `ORBNAV` (orbital navigation from the
  *   uplinked state vector), `P63PRE` (P63 up to ignition) & `UPPROC` (digital uplink).
+ * - Switched Fixed Bank `0o27`: `BODYAXES` (body-frame attitude errors and rates for `DAPEXEC` & `ASCDAP`).
  *
  * Fixed-Point Scaling Table:
  * - Position `NAV_RX/RY/RZ`, `NAV_DOWNR` (DP 28-bit): `±524,288 m` (`2^19 m`).
@@ -888,9 +889,13 @@ ISR_T5:
         AD      K_RAN_OUT
         AD      K_T5_INIT
         TS      TIME5
+        TCF     T5_RELOAD_OK
+        CA      K_T5_INIT               # Late by >= 1 period: reset cleanly rather than wrap/skip
+        TS      TIME5
+T5_RELOAD_OK:
         CA      ASC_ON
         BZF     T5_DESCENT
-        CA      BB_BANK06
+        CA      BB_BANK27
         TS      FB
         TC      BODYAXES
         CA      BB_BANK16
@@ -919,6 +924,10 @@ ISR_T3:
         AD      K_RAN_OUT
         AD      K_T3_INIT
         TS      TIME3
+        TCF     T3_RELOAD_OK
+        CA      K_T3_INIT               # Late by >= 1 period: reset cleanly rather than wrap/skip
+        TS      TIME3
+T3_RELOAD_OK:
         # FINDVAC: SERVICER needs a VAC area and a core set
         CA      VAC_USED
         AD      KM_VAC_LIM              # used - 4 > 0 => all 5 taken
@@ -1037,6 +1046,20 @@ ISR_HAND:
         XCH     ARUPT
         RESUME
 
+# Fixed-fixed bank-call wrapper so DAPEXEC (Bank 06) invokes BODYAXES (Bank 27)
+# while saving and restoring FB cleanly (safe for both T5RUPT and direct calls)
+CALL_BODYAXES:
+        QXCH    I_D2
+        CA      FB
+        TS      I_D4
+        CA      BB_BANK27
+        TS      FB
+        TC      BODYAXES
+        CA      I_D4
+        TS      FB
+        QXCH    I_D2
+        RETURN
+
 # ---- Bank 02 Constants ----
 BB_BANK04:      BBCON   04
 BB_BANK05:      BBCON   05
@@ -1049,6 +1072,7 @@ BB_BANK13:      BBCON   13
 BB_BANK14:      BBCON   14
 BB_BANK15:      BBCON   15
 BB_BANK16:      BBCON   16
+BB_BANK27:      BBCON   27
 KM_12:          DEC     -12
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
@@ -3446,7 +3470,7 @@ DAP_FIRST_INIT:
         TCF     DAP_OFF
 
 DAP_RUN:
-        TC      BODYAXES                # Errors and rates about the ship's own axes
+        TC      CALL_BODYAXES           # Bank 27: errors and rates about the ship's own axes
         # Check deadband selection (Channel 0o30 bit 5 active-low -> wide 5 deg deadband)
         READ    CHAN_MODE_FLAGS
         TS      I_TMP7
@@ -4160,6 +4184,11 @@ CH6_2JET_TBL:
         OCT     00000
         OCT     00021
 
+# ==============================================================================
+# BANK 27 (SWITCHED 0o2000..0o3777): BODYAXES (Body-Frame Attitude Errors & Rates)
+# ==============================================================================
+        BANK    27
+        SETLOC  2000
 ${BODY_AXES_SOURCE}
 # ==============================================================================
 # BANK 07 (SWITCHED 0o2000..0o3777): DSKYMON (T4RUPT) & KEYPROC (KEYRUPT1)

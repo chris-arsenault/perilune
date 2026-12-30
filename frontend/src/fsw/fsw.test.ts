@@ -84,6 +84,13 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(rom.sourceMap.byLabel["DAPEXEC_ENTRY"]).toBeDefined();
     expect(rom.sourceMap.byLabel["DSKYMON_ENTRY"]).toBeDefined();
     expect(rom.sourceMap.byLabel["KEYPROC_ENTRY"]).toBeDefined();
+    expect(rom.sourceMap.byLabel["BODYAXES"] >>> 10).toBe(0o27);
+
+    // Bank 0o06 must have ample headroom after moving BODYAXES to Bank 0o27
+    const bank06Words = Object.keys(rom.sourceMap.byAddress).filter(
+      (addr) => Number(addr) >>> 10 === 0o06
+    ).length;
+    expect(bank06Words).toBeLessThan(Math.floor(1024 * 0.8));
   });
 
   it("executes MATHLIB SINCOS, SQRT15, ATAN2, and ASIN15 accurately on AgcCpu", () => {
@@ -298,6 +305,65 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
       cpu.requestInterrupt(interrupt);
       for (let i = 0; i < 200 && e[timer] >= ranOut; i++) cpu.stepInstruction();
       expect(e[timer]).toBe(reload + lateCounts);
+    }
+  });
+
+  it("recovers cleanly when T3RUPT or T5RUPT starts more than one full period late (no TS overflow wrap/skip)", () => {
+    // Luminary: T3RUPT (200 ms, reload 16364) and T5RUPT (100 ms, reload 16374)
+    {
+      const cpu = new AgcCpu();
+      cpu.loadRom(buildLuminaryRom());
+      cpu.advanceMcts(22_000);
+      const e = cpu.memory.erasable;
+      const ranOut = 0o40000;
+
+      // Late T3RUPT (+250 ms > 200 ms): must reload K_T3_INIT (16364) and NOT skip CA VAC_USED
+      const servBefore = fromAgc15(e[FSW_ERASABLE.SERV_PEND]);
+      e[AgcAddr.TIME3] = ranOut + 25;
+      cpu.requestInterrupt("T3RUPT");
+      for (let i = 0; i < 200 && e[AgcAddr.TIME3] !== 16_364; i++) cpu.stepInstruction();
+      expect(e[AgcAddr.TIME3]).toBe(16_364);
+      for (let i = 0; i < 100 && cpu.getRegisters().inrupt; i++) cpu.stepInstruction();
+      expect(fromAgc15(e[FSW_ERASABLE.SERV_PEND])).toBe(servBefore + 1);
+
+      // Late T5RUPT (+150 ms > 100 ms): must reload K_T5_INIT (16374) and NOT skip CA ASC_ON
+      e[FSW_ERASABLE.PROG_ID] = toAgc15(64);
+      e[FSW_ERASABLE.DAP_INIT_OK] = toAgc15(1);
+      e[ASCENT_ERASABLE.ASC_ON] = 0;
+      e[ASCENT_ERASABLE.T6_SET] = toAgc15(123);
+      e[AgcAddr.TIME5] = ranOut + 15;
+      cpu.requestInterrupt("T5RUPT");
+      for (let i = 0; i < 200 && e[AgcAddr.TIME5] !== 16_374; i++) cpu.stepInstruction();
+      expect(e[AgcAddr.TIME5]).toBe(16_374);
+      for (let i = 0; i < 2_000 && cpu.getRegisters().inrupt; i++) cpu.stepInstruction();
+      // If CA ASC_ON had been skipped with A=+1, T5RUPT would have entered ASCDAP instead of DAPEXEC
+      expect(fromAgc15(e[ASCENT_ERASABLE.T6_SET])).toBe(123);
+    }
+
+    // Colossus: T3RUPT (100 ms, reload 16374) and T5RUPT (100 ms, reload 16374)
+    {
+      const cpu = new AgcCpu();
+      cpu.loadRom(buildColossusCislunarRom());
+      cpu.advanceMcts(22_000);
+      const e = cpu.memory.erasable;
+      const ranOut = 0o40000;
+
+      const servBefore = fromAgc15(e[CISLUNAR_ERASABLE.SERV_PEND]);
+      e[AgcAddr.TIME3] = ranOut + 15;
+      cpu.requestInterrupt("T3RUPT");
+      for (let i = 0; i < 200 && e[AgcAddr.TIME3] !== 16_374; i++) cpu.stepInstruction();
+      expect(e[AgcAddr.TIME3]).toBe(16_374);
+      for (let i = 0; i < 100 && cpu.getRegisters().inrupt; i++) cpu.stepInstruction();
+      expect(fromAgc15(e[CISLUNAR_ERASABLE.SERV_PEND])).toBe(servBefore + 1);
+
+      e[CISLUNAR_ERASABLE.PROG_ID] = 0;
+      e[CISLUNAR_ERASABLE.DAP_INIT_OK] = toAgc15(1);
+      e[AgcAddr.TIME5] = ranOut + 15;
+      cpu.requestInterrupt("T5RUPT");
+      for (let i = 0; i < 200 && e[AgcAddr.TIME5] !== 16_374; i++) cpu.stepInstruction();
+      expect(e[AgcAddr.TIME5]).toBe(16_374);
+      for (let i = 0; i < 2_000 && cpu.getRegisters().inrupt; i++) cpu.stepInstruction();
+      expect(e[AgcAddr.TIME5]).toBeGreaterThanOrEqual(16_374);
     }
   });
 

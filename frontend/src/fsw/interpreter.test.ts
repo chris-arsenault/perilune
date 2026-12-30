@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { AgcCpu, fromAgc15, fromAgcDP, toAgc15, toAgcDP } from "../agc";
 import { FSW_ERASABLE } from "./index";
 import { buildLuminaryRom } from "./luminarySource";
-import { INTERPRETER_ERASABLE as I } from "./interpreterSource";
+import { INTERPRETER_ERASABLE as I, INTERPRETER_STACK_FRAMES } from "./interpreterSource";
 import { decodeFloat, encodeFloat, INTERPRETIVE_OPS, type InterpretiveOp } from "./interpretive";
 
 // One instruction at a time, run from erasable on the assembled rope
@@ -249,5 +249,50 @@ describe("the interpreter's control", () => {
     runWords([call, sub, ERASABLE_BB, 0, YIELD, 0, 0, 0, copy, D, A, 5, ret, 0, 0, 0]);
     expect([...e.slice(D, D + 6)]).toEqual([11, 12, 13, 14, 15, 99]);
     expect(Math.abs(fromAgc15(e[I.IT_SP]))).toBe(0);
+  });
+
+  it("supports deep nested CALLs up to capacity and guards stack overflow with PROG 01302", () => {
+    const [call, seti, ret] = (["CALL", "SETI", "RET"] as const).map((name) =>
+      INTERPRETIVE_OPS.indexOf(name)
+    );
+
+    /** Build a listing that nests `depth` CALLs, executes SETI D = 42 at the leaf, then RETs all the way back. */
+    const nestedCalls = (depth: number): number[] => {
+      const words: number[] = [];
+      // Level 0..depth-1: CALL nextLevel; then YIELD (at level 0) or RET (at levels 1..depth-1)
+      for (let level = 0; level < depth; level++) {
+        const nextAddr = PROGRAM + (level + 1) * 8;
+        words.push(call, nextAddr, ERASABLE_BB, 0);
+        words.push(level === 0 ? YIELD : ret, 0, 0, 0);
+      }
+      // Leaf (level === depth): SETI D = 42; RET
+      words.push(seti, D, toAgc15(42), 0, ret, 0, 0, 0);
+      return words;
+    };
+
+    // Depth 8 and full capacity (10 frames) must succeed cleanly with zero alarm
+    for (const depth of [8, INTERPRETER_STACK_FRAMES]) {
+      e[D] = 0;
+      e[FSW_ERASABLE.LAST_ALARM] = 0;
+      runWords(nestedCalls(depth));
+      expect(fromAgc15(e[D]), `depth ${depth}`).toBe(42);
+      expect(e[FSW_ERASABLE.LAST_ALARM], `depth ${depth}`).toBe(0);
+      expect(Math.abs(fromAgc15(e[I.IT_SP])), `depth ${depth}`).toBe(0);
+    }
+
+    // Overflowing past capacity must raise PROG 01302, yield safely, and not corrupt memory past IT_STK
+    const afterStack = I.IT_STK + INTERPRETER_STACK_FRAMES * 2;
+    e[D] = 0;
+    e[FSW_ERASABLE.LAST_ALARM] = 0;
+    e[afterStack] = toAgc15(777);
+    e[afterStack + 1] = toAgc15(888);
+    e[I.IT_V] = toAgc15(999);
+    runWords(nestedCalls(INTERPRETER_STACK_FRAMES + 1));
+    expect(e[FSW_ERASABLE.LAST_ALARM]).toBe(0o1302);
+    expect(e[I.IP_ON]).toBe(0);
+    expect(fromAgc15(e[D])).toBe(0);
+    expect(fromAgc15(e[afterStack])).toBe(777);
+    expect(fromAgc15(e[afterStack + 1])).toBe(888);
+    expect(fromAgc15(e[I.IT_V])).toBe(999);
   });
 });

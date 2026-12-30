@@ -757,6 +757,10 @@ ISR_T5:
         AD      K_RAN_OUT
         AD      K_T5_INIT
         TS      TIME5
+        TCF     T5_RELOAD_OK
+        CA      K_T5_INIT               # Late by >= 1 period: reset cleanly rather than wrap/skip
+        TS      TIME5
+T5_RELOAD_OK:
         CA      PROG_ID
         AD      KM_P11
         BZF     T5_LAUNCH
@@ -788,6 +792,10 @@ ISR_T3:
         AD      K_RAN_OUT
         AD      K_T3_INIT
         TS      TIME3
+        TCF     T3_RELOAD_OK
+        CA      K_T3_INIT               # Late by >= 1 period: reset cleanly rather than wrap/skip
+        TS      TIME3
+T3_RELOAD_OK:
         CA      VAC_USED
         AD      KM_VAC_LIM
         BZMF    T3_VAC_OK
@@ -811,6 +819,10 @@ T3_CUTOFF:
         AD      K_RAN_OUT
         AD      PX_REARM
         TS      TIME3
+        TCF     T3_CUT_OK
+        CA      K_T3_INIT               # Late cutoff: reset cleanly rather than wrap/skip
+        TS      TIME3
+T3_CUT_OK:
         INCR    PX_CUT
         CA      K_NOT_IGN
         WAND    CHAN_GIMBAL_CMD
@@ -1558,6 +1570,10 @@ CD_HOLD_LATER:
         AD      DM_SP_P30
         BZF     CD_LATCH
         BZMF    CD_GUIDED               # P15 with the stick centred, and the entry programs
+        AD      DM_TWO                  # 16, 17 (P40) <= 0; 18 (P65 ENTRY_LOFT) > 0
+        BZMF    CD_P40_P
+        TCF     CD_GUIDED
+CD_P40_P:
         CA      P_RHC                   # P40 turning to its burn attitude
         BZF     CD_P40_Q
         TCF     CD_CREW
@@ -1585,7 +1601,7 @@ CD_LATCH_NOW:
         TCF     CD_ZERO_ACT
 CD_GUIDED:
 
-        # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6 or >= 9) -> zero SM/TVC actuators
+        # 3. Coast / Lunar Orbit / Entry passive mode (SUBPHASE == 6, 9..15, or 18) -> zero SM/TVC actuators
         CA      SUBPHASE
         AD      DM_SP_P62
         BZF     CD_P62
@@ -1597,9 +1613,11 @@ CD_GUIDED:
         BZF     CD_LATCH
         BZMF    CD_NOT_ENTRY
         AD      DM_EXT_OFS
-        BZF     CD_NOT_ENTRY            # 16, 17: P40 for a keyed burn
-        BZMF    CD_ZERO_ACT
-        TCF     CD_NOT_ENTRY
+        BZF     CD_NOT_ENTRY            # 16: P40 slewing for a keyed burn
+        BZMF    CD_ZERO_ACT             # 10..15: entry programs & P30
+        AD      DM_ONE
+        BZF     CD_NOT_ENTRY            # 17: P40 burning for a keyed burn
+        TCF     CD_ZERO_ACT             # 18 (P65 ENTRY_LOFT): entry passive mode
 CD_P62:
         CA      HAVE_ATT                # P62: hold the keyed separation attitude, if there is one
         BZF     CD_ZERO_ACT

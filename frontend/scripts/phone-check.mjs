@@ -96,9 +96,13 @@ function inspectPage(minTouchPx) {
     problems.push("sheet covers the 3D view");
   }
   // Crew callouts and notices come and go over the view, so they do not count against it
+  const clearBox = box(".obs-phone-clear");
+  if (!clearBox) {
+    problems.push("missing .obs-phone-clear");
+    return [...new Set(problems)];
+  }
   const passing = (selector) => box(selector)?.height ?? 0;
-  const clear =
-    box(".obs-phone-clear").height + passing(".obs-crew-banner") + passing(".obs-msg-notice-slot");
+  const clear = clearBox.height + passing(".obs-crew-banner") + passing(".obs-msg-notice-slot");
   if (clear < 60) problems.push(`only ${Math.round(clear)}px of view is clear`);
   return [...new Set(problems)];
 }
@@ -127,6 +131,7 @@ async function checkScreen({ name, width, height }, port) {
     [
       "--headless=new",
       "--no-sandbox",
+      "--disable-dev-shm-usage",
       "--enable-unsafe-swiftshader",
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${profile}`,
@@ -209,7 +214,11 @@ async function checkScreen({ name, width, height }, port) {
       }`,
     });
     await send("Page.navigate", { url: server.resolvedUrls.local[0] });
-    await sleep(2500);
+    for (let i = 0; i < 40; i++) {
+      if (await exists("splash-screen")) break;
+      await sleep(250);
+    }
+    await sleep(1000);
 
     const check = async (panel) => {
       const problems = await evaluate(`(${inspectPage})(${MIN_TOUCH_PX})`);

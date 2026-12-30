@@ -222,9 +222,9 @@ const CISLUNAR_DSKY_MACROS: readonly StageDskyMacro[] = [
       title: "MACRO: VERB 06 NOUN 40 (BURN MONITOR)",
       badgeLabel: "N40 BURN",
       badgeTone: "amber",
-      what: "Types the paced 7-key Apollo 11 Cislunar sequence (V-0-6-N-4-0-E) through CH15 to display CMC Colossus burn parameters: Time-to-Ignition/Burn, Velocity-to-be-Gained (Vgo), and Burn Duration.",
+      what: "Types the paced 7-key Apollo 11 Cislunar sequence (V-0-6-N-4-0-E) through CH15 to display CMC Colossus burn parameters: Time-to-Ignition/TGO, Velocity-to-be-Gained (Vgo), and Accumulated ΔV.",
       howToRead:
-        "Monitor Vgo counting down to 0.0 during S-IVB P15 TLI and SPS P40 LOI-1 lunar capture.",
+        "Monitor TGO, Vgo counting down to 0.0, and accumulated ΔV during S-IVB P15 TLI and SPS P40 LOI-1 lunar capture.",
       now: "READY — 7-KEY SEQUENCE",
       means: "Click to display CMC P15/P40 burn telemetry via genuine DSKY keystrokes.",
       tone: "amber",
@@ -242,9 +242,9 @@ const CISLUNAR_DSKY_MACROS: readonly StageDskyMacro[] = [
       title: "MACRO: VERB 06 NOUN 62 (VEL / ALT MONITOR)",
       badgeLabel: "N62 NAV",
       badgeTone: "cyan",
-      what: "Types the paced 7-key sequence (V-0-6-N-6-2-E) through CH15 to display active-SOI inertial velocity, radial altitude rate, and altitude.",
+      what: "Types the paced 7-key sequence (V-0-6-N-6-2-E) through CH15 to display cislunar speed (m/s), altitude (km), and Moon range (100 km).",
       howToRead:
-        "Watch R1 (speed), R2 (radial rate), and R3 (altitude) track Earth departure and Lunar SOI approach.",
+        "Watch R1 (Speed m/s), R2 (Altitude km), and R3 (Moon Range × 100 km) track Earth departure and Lunar SOI approach.",
       now: "READY — 7-KEY SEQUENCE",
       means: "Click to display cislunar velocity & altitude telemetry via genuine DSKY keystrokes.",
       tone: "cyan",
@@ -262,9 +262,9 @@ const CISLUNAR_DSKY_MACROS: readonly StageDskyMacro[] = [
       title: "MACRO: VERB 06 NOUN 81 (ΔV / RANGE MONITOR)",
       badgeLabel: "N81 ΔV",
       badgeTone: "cyan",
-      what: "Types the paced 7-key sequence (V-0-6-N-8-1-E) through CH15 to display CMC Delta-V components and target range telemetry during TLI, TD&E, and LOI-1.",
+      what: "Types the paced 7-key sequence (V-0-6-N-8-1-E) through CH15 to display CMC burn Vgo (m/s), accumulated ΔV (m/s), and Moon range (100 km). (V25 N81 loads thrust-axis burn ΔV in 0.1 ft/s.)",
       howToRead:
-        "Tracks residual ΔV components and lunar/docking range vectors computed by Colossus.",
+        "Tracks R1 (Vgo m/s), R2 (accumulated ΔV m/s), and R3 (Moon range × 100 km) computed by Colossus.",
       now: "READY — 7-KEY SEQUENCE",
       means: "Click to display N81 ΔV / Range telemetry via genuine DSKY keystrokes.",
       tone: "cyan",
@@ -370,9 +370,9 @@ const RETURN_DSKY_MACROS: readonly StageDskyMacro[] = [
       title: "MACRO: VERB 16 NOUN 40 (TEI BURN MONITOR)",
       badgeLabel: "N40 TEI",
       badgeTone: "cyan",
-      what: "Types the paced 7-key Apollo 11 Trans-Earth Injection sequence (V-1-6-N-4-0-E) through CH15 to monitor P40 AJ10-137 SPS burn parameters: Time-to-Ignition/Cutoff, Velocity-to-be-Gained (Vgo), and Burn Duration.",
+      what: "Types the paced 7-key Apollo 11 Trans-Earth Injection sequence (V-1-6-N-4-0-E) through CH15 to monitor P40 AJ10-137 SPS burn parameters: Time-to-Ignition/TGO, Velocity-to-be-Gained (Vgo), and Accumulated ΔV.",
       howToRead:
-        "Watch Vgo count down to 0.0 m/s during the far-side TEI SPS burn (~990 m/s) and MCC-5 return midcourse trim.",
+        "Watch TGO, Vgo count down to 0.0 m/s, and accumulated ΔV climb during the far-side TEI SPS burn (~990 m/s) and MCC-5 return midcourse trim.",
       now: "READY — 7-KEY SEQUENCE",
       means:
         "Click to monitor live CMC P40 TEI / MCC-5 burn telemetry via genuine DSKY keystrokes.",
@@ -487,8 +487,8 @@ const LAUNCH_CAMERAS: readonly StageCameraMeta[] = [
     label: "PAD 39A",
     keyHint: "3",
     title: "LC-39A LAUNCH COMPLEX TRACKER",
-    what: "Fixed ground tracking camera positioned near Kennedy Space Center Pad 39A watching ignition, tower clear, and downrange ascent.",
-    read: "Best for watching the 110.6 m Saturn V clear the Launch Umbilical Tower and pitch onto the 072° Apollo 11 azimuth.",
+    what: "Fixed ground tracking camera at Kennedy Space Center Launch Complex 39A showing the articulated hold-down clamps, Tail Service Masts, 9 LUT swing arms & White Room, deluge ring, VAB, LCC, Crawler-Transporter, MSS, propellant farms, and Pad 39B.",
+    read: "Best for watching F-1 ignition, hold-down clamp release, swing-arm retraction, tower clear, and pitchover onto the 072° Apollo 11 azimuth.",
   },
   {
     mode: "RADAR_BEAM",
@@ -684,8 +684,8 @@ const LAUNCH_OVERLAYS: readonly StageOverlayMeta[] = [
   {
     key: "terrainContours",
     label: "Cape & Earth Horizon Grid",
-    what: "Draws the KSC LC-39A launch pad apron, Cape Canaveral coastline reference, and curved Earth atmospheric horizon grid.",
-    read: "Use the pad & horizon grid to gauge tower clearance, pitchover angle, and orbital altitude climb.",
+    what: "Draws the KSC LC-39A launch pad complex (hold-down clamps, Tail Service Masts, 9 LUT swing arms & White Room, deluge ring, VAB, LCC, Crawler-Transporter, MSS, propellant farms, and Pad 39B), Cape Canaveral coastline reference, and curved Earth atmospheric horizon grid.",
+    read: "Use the LC-39A structures and horizon grid to gauge hold-down release, tower clearance, pitchover angle, and orbital altitude climb.",
   },
   {
     key: "velocityVectors",
@@ -1097,7 +1097,7 @@ const CISLUNAR_META: StageUiMeta = {
     romWhat:
       "During S-IVB TLI, IBM's Instrument Unit LVDC steers the J-2 burn to the target Mission Control sent up and commands SECO-2 while Block II CMC (COLOSSUS-249) monitors in P15. After SECO-2 detachment, CMC Colossus flies Columbia: P20 TD&E under the crew's hand controllers, P00 Coast/PTC, and P40 SPS LOI-1.",
     romActiveMeans:
-      "IBM LVDC guides S-IVB TLI (with CMC P15 monitoring / ready as CMC BACKUP in MANUAL); after SECO-2 separation, Block II CMC Colossus flies TD&E, coast, and LOI-1 as primary.",
+      "IBM LVDC guides S-IVB TLI (with CMC P15 monitoring / ready as CMC BACKUP in MANUAL while P15 runs); after SECO-2 separation, Block II CMC Colossus flies TD&E, coast, and LOI-1/LOI-2 until LM-5 Eagle's LGC takes over for undocking and DOI.",
     autoWhat:
       "IBM LVDC steers the S-IVB J-2 TLI burn and commands SECO-2, then Block II CMC Colossus takes 100% primary command for P20 TD&E docking, P00 Coast/PTC, and P40 SPS LOI-1 while scripted AutomatedCrew presses real DSKY keys (V16 N40, V16 N62, KEY REL).",
     autoMeans:
@@ -1397,11 +1397,11 @@ const RETURN_META: StageUiMeta = {
       "Click to load CSM-107 Columbia in 110 km lunar orbit ready for LM jettison and far-side Trans-Earth Injection (TEI_FULL).",
     computerTitle: "BLOCK II CMC COLOSSUS (P40 / P61–P67)",
     romWhat:
-      "Identifies the Block II Command Module Computer (CMC COLOSSUS-249) executing 100% primary closed-loop guidance across P30/P40 TEI & MCC-5, P00/P23 Transearth Coast, and P61–P67 lifting atmospheric entry via 12-jet CM-RCS bank control.",
+      "Identifies the Block II Command Module Computer (CMC COLOSSUS-249) executing 100% primary closed-loop guidance across P30/P40 TEI & MCC-5, P00 Transearth Coast, and P61–P67 lifting atmospheric entry via 12-jet CM-RCS bank control.",
     romActiveMeans:
       "Block II CMC Colossus is 100% primary across far-side TEI, Transearth Coast, SM jettison, and P63–P67 lifting reentry bank reversals, driving the SPS, 16-jet SM-RCS, and 12-jet CM-RCS through hardware I/O channels.",
     autoWhat:
-      "Lets Block II CMC Colossus fly 100% primary return & entry guidance (P40 TEI → P00/P23 Coast → P61/P62 SM Sep → P63/P64/P67 Lifting Entry & Chutes) while scripted AutomatedCrew enters real DSKY sequences (V16 N40, V16 N64, KEY REL).",
+      "Lets Block II CMC Colossus fly 100% primary return & entry guidance (P40 TEI → P00 Coast → P61/P62 SM Sep → P63/P64/P67 Lifting Entry & Chutes) while scripted AutomatedCrew enters real DSKY sequences (V16 N40, V16 N64, KEY REL).",
     autoMeans:
       "CMC Colossus is flying far-side TEI, Transearth Coast, lifting bank-angle entry, and Pacific splashdown hands-off while AutomatedCrew keys the DSKY.",
     manualWhat:

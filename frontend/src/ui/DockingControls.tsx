@@ -120,33 +120,81 @@ export function DockingControls({
           className="obs-btn obs-btn--xxs obs-btn--amber"
           onClick={() => typeKeys(SELECT_P20)}
           data-testid="btn-select-p20"
+          {...explain(
+            "select-p20",
+            () => ({
+              category: "DSKY",
+              title: "SELECT P20 (V37E 20E)",
+              badge: { label: "P20", tone: "amber" },
+              what: "Types the 7-key DSKY sequence V-3-7-E-2-0-E to select Program 20 on Columbia's CMC.",
+              howToRead:
+                "During TD&E, CMC P20 translates your hand-controller rotation and translation inputs into SM RCS jet firings.",
+              now: program ? `CURRENT PROG: P${program}` : "P20 NOT ACTIVE",
+              means:
+                "Click to select P20 so the 6-way translation buttons and hand controller work.",
+              tone: "amber",
+            }),
+            "right"
+          )}
         >
           SELECT P20 (V37E 20E)
         </button>
       )}
       <div className="obs-manual-actions" role="group" aria-label="Translation Controller">
-        {PUSHES.map(({ label, name, push }) => (
-          <button
-            key={label}
-            type="button"
-            className={`obs-btn obs-btn--xxs ${held === push ? "is-active" : ""}`}
-            aria-label={`Translate ${name} while held`}
-            data-hold-control="true"
-            data-testid={`translate-${label}`}
-            onPointerDown={() => hold(push)}
-            onPointerUp={() => hold(CENTRED)}
-            onPointerCancel={() => hold(CENTRED)}
-            onPointerLeave={() => hold(CENTRED)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") hold(push);
-            }}
-            onKeyUp={() => hold(CENTRED)}
-            onBlur={() => hold(CENTRED)}
-            onContextMenu={(e) => e.preventDefault()}
-          >
-            {label}
-          </button>
-        ))}
+        {PUSHES.map(({ label, name, push }) => {
+          const explainProps = explain(
+            `translate-${label}`,
+            () => ({
+              category: "CONTROL",
+              title: `TRANSLATE ${label} (RCS)`,
+              badge: {
+                label: held === push ? "FIRING" : inP20 ? "READY" : "NEEDS P20",
+                tone: held === push ? "amber" : inP20 ? "cyan" : "muted",
+              },
+              what: `Fires the RCS translation jets ${name} along the spacecraft's body axes while held.`,
+              howToRead:
+                program !== undefined && !inP20
+                  ? "Select P20 (V37E 20E) first so Columbia's CMC routes hand-controller inputs to the SM RCS."
+                  : "Press and hold to nudge velocity; release to stop thrusting.",
+              now:
+                held === push ? `FIRING ${label}` : inP20 ? "CENTERED" : "INACTIVE (P20 REQUIRED)",
+              means:
+                held === push
+                  ? `RCS jets are actively translating the spacecraft ${name}.`
+                  : inP20
+                    ? `Hold to translate ${name} during docking or stationkeeping.`
+                    : "P20 is not running — select P20 before translating.",
+              tone: held === push ? "amber" : inP20 ? "cyan" : "muted",
+            }),
+            "right"
+          );
+          return (
+            <button
+              key={label}
+              type="button"
+              className={`obs-btn obs-btn--xxs ${held === push ? "is-active" : ""}`}
+              aria-label={`Translate ${name} while held`}
+              data-hold-control="true"
+              data-testid={`translate-${label}`}
+              {...explainProps}
+              onPointerDown={() => hold(push)}
+              onPointerUp={() => hold(CENTRED)}
+              onPointerCancel={() => hold(CENTRED)}
+              onPointerLeave={() => hold(CENTRED)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") hold(push);
+              }}
+              onKeyUp={() => hold(CENTRED)}
+              onBlur={() => {
+                hold(CENTRED);
+                explainProps.onBlur();
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
       <div className="obs-manual-actions">
         {(SWITCHES[stageId] ?? []).map(({ id, label, what }) => (

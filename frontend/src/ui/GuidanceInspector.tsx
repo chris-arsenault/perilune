@@ -299,7 +299,9 @@ function formatAscentProgramTitle(program: number, activeManeuver?: AscentManeuv
     case 34:
       return "P34 TPI";
     case 35:
-      return "P35 TPF / DOCKING";
+      return "P35 TPM (MIDCOURSE)";
+    case 41:
+      return "P41 RCS THRUSTING";
     case 20:
       return "P20 RENDEZVOUS TRACK";
     default:
@@ -307,7 +309,7 @@ function formatAscentProgramTitle(program: number, activeManeuver?: AscentManeuv
       if (activeManeuver === "CSI") return "P32 CSI";
       if (activeManeuver === "CDH") return "P33 CDH";
       if (activeManeuver === "TPI") return "P34 TPI";
-      if (activeManeuver === "TPF" || activeManeuver === "DOCKING") return "P35 TPF / DOCKING";
+      if (activeManeuver === "TPF" || activeManeuver === "DOCKING") return "MANUAL TPF / DOCKING";
       return `P${program} ASCENT / RNDZ`;
   }
 }
@@ -318,8 +320,6 @@ function formatReentryProgramTitle(program: number): string {
       return "P40 TEI";
     case 30:
       return "P30 EXTERNAL ΔV (TEI / MCC)";
-    case 23:
-      return "P23 OPTICAL SEXTANT NAV";
     case 61:
       return "P61 ENTRY PREP";
     case 62:
@@ -650,13 +650,15 @@ export function GuidanceInspector({
                 {klumpp.program === 15
                   ? "P15 S-IVB TLI"
                   : klumpp.program === 30
-                    ? "P30 EXTERNAL ΔV (DOI)"
+                    ? "P30 EXTERNAL ΔV"
                     : klumpp.program === 40
                       ? mission?.propellants.lmUndocked
                         ? "P40 DPS BURN (DOI)"
                         : "P40 SPS BURN"
                       : klumpp.program === 20
-                        ? "P20 LUNAR ORBIT"
+                        ? cislunar?.stackConfig === "CSM_FREE_TDE"
+                          ? "P20 TD&E DOCKING"
+                          : "P20 LUNAR ORBIT"
                         : `P${klumpp.program} CISLUNAR NAV`}
               </span>
             </div>

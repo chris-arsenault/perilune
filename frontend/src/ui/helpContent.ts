@@ -60,6 +60,13 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         ],
       },
       {
+        heading: "Mission Whiteboards & Learning Studio (LEARN)",
+        paragraphs: [
+          "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open Perilune's Learning Studio with 4 live-synced Arconis Mission Whiteboards — Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor — alongside 5 interactive labs (Rocket Equation, Launch Window, AGC Executive / 1202 Alarm, Rendezvous Phasing, and Reentry Corridor).",
+          "Every whiteboard patches live telemetry from the running flight so you can click any block to inspect its physics or flight software without leaving the mission.",
+        ],
+      },
+      {
         heading: "A good first ten minutes",
         paragraphs: [
           "By default, FULL MISSION starts on Pad 39A and flies straight through all 195 hours to Tranquility Base, lunar orbit hard dock, and Pacific Ocean splashdown near USS Hornet — let AUTO speed carry you from launch through Earth orbit, TLI, cislunar coast (up to 4,096×), lunar orbit, undocking, touchdown, lunar liftoff, rendezvous, TEI, Transearth Coast, glowing plasma entry, and chutes. The LAUNCH, CISLUNAR, DESCENT, ASCENT, and RETURN buttons track your live leg automatically and double as jump-in checkpoints whenever you want to skip ahead.",
@@ -82,6 +89,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "LAUNCH",
         paragraphs: [
           "16 July 1969. The Saturn V leaves Pad 39A in Florida and reaches Earth parking orbit in a little under twelve minutes, carrying Columbia and a folded Eagle inside the third-stage adapter. Each stage burns until empty, drops away, and hands off seamlessly to Earth orbit and TLI.",
+          "Pad 39A models Kennedy Space Center Launch Complex 39A in 3D: articulated hold-down clamps, Tail Service Masts, all 9 Launch Umbilical Tower (LUT) swing arms and the White Room, the water deluge ring and flame trench, plus the surrounding Vehicle Assembly Building (VAB), Launch Control Center (LCC), Crawler-Transporter, Mobile Service Structure (MSS), cryogenic propellant farms, and Pad 39B down the coast.",
         ],
         terms: [
           {
@@ -103,7 +111,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "CISLUNAR",
         paragraphs: [
-          "The trip from the Earth to the Moon. The rocket's third stage fires once more to leave Earth orbit using the propellant left after launch. Columbia then turns around, docks with Eagle and pulls it free. About three days of coasting follow (with a midcourse trim), a burn behind the Moon captures them into lunar orbit, and Eagle undocks, unfolds its landing legs, and fires DOI to drop toward the surface.",
+          "The trip from the Earth to the Moon. The rocket's third stage fires once more to leave Earth orbit using the propellant left after launch. Columbia then turns around, docks with Eagle and pulls it free. About three days of coasting follow (with a midcourse trim), a far-side burn (LOI-1) captures them into lunar orbit followed by LOI-2 circularization, and Eagle undocks, unfolds its landing legs, and fires DOI to drop toward the surface.",
         ],
         terms: [
           {
@@ -119,8 +127,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
             text: "Falling towards the Moon with the engines off, turning slowly so the Sun heats every side evenly.",
           },
           {
-            term: "LOI-1",
-            text: "Lunar Orbit Insertion. The engine fires against the direction of travel so the Moon's gravity can hold on to the spacecraft.",
+            term: "LOI-1 & LOI-2",
+            text: "Lunar Orbit Insertion. LOI-1 fires behind the Moon to capture into elliptical lunar orbit, and LOI-2 circularizes the orbit near 110 km ahead of undocking.",
           },
           {
             term: "LUNAR DOI",
@@ -153,7 +161,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "ASCENT",
         paragraphs: [
-          "21 July 1969. Pyrotechnic bolts separate Eagle's Ascent Stage from the left-behind Descent Stage on Tranquility Base, and the fixed-thrust RS-18 Ascent Engine climbs into lunar orbit under Block II LGC Program 12. Eagle then tracks CSM-107 Columbia with its Rendezvous Radar and flies Coelliptic Rendezvous (P32 CSI → P33 CDH → P34 26.6° TPI → P35 TPF braking) to hard-dock in lunar orbit.",
+          "21 July 1969. Pyrotechnic bolts separate Eagle's Ascent Stage from the left-behind Descent Stage on Tranquility Base, and the fixed-thrust RS-18 Ascent Engine climbs into lunar orbit under Block II LGC Program 12. Eagle then tracks CSM-107 Columbia with its Rendezvous Radar (P20) and flies Coelliptic Rendezvous (P32 CSI → P33 CDH → P34 26.6° TPI → P35 midcourse corrections TPM, with P41 executing each RCS burn) while the crew flies braking and docking by hand to hard-dock in lunar orbit.",
         ],
         terms: [
           {
@@ -181,7 +189,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "RETURN",
         paragraphs: [
-          "22–24 July 1969. With crew and lunar samples aboard CSM-107 Columbia, Eagle's Ascent Stage is jettisoned and the AJ10-137 SPS fires behind the Moon for Trans-Earth Injection (TEI). After a 60-hour Transearth Coast and MCC-5 trim, Columbia jettisons the Service Module 15 minutes before 400,000 ft Entry Interface, rides its ~2,700 K AVCOAT heat shield through S-band plasma blackout under CMC P63–P67 bank-angle lifting control (12-jet CM-RCS), and descends under 2 drogues and 3 Ringsail main chutes to Pacific Ocean splashdown near USS Hornet (CV-12).",
+          "22–24 July 1969. With crew and lunar samples aboard CSM-107 Columbia, Eagle's Ascent Stage is jettisoned and the AJ10-137 SPS fires behind the Moon for Trans-Earth Injection (TEI). After a 60-hour Transearth Coast and MCC-5 trim, Columbia jettisons the Service Module about 14 minutes before 400,000 ft Entry Interface, rides its ~2,700 K AVCOAT heat shield through S-band plasma blackout under CMC P63–P67 bank-angle lifting control (12-jet CM-RCS), and descends under 2 drogues and 3 Ringsail main chutes to Pacific Ocean splashdown near USS Hornet (CV-12).",
         ],
         terms: [
           {
@@ -194,7 +202,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "SM JETT",
-            text: "Service Module separation 15 minutes before Entry Interface, exposing CM-107's blunt AVCOAT heat shield on 12-jet CM-RCS.",
+            text: "Service Module separation about 14 minutes before Entry Interface, exposing CM-107's blunt AVCOAT heat shield on 12-jet CM-RCS.",
           },
           {
             term: "ENTRY EI",
@@ -215,7 +223,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         paragraphs: [
           "The middle of the screen is the flight itself. Drag to look around. Scroll or pinch to zoom.",
-          "The camera buttons jump between useful places: following the vehicle (CHASE), looking out of the crew's window, watching from the ground, and switching to the KSP-style 1:1 real-scale System MAP (Earth 6,371 km radius, Moon 1,737 km radius, zoomable out to 3,500,000 km). The choices adapt automatically to each mission leg.",
+          "The camera buttons jump between useful places: following the vehicle (CHASE), looking out of the crew's window, watching from the ground (including KSC LC-39A with its articulated hold-down clamps, Tail Service Masts, 9 LUT swing arms & White Room, deluge ring, VAB, LCC, Crawler-Transporter, MSS, propellant farms, and Pad 39B), and switching to the KSP-style 1:1 real-scale System MAP (Earth 6,371 km radius, Moon 1,737 km radius, zoomable out to 3,500,000 km). The choices adapt automatically to each mission leg.",
           "During deep-space coasts (Translunar Coast, Transearth Coast) and high-warp parking orbits (32× and above), Perilune automatically pulls out to the 1:1 System MAP and returns smoothly to close-up CHASE for burns, docking, lunar landing/ascent, and reentry. Press M (or click any camera button) to override at any time; in System MAP, use the bottom-left SYS | EARTH | SHIP | MOON strip (or press Tab) to focus any body or jump straight back to CHASE.",
           "The scale bar shows how long the drawn line would be in real life at the current zoom.",
           "LAYERS turns drawn extras on and off, such as the path flown, the path predicted, speed arrows and engine plumes.",
@@ -392,11 +400,11 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Shortcut buttons (MANUAL mode)",
         paragraphs: [
-          "Switch the top bar to MANUAL to reveal stage-specific shortcut macro buttons directly beneath the keypad — each types a paced 7-key Apollo command sequence for you. During Lunar Descent, RR OVERLOAD deliberately overworks the computer so you can trigger and observe a live 1202/1201 program alarm.",
+          "Switch the top bar to MANUAL to reveal stage-specific shortcut buttons directly beneath the keypad. Verb/Noun macros type paced 7-key Apollo command sequences for you, KEY REL sends a single key-release press, and during Lunar Descent RR OVERLOAD injects Rendezvous Radar cycle-stealing interrupts so you can trigger and observe a live 1202/1201 program alarm.",
         ],
       },
       {
-        heading: "5-Stage Programs & Nouns Cheat Sheet",
+        heading: "5-Stage Programs, Verbs & Nouns Cheat Sheet",
         terms: [
           {
             term: "P11 / P15",
@@ -404,27 +412,35 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "P20 / P30 / P40",
-            text: "Universal Tracking (TD&E / lunar orbit), External ΔV targeting, and main-engine burns (MCC-2, LOI-1, DOI, TEI, MCC-5).",
+            text: "P20 runs CMC hand-controller TD&E docking or LGC Rendezvous Radar tracking; P30 targets keyed main-engine burns (MCC-2, LOI-1, LOI-2, DOI, TEI, MCC-5); P40 fires them.",
           },
           {
             term: "P63 – P68 (Descent)",
             text: "Luminary Powered Descent: P63 Braking, P64 Approach, P65 Auto Land, P66 Manual ROD, P68 Touchdown.",
           },
           {
-            term: "P12 / P32 – P35 (Ascent)",
-            text: "Luminary Lunar Ascent (P12) and Coelliptic Rendezvous: P32 CSI, P33 CDH, P34 26.6° TPI, P35 corrections, with P20 tracking and P41 burning. The crew flies braking & docking.",
+            term: "P12 / P32 – P35 / P41 (Ascent)",
+            text: "Luminary Lunar Ascent (P12) and Coelliptic Rendezvous: P32 CSI, P33 CDH, P34 26.6° TPI, P35 midcourse corrections (TPM), with P20 radar tracking and P41 executing each RCS burn. The crew flies braking & docking by hand.",
           },
           {
             term: "P61 – P67 (Return)",
-            text: "Colossus Atmospheric Entry: P61 Prep, P62 SM Jettison, P63 400,000 ft Entry Init, P64 Lifting Entry Guidance, P67 Final Phase.",
+            text: "Colossus Atmospheric Entry: P61 Prep, P62 SM Jettison (~14 min before EI), P63 400,000 ft Entry Init, P64 Lifting Entry Guidance, P67 Final Phase.",
+          },
+          {
+            term: "V25 / V42 / V99",
+            text: "PAD-entry and burn Verbs: V25 loads R1–R3 data from Mission Control PADs; V42 torques the CMC IMU platform by the N93 angles; V99 asks PROCEED to enable engine ignition.",
           },
           {
             term: "N40 / N62 / N68",
-            text: "N40 burn monitor (TGO, Vgo); N62 velocity, altitude rate & altitude; N68 lunar landing slant range, TGO & speed.",
+            text: "N40 burn monitor (TIG/TGO, Vgo, accumulated ΔV); N62 velocity monitor (Launch: Vi, Hdot & Alt; Cislunar/Return: Speed, Alt & Moon Range); N68 lunar landing slant range, TGO & speed.",
           },
           {
-            term: "N64 / N67 / N76 / N81",
-            text: "N64 Approach LPD or Entry G-load/Vi/range; N67 splashdown target & range to Hornet; N76 P12 lunar ascent monitor; N54 range, rate & elevation of Columbia; N81 size of the next burn.",
+            term: "N54 / N64 / N67 / N76 / N81",
+            text: "N54 range, rate & elevation of Columbia; N64 Approach LPD or Entry G-load/Vi/range; N67 Final Phase Range-to-go to Hornet (km), Alt (0.1 km) & Speed (m/s); N76 P12 lunar ascent monitor; N81 burn ΔV load (CMC) or next rendezvous burn (LGC).",
+          },
+          {
+            term: "N11 / N22 / N33 / N37 / N65 / N74 / N93 / N95",
+            text: "PAD-entry & timing Nouns: N11 CSI time; N22 burn/separation gimbal angles; N33 ignition or liftoff time; N37 TPI time; N65 computer clock (h/min/s); N74 P12/P41 ignition countdown & Vgo; N93 IMU platform torquing angles; N95 injection velocity-to-be-gained (ft/s).",
           },
         ],
       },
@@ -460,8 +476,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "AUTO and MANUAL",
         paragraphs: [
           "In AUTO, the flight computer flies while a scripted crew presses the DSKY keys. It keys in the numbers that Mission Control sends, starts the programs, calls up displays and answers alarms. If a message never arrives, the crew has nothing to key in and the burn is not made. The stick on screen moves to show what the autopilot is doing.",
-          "In MANUAL, the scripted crew stops and both the stick and the keys are yours. Nobody keys in the next burn unless you do: open MESSAGES and follow the keys shown there.",
+          'In MANUAL, the scripted crew stops and both the stick and the keys are yours. Nobody keys in the next burn or throws crew switches unless you do: open MESSAGES and follow the keys shown there. If you switch back from MANUAL to AUTO while off-program or rotating faster than 10°/s, Perilune logs "AUTO RESUMED OUT OF ALIGNMENT" in the event log and continues forward without resetting.',
           "The mode switch below the stick says how much the computer does. At PGNS AUTO it turns the ship itself. At ATT HOLD it holds the angle you leave it at. At MANUAL you fire the thrusters yourself. Choosing MANUAL at the top of the page moves this switch away from PGNS AUTO, and Eagle's computer will not light the descent engine until you set it back. MESSAGES reminds you and has a button for it.",
+          "During docking and rendezvous in MANUAL, hold the 6-way translation buttons (FWD, AFT, X+, X−, Y+, Y−) to translate with RCS jets (during Cislunar TD&E, select P20 first so the CMC accepts hand-controller translation). Crew-thrown separation and arming switches appear alongside them when applicable: CSM/LV SEP and SIVB/LM SEP during TD&E, ABORT STAGE, ENG ARM ASC, and RR POWER during Lunar Ascent, and CM/SM SEP before Earth reentry. The red ENG STOP button latches in — while latched, the computer terminates every burn immediately until you click RELEASE STOP to unlatch it.",
           "Drag the stick or use the keyboard to fly by hand. During the Saturn V launch, MANUAL hands the steering from the rocket's own computer to Columbia's (CMC BACKUP). For the injection burn it does so only if P15 is running; otherwise the rocket's computer flies the burn. During Lunar Descent, unless the switch is at PGNS AUTO, you fly P66 Rate-of-Descent with ±1 ft/s clicks while the AGC regulates the throttleable DPS. During Lunar Ascent, the RS-18 APS is fixed-thrust and non-throttleable — you steer with the 16-jet LM RCS (plus ENG STOP). During Earth Reentry after Service Module jettison, there is no main engine: A/D (or left/right stick) rolls CM-107's offset-CG lifting bank angle via the 12-jet CM-RCS to steer range and peak G-load.",
         ],
       },

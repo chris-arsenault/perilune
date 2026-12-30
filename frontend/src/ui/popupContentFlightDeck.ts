@@ -194,9 +194,8 @@ const PROG_MEANINGS: Record<string, string> = {
   "11": "P11 Earth Orbit Insertion Monitor — Block II CMC Colossus monitors Saturn V ascent on its own IMU while IBM LVDC steers (and takes over as CMC BACKUP in MANUAL).",
   "12": "P12 Powered Ascent Guidance — Block II LGC Luminary primary guidance for pyrotechnic staging, vertical rise, pitchover, and RS-18 APS lunar orbit insertion from Tranquility Base.",
   "15": "P15 Translunar Injection Monitor — Block II CMC Colossus monitors the IBM LVDC-steered S-IVB J-2 burn (and takes over as CMC BACKUP in MANUAL).",
-  "20": "P20 Rendezvous Navigation — points Eagle's radar at Columbia and corrects the computer's own estimate of Eagle's orbit with each radar reading.",
-  "23": "P23 Cislunar Midcourse Navigation — translunar coast optical navigation and Passive Thermal Control (PTC) roll.",
-  "30": "P30 External Delta-V / DOI — computes and targets the retrograde Descent Orbit Insertion (DOI) burn from 110 km lunar orbit down to 15.2 km perilune.",
+  "20": "P20 Universal / Rendezvous Tracking — on CMC Colossus, translates crew hand-controller inputs into SM RCS firings for TD&E docking; on LGC Luminary, points Eagle's Rendezvous Radar at Columbia and updates Eagle's state vector.",
+  "30": "P30 External Delta-V — targets all keyed main-engine burns (MCC-2, LOI-1, LOI-2, DOI, TEI, MCC-5) from Mission Control PADs (N33 ignition time, N22 gimbal attitude, N81 burn ΔV).",
   "32": "P32 Concentric Sequence Initiation (CSI) — works out the horizontal burn that will put Columbia 26.6° above the horizon at the planned TPI time.",
   "33": "P33 Constant Delta Height (CDH) — works out the burn that keeps Eagle a constant height below Columbia.",
   "34": "P34 Terminal Phase Initiation (TPI) — finds when Columbia will stand 26.6° above the horizon, and the burn that meets her 130° further round the Moon.",
@@ -217,7 +216,6 @@ const PROG_MEANINGS: Record<string, string> = {
 
 const REENTRY_PROG_MEANINGS: Record<string, string> = {
   "00": "P00 CMC Idling / Transearth Coast — Block II CMC Colossus primary coast mode with Passive Thermal Control (PTC) roll across Earth–Moon return space.",
-  "23": "P23 Cislunar Optical Sextant Navigation — monitors transearth corridor and Entry Interface flight-path angle (-6.48°).",
   "30": "P30 External Delta-V — targets far-side Trans-Earth Injection (TEI) or MCC-5 return midcourse correction.",
   "40": "P40 SPS Thrusting — Block II CMC Colossus primary AJ10-137 SPS burn guidance for far-side Trans-Earth Injection (TEI) and MCC-5 return trim.",
   "61": "P61 Entry Preparation — CMC Colossus pre-entry checklist, 12-jet CM-RCS activation, and entry corridor verification.",
@@ -233,18 +231,43 @@ const VERB_MEANINGS: Record<string, string> = {
   "05": "V05 — Display octal data in R1/R2/R3 (often alarm codes).",
   "06": "V06 — Display decimal data once in R1/R2/R3.",
   "16": "V16 — Continuously monitor decimal data in R1/R2/R3.",
-  "37": "V37 — Change Major Program (follow with program number + ENTR).",
   "25": "V25 — Load data into R1, R2 and R3.",
-  "99": "V99 — Please enable the engine: PROCEED lets it light.",
+  "37": "V37 — Change Major Program (follow with program number + ENTR).",
+  "42": "V42 — Torque the CMC IMU stable platform by the gyro angles loaded in N93.",
   "50": "V50 — Please perform crew checklist action (flashing Verb/Noun).",
+  "99": "V99 — Please enable the engine: PROCEED lets it light.",
 };
 
 const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: string }> = {
+  "11": {
+    desc: "N11 — CSI Ignition Time loaded via V25 N11 in P32.",
+    r1: "Hours",
+    r2: "Minutes",
+    r3: "Seconds (0.01 s)",
+  },
+  "22": {
+    desc: "N22 — Burn or CM/SM Separation IMU Gimbal Angles loaded via V25 N22 (0.01°).",
+    r1: "Roll Gimbal Angle (0.01°)",
+    r2: "Pitch Gimbal Angle (0.01°)",
+    r3: "Yaw Gimbal Angle (0.01°)",
+  },
+  "33": {
+    desc: "N33 — Burn Ignition or Lunar Liftoff Time loaded via V25 N33.",
+    r1: "Hours",
+    r2: "Minutes",
+    r3: "Seconds (0.01 s)",
+  },
+  "37": {
+    desc: "N37 — TPI Ignition Time loaded via V25 N37 in P32.",
+    r1: "Hours",
+    r2: "Minutes",
+    r3: "Seconds (0.01 s)",
+  },
   "40": {
-    desc: "N40 — Burn Monitor: Time-to-Ignition/Burn, Velocity-to-be-Gained (Vgo), and Burn Duration.",
-    r1: "Time to Event / Ignition",
+    desc: "N40 — Burn Monitor: Time-to-Ignition / TGO, Velocity-to-be-Gained (Vgo), and Accumulated ΔV.",
+    r1: "Time to Ignition / TGO (s)",
     r2: "Velocity-to-be-Gained (Vgo)",
-    r3: "Burn Duration / Residual ΔV",
+    r3: "Accumulated ΔV (m/s)",
   },
   "60": {
     desc: "N60 — Forward velocity, altitude rate, and altitude.",
@@ -253,10 +276,16 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r3: "Computed Altitude AGL",
   },
   "62": {
-    desc: "N62 — Earth Orbit Insertion / Cislunar velocity & altitude monitor: Inertial Speed Vi, Altitude Rate Hdot, and Altitude H.",
-    r1: "Inertial Speed Vi",
-    r2: "Altitude Rate Hdot",
-    r3: "Altitude H",
+    desc: "N62 — Earth Orbit Insertion velocity & altitude monitor: Inertial Speed Vi, Altitude Rate Hdot, and Altitude H.",
+    r1: "Inertial Speed Vi (m/s)",
+    r2: "Altitude Rate Hdot (m/s)",
+    r3: "Altitude H (0.1 km)",
+  },
+  "65": {
+    desc: "N65 — Computer Clock (Mission Elapsed Time): Hours, Minutes, and Seconds (0.01 s).",
+    r1: "Hours",
+    r2: "Minutes",
+    r3: "Seconds (0.01 s)",
   },
   "76": {
     desc: "N76 — P12 Lunar Ascent Monitor: Horizontal velocity, radial climb rate, and lunar altitude.",
@@ -265,10 +294,10 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r3: "Lunar Altitude (km)",
   },
   "81": {
-    desc: "N81 — The next burn's size. In the rendezvous: forward, right and down, in 0.1 m/s.",
-    r1: "ΔV X / Forward",
-    r2: "ΔV Y / Right",
-    r3: "ΔV Z / Down",
+    desc: "N81 — Burn ΔV: on LGC rendezvous, forward/right/down (0.1 m/s); on CMC, V25 N81 loads thrust-axis ΔV (0.1 ft/s) and V06/V16 displays Vgo, accumulated ΔV, and Moon range.",
+    r1: "ΔV X / Forward (LGC) or Vgo (CMC)",
+    r2: "ΔV Y / Right (LGC) or Acc ΔV (CMC)",
+    r3: "ΔV Z / Down (LGC) or Moon Range (CMC)",
   },
   "54": {
     desc: "N54 — Rendezvous Monitor: range, range rate and elevation of Columbia, as the LGC knows them.",
@@ -295,16 +324,28 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
     r3: "Altitude AGL",
   },
   "67": {
-    desc: "N67 — CMC Entry Splashdown Target: Range-to-Go to USS Hornet, Target Latitude, and Target Longitude.",
-    r1: "Range-to-Go to Splashdown (km)",
-    r2: "Recovery Latitude (deg)",
-    r3: "Recovery Longitude (deg)",
+    desc: "N67 — CMC Entry Final Phase Monitor: Range-to-Go to USS Hornet (km), Altitude (0.1 km), and Speed (m/s).",
+    r1: "Range-to-Go to USS Hornet (km)",
+    r2: "Altitude (0.1 km)",
+    r3: "Speed (m/s)",
   },
   "68": {
     desc: "N68 — Landing telemetry (slant range, TGO, velocity/altitude).",
     r1: "Slant Range to Target",
     r2: "Time-To-Go / Vertical Rate",
     r3: "Altitude / Residual Velocity",
+  },
+  "93": {
+    desc: "N93 — CMC IMU Platform Torquing Angles about X, Y, Z (loaded via V25 N93 in 0.001°, monitored in 0.01° while V42 torques).",
+    r1: "X Gyro Torque Angle",
+    r2: "Y Gyro Torque Angle",
+    r3: "Z Gyro Torque Angle",
+  },
+  "95": {
+    desc: "N95 — S-IVB TLI Injection Velocity-to-be-Gained loaded via V25 N95 (R2 in whole ft/s).",
+    r1: "Blank / Zero",
+    r2: "Injection Vgo (whole ft/s)",
+    r3: "Blank / Zero",
   },
   "09": {
     desc: "N09 — Octal Alarm Codes stored in FAILREG registers.",
@@ -314,8 +355,25 @@ const NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: 
   },
 };
 
+const CISLUNAR_NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: string }> =
+  {
+    "62": {
+      desc: "N62 — Cislunar / Return Navigation Monitor: Speed (m/s), Altitude (km), and Moon Range (100 km).",
+      r1: "Speed (m/s)",
+      r2: "Altitude (km)",
+      r3: "Moon Range (100 km)",
+    },
+    "81": {
+      desc: "N81 — CMC Burn ΔV: V25 N81 loads thrust-axis ΔV (0.1 ft/s); V06/V16 N81 displays Vgo (m/s), accumulated ΔV (m/s), and Moon Range (100 km).",
+      r1: "Velocity-to-be-Gained Vgo (m/s)",
+      r2: "Accumulated ΔV (m/s)",
+      r3: "Moon Range (100 km)",
+    },
+  };
+
 const REENTRY_NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: string; r3: string }> =
   {
+    "62": CISLUNAR_NOUN_MEANINGS["62"],
     "64": {
       desc: "N64 — CMC Entry Monitor: Sensed Drag Deceleration (G), Inertial Velocity (Vi), and Range-to-Go to Splashdown.",
       r1: "Sensed Drag Deceleration (G)",
@@ -323,11 +381,12 @@ const REENTRY_NOUN_MEANINGS: Record<string, { desc: string; r1: string; r2: stri
       r3: "Range-to-Go to Hornet (km)",
     },
     "67": {
-      desc: "N67 — CMC Entry Range & Recovery Target: Range-to-Go to USS Hornet (CV-12), Target Latitude, and Target Longitude.",
-      r1: "Range-to-Go to Splashdown (km)",
-      r2: "Recovery Target Latitude (deg)",
-      r3: "Recovery Target Longitude (deg)",
+      desc: "N67 — CMC Entry Final Phase Monitor: Range-to-Go to USS Hornet (km), Altitude (0.1 km), and Speed (m/s).",
+      r1: "Range-to-Go to USS Hornet (km)",
+      r2: "Altitude (0.1 km)",
+      r3: "Speed (m/s)",
     },
+    "81": CISLUNAR_NOUN_MEANINGS["81"],
   };
 
 export function buildDskyDisplayPopup(
@@ -342,7 +401,12 @@ export function buildDskyDisplayPopup(
   const isCislunar = stageId ? getStageUiMeta(stageId).capabilities.hasCislunar : false;
   const isLunarAscent = stageId ? getStageUiMeta(stageId).capabilities.hasAscent : false;
   const isReentry = stageId ? getStageUiMeta(stageId).capabilities.hasReentry : false;
-  const nounInfo = (isReentry ? REENTRY_NOUN_MEANINGS[noun] : undefined) ?? NOUN_MEANINGS[noun];
+  const nounInfo =
+    (isReentry
+      ? REENTRY_NOUN_MEANINGS[noun]
+      : isCislunar
+        ? CISLUNAR_NOUN_MEANINGS[noun]
+        : undefined) ?? NOUN_MEANINGS[noun];
 
   if (field === "PROG") {
     return {
@@ -352,7 +416,7 @@ export function buildDskyDisplayPopup(
       what: isLaunch
         ? "Two-digit electroluminescent code showing Block II CMC Colossus running P11 Earth Orbit Insertion Monitor on its own IMU while IBM LVDC steers Saturn V (and taking over as CMC BACKUP in MANUAL)."
         : isReentry
-          ? "Two-digit electroluminescent code showing which Return & Atmospheric Entry program is currently executing inside Block II CMC Colossus (P40 TEI/MCC-5, P00/P23 Transearth Coast, P61 Entry Prep, P62 CM/SM Sep, P63 Entry Init, P64 Entry Guid, P67 Final Phase)."
+          ? "Two-digit electroluminescent code showing which Return & Atmospheric Entry program is currently executing inside Block II CMC Colossus (P40 TEI/MCC-5, P00 Transearth Coast, P61 Entry Prep, P62 CM/SM Sep, P63 Entry Init, P64 Entry Guid, P67 Final Phase)."
           : isCislunar
             ? "Two-digit electroluminescent code showing which cislunar/lunar-orbit flight program is currently executing (P15 TLI Monitor, P20 TD&E / Lunar Orbit, P00 Coast & PTC, P30/P40 MCC, LOI-1 & DOI)."
             : isLunarAscent
@@ -361,7 +425,7 @@ export function buildDskyDisplayPopup(
       howToRead: isLaunch
         ? "Saturn V Launch runs P11 (EOI Monitor) from Pad 39A through S-IC/S-II/S-IVB staging into 185 km Earth Parking Orbit, then hands off into P15 TLI Monitor."
         : isReentry
-          ? "Earth Return progresses P40 (Far-Side TEI SPS) → P00/P23 (Transearth Coast & MCC-5) → P61/P62 (Entry Prep & SM Jettison) → P63 (400,000 ft EI) → P64 (Hypersonic Entry Guidance) → P67 (Final Phase & Chutes)."
+          ? "Earth Return progresses P40 (Far-Side TEI SPS) → P00 (Transearth Coast & MCC-5) → P61/P62 (Entry Prep & SM Jettison) → P63 (400,000 ft EI) → P64 (Hypersonic Entry Guidance) → P67 (Final Phase & Chutes)."
           : isCislunar
             ? "Cislunar flight progresses P15 (S-IVB TLI Monitor while LVDC steers) → P20 (CMC Primary TD&E Docking) → P00 (Translunar Coast & PTC) → P40 (MCC-2 / LOI-1) → P20/P30/P40 (Lunar Orbit, LM Undocking & DOI)."
             : isLunarAscent

@@ -30,7 +30,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-center-clear",
     title: "The flight view",
-    text: "This is the flight itself, paused while you look around. Drag to turn the camera and scroll to zoom. The camera buttons at the top right include the view from the crew's window.",
+    text: "This is the flight itself, paused while you look around. Drag to turn the camera and scroll to zoom. The camera buttons at the top right include the crew's window and the KSP-style 1:1 System MAP / CHASE toggle (M to switch, Tab or SYS | EARTH | SHIP | MOON to refocus).",
   },
   {
     element: ".obs-flight-stats",
@@ -60,7 +60,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-controls",
     title: "Hand controller",
-    text: "In AUTO this mirrors what the autopilot is doing. Choose MANUAL in the top bar and both the stick and the keys are yours.",
+    text: "In AUTO this mirrors what the autopilot is doing. Choose MANUAL in the top bar and the scripted crew stops — the stick, keys, switches, and burns in MESSAGES are all yours. Returning to AUTO logs an out-of-alignment notice if you are off-script.",
   },
   {
     element: ".obs-inspector-shell",
@@ -92,6 +92,16 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
     text: "What the crew and Mission Control were saying at this point in the real mission.",
   },
   {
+    element: '[data-testid="btn-graphics"]',
+    title: "Chimera HD graphics",
+    text: "Open GFX to A/B switch in one click between ULTRA and CLASSIC wireframe, or toggle each of the 8 GPU shaders individually.",
+  },
+  {
+    element: '[data-testid="btn-learn"]',
+    title: "Mission whiteboards",
+    text: "Open LEARN for 4 live-synced Arconis Mission Whiteboards and interactive labs covering the Saturn V stack, AGC internals, rendezvous phasing, and the reentry corridor.",
+  },
+  {
     element: '[data-testid="btn-help"]',
     title: "Find out more",
     text: "Point at almost anything for an explanation of what it is and what it means right now. This button opens the full help, and you can take this tour again from there.",
@@ -112,7 +122,7 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: ".obs-phone-transport",
     title: "Time and camera",
-    text: "Pause, change speed, or pick another camera. AUTO speed slows down for the important moments.",
+    text: "Pause, change speed, or pick another camera — including the KSP-style 1:1 System MAP / CHASE view (M, Tab, and SYS | EARTH | SHIP | MOON focus bar). AUTO speed slows down for the important moments.",
   },
   {
     element: ".obs-phone-sheet",
@@ -123,7 +133,7 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: ".obs-phone-sheet",
     title: "Fly",
-    text: "The stick and the 8-ball, which shows where you are pointing. Choose MANUAL to fly it yourself.",
+    text: "The stick and the 8-ball, which shows where you are pointing. Choose MANUAL to fly yourself: the scripted crew stops, so burns in MESSAGES and crew switches are up to you, and returning to AUTO logs an out-of-alignment notice if off-script.",
     phonePanel: "FLY",
   },
   {
@@ -141,13 +151,13 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: ".obs-phone-sheet",
     title: "Guidance and vehicle",
-    text: `${GUIDANCE_TEXT} Switch to VEHICLE for mass, fuel, heat shield, chutes, and the event log.`,
+    text: `${GUIDANCE_TEXT} Switch to VEHICLE for mass, fuel, heat shield, chutes, and the event log, or scroll to GRAPHICS ENGINE for the ULTRA / CLASSIC wireframe switch and 8 GPU shaders.`,
     phonePanel: "MORE",
   },
   {
     element: '[data-testid="phone-menu"]',
     title: "Menu",
-    text: "Switch between launch, cislunar flight, landing, lunar ascent & docking, and Earth return & splashdown, jump to key moments, and set sound and layers.",
+    text: "Open LEARN · WHITEBOARDS or HELP, switch legs and checkpoints, adjust GRAPHICS ENGINE, and set sound and layers.",
   },
   {
     element: '[data-testid="btn-help"]',

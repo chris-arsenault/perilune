@@ -77,14 +77,14 @@ export function buildDockTogglePopup(
     what: isLeft
       ? "Shows or hides the left Flight Deck console (Block II DSKY, FDAI 8-Ball, and Hand Controller / Physics Lab)."
       : capabilities.hasLpd
-        ? "Shows or hides the right Deep Process Inspector (Block II AGC core, DAP & Klumpp guidance, and 6-DOF vehicle telemetry)."
+        ? "Shows or hides the right Deep Process Inspector (Block II AGC core, DAP & Klumpp guidance, 6-DOF vehicle telemetry, and Mission Control MESSAGES)."
         : capabilities.hasReentry
-          ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P40 TEI & P61–P67 lifting entry guidance, and 6-DOF CM-107 Columbia return telemetry)."
+          ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P40 TEI & P61–P67 lifting entry guidance, 6-DOF CM-107 Columbia return telemetry, and Mission Control MESSAGES)."
           : capabilities.hasAscent
-            ? "Shows or hides the right Deep Process Inspector (Block II LGC core, P12 / P32–P35 ascent & rendezvous guidance, and 6-DOF LM-5 Ascent Stage telemetry)."
+            ? "Shows or hides the right Deep Process Inspector (Block II LGC core, P12 / P32–P35 ascent & rendezvous guidance, 6-DOF LM-5 Ascent Stage telemetry, and Mission Control MESSAGES)."
             : capabilities.hasCislunar
-              ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P15 / P40 cislunar guidance, and 6-DOF CSM-107 Columbia telemetry)."
-              : "Shows or hides the right Deep Process Inspector (Block II CMC core, P11 / IGM ascent guidance, and 6-DOF Saturn V telemetry).",
+              ? "Shows or hides the right Deep Process Inspector (Block II CMC core, P15 / P40 cislunar guidance, 6-DOF CSM-107 Columbia telemetry, and Mission Control MESSAGES)."
+              : "Shows or hides the right Deep Process Inspector (Block II CMC core, P11 / IGM ascent guidance, 6-DOF Saturn V telemetry, and Mission Control MESSAGES).",
     howToRead:
       "Highlighted cyan means the dock is visible. Collapse either dock to widen the 3D vector wireframe viewport.",
     now: open ? "VISIBLE" : "COLLAPSED",
@@ -143,7 +143,7 @@ export function buildRomBadgePopup(
   const howToRead = capabilities.hasLaunchStaging
     ? "IBM LVDC steers Saturn V TVC & staging in AUTO while Block II CMC executes real opcodes over hardware channels in P11 Monitor (taking over as CMC BACKUP in MANUAL)."
     : capabilities.hasCislunar
-      ? "IBM LVDC steers S-IVB TLI until SECO-2 detachment; Block II CMC Colossus runs real opcodes over hardware channels as P15 Monitor during TLI and 100% primary thereafter."
+      ? "IBM LVDC steers S-IVB TLI until SECO-2 detachment; Block II CMC Colossus runs real opcodes over hardware channels as P15 Monitor during TLI and primary for Columbia thereafter until LM-5 Eagle's Block II LGC takes over for LM undocking and DOI."
       : capabilities.hasReentry
         ? "Every AJ10-137 SPS TEI burn, Service Module jettison, 12-jet CM-RCS lifting bank reversal, and DSKY update comes strictly from this Block II CMC executing real opcodes across P40 & P61–P67."
         : capabilities.hasAscent
@@ -226,7 +226,7 @@ export function buildLvdcAuthorityPopup(
       badge: { label: "LVDC PRI", tone: "cyan" },
       what: "During S-IVB Trans-Lunar Injection, the Saturn V Instrument Unit IBM LVDC actively steers the J-2 engine (target VG = 3,158.6 m/s) and commands SECO-2 using its ST-124M inertial platform while Block II CMC runs P15 Monitor.",
       howToRead:
-        "LVDC PRI (cyan) during S-IVB TLI; CMC BKUP (amber) if you switch to MANUAL; switches permanently to CMC PRI (emerald) once S-IVB detaches after SECO-2.",
+        "LVDC PRI (cyan) during S-IVB TLI; CMC BKUP (amber) if you switch to MANUAL while P15 is running; switches permanently to CMC PRI (emerald) once S-IVB detaches after SECO-2.",
       now: nowStr,
       means:
         "IBM LVDC is steering the S-IVB J-2 burn toward lunar transfer; Block II CMC Colossus monitors in P15 and assumes 100% primary command after SECO-2.",
@@ -830,9 +830,9 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
       tone: "cyan",
     },
     TDE_DOCKING: {
-      prog: "P20 Transposition, Docking & Extraction (CMC Primary)",
+      prog: "P20 Transposition, Docking & Extraction (CMC Hand Control)",
       summary:
-        "With LVDC detached, CMC Colossus commands CSM Columbia's 180° turnaround, docking with LM Eagle inside the SLA, and extraction.",
+        "With LVDC detached, the crew flies CSM Columbia's 180° turnaround, docking with LM Eagle inside the SLA, and extraction by hand controllers under CMC P20 (using CSM/LV SEP and SIVB/LM SEP).",
       tone: "amber",
     },
     TRANSLUNAR_COAST: {
@@ -908,9 +908,9 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
       tone: "cyan",
     },
     TPF_BRAKING: {
-      prog: "P35 Terminal Phase Finalization (Braking Gates)",
+      prog: "Manual Terminal Phase Braking Gates (Post-P35/P41)",
       summary:
-        "Eagle executes multi-gate RCS braking burns to null relative velocity and line-of-sight drift as range closes inside 200 m.",
+        "After P35 midcourse corrections and P41 RCS burns, the crew flies multi-gate braking burns by hand to null relative velocity and line-of-sight drift as range closes inside 200 m.",
       tone: "amber",
     },
     LUNAR_DOCKING: {
@@ -938,7 +938,7 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
       tone: "cyan",
     },
     TRANSEARTH_COAST: {
-      prog: "P00/P23 Transearth Coast & Optical Sextant Nav",
+      prog: "P00 Transearth Coast & PTC Roll",
       summary:
         "CSM-107 coasts ~384,400 km back toward Earth under Passive Thermal Control while monitoring the 121.92 km Entry Interface corridor.",
       tone: "muted",
@@ -952,7 +952,7 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
     SM_JETTISON: {
       prog: "Service Module Jettison & CM Entry Prep",
       summary:
-        "Fifteen minutes before Entry Interface, Columbia jettisons the Service Module and rolls blunt AVCOAT heat-shield forward on 12-jet CM-RCS.",
+        "About 14 minutes before Entry Interface, the crew jettisons the Service Module under P62 and CM-107 rolls blunt AVCOAT heat-shield forward on 12-jet CM-RCS.",
       tone: "amber",
     },
     ENTRY_INTERFACE: {
@@ -1032,9 +1032,9 @@ export function buildPhasePopup(phase: GuidancePhase): PopupContent {
       : isCislunarPhase
         ? "Displays the active Apollo 11 cislunar & lunar-orbit phase (LVDC-steered S-IVB TLI with CMC P15 Monitor → CMC Primary P20 TD&E Docking → P00 Coast & PTC → P40 MCC/LOI-1 → P20 Lunar Orbit → LM Undocking → P30/P40 DOI)."
         : isAscentPhase
-          ? "Displays the active Apollo 11 Lunar Ascent & Rendezvous program executing inside Block II LGC Luminary (Surface Stay → P12 Powered Ascent → Ascent Orbit → P32 CSI → P33 CDH → P34 TPI 26.6° → P35 TPF Braking → Lunar Docking → Hard Dock)."
+          ? "Displays the active Apollo 11 Lunar Ascent & Rendezvous phase flown by Block II LGC Luminary and crew (Surface Stay → P12 Powered Ascent → Ascent Orbit → P32 CSI → P33 CDH → P34 TPI 26.6° → P35 Midcourse / P41 Burns → Manual TPF Braking & Docking → Hard Dock)."
           : isReentryPhase
-            ? "Displays the active Apollo 11 Return, Reentry & Splashdown phase flown by Block II CMC Colossus (LM Jettison → P40 TEI SPS → P00/P23 Transearth Coast & MCC-5 → P61/P62 SM Jettison → P63 Entry Interface → P64/P67 Lifting Plasma Entry → Drogues → 3× Main Ringsails → Pacific Splashdown)."
+            ? "Displays the active Apollo 11 Return, Reentry & Splashdown phase flown by Block II CMC Colossus (LM Jettison → P40 TEI SPS → P00 Transearth Coast & MCC-5 → P61/P62 SM Jettison → P63 Entry Interface → P64/P67 Lifting Plasma Entry → Drogues → 3× Main Ringsails → Pacific Splashdown)."
             : "Displays the current Apollo 11 Powered Descent program executing inside the Block II LGC (P63 Braking → P64 Approach → P65/P66 Terminal → P68 Landed).",
     howToRead: isLaunchPhase
       ? "Muted on pad, cyan during active S-IC/S-II/S-IVB powered ascent, emerald upon SECO-1 Earth Parking Orbit insertion."
@@ -1067,13 +1067,15 @@ export function buildOperationModePopup(
       tone: isActive ? (isTargetAuto ? "cyan" : "amber") : "muted",
     },
     what: isTargetAuto ? popupCopy.autoWhat : popupCopy.manualWhat,
-    howToRead: capabilities.hasRod
-      ? "In AUTO, LGC Luminary flies and AutomatedCrew keys the DSKY (V16 N68, KEY REL). In MANUAL, AutomatedCrew yields control so you can fly with the stick, W/S/A/D/Q/E, and ROD ±1."
-      : capabilities.hasAscent
-        ? "In AUTO, Block II LGC Luminary flies P12 Ascent & P32–P35 Rendezvous while AutomatedCrew keys the DSKY (V16 N76, V16 N81, KEY REL). In MANUAL, AutomatedCrew yields control so you can steer the 16-jet LM RCS with the stick, W/S/A/D/Q/E, and DSKY."
-        : capabilities.hasReentry
-          ? "In AUTO, Block II CMC Colossus flies P40 TEI, Transearth Coast, and P61–P67 Lifting Entry bank reversals via 12-jet CM-RCS while AutomatedCrew keys the DSKY (V16 N40, V16 N64, KEY REL). In MANUAL, AutomatedCrew yields control so you can roll CM-107's bank angle and steer the 12-jet CM-RCS with the stick, W/S/A/D/Q/E, and DSKY."
-          : "In AUTO, the primary flight computer steers and AutomatedCrew presses real DSKY keys. In MANUAL, steering transfers to Block II CMC (CMC BACKUP during Saturn V/TLI) and AutomatedCrew yields the stick and DSKY to you.",
+    howToRead:
+      (capabilities.hasRod
+        ? "In AUTO, LGC Luminary flies and AutomatedCrew keys the DSKY (V16 N68, KEY REL). In MANUAL, AutomatedCrew yields control so you can fly with the stick, W/S/A/D/Q/E, and ROD ±1."
+        : capabilities.hasAscent
+          ? "In AUTO, Block II LGC Luminary flies P12 Ascent & P32–P35 Rendezvous (P41 burns) while AutomatedCrew keys the DSKY and flies braking/docking. In MANUAL, AutomatedCrew yields control so you can steer the 16-jet LM RCS with the stick, W/S/A/D/Q/E, and DSKY."
+          : capabilities.hasReentry
+            ? "In AUTO, Block II CMC Colossus flies P40 TEI, Transearth Coast, and P61–P67 Lifting Entry bank reversals via 12-jet CM-RCS while AutomatedCrew keys the DSKY (V16 N40, V16 N64, KEY REL). In MANUAL, AutomatedCrew yields control so you can roll CM-107's bank angle and steer the 12-jet CM-RCS with the stick, W/S/A/D/Q/E, and DSKY."
+            : "In AUTO, the primary flight computer steers and AutomatedCrew presses real DSKY keys. In MANUAL, AutomatedCrew yields the stick and DSKY to you and steering transfers to Block II CMC (at once during Saturn V launch, and during S-IVB TLI only if P15 is running).") +
+      ' Returning from MANUAL to AUTO logs "AUTO RESUMED OUT OF ALIGNMENT" if off-program or rotating >10°/s and continues forward.',
     now:
       activeMode === "AUTO" ? "AUTO (Flight Computer + AutomatedCrew)" : "MANUAL (Pilot Override)",
     means: isActive
@@ -1456,8 +1458,8 @@ export function buildPresetPopup(
     },
     LAUNCH_FULL: {
       title: "FULL SATURN V LAUNCH (LC-39A → ORBIT)",
-      what: "Complete ~11 min 40 s Apollo 11 Saturn V SA-506 ascent from Kennedy Space Center Launch Complex 39A to 185.2 km Earth parking orbit.",
-      read: "Watch F-1 ignition, tower clear, 72° azimuth roll program, Max-Q, S-IC/S-II staging, LES jettison, and S-IVB orbital insertion.",
+      what: "Complete ~11 min 40 s Apollo 11 Saturn V SA-506 ascent from Kennedy Space Center Launch Complex 39A (with articulated hold-down clamps, Tail Service Masts, 9 LUT swing arms & White Room, deluge ring, VAB, LCC, Crawler-Transporter, MSS, propellant farms, and Pad 39B) to 185.2 km Earth parking orbit.",
+      read: "Watch F-1 ignition, hold-down release, swing-arm retraction, tower clear, 72° azimuth roll program, Max-Q, S-IC/S-II staging, LES jettison, and S-IVB orbital insertion.",
       start: "T+00:00 · KSC LC-39A · 5× F-1",
     },
     MAX_Q: {

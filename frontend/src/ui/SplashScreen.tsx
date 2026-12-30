@@ -42,6 +42,10 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
             is, how to read it, and what it is telling you right now.
           </li>
           <li>
+            <strong>Open LEARN</strong> ({phone ? "inside MENU" : "at the top right"}) for 4
+            live-synced Mission Whiteboards and 5 interactive labs.
+          </li>
+          <li>
             <strong>
               Open the help with the{" "}
               <span className="obs-help-glyph" role="img" aria-label="question mark">

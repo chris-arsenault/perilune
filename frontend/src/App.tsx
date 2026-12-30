@@ -216,12 +216,11 @@ function findStageForPreset(preset: SimScenarioPreset): MissionStageId | null {
   return null;
 }
 
-function fallbackRomNameForComputer(computer: FlightComputerId, stageId?: MissionStageId): string {
+function fallbackRomNameForComputer(computer: FlightComputerId): string {
   switch (computer) {
     case "LVDC":
-      return "COLOSSUS-249-SATURN";
     case "CMC_COLOSSUS":
-      return stageId === "TEI_REENTRY_SPLASHDOWN" ? "COLOSSUS-249-RETURN" : "COLOSSUS-249";
+      return "COLOSSUS-249";
     case "LGC_LUMINARY":
       return "LUMINARY-099-PERILUNE";
   }
@@ -912,7 +911,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
     romName !== null && (romStageId === null || romStageId === activeStage)
       ? romName
       : snapshot?.stage.id === activeStage
-        ? fallbackRomNameForComputer(snapshot.stage.flightComputer, activeStage)
+        ? fallbackRomNameForComputer(snapshot.stage.flightComputer)
         : romName;
 
   const viewport = (

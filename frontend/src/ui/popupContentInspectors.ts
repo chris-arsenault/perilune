@@ -770,7 +770,7 @@ export function buildKlumppPopup(
           label: `P${klumpp.program} · TGO ${tgoSec.toFixed(1)}s`,
           tone: "violet",
         },
-        what: "Block II CMC Colossus (COLOSSUS-249) executing 100% primary closed-loop guidance across P30/P40 far-side TEI & MCC-5, P00/P23 Transearth Coast, P61/P62 SM separation, and P63–P67 lifting atmospheric entry via 12-jet CM-RCS bank reversals.",
+        what: "Block II CMC Colossus (COLOSSUS-249) executing 100% primary closed-loop guidance across P30/P40 far-side TEI & MCC-5, P00 Transearth Coast, P61/P62 SM separation, and P63–P67 lifting atmospheric entry via 12-jet CM-RCS bank reversals.",
         howToRead:
           "P40 fires AJ10-137 SPS for lunar escape; P61/P62 separate the Service Module; P63 senses 0.05 G at 400,000 ft EI; P64/P67 roll CM-107's bank angle to hold peak G near ~6.5 G and guide onto USS Hornet (CV-12).",
         now: `Program P${klumpp.program} · TGO ${tgoSec.toFixed(1)} s`,
@@ -810,7 +810,7 @@ export function buildKlumppPopup(
           tone: "cyan",
         },
         what: lvdcActive
-          ? "Block II CMC Colossus (COLOSSUS-249) executing Program 15 TLI Monitor on its own IMU while IBM LVDC steers the S-IVB J-2 burn — ready to take over as CMC BACKUP in MANUAL."
+          ? "Block II CMC Colossus (COLOSSUS-249) executing Program 15 TLI Monitor on its own IMU while IBM LVDC steers the S-IVB J-2 burn — ready to take over as CMC BACKUP in MANUAL only while P15 is running."
           : "Block II CMC Colossus (COLOSSUS-249) flying the spacecraft after LVDC detachment: P20 turns the crew's hand controller inputs into jet firings for docking, then P00 Translunar Coast/PTC, and P40 SPS MCC / LOI-1 retrograde capture.",
         howToRead: lvdcActive
           ? "Compare CMC P15 Vgo and IMU tracking here against the IBM LVDC / ST-124M panel above; after SECO-2 separation, LVDC detaches and CMC becomes primary."
@@ -1235,7 +1235,7 @@ export function buildMassPropPopup(
       category: "VEHICLE",
       title: "DESCENT STAGE PROPELLANT",
       badge: { label: `${pct.toFixed(1)}%`, tone },
-      what: "Hypergolic Aerozine-50 fuel + N₂O₄ oxidizer feeding the main Descent Propulsion System (8,248 kg full at PDI).",
+      what: "Hypergolic Aerozine-50 fuel + N₂O₄ oxidizer feeding the main Descent Propulsion System (8,200 kg full at PDI).",
       howToRead:
         "Hover time estimates seconds of 1-lunar-g hover remaining; low-level light trips below ~5–10%.",
       now: `${propellant.dpsPropellantTotalKg.toFixed(1)} kg (${pct.toFixed(1)}%) · Hover ~${safeFinite(propellant.hoverSecondsRemaining, 0).toFixed(0)} s`,
@@ -1924,7 +1924,7 @@ export function buildMissionSmJettisonPopup(
       label: jettisoned ? "SM JETTISONED" : "SM ATTACHED",
       tone: jettisoned ? "amber" : "cyan",
     },
-    what: "Tracks the pyrotechnic separation of the cylindrical Service Module (SPS engine, fuel cells, O₂/H₂ tanks, SM-RCS) from CM-107 Columbia 15 minutes before Earth Entry Interface.",
+    what: "Tracks the pyrotechnic separation of the cylindrical Service Module (SPS engine, fuel cells, O₂/H₂ tanks, SM-RCS) from CM-107 Columbia about 14 minutes before Earth Entry Interface.",
     howToRead:
       "ATTACHED through launch, cislunar transfer, lunar orbit, far-side TEI, and Transearth Coast; flips to SM JETTISONED at P62 CM/SM separation exposing the blunt AVCOAT heat shield.",
     now: jettisoned ? "SM JETTISONED · CM-107 SOLO" : "SM ATTACHED (CSM-107 STACK)",
@@ -2146,7 +2146,7 @@ export function buildReentryStackPopup(
       category: "VEHICLE",
       title: "RETURN STACK & TEI PROPULSION",
       badge: { label: reentry.smJettisoned ? "CM-107 SOLO" : "CSM-107", tone },
-      what: "Tracks Apollo 11's return stack configuration from lunar orbit LM-5 Ascent Stage jettison and far-side AJ10-137 SPS Trans-Earth Injection through Service Module separation 15 minutes before Entry Interface.",
+      what: "Tracks Apollo 11's return stack configuration from lunar orbit LM-5 Ascent Stage jettison and far-side AJ10-137 SPS Trans-Earth Injection through Service Module separation about 14 minutes before Entry Interface.",
       howToRead:
         "LM JETTISONED confirms Eagle was released in lunar orbit; SM JETTISONED confirms the Service Module separated so CM-107 enters blunt AVCOAT heat-shield forward.",
       now: `${reentry.lmJettisoned ? "LM JETT" : "LM MATED"} · ${reentry.smJettisoned ? "SM JETT (CM-107 SOLO)" : "SM ATTACHED"} · ${reentry.spsIgnited ? `SPS ${formatThrust(reentry.spsThrustN)}` : "SPS OFF"}`,

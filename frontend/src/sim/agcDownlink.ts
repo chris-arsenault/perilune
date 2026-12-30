@@ -406,6 +406,8 @@ export function readDescentPreparation(cpu: AgcCpu): {
   readonly tIgnSec: number;
   /** Average-G navigation is running and P63 is counting down to ignition. */
   readonly averageG: boolean;
+  /** Columbia's state vector has come up. */
+  readonly hasColumbiaState: boolean;
   /** In P00 with the keyboard free: otherwise the LGC refuses an uplink. */
   readonly canTakeUplink: boolean;
 } {
@@ -417,6 +419,8 @@ export function readDescentPreparation(cpu: AgcCpu): {
     hasIgnitionTime: e[FSW_ERASABLE.HAVE_TIG] !== 0,
     tIgnSec: fromAgcDP(e[FSW_ERASABLE.EXT_TIG_HI], e[FSW_ERASABLE.EXT_TIG_LO]) / 100,
     averageG: e[ORBIT_NAV_ERASABLE.P63_PH] === P63_STAGE.AVERAGE_G,
+    // Her position stays in the receiving buffer when the rendezvous programs have copied it
+    hasColumbiaState: e.slice(ASCENT_ERASABLE.CM_BUF + 2, ASCENT_ERASABLE.CM_BUF + 8).some(Boolean),
     canTakeUplink: e[FSW_ERASABLE.PROG_ID] === 0 && e[FSW_ERASABLE.KEY_MODE] === 0,
   };
 }

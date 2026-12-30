@@ -210,6 +210,8 @@ export interface AscentFlightState {
   readonly attitude: Quat;
 }
 
+/** What a whole mission's ascent leaves in the ascent engine's tanks (kg). */
+const APS_AFTER_INSERTION_KG = 93;
 const ASCENT_FULL_LEAD_SEC = 1_000;
 const ASCENT_LIFTOFF_LEAD_SEC = 30;
 /** Rendezvous checkpoints start this long before the burn they are named for (s). */
@@ -235,7 +237,7 @@ export function ascentCheckpoint(preset: AscentScenarioPreset): AscentCheckpoint
     };
   };
   const flying = (eagle: TrajectoryState, rcsPropellantKg: number): AscentCheckpoint => ({
-    ...at(eagle.tSec, 62, rcsPropellantKg),
+    ...at(eagle.tSec, APS_AFTER_INSERTION_KG, rcsPropellantKg),
     eagle: {
       positionEciM: eagle.posEciM,
       velocityEciMps: eagle.velEciMps,

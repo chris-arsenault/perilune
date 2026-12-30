@@ -7,8 +7,8 @@ const UPLINK = "LGC UPLINK — STATE VECTOR & LANDING SITE";
 const NOT_TAKEN = "LGC DID NOT TAKE THE UPLINK";
 const HANDOFF = "HANDOFF 2 — P63 AVERAGE-G";
 
-function flight() {
-  const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+function flight(preset: "LUNAR_ORBIT_DOI" | "ASCENT_FULL" = "LUNAR_ORBIT_DOI") {
+  const sim = new UnifiedMissionSimulation(preset);
   const log: { id: string; title: string; detail: string }[] = [];
   const step = (sec: number) => {
     const snap = sim.step(sec);
@@ -91,5 +91,56 @@ describe("Eagle's uplink when somebody is at the DSKY", () => {
     press(SELECT_P63_KEYS);
     flyTo("P63 DID NOT START");
     expect(all("P63 DID NOT START")[0].detail).toMatch(/no ignition time/);
+  }, 120_000);
+});
+
+describe("Columbia's state vector when somebody is at the DSKY", () => {
+  const COLUMBIA = "LGC UPLINK — COLUMBIA'S STATE VECTOR";
+  const CONFIRMED = "LGC UPLINK CONFIRMED";
+  const LIFTOFF = "ASCENT ENGINE IGNITION";
+
+  /** Stop within 0.1 s of the first word, whatever the warp. */
+  const arrive = ({ sim, step, all }: ReturnType<typeof flight>) => {
+    while (all(COLUMBIA).length === 0) step(0.1 / sim.getSnapshot().timeScale);
+  };
+
+  it("is refused, logged as refused, and sent again when the crew frees the computer", () => {
+    const flown = flight("ASCENT_FULL");
+    const { flyTo, press, all } = flown;
+    arrive(flown);
+    press(["VERB"]);
+    flyTo(NOT_TAKEN);
+    expect(all(CONFIRMED)).toEqual([]);
+    flyTo(LIFTOFF);
+    expect(all(NOT_TAKEN)).toHaveLength(1);
+    expect(all(COLUMBIA)).toHaveLength(2);
+    expect(all(CONFIRMED)).toHaveLength(1);
+  }, 120_000);
+
+  it("waits for the computer in MANUAL, and comes when the crew is back in AUTO", () => {
+    const flown = flight("ASCENT_FULL");
+    const { sim, step, flyTo, press, all } = flown;
+    arrive(flown);
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    press(["VERB"]);
+    flyTo(NOT_TAKEN);
+    for (let i = 0; i < 300; i++) step(0.2);
+    expect(all(COLUMBIA)).toHaveLength(1);
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    flyTo(LIFTOFF);
+    expect(all(NOT_TAKEN)).toHaveLength(1);
+    expect(all(COLUMBIA)).toHaveLength(2);
+  }, 120_000);
+
+  it("is given up, and said to be, when nobody frees the computer in time", () => {
+    const flown = flight("ASCENT_FULL");
+    const { sim, step, flyTo, press, all } = flown;
+    arrive(flown);
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
+    press(["VERB"]);
+    flyTo("NO TIME LEFT TO LOAD THE LGC");
+    for (let i = 0; i < 100; i++) step(0.2);
+    expect(all(COLUMBIA)).toHaveLength(1);
+    expect(all(CONFIRMED)).toEqual([]);
   }, 120_000);
 });

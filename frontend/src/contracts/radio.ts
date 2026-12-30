@@ -88,10 +88,26 @@ export interface DescentPad {
 /** What the LGC downlinks about the data Mission Control loads into it. */
 export interface LgcLoadStatus {
   /** It has a state vector and a landing site. */
-  readonly loaded: boolean;
+  readonly descentLoaded: boolean;
+  /** It has Columbia's state vector. */
+  readonly columbiaLoaded: boolean;
   /** It is in P00 with the keyboard free, which is when it takes an uplink. */
   readonly canTakeUplink: boolean;
 }
+
+/** Mission Control tells the crew what the LGC's telemetry says of the data sent to it. */
+export interface UplinkReport {
+  readonly kind: "UPLINK_REPORT";
+  readonly uplink: "LGC_UPLINK" | "COLUMBIA_UPLINK";
+  /**
+   * `REFUSED`: the same data follow at once. `NOT_FREE`: refused, and they follow when the crew has
+   * put the LGC in P00 with the keyboard free. `TOO_LATE`: refused, and no time is left.
+   */
+  readonly outcome: "LOADED" | "REFUSED" | "NOT_FREE" | "TOO_LATE";
+}
+
+/** What the crew knows of the data for their computer: being sent, or as last reported to them. */
+export type UplinkProgress = "NONE" | "AWAITED" | UplinkReport["outcome"];
 
 /** Eagle's orbit does not lead to a place powered descent can start from. */
 export interface NoDescentMessage {
@@ -189,6 +205,7 @@ export type GroundMessage =
   | DescentPad
   | NoDescentMessage
   | LgcUplink
+  | UplinkReport
   | EntryPad
   | CmcStateUplink
   | AscentPad

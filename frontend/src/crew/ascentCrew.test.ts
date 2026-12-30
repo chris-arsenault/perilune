@@ -21,7 +21,7 @@ function cabin(tSec: number, dsky: Partial<DskyState> = {}, progLit = false): As
       ...dsky,
     } as DskyState,
     pad: null,
-    uplinkActive: false,
+    uplink: "LOADED",
     engineRunning: false,
     captured: false,
     landed: false,

@@ -130,6 +130,7 @@ import {
   type LaunchScenarioPreset,
   type LaunchVehicleTelemetry,
   type LgcLoadStatus,
+  type UplinkReport,
   type LvdcAuthority,
   type MissionContinuityTelemetry,
   type MissionEvent,
@@ -417,8 +418,9 @@ const TLI_OVERDUE_SEC = 15;
 const PAD_REKEY_SEC = 30;
 /** Time needed to key in the DOI PAD (s). */
 const DOI_PAD_ENTRY_SEC = 30.0;
-/** Pause between the end of the uplink and the crew's first key for powered descent (s). */
+/** Pause between hearing that the uplink is loaded and the crew's first key for powered descent (s). */
 const AFTER_UPLINK_SEC = 2.0;
+const UPLINK_REFUSED_TITLE = "LGC DID NOT TAKE THE UPLINK";
 /** Time allowed for keying in the descent ignition time (s). */
 const DESCENT_PAD_ENTRY_SEC = 15.0;
 /** 40 Hz ticks resume this long before P63, for the LGC to bring its state vector up to date (s). */
@@ -723,6 +725,35 @@ function predictOrbitalLunarArcEci(
  * Seamless zero-reset continuous Apollo 11 mission controller spanning all 4 legs
  * (`LAUNCH` -> `CISLUNAR` -> `DESCENT` -> `ASCENT`) through one `MissionStageController` interface.
  */
+/** Severity, title and wording of what Mission Control says about data sent to the LGC. */
+function uplinkReportText({
+  uplink,
+  outcome,
+}: UplinkReport): readonly ["info" | "warn", string, string] {
+  const data =
+    uplink === "LGC_UPLINK" ? "a state vector and landing site" : "Columbia's state vector";
+  const refused = `telemetry shows Eagle's computer without ${data}.`;
+  const rule = "It takes them only in P00 with the keyboard free.";
+  switch (outcome) {
+    case "LOADED":
+      return ["info", "LGC UPLINK CONFIRMED", `telemetry shows ${data} in Eagle's computer.`];
+    case "REFUSED":
+      return ["warn", UPLINK_REFUSED_TITLE, `${refused} ${rule} They are being sent again.`];
+    case "NOT_FREE":
+      return [
+        "warn",
+        UPLINK_REFUSED_TITLE,
+        `${refused} ${rule} Select P00, and they will be sent again.`,
+      ];
+    case "TOO_LATE":
+      return [
+        "warn",
+        "NO TIME LEFT TO LOAD THE LGC",
+        `${refused} It is too late to send them again.`,
+      ];
+  }
+}
+
 export class UnifiedMissionSimulation extends BaseStageSimulation {
   public readonly terrainMeta: TerrainPatchMeta = getTerrainMeta();
 
@@ -810,9 +841,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private eagleUplink = new UplinkReceiver();
   /** When the crew has finished keying in the descent ignition time, once they have started. */
   private descentPadKeyedSec: number | null = null;
-  /** When to see whether the LGC took the uplink, and whether it did not. */
-  private eagleLoadCheckSec: number | null = null;
-  private eagleLoadFailed = false;
   private eagleDownlink = new TelemetryLink<LgcLoadStatus>();
   private p63Request = new ProgramRequest(63);
   /** P63 was running in orbit when last seen, on its way to ignition. */
@@ -1026,8 +1054,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.crewPads = new PadBook();
     this.eagleUplink = new UplinkReceiver();
     this.descentPadKeyedSec = null;
-    this.eagleLoadCheckSec = null;
-    this.eagleLoadFailed = false;
     this.eagleDownlink = new TelemetryLink();
     this.p63Request = new ProgramRequest(63);
     this.awaitingPdi = false;
@@ -1059,6 +1085,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         accepted = this.cislunarComputer.hasEntryState();
       }
       this.logGroundMessage(message, state.tSec - sentSec, accepted);
+      if (message.kind === "UPLINK_REPORT" && message.uplink === "LGC_UPLINK") {
+        this.freeEagleComputer(state.tSec);
+      }
     }
   }
 
@@ -1115,13 +1144,16 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         `Mission Control found no liftoff in the next two revolutions that leads to a rendezvous with Columbia. ${delay}`
       );
     } else if (message.kind === "COLUMBIA_UPLINK") {
-      const { progId } = this.descentComputer.readProgramState();
       this.recordEvent(
-        progId === 0 ? "PHASE" : "ALARM",
-        progId === 0 ? "info" : "warn",
-        progId === 0 ? "LGC UPLINK — COLUMBIA'S STATE VECTOR" : "LGC UPLINK WILL BE REFUSED",
-        `${progId === 0 ? "Mission Control is loading Eagle's computer with Columbia's" : `The LGC is in P${progId} and takes uplinks only in P00. Lost: Columbia's`} position and velocity at ${formatGet(message.stateVector.tSec)}. ${delay}`
+        "PHASE",
+        "info",
+        "LGC UPLINK — COLUMBIA'S STATE VECTOR",
+        `Mission Control is loading Eagle's computer with Columbia's position and velocity at ${formatGet(message.stateVector.tSec)}. ${delay}`
       );
+    } else if (message.kind === "UPLINK_REPORT") {
+      const [severity, title, detail] = uplinkReportText(message);
+      const kind = severity === "info" ? "PHASE" : "ALARM";
+      this.recordEvent(kind, severity, title, `Mission Control: ${detail} ${delay}`);
     } else if (message.kind === "NO_DESCENT") {
       this.giveUpDescent(`Mission Control: ${noDescentReason(message.altitudeM)} ${delay}`);
     } else if (message.kind === "LVDC_INJECTION_COMMAND") {
@@ -1176,19 +1208,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** Eagle on the descent orbit: ground support, then the crew's part in starting P63. */
   private eagleGroundLoop(lm: LmOrbitPhysicsEngine): void {
     const { missionTimeSec: tSec, positionEciM, velocityEciMps, mass } = lm.state;
-    const { hasStateVector, hasLandingSite, canTakeUplink } =
-      this.descentComputer.readDescentPreparation();
-    const loaded = hasStateVector && hasLandingSite;
-    this.eagleDownlink.transmit({ loaded, canTakeUplink }, tSec, positionEciM);
-    this.missionControl.trackLgcLoad(this.eagleDownlink.latest(tSec));
+    this.downlinkEagleLoad(tSec, positionEciM);
     this.workGroundLoop(
       "DESCENT_ORBIT",
       { tSec, posEciM: positionEciM, velEciMps: velocityEciMps },
       mass.totalMassKg
     );
-    this.checkEagleLoad(loaded, tSec);
     const pad = this.crewPads.descent;
-    if (!pad || pad.stateVectorLater || this.eagleUplink.busy || this.eagleLoadFailed) return;
+    // The crew keys nothing until they hear that the computer has its data
+    if (!pad || pad.stateVectorLater || this.crewPads.uplink !== "LOADED") return;
     if (this.descentPadKeyedSec !== null) return;
     this.descentPadKeyedSec = tSec + AFTER_UPLINK_SEC + DESCENT_PAD_ENTRY_SEC;
     this.cislunarCrew.scheduleProcedure({
@@ -1203,33 +1231,25 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     });
   }
 
-  /** See whether the LGC took the uplink. The crew keys nothing more until it has. */
-  private checkEagleLoad(loaded: boolean, tSec: number): void {
-    if (this.eagleUplink.busy) {
-      this.eagleLoadCheckSec = tSec + AFTER_UPLINK_SEC;
-      this.eagleLoadFailed = false;
-      return;
-    }
-    if (this.eagleLoadCheckSec === null || tSec < this.eagleLoadCheckSec) return;
-    this.eagleLoadCheckSec = null;
-    if (loaded) return;
-    this.eagleLoadFailed = true;
-    this.cislunarCrew.cancelProcedure("cont-PDI-tig");
-    this.cislunarCrew.cancelProcedure("cont-PDI-p63");
-    this.descentPadKeyedSec = null;
-    this.freeEagleComputer(tSec);
-    this.recordEvent(
-      "ALARM",
-      "warn",
-      "LGC DID NOT TAKE THE UPLINK",
-      "Eagle's computer has no state vector and landing site: it takes them only in P00 with the keyboard free. Mission Control sends them again when its telemetry shows that, if there is time."
+  /** The LGC reports on its data, and Mission Control hears what has got there by now. */
+  private downlinkEagleLoad(tSec: number, posEciM: Vec3): void {
+    const { hasStateVector, hasLandingSite, hasColumbiaState, canTakeUplink } =
+      this.descentComputer.readDescentPreparation();
+    this.eagleDownlink.transmit(
+      {
+        descentLoaded: hasStateVector && hasLandingSite,
+        columbiaLoaded: hasColumbiaState,
+        canTakeUplink,
+      },
+      tSec,
+      posEciM
     );
+    this.missionControl.trackLgcLoad(this.eagleDownlink.latest(tSec));
   }
 
-  /** The crew clears the keyboard and selects P00, so that Mission Control can send again. */
+  /** Asked to, the crew clears the keyboard and selects P00, and Mission Control sends again. */
   private freeEagleComputer(tSec: number): void {
-    if (!this.eagleLoadFailed) return;
-    if (this.descentComputer.readDescentPreparation().canTakeUplink) return;
+    if (this.crewPads.uplink !== "NOT_FREE") return;
     this.cislunarCrew.scheduleProcedure({
       id: "cont-PDI-uplink",
       missionTimeSec: tSec,
@@ -3516,9 +3536,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The crew or the uplink is putting data into Eagle's computer. */
   private isEagleBusy(): boolean {
     return (
-      this.eagleUplink.busy ||
+      ["AWAITED", "REFUSED"].includes(this.crewPads.uplink) ||
       // After a refused uplink they are clearing the computer for the next one
-      (this.eagleLoadFailed && this.cislunarCrew.isTyping(this.lmOrbitalTimeSec)) ||
+      (this.crewPads.uplink === "NOT_FREE" && this.cislunarCrew.isTyping(this.lmOrbitalTimeSec)) ||
       (this.descentPadKeyedSec !== null && this.lmOrbitalTimeSec < this.descentPadKeyedSec)
     );
   }
@@ -4446,7 +4466,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       lmStaged: checkpoint.eagle !== null,
     };
     // Read up before the checkpoint, except where the crew is still waiting for it
-    if (preset !== "ASCENT_FULL") this.crewPads.copy(checkpoint.pad);
+    if (preset !== "ASCENT_FULL") {
+      this.crewPads.copy(checkpoint.pad);
+      this.missionControl.trackAscentReady();
+    }
     const start = loadAscentCheckpoint(this.descentComputer, checkpoint);
     const leg = this.beginAscentLeg(start);
     this.eventRecorder.reset(leg.displayPositionM);
@@ -4467,6 +4490,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       uplink: this.eagleUplink,
       perturbations: () => this.perturbations,
       pad: () => this.crewPads.ascent,
+      uplinkProgress: () => this.crewPads.uplink,
       columbiaPropellant: { spsKg: spsPropKg, smRcsKg: smRcsPropKg },
       recordEvent: (kind, severity, title, detail) =>
         this.recordEvent(kind, severity, title, detail),
@@ -4549,8 +4573,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const { positionEciM, velocityEciMps } = leg.flight.columbia;
     const columbia = { tSec: leg.missionTimeSec, posEciM: positionEciM, velEciMps: velocityEciMps };
     const massKg = computeSoloCsmDryMassKg(this.propTree.smRcsPropKg) + this.propTree.spsPropKg;
+    const onTheMoon = leg.flight.eagle.state.site !== null;
+    if (onTheMoon) this.downlinkEagleLoad(leg.missionTimeSec, leg.flight.eagle.state.positionEciM);
     this.workGroundLoop(
-      leg.docked ? "RENDEZVOUS_COMPLETE" : this.crewPads.ascent ? null : "LUNAR_SURFACE",
+      leg.docked ? "RENDEZVOUS_COMPLETE" : onTheMoon ? "LUNAR_SURFACE" : null,
       columbia,
       massKg,
       leg.flight.eagle.state.positionEciM

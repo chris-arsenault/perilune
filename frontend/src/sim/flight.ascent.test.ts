@@ -283,8 +283,10 @@ describe("liftoff", () => {
     const flight = start("ASCENT_FULL");
     // The words are lost on the way up; the PAD is read up by voice.
     flight.sim["descentComputer"].receiveUplinkWord = () => {};
-    await flight.fly(seen(flight, "NO LIFTOFF — P12 IS NOT COUNTING"), 1_100);
-    expect(flight.events.has("NO LIFTOFF — P12 IS NOT COUNTING")).toBe(true);
+    const NO_LIFTOFF = "NO LIFTOFF — COMPUTER WITHOUT COLUMBIA'S STATE VECTOR";
+    await flight.fly(seen(flight, NO_LIFTOFF), 1_100);
+    expect(flight.events.has("NO TIME LEFT TO LOAD THE LGC")).toBe(true);
+    expect(flight.events.has(NO_LIFTOFF)).toBe(true);
     const snap = await flight.fly(lit, 120);
     expect(snap.phase).toBe("SURFACE_STAY");
   }, 120_000);

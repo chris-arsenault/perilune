@@ -5,7 +5,13 @@
  * throw the switches, press PROCEED for each engine start, and fly the braking and docking.
  */
 
-import type { AscentPad, DskyKey, DskyRegisterDisplay, DskyState } from "../contracts";
+import type {
+  AscentPad,
+  DskyKey,
+  DskyRegisterDisplay,
+  DskyState,
+  UplinkProgress,
+} from "../contracts";
 import { AutomatedCrew, type CrewAction } from "./automatedCrew";
 import { BrakingPilot, type RendezvousView } from "./brakingPilot";
 import {
@@ -31,8 +37,8 @@ export interface AscentCabin extends RendezvousView {
   readonly dsky: DskyState;
   /** The PAD copied down, if one has come. */
   readonly pad: AscentPad | null;
-  /** The computer is taking words from the ground (`UPLINK ACTY`). */
-  readonly uplinkActive: boolean;
+  /** What Mission Control has said of the data for the computer. */
+  readonly uplink: UplinkProgress;
   /** The ascent engine's chamber pressure gauge reads thrust. */
   readonly engineRunning: boolean;
   /** The probe has latched. */
@@ -150,6 +156,8 @@ export class AscentCrew {
   #tries = 0;
   #noRadarSinceSec: number | null = null;
   #missedPad = false;
+  /** Asked for the computer, the crew has keyed P00. */
+  #freeing = false;
 
   constructor(
     private readonly report: CrewReport,
@@ -177,6 +185,7 @@ export class AscentCrew {
     this.#resuming = false;
     this.#noRadarSinceSec = null;
     this.#missedPad = false;
+    this.#freeing = false;
     if (situation === "LANDED") {
       this.#begin("SURFACE", nowSec);
     } else if (situation === "COUNTDOWN") {
@@ -208,7 +217,8 @@ export class AscentCrew {
     if (this.#keyboard.isTyping(now)) return 0;
     switch (this.#task) {
       case "SURFACE":
-        if (cabin.uplinkActive || (!cabin.pad && this.#missedPad)) return null;
+        if (cabin.pad && cabin.uplink !== "LOADED") return null;
+        if (!cabin.pad && this.#missedPad) return null;
         return Math.max(
           0,
           cabin.pad
@@ -323,6 +333,7 @@ export class AscentCrew {
       if (dsky.noun !== "74" && dsky.verb !== "99") this.#type(now, "n74", MONITOR_N74_KEYS);
       return;
     }
+    this.#freeing = false;
     // Load P12 from the start, if there is time
     this.#begin("SURFACE", now);
   }
@@ -439,8 +450,22 @@ export class AscentCrew {
             "The planned liftoff time has come without a liftoff time or insertion target from Mission Control. Eagle stays on the Moon."
           );
         }
+        if (cabin.uplink === "TOO_LATE") {
+          this.report(
+            "warn",
+            "NO LIFTOFF — COMPUTER WITHOUT COLUMBIA'S STATE VECTOR",
+            "P12 cannot aim for Columbia's orbit without it. Eagle stays on the Moon."
+          );
+          return this.#begin("STUCK", now);
+        }
+        if (cabin.uplink === "NOT_FREE") {
+          if (this.#freeing && elapsed < DISPLAY_RETRY_SEC) return;
+          this.#freeing = true;
+          return this.#type(now, "uplink-p00", ["KEY_REL", ...SELECT_P00_KEYS]);
+        }
+        this.#freeing = false;
         if (now < pad.liftoffSec - LOAD_P12_LEAD_SEC) return;
-        if (cabin.uplinkActive && now <= pad.liftoffSec - LATEST_LOAD_SEC) return;
+        if (cabin.uplink !== "LOADED" && now <= pad.liftoffSec - LATEST_LOAD_SEC) return;
         if (now > pad.liftoffSec - LATEST_LOAD_SEC) {
           this.report(
             "warn",

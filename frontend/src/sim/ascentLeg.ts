@@ -22,6 +22,7 @@ import {
   type OperationMode,
   type PerturbationConfig,
   type Quat,
+  type UplinkProgress,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
@@ -121,6 +122,7 @@ export interface AscentLegHost {
   readonly uplink: UplinkReceiver;
   readonly perturbations: () => PerturbationConfig;
   readonly pad: () => AscentPad | null;
+  readonly uplinkProgress: () => UplinkProgress;
   /** Columbia's propellant (kg). */
   readonly columbiaPropellant: { readonly spsKg: number; readonly smRcsKg: number };
   readonly recordEvent: (
@@ -175,6 +177,10 @@ export function loadAscentCheckpoint(
     situation: situations[c.preset],
   };
 }
+
+/** The data for the LGC are on their way, or have to be sent again. */
+const isUplinkOpen = (uplink: UplinkProgress): boolean =>
+  uplink === "AWAITED" || uplink === "REFUSED" || uplink === "NOT_FREE";
 
 export class AscentLeg {
   public readonly flight: AscentFlight;
@@ -371,6 +377,7 @@ export class AscentLeg {
   public canCoast(mode: OperationMode): boolean {
     const { computer, uplink } = this.#host;
     if (this.flight.eagle.state.site === null || uplink.busy || this.staged) return false;
+    if (isUplinkOpen(this.#host.uplinkProgress())) return false;
     if (this.missionTimeSec - this.#startSec < SETTLING_SEC) return false;
     const { progId } = computer.readProgramState();
     if (mode === "MANUAL") return progId === 0 || progId === 68;
@@ -588,13 +595,13 @@ export class AscentLeg {
   }
 
   #cabin(): AscentCabin {
-    const { computer, uplink, pad } = this.#host;
+    const { computer, pad } = this.#host;
     const { missionTimeSec, aps } = this.flight.eagle.state;
     return {
       missionTimeSec,
       dsky: computer.cpu.dsky.getState(),
       pad: pad(),
-      uplinkActive: uplink.busy,
+      uplink: this.#host.uplinkProgress(),
       engineRunning: aps.ignited,
       captured: this.docked,
       landed: this.flight.eagle.state.site !== null,

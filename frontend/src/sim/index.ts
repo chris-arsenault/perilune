@@ -14,4 +14,6 @@ export * from "./stageDirector";
 export * from "./timeWarp";
 export * from "./unifiedMissionSimulation";
 export * from "./vehicle/columbia";
+export * from "./vehicle/eagle";
 export * from "./vehicle/saturnV";
+export * from "./vehicle/spaceVehicle";

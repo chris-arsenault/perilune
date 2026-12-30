@@ -65,7 +65,6 @@ import {
   createInitialSmRcsJets,
   getMoonStateEci,
   isOccultedByMoon,
-  moonInertialToTranquilityEnu,
   quatDerivative,
   quatNormalize,
   quatRotateVec,
@@ -333,8 +332,6 @@ export class Columbia {
   public csmOrbital: FreeBodyEciState | null = null;
   /** Time Columbia's computer has run to while the flight is followed from Eagle, if it flew here. */
   public columbiaRanToSec: number | null = null;
-  public hasLiveCsmCompanion = false;
-  public cachedCsmCompanionEnu: CompanionBodyState | null = null;
 
   // Guarded switches thrown since the last tick
   public readonly thrownSwitches = new Set<CrewSwitchId>();
@@ -430,8 +427,7 @@ export class Columbia {
     this.lastDockingContactSec = null;
     this.csmOrbital = null;
     this.columbiaRanToSec = null;
-    this.hasLiveCsmCompanion = false;
-    this.cachedCsmCompanionEnu = null;
+    this.cachedPredictedArc = [];
     this.simTimeSincePredictSec = 0;
     this.coastAgcAccumSec = 0;
     this.resetReturnState();
@@ -845,7 +841,6 @@ export class Columbia {
         this.columbiaRanToSec += mctsAdvanced * AGC_MCT_SEC;
       }
     }
-    this.hasLiveCsmCompanion = true;
   }
 
   /** Propagate undocked Columbia in 3-body ECI lunar orbit. */
@@ -861,30 +856,6 @@ export class Columbia {
     );
     csm.posEci = next.pos;
     csm.velEci = next.vel;
-  }
-
-  /** Propagate live overhead Columbia companion and project into `MOON_TRANQUILITY_ENU`. */
-  public coastInLunarOrbitAndUpdateEnuCompanion(tNowSec: number, dtSec: number): void {
-    if (!this.hasLiveCsmCompanion || !this.csmOrbital) return;
-    this.coastInLunarOrbit(tNowSec - dtSec, dtSec);
-    const moonNow = getMoonStateEci(tNowSec);
-    const csmPosMci = vecSub(this.csmOrbital.posEci, moonNow.positionEciM);
-    const csmVelMci = vecSub(this.csmOrbital.velEci, moonNow.velocityEciMps);
-    const csmEnu = moonInertialToTranquilityEnu(
-      csmPosMci,
-      csmVelMci,
-      this.csmOrbital.attitude,
-      tNowSec
-    );
-    this.cachedCsmCompanionEnu = {
-      id: "csm-columbia",
-      label: "CSM-107 Columbia",
-      vehicleModel: "CSM_COLUMBIA",
-      positionM: csmEnu.positionEnuM,
-      velocityMps: csmEnu.velocityEnuMps,
-      attitude: csmEnu.attitudeEnu,
-      docked: false,
-    };
   }
 
   /** Keep Columbia's computer going, as in any long coast, while the flight is followed from Eagle. */

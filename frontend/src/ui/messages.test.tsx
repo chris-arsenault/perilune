@@ -148,11 +148,6 @@ describe("messages panel", () => {
     received.receive({ ...pdi, stateVectorLater: false } as GroundMessage, 1_000);
     show(at(1_005, received));
     expect(find("message-wait")?.textContent).toContain("leave the keys alone");
-    received.eagleData(false, 1_020, false);
-    show(at(1_021, received));
-    expect(find("message-wait")?.textContent).toContain("did not take");
-    expect(find("task-FREE_COMPUTER")?.textContent).toContain("KEY REL");
-    expect(find("task-FREE_COMPUTER")?.textContent).toContain("start program 00");
   });
 
   it("puts the burn that comes first on top and keeps the others below", () => {

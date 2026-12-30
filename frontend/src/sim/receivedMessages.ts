@@ -15,7 +15,7 @@ import type {
   MessageFate,
   ReceivedMessageView,
 } from "../contracts";
-import { crewTasks, freeComputerTask } from "./crewTimetable";
+import { crewTasks } from "./crewTimetable";
 
 /** How long automatic warp waits for a person to start on what is due (s). */
 const HOLD_SEC = 300;
@@ -101,20 +101,10 @@ export class ReceivedMessages {
   }
 
   /** Eagle's computer has finished with the uplink. It is seen to have the data, or not. */
-  public eagleData(taken: boolean, nowSec: number, canTakeUplink: boolean): void {
+  public eagleData(taken: boolean, nowSec: number): void {
     this.#close("LGC_UPLINK", taken ? "TAKEN" : "REFUSED");
-    this.#eagleWaitsFor = taken ? null : "DATA_AGAIN";
+    this.#eagleWaitsFor = null;
     this.#planDescent(nowSec);
-    if (canTakeUplink) this.taskDone("FREE_COMPUTER");
-  }
-
-  /** P63 did not start, or gave up: select it again, and key in the ignition time if it is gone. */
-  public p63Stopped(hasIgnitionTime: boolean): void {
-    this.#changeTasks((task) => {
-      const again =
-        task.id === "SELECT_P63" || (task.id === "KEY_IGNITION_TIME" && !hasIgnitionTime);
-      return again && task.done ? { ...task, keysPressed: 0, done: false } : task;
-    });
   }
 
   /** This was aboard when the flight began, with these tasks already behind the crew. */
@@ -149,19 +139,9 @@ export class ReceivedMessages {
     this.#changeTasks((task) => followKey(task, key));
   }
 
-  /** The crew did this in another way than by the keys planned for it. */
-  public taskDone(id: CrewTaskId): void {
-    this.#changeTasks((task) => (task.id === id && !task.done ? { ...task, done: true } : task));
-  }
-
   /** The engine lit for this, or the modules are apart. */
   public actedOn(about: BurnId | "DESCENT" | "ENTRY_PAD"): void {
     this.#close(about, "DONE");
-  }
-
-  /** Another burn has changed the orbit that the descent PAD was worked out for. */
-  public voidDescent(): void {
-    this.#close("DESCENT", "VOID");
   }
 
   /** What the crew can do about the descent PAD depends on what Eagle's computer holds. */
@@ -170,8 +150,7 @@ export class ReceivedMessages {
       if (m.fate !== "OPEN" || m.message.kind !== "DESCENT_PAD") return m;
       if (m.message.stateVectorLater) return { ...m, waitingFor: "FINAL_PAD", tasks: [] };
       const waitingFor = this.#eagleWaitsFor;
-      let tasks = waitingFor ? [] : crewTasks(m.message, nowSec);
-      if (waitingFor === "DATA_AGAIN") tasks = [freeComputerTask(nowSec, m.message.tIgnSec)];
+      const tasks = waitingFor ? [] : crewTasks(m.message, nowSec);
       return { ...m, waitingFor, tasks };
     });
   }

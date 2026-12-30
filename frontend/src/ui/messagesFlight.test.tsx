@@ -70,15 +70,9 @@ const DSKY_KEYS: Readonly<Record<string, string>> = {
 
 /**
  * Do what the messages panel says, when it says so, until an event with this title. Gives the
- * titles of all events and of the messages that were at the top of the panel. `slipAt` names an
- * event at which a stray key is pressed.
+ * titles of all events and of the messages that were at the top of the panel.
  */
-function flyByPanel(
-  { sim, draw, click }: ReturnType<typeof openPage>,
-  last: string,
-  sec: number,
-  slipAt?: string
-) {
+function flyByPanel({ sim, draw, click }: ReturnType<typeof openPage>, last: string, sec: number) {
   click("mode-toggle-manual");
   click("tab-messages");
   const events = new Set<string>();
@@ -88,7 +82,6 @@ function flyByPanel(
     const { timeScale } = sim.getSnapshot();
     const snap = sim.step(timeScale > 16 ? timeScale * 0.05 : 0.5);
     for (const e of snap.events) {
-      if (e.title === slipAt && !events.has(slipAt)) click("dsky-key-VERB"); // A slip of the hand
       events.add(e.title);
     }
     if (snap.vehicle.missionTimeSec > endSec) break;
@@ -115,14 +108,12 @@ function flyByPanel(
 describe("flying in MANUAL from the messages panel alone", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("lights Eagle's engine for DOI and for powered descent, in spite of a stray key", () => {
+  it("lights Eagle's engine for DOI and for powered descent", () => {
     const page = openPage("LUNAR_ORBIT_DOI");
-    const uplink = "LGC UPLINK — STATE VECTOR & LANDING SITE";
     const last = "PDI — POWERED DESCENT IGNITION";
-    const { events, read } = flyByPanel(page, last, 7_500, uplink);
+    const { events, read } = flyByPanel(page, last, 7_500);
     expect(events).toContain("DOI IGNITION — LM-5 EAGLE DPS");
     expect(events).toContain("DOI CUTOFF — DESCENT TRANSFER ORBIT");
-    expect(events).toContain("LGC DID NOT TAKE THE UPLINK");
     expect(events).toContain(last);
     expect(read).toEqual(expect.arrayContaining(["DOI PAD", "PDI PAD"]));
     expect(new Set(page.commands.map((c) => c.type))).toEqual(
@@ -131,7 +122,7 @@ describe("flying in MANUAL from the messages panel alone", () => {
     const uplinks = page.sim
       .getSnapshot()
       .received!.filter(({ message }) => message.kind === "LGC_UPLINK");
-    expect(uplinks.map((m) => m.fate)).toEqual(["REFUSED", "TAKEN"]);
+    expect(uplinks.map((m) => m.fate)).toEqual(["TAKEN"]);
   }, 240_000);
 
   it("corrects the course home and brings the capsule down by the ship", () => {

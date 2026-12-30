@@ -41,10 +41,6 @@ export const TASK_TEXT: Readonly<Record<CrewTaskId, { title: string; why: string
     title: "Key in the burn",
     why: "The computer then turns the ship, lights the engine on time and shuts it down.",
   },
-  FREE_COMPUTER: {
-    title: "Free Eagle's computer",
-    why: "It takes data by radio only in program 00 with nothing waiting on the keyboard. Mission Control can then send the data again, if there is time.",
-  },
   KEY_IGNITION_TIME: {
     title: "Key in the ignition time",
     why: "Eagle's computer works out the landing from this and the position Mission Control sent it.",
@@ -202,12 +198,6 @@ export function describeMessage(message: GroundMessage): MessageText {
         lead: "Eagle's computer needs Columbia's position and speed to meet her in orbit. There is nothing to key in.",
         rows: [["Position at", time(message.stateVector.tSec)]],
       };
-    case "UPLINK_REPORT":
-      return {
-        title: message.outcome === "LOADED" ? "DATA LOADED" : "DATA NOT LOADED",
-        lead: "Mission Control's report on the data it sent to Eagle's computer.",
-        rows: [],
-      };
     case "ASCENT_PAD":
       return {
         title: "LUNAR LIFTOFF PAD",
@@ -236,8 +226,6 @@ export const WAIT_TEXT: Readonly<Record<AwaitedMessage, string>> = {
     "Do not key this in yet. Eagle goes behind the Moon first. A final PAD, and the data for its computer, follow when it comes back into sight of the Earth.",
   DATA_LOADING:
     "Wait, and leave the keys alone. Eagle's computer is taking in its position and landing site by radio.",
-  DATA_AGAIN:
-    "Do not key this in yet. Eagle's computer did not take the position and landing site it was sent, and cannot land without them.",
 };
 
 /** Seconds that an engine may take to light, or a switch to be thrown, after its time. */
@@ -259,8 +247,6 @@ export function fateText(m: ReceivedMessageView, nowSec: number): string {
       return "REPLACED";
     case "REFUSED":
       return "NOT TAKEN";
-    case "VOID":
-      return "NO LONGER HOLDS";
     case "OPEN":
       if (m.waitingFor && m.tasks.length === 0) return "WAIT";
       return m.tasks.length > 0 ? "TO DO" : "FOR INFORMATION";

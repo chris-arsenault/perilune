@@ -200,3 +200,16 @@ describe("the docking controls", { timeout: 30_000 }, () => {
     expect(dockingProgram(docking.step(0.5))).toBeUndefined();
   });
 });
+
+describe("MANUAL -> AUTO out-of-alignment notice", () => {
+  it("logs AUTO RESUMED OUT OF ALIGNMENT when resuming AUTO off-program without crashing", () => {
+    const sim = byHand("TRANSLUNAR_COAST", "VERB", "3", "7", "ENTR", "3", "0", "ENTR");
+    expect(sim.getSnapshot().agc.dsky.prog).toBe("30");
+    sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
+    const snap = sim.step(1);
+    const notice = snap.events.find((e) => e.title === "AUTO RESUMED OUT OF ALIGNMENT");
+    expect(notice).toBeDefined();
+    expect(notice?.severity).toBe("warn");
+    expect(notice?.detail).toContain("P30");
+  });
+});

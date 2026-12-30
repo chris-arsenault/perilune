@@ -78,37 +78,6 @@ describe("AutomatedCrew", () => {
     expect(pressed[1].t).toBeCloseTo(30 + ALARM_REACTION_SEC, 1);
   });
 
-  it("types a procedure again when an alarm breaks into it, but only once", () => {
-    const first = { id: "first", missionTimeSec: 1, keys: MONITOR_N68_KEYS };
-    const second = { id: "second", missionTimeSec: 1, keys: SELECT_P68_KEYS };
-    const crew = new AutomatedCrew([first, second]);
-    crew.takeOver(0);
-    const once = run(crew, 0, 20, (t) => t < 3).map((p) => p.key);
-    const start = once.indexOf("KEY_REL");
-    expect(start).toBeGreaterThan(0);
-    expect(once.slice(start + 1)).toEqual([...MONITOR_N68_KEYS, ...SELECT_P68_KEYS]);
-
-    const again = new AutomatedCrew([first, second]);
-    again.takeOver(0);
-    const twice = run(again, 0, 20, (t) => t < 2 || (t > 2.1 && t < 4)).map((p) => p.key);
-    expect(twice.slice(twice.lastIndexOf("KEY_REL") + 1)).toEqual(SELECT_P68_KEYS);
-  });
-
-  it.each(["takeOver", "resetDynamic", "resumeDynamic"] as const)(
-    "types a procedure again after %s, though an alarm broke into the same one before",
-    (start) => {
-      const procedure = { id: "first", missionTimeSec: 1, keys: MONITOR_N68_KEYS };
-      const crew = new AutomatedCrew([procedure]);
-      crew.takeOver(0);
-      const fly = () => run(crew, 0, 20, (t) => t < 3).map((p) => p.key);
-      const before = fly();
-      expect(before.slice(before.indexOf("KEY_REL") + 1)).toEqual(MONITOR_N68_KEYS);
-      crew[start](0);
-      crew.scheduleProcedure(procedure);
-      expect(fly()).toEqual(before);
-    }
-  );
-
   it("executes LAUNCH_PROCEDURES in chronological order across liftoff, staging, and S-IVB orbit insertion", () => {
     expect(LAUNCH_PROCEDURES.map((p) => p.missionTimeSec)).toEqual([4.0, 165.0, 552.0]);
     expect(LAUNCH_PROCEDURES.map((p) => p.keys)).toEqual([

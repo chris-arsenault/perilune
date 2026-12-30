@@ -1,19 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { RAD_TO_DEG, type DskyKey, type ManeuverPad } from "../contracts";
+import type { DskyKey } from "../contracts";
 import { maneuverPadKeys, type PadBook } from "../crew";
-import { FLIGHT_PLAN } from "../mission-control";
-import { coastTo } from "../mission-control/propagation";
-import { DOI_ENGINE } from "../mission-control/referenceMission";
-import { targetDescentOrbit } from "../mission-control/targeting";
-import { landingSitePlatform, lmBurnAttitude, lmGimbalAngles } from "../physics";
-import type { LmOrbitPhysicsEngine } from "../physics";
 import type { CislunarComputerHarness } from "./cislunarComputerHarness";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 const insides = (sim: UnifiedMissionSimulation) =>
   sim as unknown as {
     crewPads: PadBook;
-    lmOrbit: LmOrbitPhysicsEngine;
     cislunarComputer: CislunarComputerHarness;
   };
 
@@ -43,66 +36,6 @@ function takeOver(sim: UnifiedMissionSimulation): void {
   sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
   sim.handleCommand({ type: "SET_CONTROL_MODE", mode: "PGNS_AUTO" });
 }
-
-/** A burn on the next revolution that puts perilune back where descent can start. */
-function correction(sim: UnifiedMissionSimulation, like: ManeuverPad): ManeuverPad {
-  const { missionTimeSec: tSec, positionEciM, velocityEciMps, mass } = insides(sim).lmOrbit.state;
-  const here = { tSec, posEciM: positionEciM, velEciMps: velocityEciMps };
-  const plan = targetDescentOrbit(coastTo(here, tSec + 3_500), DOI_ENGINE, mass.totalMassKg)!;
-  const platform = landingSitePlatform(FLIGHT_PLAN.landingSec);
-  const attitude = lmBurnAttitude(plan.directionEci, platform, mass.cgBodyM);
-  const [roll, pitch, yaw] = lmGimbalAngles(attitude, platform).map(
-    (rad) => (rad * RAD_TO_DEG + 360) % 360
-  );
-  return { ...like, ...plan, gimbalDeg: [roll, pitch, yaw], perilune: undefined };
-}
-
-describe("Eagle burning again after DOI", () => {
-  it.each([
-    ["too high", 200, 0, /1\d\.\d km up where descent has to start, too high/],
-    ["too low", 0, 3.4, /0\.\d km up where descent has to start, too low/],
-  ])(
-    "is logged, and gets descent data for the new orbit when the first was %s",
-    (problem, lateSec, extraMps, refusal) => {
-      const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
-      takeOver(sim);
-      const pad = insides(sim).crewPads.pad("DOI")!;
-      const wrong = {
-        ...pad,
-        tIgnSec: pad.tIgnSec + lateSec,
-        deltaVMps: pad.deltaVMps + extraMps,
-      };
-      // Keyed at automatic warp this takes three minutes, and then Eagle has to turn
-      fly(sim, pad.tIgnSec - 400);
-      press(sim, maneuverPadKeys(wrong));
-      const first = fly(sim, pad.tIgnSec + 4_000, (title) => title === "NO POWERED DESCENT");
-      expect(first.all("NO POWERED DESCENT").map((e) => e.detail)).toEqual([
-        expect.stringMatching(refusal),
-      ]);
-      expect(insides(sim).crewPads.descent).toBeNull();
-
-      const fix = correction(sim, pad);
-      fly(sim, fix.tIgnSec - 500);
-      press(sim, maneuverPadKeys(fix));
-      const burn = fly(sim, fix.tIgnSec + fix.burnSec + 60);
-      expect(burn.all("UNSCHEDULED BURN IGNITION — LM-5 EAGLE DPS")).toHaveLength(1);
-      expect(burn.all("UNSCHEDULED BURN CUTOFF")).toHaveLength(1);
-      expect(burn.all("DOI IGNITION — LM-5 EAGLE DPS")).toHaveLength(1);
-
-      sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
-      const next = fly(sim, fix.tIgnSec + 4_500, (title) =>
-        problem === "too low" ? /HAS LANDED|CRASH/.test(title) : title === "PDI PAD RECEIVED"
-      );
-      expect(next.all("PDI PAD RECEIVED")).toHaveLength(1);
-      expect(insides(sim).crewPads.descent!.altitudeM).toBeGreaterThan(14_500);
-      expect(insides(sim).crewPads.descent!.altitudeM).toBeLessThan(15_700);
-      if (problem === "too low") {
-        expect(next.snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
-      }
-    },
-    240_000
-  );
-});
 
 describe("a burn still waiting in Columbia at undocking", () => {
   it.each(["MANUAL", "AUTO"] as const)(

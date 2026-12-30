@@ -9,7 +9,6 @@ export type CrewTaskId =
   | "TURN_PLATFORM"
   | "KEY_INJECTION"
   | "KEY_BURN"
-  | "FREE_COMPUTER"
   | "KEY_IGNITION_TIME"
   | "SELECT_P63"
   | "KEY_ENTRY"
@@ -36,9 +35,7 @@ export type AwaitedMessage =
   /** This one is early: another follows with the final numbers. */
   | "FINAL_PAD"
   /** The computer is still taking in the data these numbers go with. */
-  | "DATA_LOADING"
-  /** The computer refused those data. They have to be sent again. */
-  | "DATA_AGAIN";
+  | "DATA_LOADING";
 
 /**
  * What became of a message.
@@ -49,9 +46,8 @@ export type AwaitedMessage =
  * - `DONE`: acted on. The engine lit for it, or the modules are apart.
  * - `REPLACED`: a later message is about the same thing.
  * - `REFUSED`: the computer it was sent to would not take it.
- * - `VOID`: the flight has changed since, so its numbers no longer hold.
  */
-export type MessageFate = "OPEN" | "LOADING" | "TAKEN" | "DONE" | "REPLACED" | "REFUSED" | "VOID";
+export type MessageFate = "OPEN" | "LOADING" | "TAKEN" | "DONE" | "REPLACED" | "REFUSED";
 
 export interface ReceivedMessageView {
   /** Names this message among those of one flight. */

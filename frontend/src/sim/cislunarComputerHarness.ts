@@ -51,11 +51,9 @@ import {
   clamp,
   cmcGimbalAnglesToAttitude,
   computeCislunarCmcGimbalAngles,
-  markStar,
   quatRotateVec,
   vecScale,
   type CislunarActuatorCommand,
-  type Star,
 } from "../physics";
 import {
   AgcDapRecorder,
@@ -324,11 +322,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
     return this.io.readPlatform();
   }
 
-  /** The crew marks a star in the sextant: its direction on the platform's axes. */
-  public markStar(star: Star): Vec3 {
-    return markStar(star, this.io.readPlatform());
-  }
-
   /** The CMC is torquing its platform to a new alignment. */
   public isTorquingPlatform(): boolean {
     const e = this.cpu.memory.erasable;
@@ -363,15 +356,6 @@ export class CislunarComputerHarness extends BaseAgcHarness<
         [EXT_CDUZ, AgcAddr.CDUZ],
       ] as const
     ).every(([keyed, now]) => Math.abs(cduWordToRad(e[keyed] - e[now])) <= BURN_ATTITUDE_RAD);
-  }
-
-  /** Velocity to be gained that was keyed for the current or latest burn (m/s). */
-  public readKeyedDeltaVMps(): number {
-    const e = this.cpu.memory.erasable;
-    return cislunarPipaPulsesDPToMps(
-      fromAgc15(e[CISLUNAR_ERASABLE.EXT_VG_HI]),
-      fromAgc15(e[CISLUNAR_ERASABLE.EXT_VG_LO])
-    );
   }
 
   /** Velocity change the CMC has counted in the current or latest burn (m/s). */

@@ -21,7 +21,7 @@ function cabin(tSec: number, dsky: Partial<DskyState> = {}, progLit = false): As
       ...dsky,
     } as DskyState,
     pad: null,
-    uplink: "LOADED",
+    uplinkBusy: false,
     engineRunning: false,
     captured: false,
     landed: false,
@@ -36,24 +36,43 @@ function cabin(tSec: number, dsky: Partial<DskyState> = {}, progLit = false): As
 
 const SELECT_P34: readonly DskyKey[] = [...SELECT_P34_KEYS, ...MONITOR_N74_KEYS];
 
-describe("the ascent crew's typing", () => {
-  it("keys a procedure again from the start after an alarm cut it short", () => {
+describe("AscentCrew", () => {
+  it("selects the scheduled rendezvous targeting program on cue", () => {
     const crew = new AscentCrew(() => {}, 0);
     crew.takeOver(0, { next: "TPI" });
     const keys: DskyKey[] = [];
-    for (let t = 0; t < 25; t += 0.1) {
-      const lit = keys.length >= 5 && !keys.includes("KEY_REL");
-      for (const action of crew.step(cabin(t, {}, lit))) {
+    for (let t = 0; t < 15; t += 0.1) {
+      const prog = keys.length >= SELECT_P34.length ? "34" : "20";
+      for (const action of crew.step(cabin(t, { prog }))) {
         if (action.type === "DSKY_KEY") keys.push(action.key);
       }
-      if (crew.task === "FIRST" && keys.length > 40) break;
     }
-    const released = keys.indexOf("KEY_REL");
-    expect(released).toBeGreaterThan(4);
-    expect(keys.slice(released + 1, released + 1 + SELECT_P34.length)).toEqual(SELECT_P34);
+    expect(keys).toEqual(SELECT_P34);
+    expect(crew.task).toBe("FIRST");
   });
 
-  it("does not take the last noun's small numbers for the end of the count to a burn", () => {
+  it("throws staging/engine-arm switches and presses PROCEED once at V99 for liftoff", () => {
+    const crew = new AscentCrew(() => {}, 0);
+    crew.takeOver(0, "COUNTDOWN");
+    const keys: DskyKey[] = [];
+    const switches: string[] = [];
+    const r1 = { sign: "+" as const, digits: "00008" };
+    const asking = { prog: "12", verb: "99", noun: "74", verbNounFlash: true, r1 };
+    let flying = false;
+    for (let t = 0; t < 20; t += 0.1) {
+      const seen = { ...cabin(t, flying ? { prog: "12" } : asking), landed: !flying };
+      for (const action of crew.step({ ...seen, engineRunning: flying })) {
+        if (action.type === "DSKY_KEY") keys.push(action.key);
+        if (action.type === "OPERATE_SWITCH") switches.push(action.switch);
+      }
+      if (keys.includes("PRO")) flying = true;
+    }
+    expect(switches).toEqual(["LM_ABORT_STAGE_SEP", "LM_ENGINE_ARM_ASCENT"]);
+    expect(keys.filter((key) => key === "PRO")).toHaveLength(1);
+    expect(keys.join(" ")).toMatch(/PRO VERB 1 6 NOUN 7 6 ENTR/);
+  });
+
+  it("waits for V99 flash before pressing PROCEED in P41", () => {
     const crew = new AscentCrew(() => {}, 0);
     crew.takeOver(0, { next: "MCC1" });
     const reg = (value: number) =>
@@ -66,8 +85,7 @@ describe("the ascent crew's typing", () => {
       const toGo = 190 - Math.round(t);
       const shown: Partial<DskyState> =
         task === "ARM" || task === "BURN"
-          ? // N81's -0.1 m/s is still there under N74 for a while
-            { prog: "41", noun: "74", r1: reg(t < armedSec + 12 ? -1 : toGo) }
+          ? { prog: "41", noun: "74", r1: reg(t < armedSec + 12 ? -1 : toGo) }
           : task === "READ"
             ? { prog: "35", noun: "81", r1: reg(-1), r2: reg(0), r3: reg(-3) }
             : { prog: "35", noun: "74", r1: reg(toGo), verbNounFlash: true };
@@ -76,29 +94,32 @@ describe("the ascent crew's typing", () => {
       }
     }
     expect(armedSec).toBeGreaterThan(0);
-    // Only the one that asked for the final answer
+    // Only the PROCEED that asked for the final answer (V99 never flashed in ARM)
     expect(pressedAt).toHaveLength(1);
     expect(pressedAt[0]).toBeLessThan(armedSec);
   });
 
-  it("presses PROCEED no second time for a procedure that began with it", () => {
-    const crew = new AscentCrew(() => {}, 0);
-    crew.takeOver(0, "COUNTDOWN");
-    const keys: DskyKey[] = [];
-    const r1 = { sign: "+" as const, digits: "00008" };
-    const asking = { prog: "12", verb: "99", noun: "74", verbNounFlash: true, r1 };
-    let flying = false;
-    for (let t = 0; t < 30; t += 0.1) {
-      const seen = { ...cabin(t, flying ? { prog: "12" } : asking), landed: !flying };
-      for (const action of crew.step({ ...seen, engineRunning: flying })) {
-        if (action.type === "DSKY_KEY") keys.push(action.key);
-      }
-      if (!flying && keys.includes("PRO")) {
-        flying = true;
-        crew.resume(t);
-      }
-    }
-    expect(keys.filter((key) => key === "PRO")).toHaveLength(1);
-    expect(keys.join(" ")).toMatch(/PRO VERB 1 6 NOUN 7 6 ENTR/);
+  it("reports AUTO RESUMED OUT OF ALIGNMENT when MANUAL -> AUTO finds the wrong program", () => {
+    const reports: { severity: string; title: string; detail: string }[] = [];
+    const crew = new AscentCrew(
+      (severity, title, detail) => reports.push({ severity, title, detail }),
+      0
+    );
+    crew.takeOver(0, { next: "TPI" });
+    // In alignment: P20 with radar on
+    crew.resume(1);
+    crew.step(cabin(1, { prog: "20" }));
+    expect(reports).toEqual([]);
+
+    // Out of alignment: user left LGC in P00
+    crew.resume(2);
+    crew.step(cabin(2, { prog: "00" }));
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      severity: "warn",
+      title: "AUTO RESUMED OUT OF ALIGNMENT",
+    });
+    expect(reports[0].detail).toContain("P00");
+    expect(reports[0].detail).toContain("P20");
   });
 });

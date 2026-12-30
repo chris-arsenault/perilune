@@ -217,26 +217,6 @@ describe("powered descent is flown by the LGC from Mission Control's uplink and 
     expect(snap.mission!.activeLeg).toBe("CISLUNAR");
   }, 120_000);
 
-  it("types the ignition time again when MANUAL interrupted the keys", () => {
-    const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
-    let interruptedKeys = 0;
-    const step = sim.step.bind(sim);
-    sim.step = (dtSec: number) => {
-      const crew = sim["cislunarCrew"];
-      if (sim["descentPadKeyedSec"] !== null && crew["keyQueue"].length > 0 && !interruptedKeys) {
-        interruptedKeys = crew["keyQueue"].length;
-        sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "MANUAL" });
-        step(2);
-        sim.handleCommand({ type: "SET_OPERATION_MODE", mode: "AUTO" });
-      }
-      return step(dtSec);
-    };
-    const { seen, snap } = flyDown(undefined, sim);
-    expect(interruptedKeys).toBeGreaterThan(5);
-    expect(seen.has("PDI — POWERED DESCENT IGNITION")).toBe(true);
-    expect(snap.vehicle.touchdownStatus).toBe("LANDED_NOMINAL");
-  }, 180_000);
-
   /** Fly down, and leave P63 `beforeSec` before ignition. With `again`, select it once more. */
   function flyLeavingP63(beforeSec: number, again: boolean, alarm = 0) {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");

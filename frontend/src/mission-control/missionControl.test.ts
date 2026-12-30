@@ -5,7 +5,6 @@ import {
   type AscentScenarioPreset,
   type GroundMessage,
   type CislunarScenarioPreset,
-  type LgcLoadStatus,
   type ReentryScenarioPreset,
 } from "../contracts";
 import {
@@ -31,7 +30,7 @@ import {
   returnCheckpoint,
 } from "./index";
 import * as publicInterface from "./index";
-import { DESCENT_NOTICE_SEC, descentPad } from "./descentTargeting";
+import { descentPad } from "./descentTargeting";
 import { coastTo, lunarAltitudeM, relativeToMoon } from "./propagation";
 import { DOI_ENGINE, massAfterSpsBurn, referenceMission } from "./referenceMission";
 import {
@@ -284,14 +283,11 @@ describe("Mission Control", () => {
     expect(pad.altitudeM).toBeLessThan(16_000);
   });
 
-  const LGC = { descentLoaded: false, columbiaLoaded: false, canTakeUplink: true };
-
-  /** Follow Eagle from the time given to ignition, with its computer reporting as `lgc` says. */
-  function followDescent(fromSec: number, untilSec: number, lgc: (tSec: number) => LgcLoadStatus) {
+  /** Follow Eagle from the time given to ignition. */
+  function followDescent(fromSec: number, untilSec: number) {
     const sent: { message: GroundMessage; sentSec: number }[] = [];
     const ground = new MissionControl((message, sentSec) => sent.push({ message, sentSec }));
     for (let t = fromSec; t < untilSec; t += 10) {
-      ground.trackLgcLoad(lgc(t));
       ground.track("DESCENT_ORBIT", coastTo(plan.doi.cutoff, t), 15_000);
     }
     const uplinks = sent.filter((s) => s.message.kind === "LGC_UPLINK").map((s) => s.sentSec);
@@ -299,27 +295,9 @@ describe("Mission Control", () => {
     return { uplinks, pads };
   }
 
-  it("sends Eagle's data again once telemetry shows that its computer can take them", () => {
-    const start = plan.doi.perilune.tSec - 900;
-    const missed = (t: number) => ({
-      ...LGC,
-      descentLoaded: t > start + 210,
-      canTakeUplink: t >= start + 200,
-    });
-    const { uplinks, pads } = followDescent(start, start + 600, missed);
-    expect(uplinks.map((t) => t - start)).toEqual([0, 200]);
-    expect(pads).toHaveLength(1);
-    // Too late for it to be of use
-    const never = followDescent(start, start + 900, () => LGC);
-    const last = never.uplinks.at(-1)!;
-    expect(never.uplinks.length).toBeGreaterThan(5);
-    expect(last).toBeLessThanOrEqual(never.pads[0].tIgnSec - DESCENT_NOTICE_SEC);
-  });
-
   it("gives the next revolution's descent when there is no time for this one", () => {
     const { tSec } = plan.doi.perilune;
-    const loaded = () => ({ ...LGC, descentLoaded: true });
-    const { uplinks, pads } = followDescent(tSec - 200, tSec + 6_600, loaded);
+    const { uplinks, pads } = followDescent(tSec - 200, tSec + 6_600);
     // Told at once, and again with a state vector when it has been round the Moon
     expect(pads.map((pad) => pad.stateVectorLater)).toEqual([true, false]);
     expect(pads[0].tIgnSec - tSec).toBeGreaterThan(6_000);

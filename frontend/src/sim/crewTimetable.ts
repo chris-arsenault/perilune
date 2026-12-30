@@ -7,7 +7,6 @@ import {
   injectionPadKeys,
   maneuverPadKeys,
   platformTorqueKeys,
-  SELECT_P00_KEYS,
   SELECT_P62_KEYS,
   SELECT_P63_KEYS,
 } from "../crew";
@@ -20,16 +19,11 @@ export const PAD_ENTRY_LEAD_SEC = 300;
 export const TLI_PAD_ENTRY_LEAD_SEC = 120;
 /** Margin around torquing the platform, for the keys and for settling (s). */
 export const PLATFORM_TORQUE_MARGIN_SEC = 30;
-/** Steadying the ship and sighting on two stars, before a turn and after it (s). */
-export const PLATFORM_SIGHTINGS_SEC = 90;
 /** How long before separation the crew loads the entry PAD into P61, and goes on to P62 (s). */
 export const P61_LEAD_SEC = 420;
 export const P62_LEAD_SEC = 300;
 /** Pause between the end of the uplink and the crew's first key for powered descent (s). */
 export const AFTER_UPLINK_SEC = 2.0;
-
-/** `KEY REL`, `V37E 00E`: free the keyboard and idle the computer, so that it takes an uplink. */
-export const FREE_COMPUTER_KEYS: readonly DskyKey[] = ["KEY_REL", ...SELECT_P00_KEYS];
 
 /** How long the gyros take to torque the platform by these angles (s). */
 export const platformTurnSec = (torqueDeg: Vec3): number =>
@@ -67,7 +61,7 @@ function entryTasks(pad: EntryPad): CrewTask[] {
   const { tSeparationSec: sepSec, gyroTorqueDeg } = pad;
   const turnSec = platformTurnSec(gyroTorqueDeg);
   const p61Sec = sepSec - P61_LEAD_SEC;
-  const turnDueSec = p61Sec - turnSec - PLATFORM_SIGHTINGS_SEC - PLATFORM_TORQUE_MARGIN_SEC;
+  const turnDueSec = p61Sec - turnSec - PLATFORM_TORQUE_MARGIN_SEC;
   return [
     task("TURN_PLATFORM", turnDueSec, sepSec - turnSec, platformTorqueKeys(gyroTorqueDeg)),
     task("KEY_ENTRY", p61Sec, sepSec, entryPadKeys(pad)),
@@ -75,10 +69,6 @@ function entryTasks(pad: EntryPad): CrewTask[] {
     task("SEPARATE", sepSec, pad.tEntryInterfaceSec, []),
   ];
 }
-
-/** Clear the keyboard and select P00, where the LGC takes an uplink. */
-export const freeComputerTask = (nowSec: number, bySec: number): CrewTask =>
-  task("FREE_COMPUTER", nowSec, bySec, FREE_COMPUTER_KEYS);
 
 /** What the crew does about a message, from `nowSec` on. */
 export function crewTasks(message: GroundMessage, nowSec: number): CrewTask[] {

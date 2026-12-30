@@ -7,7 +7,6 @@ import type {
   EntryPad,
   GroundMessage,
   ManeuverPad,
-  UplinkProgress,
 } from "../contracts";
 
 export class PadBook {
@@ -17,7 +16,6 @@ export class PadBook {
   #descent: DescentPad | null = null;
   #ascent: AscentPad | null = null;
   #entry: EntryPad | null = null;
-  #uplink: UplinkProgress = "NONE";
 
   public copy(message: GroundMessage): void {
     if (message.kind === "MANEUVER_PAD") {
@@ -36,22 +34,7 @@ export class PadBook {
       this.#descent = null;
     } else if (message.kind === "ENTRY_PAD") {
       this.#entry = message;
-    } else if (message.kind === "LGC_UPLINK" || message.kind === "COLUMBIA_UPLINK") {
-      this.#uplink = "AWAITED"; // The crew sees the UPLINK ACTY light
-    } else if (message.kind === "UPLINK_REPORT") {
-      this.#uplink = message.outcome;
     }
-  }
-
-  /** Another burn has changed the orbit the descent PAD was worked out for. */
-  public dropDescent(): void {
-    this.#descent = null;
-    this.#uplink = "NONE";
-  }
-
-  /** How the data for Eagle's computer stand, as far as the crew has been told. */
-  public get uplink(): UplinkProgress {
-    return this.#uplink;
   }
 
   public get descent(): DescentPad | null {

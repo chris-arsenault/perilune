@@ -55,7 +55,7 @@ describe("messages received aboard", () => {
       received.receive(pdi, 1_000);
       expect(find(received, "LGC_UPLINK").fate).toBe("LOADING");
       expect(only(received)).toMatchObject({ waitingFor: "DATA_LOADING", tasks: [] });
-      received.eagleData(true, 1_020, true);
+      received.eagleData(true, 1_020);
       expect(find(received, "LGC_UPLINK").fate).toBe("TAKEN");
       expect(only(received).waitingFor).toBeNull();
       expect(only(received).tasks).toMatchObject([
@@ -64,51 +64,15 @@ describe("messages received aboard", () => {
       ]);
     });
 
-    it("has the crew free the computer when it refused, and goes on once it has the data", () => {
-      const received = withPad(uplink);
-      received.receive(pdi, 1_000);
-      received.eagleData(false, 1_020, false);
-      expect(find(received, "LGC_UPLINK").fate).toBe("REFUSED");
-      expect(only(received).waitingFor).toBe("DATA_AGAIN");
-      expect(only(received).tasks.map((t) => t.id)).toEqual(["FREE_COMPUTER"]);
-      press(received, ["KEY_REL", "VERB", "3", "7", "ENTR", "0", "0", "ENTR"]);
-      expect(only(received).tasks[0].done).toBe(true);
-      received.receive(uplink, 1_100);
-      expect(find(received, "DESCENT_PAD")).toMatchObject({
-        waitingFor: "DATA_LOADING",
-        tasks: [],
-      });
-      received.eagleData(true, 1_120, true);
-      expect(find(received, "DESCENT_PAD").tasks[0].id).toBe("KEY_IGNITION_TIME");
-    });
-
-    it("asks for no keys when the computer is free already", () => {
-      const received = withPad(uplink);
-      received.receive(pdi, 1_000);
-      received.eagleData(false, 1_020, true);
-      expect(only(received).tasks[0].done).toBe(true);
-    });
-
     it("holds an early PAD until the final one takes its place", () => {
       const received = withPad({ ...pdi, stateVectorLater: true });
       expect(only(received)).toMatchObject({ waitingFor: "FINAL_PAD", tasks: [] });
       received.receive(uplink, 3_000);
       expect(received.view[0]).toMatchObject({ waitingFor: "FINAL_PAD", tasks: [] });
       received.receive(pdi, 3_000);
-      received.eagleData(true, 3_020, true);
+      received.eagleData(true, 3_020);
       expect(received.view[0].fate).toBe("REPLACED");
       expect(only(received).tasks).toHaveLength(2);
-    });
-
-    it("has P63 keyed again when it stopped, with the time if the computer dropped it", () => {
-      const received = withPad(pdi);
-      only(received).tasks.forEach((task) => press(received, task.keys));
-      const done = () => only(received).tasks.map((t) => t.done);
-      expect(done()).toEqual([true, true]);
-      received.p63Stopped(true);
-      expect(done()).toEqual([true, false]);
-      received.p63Stopped(false);
-      expect(done()).toEqual([false, false]);
     });
   });
 
@@ -148,18 +112,12 @@ describe("messages received aboard", () => {
     expect(new Set(received.view.map((m) => m.id)).size).toBe(3);
   });
 
-  it("closes a message once it has been acted on, or no longer holds", () => {
+  it("closes a message once it has been acted on", () => {
     const received = withPad();
     received.actedOn("TEI");
     expect(only(received).fate).toBe("OPEN");
     received.actedOn("LOI1");
     expect(only(received)).toMatchObject({ fate: "DONE", tasks: [] });
-    received.receive(flightPlanPad("DOI"), 1);
-    received.voidDescent();
-    expect(only(received).fate).toBe("OPEN");
-    received.receive({ kind: "NO_DESCENT", altitudeM: null }, 2);
-    received.voidDescent();
-    expect(only(received).fate).toBe("VOID");
   });
 
   it("says so when a computer refused what was sent to it", () => {

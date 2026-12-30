@@ -8,13 +8,9 @@
 import {
   RAD_TO_DEG,
   type BurnId,
-  type ColumbiaUplink,
   type GroundMessage,
-  type LgcLoadStatus,
-  type LgcUplink,
   type ManeuverPad,
   type Mat3,
-  type UplinkReport,
   type Vec3,
 } from "../contracts";
 import {
@@ -38,7 +34,7 @@ import {
   vecNormalize,
 } from "../physics";
 import { ascentPad, columbiaUplink, planAscent } from "./ascentTargeting";
-import { DESCENT_NOTICE_SEC, descentPad, lgcUplink } from "./descentTargeting";
+import { descentPad, lgcUplink } from "./descentTargeting";
 import { planEntry } from "./entryPlan";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
@@ -83,16 +79,9 @@ const TLI_SEARCH_LEAD_SEC = 3_000;
 /** How long before arrival at the Moon the LOI-1 PAD is worked out, and when it is too late (s). */
 const LOI1_PAD_LEAD_SEC = 3 * 3600;
 const LOI1_PAD_CUTOFF_SEC = 3600;
-/**
- * How long after sending Eagle's data its telemetry must show them (s): twice the light time,
- * 16 s of key codes, and a pass of the LGC's navigation.
- */
-const UPLINK_CHECK_SEC = 25;
 /** How long before the planned lunar liftoff its PAD goes up, and the shortest notice (s). */
 const ASCENT_PAD_LEAD_SEC = 3_600;
 const ASCENT_NOTICE_SEC = 900;
-/** Columbia's state vector is of no use later than this before liftoff: P12 has yet to be keyed (s). */
-const ASCENT_UPLINK_LATEST_SEC = 150;
 /** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
 const MIDDLE_GIMBAL_LIMIT_DEG = 45;
 
@@ -139,16 +128,6 @@ function platformTorque(directionEci: Vec3, nextEci: Vec3, platform: Mat3): Vec3
 const isTooSmallForSps = (plan: Solution, massKg: number) =>
   plan.onTarget && plan.deltaVMps < (0.5 * SHORTEST_SPS_BURN_SEC * SPS_ENGINE.thrustN) / massKg;
 
-/** Data sent to the LGC that its telemetry has yet to show. */
-interface PendingUplink {
-  readonly kind: UplinkReport["uplink"];
-  /** After this they are of no use (s). */
-  readonly latestSec: number;
-  readonly compose: (state: TrajectoryState, massKg: number) => LgcUplink | ColumbiaUplink;
-  readonly sentSec: number;
-  readonly refusalTold: boolean;
-}
-
 type Solution = TargetedManeuver & { readonly perilune?: TrajectoryState };
 
 function writePad(burn: BurnId, plan: Solution, platform: Mat3): ManeuverPad {
@@ -186,10 +165,8 @@ export class MissionControl {
   readonly #transmit: (message: GroundMessage, sentSec: number) => void;
   readonly #answered = new Set<BurnId>();
   #descentAnswered = false;
-  #uplink: PendingUplink | null = null;
   /** When the PAD goes up again, with a state vector: Eagle has been behind the Moon. */
   #awaitingReturn = false;
-  #lgcLoad: LgcLoadStatus | null = null;
   #ascentAnswered = false;
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
@@ -281,19 +258,9 @@ export class MissionControl {
     );
   }
 
-  /** Eagle has burned again, so what was sent for powered descent is out of date. */
-  public trackDescentOrbitChange(): void {
-    this.#descentAnswered = false;
-  }
-
   /** The crew has the liftoff PAD and the LGC its data, as at a checkpoint shortly before liftoff. */
   public trackAscentReady(): void {
     this.#ascentAnswered = true;
-  }
-
-  /** What Eagle's computer said of its data, as last heard on the ground. */
-  public trackLgcLoad(status: LgcLoadStatus | null): void {
-    this.#lgcLoad = status;
   }
 
   /**
@@ -301,61 +268,27 @@ export class MissionControl {
    * last pass before ignition, because the LGC's own navigation drifts on the way round.
    */
   #sendDescentData(state: TrajectoryState, lmMassKg: number): void {
-    if (this.#descentAnswered && !this.#awaitingReturn && !this.#uplink) return;
+    if (this.#descentAnswered && !this.#awaitingReturn) return;
     if (isOccultedByMoon(state.posEciM, getMoonStateEci(state.tSec).positionEciM)) {
       if (this.#awaitingReturn) this.#descentAnswered = this.#awaitingReturn = false;
       return;
     }
-    if (this.#descentAnswered) return this.#checkUplink(state, lmMassKg);
+    if (this.#descentAnswered) return;
     this.#descentAnswered = true;
     this.#awaitingReturn = false;
-    this.#uplink = null;
     const pad = descentPad(state);
     if (pad.kind === "DESCENT_PAD") {
       this.#awaitingReturn = pad.stateVectorLater;
       if (!pad.stateVectorLater) {
-        const latestSec = pad.tIgnSec - DESCENT_NOTICE_SEC;
-        this.#load({ kind: "LGC_UPLINK", latestSec, compose: lgcUplink }, state, lmMassKg);
+        this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
       }
     }
     this.#transmit(pad, state.tSec);
   }
 
-  #load(
-    uplink: Pick<PendingUplink, "kind" | "latestSec" | "compose">,
-    state: TrajectoryState,
-    massKg: number
-  ): void {
-    this.#uplink = { ...uplink, sentSec: state.tSec, refusalTold: false };
-    this.#transmit(uplink.compose(state, massKg), state.tSec);
-  }
-
-  /**
-   * Watch the downlink for the data sent, tell the crew what it shows, and send the data again if
-   * the LGC did not take them.
-   */
-  #checkUplink(state: TrajectoryState, massKg: number): void {
-    const up = this.#uplink;
-    const lgc = this.#lgcLoad;
-    if (!up || !lgc || state.tSec < up.sentSec + UPLINK_CHECK_SEC) return;
-    const tell = (outcome: UplinkReport["outcome"]) =>
-      this.#transmit({ kind: "UPLINK_REPORT", uplink: up.kind, outcome }, state.tSec);
-    if (up.kind === "LGC_UPLINK" ? lgc.descentLoaded : lgc.columbiaLoaded) {
-      this.#uplink = null;
-      tell("LOADED");
-    } else if (state.tSec > up.latestSec) {
-      this.#uplink = null;
-      tell("TOO_LATE");
-    } else {
-      if (!up.refusalTold) tell(lgc.canTakeUplink ? "REFUSED" : "NOT_FREE");
-      if (lgc.canTakeUplink) this.#load(up, state, massKg);
-      else this.#uplink = { ...up, refusalTold: true };
-    }
-  }
-
   /** Before liftoff: Columbia's state vector for the LGC, and the PAD. */
   #sendAscentData(columbia: TrajectoryState): void {
-    if (this.#ascentAnswered) return this.#checkUplink(columbia, 0);
+    if (this.#ascentAnswered) return;
     if (columbia.tSec < FLIGHT_PLAN.lunarLiftoffSec - ASCENT_PAD_LEAD_SEC) {
       return;
     }
@@ -364,8 +297,7 @@ export class MissionControl {
     const earliest = Math.max(columbia.tSec + ASCENT_NOTICE_SEC, FLIGHT_PLAN.lunarLiftoffSec);
     const plan = planAscent(columbia, earliest);
     if (!plan) return this.#transmit({ kind: "NO_ASCENT" }, columbia.tSec);
-    const latestSec = plan.liftoffSec - ASCENT_UPLINK_LATEST_SEC;
-    this.#load({ kind: "COLUMBIA_UPLINK", latestSec, compose: columbiaUplink }, columbia, 0);
+    this.#transmit(columbiaUplink(columbia), columbia.tSec);
     this.#transmit(ascentPad(plan), columbia.tSec);
   }
 

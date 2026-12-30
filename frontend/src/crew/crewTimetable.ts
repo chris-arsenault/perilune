@@ -1,6 +1,15 @@
 /** When the crew does what about each message, and with which keys. */
 
-import type { CrewTask, DskyKey, EntryPad, GroundMessage, ManeuverPad, Vec3 } from "../contracts";
+import {
+  GYRO_TORQUE_RATE_DPS,
+  P63_MIN_LEAD_SEC,
+  type CrewTask,
+  type DskyKey,
+  type EntryPad,
+  type GroundMessage,
+  type ManeuverPad,
+  type Vec3,
+} from "../contracts";
 import {
   ascentPadKeys,
   entryPadKeys,
@@ -10,9 +19,7 @@ import {
   platformTorqueKeys,
   SELECT_P62_KEYS,
   SELECT_P63_KEYS,
-} from "../crew";
-import { P63_MIN_LEAD_SEC } from "../fsw";
-import { GYRO_TORQUE_RATE_DPS } from "../physics";
+} from "./procedures";
 
 /** When the crew starts keying a PAD into the CMC, before ignition (s). */
 export const PAD_ENTRY_LEAD_SEC = 300;
@@ -25,6 +32,8 @@ export const P61_LEAD_SEC = 420;
 export const P62_LEAD_SEC = 300;
 /** Pause between the end of the uplink and the crew's first key for powered descent (s). */
 export const AFTER_UPLINK_SEC = 2.0;
+/** Time allowed for the crew to finish keying the descent ignition time (s). */
+export const DESCENT_PAD_ENTRY_SEC = 15.0;
 /** When the crew loads P12 from the ascent PAD, before liftoff (s), and the latest useful time (s). */
 export const ASCENT_PAD_LEAD_SEC = 1_200;
 export const ASCENT_PAD_LATEST_SEC = 90;

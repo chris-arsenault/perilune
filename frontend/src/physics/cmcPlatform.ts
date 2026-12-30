@@ -1,13 +1,12 @@
 /** The CMC's stable platform: how it is aligned, how it is torqued, and the gimbal angles it reads. */
 
-import { DEG_TO_RAD, type Mat3, type Quat, type Vec3 } from "../contracts";
+import { DEG_TO_RAD, GYRO_TORQUE_RATE_DPS, type Mat3, type Quat, type Vec3 } from "../contracts";
 import { LUNAR_EQUATOR_FRAME } from "./ephemeris";
 import { clamp, mat3Mul, quatFromBasisEnu, quatRotateVec, vecDot, vecNormalize } from "./vecMath";
 
 /** One gyro torquing pulse (rad): 2^21 to the turn. */
 export const GYRO_PULSE_RAD = (2 * Math.PI) / 2 ** 21;
-/** Torquing rate at 3200 pulses per second (deg/s). */
-export const GYRO_TORQUE_RATE_DPS = (3_200 * 360) / 2 ** 21;
+export { GYRO_TORQUE_RATE_DPS };
 
 /**
  * Alignment (REF -> ECI) the platform has when the CMC starts. `Y_ref` is the lunar north pole,

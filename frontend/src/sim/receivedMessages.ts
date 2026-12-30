@@ -15,7 +15,7 @@ import type {
   MessageFate,
   ReceivedMessageView,
 } from "../contracts";
-import { crewTasks } from "./crewTimetable";
+import { crewTasks } from "../crew";
 
 /** How long automatic warp waits for a person to start on what is due (s). */
 const HOLD_SEC = 300;

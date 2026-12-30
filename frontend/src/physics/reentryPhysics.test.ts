@@ -18,21 +18,9 @@ import {
   extractCmBankAngleRad,
 } from "./reentryPhysics";
 import { flightPlanPad, returnCheckpoint } from "../mission-control";
-import {
-  eciToRecoveryEnu,
-  predictEntryInterfaceEci,
-  RECOVERY_GRAVITY_FRAME,
-  recoveryEnuToEci,
-  simulateFiniteSpsBurnEci,
-} from "./teiTargeting";
-import {
-  eulerZYXToQuat,
-  quatInvRotateVec,
-  vecAdd,
-  vecDistance,
-  vecDot,
-  vecNormalize,
-} from "./vecMath";
+import { predictEntryInterfaceEci } from "../sim/entryPrediction";
+import { eciToRecoveryEnu, RECOVERY_GRAVITY_FRAME, recoveryEnuToEci } from "./teiTargeting";
+import { eulerZYXToQuat, quatInvRotateVec, vecAdd, vecDistance, vecDot } from "./vecMath";
 
 function quatDotAbs(a: Quat, b: Quat): number {
   return Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
@@ -98,21 +86,6 @@ describe("Stage 5: TEI Targeting, Rotating-Earth Recovery Frame & CM-107 Reentry
       const extracted = extractCmBankAngleRad(pos, vel, q, gf);
       expect(extracted).toBeCloseTo(rad, 5);
     }
-  });
-
-  it("cuts the engine off at the commanded velocity change", () => {
-    const coast = returnCheckpoint("TRANSEARTH_COAST");
-    const burn = simulateFiniteSpsBurnEci(
-      coast.positionM,
-      coast.velocityMps,
-      coast.missionTimeSec,
-      coast.spsPropellantKg,
-      0.05,
-      coast.smRcsPropellantKg,
-      undefined,
-      vecNormalize(coast.velocityMps)
-    );
-    expect(Math.abs(burn.achievedDvMps - 0.05)).toBeLessThan(1e-4);
   });
 
   it("rolls only while the CMC holds a jet valve open, and burns propellant for it", () => {

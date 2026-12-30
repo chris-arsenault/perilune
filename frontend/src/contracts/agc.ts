@@ -356,3 +356,9 @@ export interface AgcSnapshot {
   /** Sample of erasable core words for the live memory inspector. */
   erasableSample: readonly AgcWord[];
 }
+
+/** IMU gyro torquing rate at 3,200 pulses/s (deg/s; 2^21 pulses per revolution). */
+export const GYRO_TORQUE_RATE_DPS = (3_200 * 360) / 2 ** 21;
+
+/** Minimum lead time before PDI ignition that Luminary P63 will accept (s). */
+export const P63_MIN_LEAD_SEC = 45;

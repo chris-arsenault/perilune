@@ -15,6 +15,7 @@ import {
   MOON_OMEGA,
   MOON_RADIUS,
   P63_MAX_ALTITUDE_M,
+  P63_MIN_LEAD_SEC,
   TRANQUILITY_LAT_DEG,
 } from "../contracts";
 
@@ -44,8 +45,7 @@ export const P63_STAGE = {
   AVERAGE_G: 4,
 } as const;
 
-/** P63 will not start with less than this to go: the ship needs time to turn (s). */
-export const P63_MIN_LEAD_SEC = 45;
+export { P63_MIN_LEAD_SEC };
 /** Average-G navigation starts this long before ignition (s). */
 export const AVERAGE_G_LEAD_SEC = 10;
 

@@ -1,3 +1,4 @@
+export * from "./apolloCrew";
 export * from "./ascentCrew";
 export * from "./ascentCrewTape";
 export * from "./automatedCrew";

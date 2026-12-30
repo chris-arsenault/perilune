@@ -22,29 +22,15 @@
  */
 
 import {
-  buildCislunarAttitude,
   CISLUNAR_CMC_REFSMMAT,
   clamp,
   computeLunarOrbitElements,
   computeSoloCsmDryMassKg,
-  createInitialFullPropellantTree,
   getEarthAltitudeM,
   getMoonStateEci,
-  LM5_APS_PROP_INITIAL_KG,
-  LM5_DPS_FUEL_INITIAL_KG,
-  LM5_DPS_OXIDIZER_INITIAL_KG,
   LM5_DRY_PLUS_ASCENT_KG,
-  LM5_RCS_PROP_INITIAL_KG,
   lookThroughDockingSight,
-  LUNAR_EQUATOR_FRAME,
-  quatRotateVec,
-  torquePlatform,
-  torqueToYAxis,
-  vecAddScaled,
-  vecCross,
   vecNorm,
-  vecNormalize,
-  vecScale,
   vecSub,
   type CislunarStepResult,
   type LmOrbitPhysicsEngine,
@@ -65,22 +51,14 @@ import {
   SATURN_V_STAGES,
   SIVB_TLI_SPEC,
   TEI_REENTRY_SPLASHDOWN_STAGE,
-  ZERO_VEC3,
   type AgcRomImage,
-  type AscentPad,
-  type AscentScenarioPreset,
   type BurnId,
-  type CislunarScenarioPreset,
   type CompanionBodyState,
   type ControlMode,
   type CrewKeypress,
   type CrewSwitchId,
-  type CrewTapeEvent,
-  type CrewTaskId,
   type DskyKey,
-  type EntryPad,
   type GuidancePhase,
-  type LaunchScenarioPreset,
   type LvdcAuthority,
   type ManeuverPad,
   type MissionContinuityTelemetry,
@@ -90,34 +68,26 @@ import {
   type ObservatorySnapshot,
   type OperationMode,
   type PerturbationConfig,
-  type PoweredDescentPreset,
   type ReentryPhase,
-  type ReentryScenarioPreset,
   type SimScenarioPreset,
   type TerrainPatchMeta,
   type Vec3,
   type VehicleState6Dof,
 } from "../contracts";
 import {
-  APOLLO11_PROCEDURES,
-  AutomatedCrew,
-  FlightCrew,
+  ApolloCrew,
+  type AutomatedCrew,
   PAD_ENTRY_LEAD_SEC,
   type PadBook,
-  buildContinuousCrewCallout,
-  buildReentryCrewCallout,
   dapEquivalentStick,
-  DockingPilot,
   gimbalEquivalentStick,
-  LAUNCH_PROCEDURES,
   PARKING_ORBIT_KEYS,
   SELECT_P66_KEYS,
   type ContinuousMilestoneCalloutId,
   type ReentryMilestoneCalloutId,
 } from "../crew";
-import { CISLUNAR_SUBPHASE } from "../fsw";
 import { predictTrajectory, withTargetRanges } from "./agcDownlink";
-import { loadAscentCheckpoint, type AscentLeg, type AscentLegStart } from "./ascentLeg";
+import type { AscentLeg, AscentLegStart } from "./ascentLeg";
 import {
   BaseStageSimulation,
   FIXED_TICK_SEC,
@@ -126,79 +96,34 @@ import {
 } from "./baseSimulation";
 import type { CislunarComputerHarness } from "./cislunarComputerHarness";
 import {
-  ascentCheckpoint,
-  cislunarCheckpoint,
-  columbiaSpsPropellantKg,
   FLIGHT_PLAN,
   flightPlanPad,
-  lunarOrbitCheckpoint,
-  planEntry,
-  returnCheckpoint,
   SEPARATION_BEFORE_ENTRY_SEC,
-  stateUplink,
   type TrackedPhase,
   type TrajectoryState,
 } from "../mission-control";
 import type { RadioLink } from "../radio";
 import type { LuminaryLgcHarness } from "./computerHarness";
-import { predictEntryInterfaceEci } from "./entryPrediction";
 import { FlightRecorder } from "./flightRecorder";
 import { BURN_NAMES, GroundLink } from "./groundLink";
 import { launchPlatform } from "./instrumentUnit";
 import { MissionLog } from "./missionLog";
-import { computeContinuousAutoTimeScale } from "./timeWarp";
 import {
-  predictReturnEciArc,
-  predictReturnEntryArc,
-  type FreeBodyEciState,
-  type ReturnSubMode,
-} from "./vehicle/columbia";
+  fromLaunchPreset,
+  ScenarioFactory,
+  type CislunarSubMode,
+  type CoastBurnId,
+  type ScenarioHost,
+  type ScenarioLegState,
+} from "./scenarioFactory";
+import { computeContinuousAutoTimeScale } from "./timeWarp";
+import type { FreeBodyEciState, ReturnSubMode } from "./vehicle/columbia";
 import { LM_PLATFORM } from "./vehicle/eagle";
 import { SpaceVehicle } from "./vehicle/spaceVehicle";
 
 // ---------------------------------------------------------------------------
-// Constants & Preset Classification
+// Constants & Stage Descriptors
 // ---------------------------------------------------------------------------
-
-const LAUNCH_PRESETS: ReadonlySet<string> = new Set<LaunchScenarioPreset>([
-  "LAUNCH_FULL",
-  "MAX_Q",
-  "STAGING_S1C",
-  "SII_BURN",
-  "ORBIT_INSERT",
-]);
-
-const CISLUNAR_PRESETS: ReadonlySet<string> = new Set<CislunarScenarioPreset>([
-  "TLI_FULL",
-  "TLI_BURN",
-  "TDE_DOCKING",
-  "TRANSLUNAR_COAST",
-  "LOI_BURN",
-]);
-
-const DESCENT_PRESETS: ReadonlySet<string> = new Set<PoweredDescentPreset>([
-  "PDI_FULL",
-  "ALARM_1202",
-  "HIGH_GATE_P64",
-  "LOW_GATE_P66",
-  "FINAL_HOVER",
-]);
-
-const ASCENT_PRESETS: ReadonlySet<string> = new Set<AscentScenarioPreset>([
-  "ASCENT_FULL",
-  "ASCENT_LIFTOFF",
-  "CSI_BURN",
-  "TPI_RENDEZVOUS",
-  "LUNAR_DOCKING",
-]);
-
-const REENTRY_PRESETS: ReadonlySet<string> = new Set<ReentryScenarioPreset>([
-  "TEI_FULL",
-  "TRANSEARTH_COAST",
-  "SM_JETTISON",
-  "ENTRY_INTERFACE",
-  "CHUTES_SPLASHDOWN",
-]);
 
 /** Stage 4 descriptor with `MOON_INERTIAL` reference frame after Handoff 3 (orbital rendezvous & docking). */
 const LUNAR_ASCENT_ORBIT_STAGE: MissionStageDescriptor = {
@@ -219,8 +144,6 @@ const RETURN_ENTRY_STAGE: MissionStageDescriptor = {
   frame: EARTH_RECOVERY_FRAME_DESCRIPTOR,
   maxTimeScale: 16,
 };
-
-type CoastBurnId = "MCC2" | "LOI1" | "LOI2" | "TEI" | "MCC5";
 
 /** Farthest from the Earth's surface that the capsule can be flown on its own (m). */
 const CAPSULE_MAX_ALTITUDE_M = 10_000_000;
@@ -269,19 +192,6 @@ const COAST_EXIT_BEFORE_P63_SEC = 30.0;
 /** Reported while Eagle's crew or computer is at work, to hold the time scale at 8x (s). */
 const EAGLE_BUSY_EVENT_SEC = 100;
 
-type CislunarSubMode =
-  | "EPO_COAST"
-  | "AGC_TLI_TDE_COAST"
-  | "LOI1_AGC"
-  | "LOI2_COAST"
-  | "LOI2_AGC"
-  | "CIRCULAR_ORBIT"
-  | "LM_UNDOCKING"
-  | "DOI_BURN"
-  | "DOI_COAST_TO_PDI"
-  | "LM_ORBIT"
-  | "LM_LOST";
-
 // ---------------------------------------------------------------------------
 // UnifiedMissionSimulation
 // ---------------------------------------------------------------------------
@@ -295,16 +205,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private readonly ground = new GroundLink();
   private readonly vehicle: SpaceVehicle;
 
-  // Scripted Apollo 11 crews for each leg
-  private readonly launchCrew = new AutomatedCrew(LAUNCH_PROCEDURES);
-  private readonly cislunarCrew = new AutomatedCrew([]);
-  private readonly dockingPilot = new DockingPilot((id, keys) => {
-    const { missionTimeSec } = this.cislunarStep.state;
-    this.cislunarCrew.scheduleProcedure({ id, missionTimeSec, keys });
-  });
-  private readonly descentCrew = new AutomatedCrew(APOLLO11_PROCEDURES);
-  private readonly returnCrew = new AutomatedCrew([]);
-  private readonly flightCrew = new FlightCrew();
+  // Unified scripted Apollo 11 crew across Launch, Cislunar, Descent, and Return
+  private readonly crew = new ApolloCrew(() => this.cislunarStep.state.missionTimeSec);
 
   // Unified event log + per-leg trajectory history recorders
   private readonly eventRecorder = new FlightRecorder({
@@ -358,14 +260,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The LVDC was counting down to an ignition of its own. */
   private lvdcCountedDown = false;
 
-  // Dynamic continuous callout tracker (used during Leg 2 dynamic flight)
-  private activeContinuousCallout: CrewTapeEvent | null = null;
-
   // Leg 5 (TEI, Transearth Coast, Atmospheric Entry & Pacific Splashdown) mission-phase state
   private returnMode: ReturnSubMode = "LM_JETTISON";
   private returnMccCompleted = false;
   private returnMccDeltaVMps: number | null = null;
-  private returnActiveCallout: CrewTapeEvent | null = null;
 
   constructor(
     preset: SimScenarioPreset = "FULL_MISSION",
@@ -381,12 +279,18 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return this.vehicle.eagle.terrainMeta;
   }
 
-  // Test-compatibility delegating accessors to extracted vehicles & ground link
+  // Test-compatibility delegating accessors to extracted vehicles, crew & ground link
   protected get radio(): RadioLink {
     return this.ground.radio;
   }
   private get crewPads(): PadBook {
     return this.ground.crewPads;
+  }
+  private get cislunarCrew(): AutomatedCrew {
+    return this.crew.cislunar;
+  }
+  private get returnCrew(): AutomatedCrew {
+    return this.crew.return;
   }
   private get cislunarComputer(): CislunarComputerHarness {
     return this.vehicle.columbia.cmc;
@@ -481,7 +385,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private openMissionControl(): void {
     this.ground.reset();
-    this.flightCrew.resetDescentPrep();
+    this.crew.flight.resetDescentPrep();
     this.vehicle.eagle.resetMissionControlState();
   }
 
@@ -504,15 +408,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       recordEvent: (kind, severity, title, detail) =>
         this.recordEvent(kind, severity, title, detail),
     });
-  }
-
-  /** A PAD that is aboard when a checkpoint begins, with these tasks behind the crew. */
-  private haveAboard(
-    pad: ManeuverPad | EntryPad | AscentPad,
-    tSec: number,
-    ...done: CrewTaskId[]
-  ): void {
-    this.ground.haveAboard(pad, tSec, ...done);
   }
 
   private cislunarGroundLoop(): void {
@@ -541,11 +436,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       mass.totalMassKg
     );
     this.ground.stepEagleUplinkStatus(tSec, this.descentComputer.readDescentPreparation());
-    this.flightCrew.stepDescentPrep({
+    this.crew.flight.stepDescentPrep({
       missionTimeSec: tSec,
       pad: this.crewPads.descent,
       uplinkBusy: this.ground.eagleUplink.busy,
-      keyboard: this.cislunarCrew,
+      keyboard: this.crew.cislunar,
     });
   }
 
@@ -567,10 +462,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.openMissionControl();
     // Aligned for launch, and left so unless the crew torques it. Later checkpoints start from the
     // alignment their PADs were worked out for.
-    const fromLaunch = preset === "FULL_MISSION" || LAUNCH_PRESETS.has(preset);
-    this.vehicle.columbia.resetPlatform(fromLaunch ? launchPlatform() : CISLUNAR_CMC_REFSMMAT);
-    this.dockingPilot.standDown();
-    this.flightCrew.resetAll();
+    this.vehicle.columbia.resetPlatform(
+      fromLaunchPreset(preset) ? launchPlatform() : CISLUNAR_CMC_REFSMMAT
+    );
+    this.crew.resetAll();
     this.injectionFlown = false;
     this.injectionMissed = false;
     this.lvdcCountedDown = false;
@@ -579,30 +474,51 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.mcc2DeltaVMps = null;
     this.epoCoastElapsedSec = 0;
     this.doiWindowSec = null;
-    this.activeContinuousCallout = null;
     this.resetReturnStateFields();
 
-    if (preset === "FULL_MISSION" || LAUNCH_PRESETS.has(preset)) {
-      this.initLaunchPreset(
-        preset === "FULL_MISSION" ? "LAUNCH_FULL" : (preset as LaunchScenarioPreset)
-      );
-    } else if (preset === "LUNAR_ORBIT_DOI") {
-      this.initLunarOrbitDoiPreset();
-    } else if (CISLUNAR_PRESETS.has(preset)) {
-      this.initCislunarPreset(preset as CislunarScenarioPreset);
-    } else if (DESCENT_PRESETS.has(preset)) {
-      this.initDescentPreset(preset as PoweredDescentPreset);
-    } else if (ASCENT_PRESETS.has(preset)) {
-      this.initAscentPreset(preset as AscentScenarioPreset);
-    } else if (REENTRY_PRESETS.has(preset)) {
-      this.initReentryPreset(preset as ReentryScenarioPreset);
-    } else {
-      this.initLaunchPreset("LAUNCH_FULL");
-    }
+    ScenarioFactory.loadPreset(preset, this.createScenarioHost());
 
     this.refreshAutoTimeScale();
     this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
     return this.getSnapshot();
+  }
+
+  private createScenarioHost(): ScenarioHost {
+    return {
+      currentPreset: this.currentPreset,
+      operationMode: this.operationMode,
+      timeScale: this.timeScale,
+      perturbations: this.perturbations,
+      vehicle: this.vehicle,
+      ground: this.ground,
+      crew: this.crew,
+      eventRecorder: this.eventRecorder,
+      descentLog: this.descentLog,
+      setSimulationState: (patch: Partial<ScenarioLegState>) => {
+        if (patch.activeLeg !== undefined) this.activeLeg = patch.activeLeg;
+        if (patch.isDynamicContinuousCislunar !== undefined) {
+          this.isDynamicContinuousCislunar = patch.isDynamicContinuousCislunar;
+        }
+        if (patch.cislunarMode !== undefined) this.cislunarMode = patch.cislunarMode;
+        if (patch.coastBurns !== undefined) this.coastBurns = patch.coastBurns;
+        if (patch.injectionFlown !== undefined) this.injectionFlown = patch.injectionFlown;
+        if (patch.returnMode !== undefined) this.returnMode = patch.returnMode;
+        if (patch.returnMccCompleted !== undefined) {
+          this.returnMccCompleted = patch.returnMccCompleted;
+        }
+      },
+      resetReturnStateFields: () => this.resetReturnStateFields(),
+      deductMctResidual: (mcts) => {
+        this.mctResidual -= mcts;
+      },
+      beginAscentLeg: (start) => this.beginAscentLeg(start),
+      beginLmUndocking: () => this.beginLmUndocking(),
+      workNextCoastBurn: () => this.workNextCoastBurn(),
+      startDocking: () => this.startDocking(),
+      estimateReturnNextEventEtaSec: () => this.estimateReturnNextEventEtaSec(),
+      recordEvent: (kind, severity, title, detail) =>
+        this.recordEvent(kind, severity, title, detail),
+    };
   }
 
   /**
@@ -856,7 +772,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const t = this.getActiveVehicle().missionTimeSec;
     if (this.activeLeg === "LAUNCH") {
       if (mode === "AUTO") {
-        this.launchCrew.takeOver(t);
+        this.crew.resumeAuto("LAUNCH", t);
         this.checkAutoResumeAlignment();
         this.recordEvent(
           "PHASE",
@@ -877,15 +793,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     if (this.activeLeg === "CISLUNAR") {
       if (mode === "AUTO") {
-        if (this.isDynamicContinuousCislunar) {
-          this.cislunarCrew.resumeDynamic(t);
-        } else {
-          this.cislunarCrew.takeOver(t);
-        }
+        this.crew.resumeAuto("CISLUNAR", t);
         this.checkAutoResumeAlignment();
         this.startDocking();
       } else {
-        this.dockingPilot.standDown();
+        this.crew.dockingPilot.standDown();
       }
       if (
         !this.vehicle.eagle.orbitPhysics &&
@@ -919,14 +831,14 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
     if (this.activeLeg === "RETURN") {
       if (mode === "AUTO") {
-        this.returnCrew.resumeDynamic(t);
+        this.crew.resumeAuto("RETURN", t);
         this.checkAutoResumeAlignment();
       }
       return;
     }
 
     if (mode === "AUTO") {
-      this.descentCrew.takeOver(Math.max(0, t - this.vehicle.eagle.pdiStartTimeSec));
+      this.crew.resumeAuto("DESCENT", Math.max(0, t - this.vehicle.eagle.pdiStartTimeSec));
       this.checkAutoResumeAlignment();
     }
   }
@@ -951,7 +863,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     }
     if (this.activeLeg === "RETURN") {
       if (this.returnMode === "TEI_BURN" || this.returnMode === "MCC_RETURN_BURN") return [30, 40];
-      if (this.flightCrew.entryStep === "P62") return [61];
+      if (this.crew.flight.entryStep === "P62") return [61];
       if (this.returnMode === "SM_JETTISON") return [62, 63];
       if (this.returnMode === "ATMOSPHERIC_ENTRY") return [63, 64, 65, 67];
       return [0, 40];
@@ -969,27 +881,15 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
           : this.activeLeg === "RETURN"
             ? this.cislunarComputer.readProgramState().progId
             : this.orbitComputer.readProgramState().progId;
-    const expected = this.expectedAutoPrograms();
-    const mismatch = expected !== null && !expected.includes(activeProg);
     const rateDps =
       Math.max(...this.getActiveVehicle().angularVelocityBodyRadPerSec.map(Math.abs)) * RAD_TO_DEG;
-    const highRate = rateDps > 10;
-    if (!mismatch && !highRate) return;
-    const reasons: string[] = [];
-    if (mismatch) {
-      reasons.push(
-        `computer shows P${String(activeProg).padStart(2, "0")} (expected ${expected.map((p) => `P${String(p).padStart(2, "0")}`).join("/")})`
-      );
-    }
-    if (highRate) {
-      reasons.push(`attitude rate ${rateDps.toFixed(1)} deg/s`);
-    }
-    this.recordEvent(
-      "ALARM",
-      "warn",
-      "AUTO RESUMED OUT OF ALIGNMENT",
-      `Resumed AUTO from MANUAL with ${reasons.join(" and ")}. Continuing forward script from current mission time.`
+    const check = this.crew.checkAutoResumeAlignment(
+      this.expectedAutoPrograms(),
+      activeProg,
+      rateDps
     );
+    if (!check) return;
+    this.recordEvent("ALARM", "warn", "AUTO RESUMED OUT OF ALIGNMENT", check.detail);
   }
 
   protected override pressDskyKey(key: DskyKey, by: CrewKeypress["by"]): void {
@@ -1185,198 +1085,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   }
 
   // -------------------------------------------------------------------------
-  // Preset Initializers
-  // -------------------------------------------------------------------------
-
-  private initLaunchPreset(launchPreset: LaunchScenarioPreset): void {
-    this.activeLeg = "LAUNCH";
-    this.isDynamicContinuousCislunar = true;
-    this.vehicle.setPropTree({ ...createInitialFullPropellantTree() });
-
-    const { stepResult: stepRes, progId } = this.vehicle.saturnV.resetForPreset({
-      launchPreset,
-      isFullMission: this.currentPreset === "FULL_MISSION",
-      launchCmc: this.vehicle.columbia.launchCmc,
-      controlMode: LAUNCH_TLI_STAGE.defaultControlMode[this.operationMode],
-      propTree: this.vehicle.propTree,
-    });
-    this.launchCrew.takeOver(stepRes.state.missionTimeSec);
-    this.eventRecorder.reset(stepRes.state.positionEnuM);
-
-    this.recordEvent(
-      "PHASE",
-      "info",
-      `Mission Loaded: ${this.currentPreset}`,
-      `CMC ${this.vehicle.columbia.launchCmc.rom.name} initialized in P${progId} (${stepRes.launch.stageName}) at T${stepRes.state.missionTimeSec < 0 ? "" : "+"}${stepRes.state.missionTimeSec.toFixed(1)} s.`
-    );
-  }
-
-  private initCislunarPreset(cislunarPreset: CislunarScenarioPreset): void {
-    this.activeLeg = "CISLUNAR";
-    this.isDynamicContinuousCislunar = true;
-    this.vehicle.columbia.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
-
-    const tli = flightPlanPad("TLI");
-    this.haveAboard(tli, cislunarCheckpoint(cislunarPreset).missionTimeSec, "KEY_INJECTION");
-    this.flightCrew.markInjectionKeyed();
-    const stepRes = this.vehicle.columbia.cislunarPhysics.resetFromExactEciState(
-      cislunarCheckpoint(cislunarPreset)
-    );
-    this.cislunarStep = stepRes;
-    this.vehicle.columbia.cachedPredictedArc =
-      this.vehicle.columbia.cislunarPhysics.predictTrajectory(80).pointsEciM;
-
-    this.vehicle.setPropTree({
-      ...createInitialFullPropellantTree(),
-      s1cPropKg: 0,
-      s2PropKg: 0,
-      s4bPropKg: stepRes.cislunar.s4bPropellantKg,
-      spsPropKg: stepRes.cislunar.spsPropellantKg,
-      smRcsPropKg: stepRes.cislunar.smRcsPropellantKg,
-      lmGearDeployFrac: 0,
-      lmUndocked: false,
-    });
-
-    this.vehicle.saturnV.loadOrbitCheckpoint(stepRes.state.attitude, {
-      missionTimeSec: stepRes.state.missionTimeSec,
-      stage: 4,
-      positionEciM: stepRes.state.positionEnuM,
-      velocityEciMps: stepRes.state.velocityEnuMps,
-      injection: { tIgnSec: tli.tIgnSec, deltaVMps: tli.deltaVMps },
-      detached: stepRes.cislunar.stackConfig !== "SIVB_STACK",
-    });
-    this.injectionFlown = stepRes.cislunar.stackConfig !== "SIVB_STACK";
-    if (this.injectionFlown || stepRes.cislunar.engineIgnited) this.ground.received.actedOn("TLI");
-    this.cislunarCrew.resetDynamic(stepRes.state.missionTimeSec);
-    const { progId, phase } = this.cislunarComputer.loadCheckpoint(
-      cislunarPreset,
-      stepRes.state,
-      stepRes.cislunar,
-      { tliPad: tli }
-    );
-
-    this.cislunarMode = "AGC_TLI_TDE_COAST";
-    this.coastBurns =
-      stepRes.state.missionTimeSec < FLIGHT_PLAN.mcc2Sec ? ["MCC2", "LOI1"] : ["LOI1"];
-    // Behind the Moon by now, with the PAD read up before contact was lost.
-    if (cislunarPreset === "LOI_BURN") {
-      this.haveAboard(flightPlanPad("LOI1"), stepRes.state.missionTimeSec);
-    }
-
-    this.eventRecorder.reset(stepRes.state.positionEnuM);
-    this.vehicle.columbia.resetCislunarObservers({
-      phase,
-      ignited: stepRes.cislunar.engineIgnited,
-      engine: stepRes.cislunar.engineIgnited ? stepRes.cislunar.activeEngine : "NONE",
-      stackConfig: stepRes.cislunar.stackConfig,
-      dominantBody: stepRes.cislunar.dominantBody,
-      losBehindMoon: stepRes.cislunar.losBehindMoon,
-      ptcRolling: this.cislunarComputer.isRollingForPtc(),
-    });
-
-    this.recordEvent(
-      "PHASE",
-      "info",
-      `Preset Loaded: ${cislunarPreset}`,
-      `CMC ${this.cislunarComputer.rom.name} initialized in P${String(progId).padStart(2, "0")} (${stepRes.cislunar.stackConfig}) at T+${stepRes.state.missionTimeSec.toFixed(1)} s.`
-    );
-    if (cislunarPreset === "LOI_BURN") this.workNextCoastBurn();
-    this.startDocking();
-  }
-
-  private initLunarOrbitDoiPreset(): void {
-    this.activeLeg = "CISLUNAR";
-    this.isDynamicContinuousCislunar = true;
-    this.vehicle.columbia.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[this.operationMode]);
-
-    const init = lunarOrbitCheckpoint();
-    this.cislunarStep = this.vehicle.columbia.cislunarPhysics.resetFromExactEciState(init);
-
-    this.vehicle.setPropTree({
-      s1cPropKg: 0,
-      s2PropKg: 0,
-      s4bPropKg: 0,
-      spsPropKg: init.spsPropellantKg,
-      smRcsPropKg: init.smRcsPropellantKg,
-      lmDpsFuelKg: LM5_DPS_FUEL_INITIAL_KG,
-      lmDpsOxKg: LM5_DPS_OXIDIZER_INITIAL_KG,
-      lmApsPropKg: LM5_APS_PROP_INITIAL_KG,
-      lmRcsPropKg: LM5_RCS_PROP_INITIAL_KG,
-      lmGearDeployFrac: 0,
-      lmUndocked: false,
-    });
-
-    this.vehicle.saturnV.loadOrbitCheckpoint(init.attitude, {
-      missionTimeSec: init.missionTimeSec,
-      stage: 4,
-      positionEciM: init.positionEciM,
-      velocityEciMps: init.velocityEciMps,
-      detached: true,
-    });
-    this.cislunarComputer.loadCheckpoint(
-      "LOI_BURN",
-      this.cislunarStep.state,
-      this.cislunarStep.cislunar,
-      { inLunarOrbit: true }
-    );
-    this.cislunarCrew.resetDynamic(this.cislunarStep.state.missionTimeSec);
-    this.eventRecorder.reset(this.cislunarStep.state.positionEnuM);
-
-    this.vehicle.columbia.resetCislunarObservers({
-      phase: "LUNAR_ORBIT",
-      ignited: false,
-      engine: "NONE",
-      stackConfig: "CSM_LM_DOCKED",
-      dominantBody: "MOON",
-      losBehindMoon: this.cislunarStep.cislunar.losBehindMoon,
-      ptcRolling: false,
-    });
-
-    this.recordEvent(
-      "PHASE",
-      "info",
-      "Preset Loaded: LUNAR_ORBIT_DOI",
-      "Apollo 11 in 110 km circular retrograde lunar orbit over Statio Tranquillitatis corridor; initiating LM-5 Eagle undocking."
-    );
-
-    this.haveAboard(flightPlanPad("DOI"), this.cislunarStep.state.missionTimeSec);
-    // Begin LM-5 Eagle undocking immediately so gear unfolds 0 -> 1 before DOI ignition
-    this.beginLmUndocking();
-  }
-
-  private initDescentPreset(descentPreset: PoweredDescentPreset): void {
-    this.activeLeg = "DESCENT";
-    const { vehicle, elapsedSec, progId, phase } = this.vehicle.eagle.loadDescentPreset(
-      descentPreset,
-      POWERED_DESCENT_STAGE.defaultControlMode[this.operationMode]
-    );
-
-    this.vehicle.setPropTree({
-      s1cPropKg: 0,
-      s2PropKg: 0,
-      s4bPropKg: 0,
-      spsPropKg: 6_800,
-      smRcsPropKg: 520,
-      lmDpsFuelKg: vehicle.propellant.dpsFuelKg,
-      lmDpsOxKg: vehicle.propellant.dpsOxidizerKg,
-      lmApsPropKg: LM5_APS_PROP_INITIAL_KG,
-      lmRcsPropKg: vehicle.propellant.rcsPropellantKg,
-      lmGearDeployFrac: 1.0,
-      lmUndocked: true,
-    });
-
-    this.descentCrew.takeOver(elapsedSec);
-    this.descentLog.reset(vehicle, phase);
-    this.eventRecorder.reset(vehicle.positionEnuM);
-    this.recordEvent(
-      "PHASE",
-      "info",
-      `Preset Loaded: ${descentPreset}`,
-      `AGC ${this.descentComputer.rom.name} initialized in P${progId} at alt ${Math.round(vehicle.altitudeM)} m.`
-    );
-  }
-
-  // -------------------------------------------------------------------------
   // LEG 1: Saturn V Launch -> Exact Zero-Reset Handoff 1
   // -------------------------------------------------------------------------
 
@@ -1388,7 +1096,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       propTree: this.vehicle.propTree,
       advanceAgcTick: (dt) => this.advanceFixedAgcTick(dt),
       stepLaunchCrew: (missionTimeSec, progLampLit) => {
-        for (const action of this.launchCrew.step({ missionTimeSec, progLampLit })) {
+        for (const action of this.crew.stepLaunch({ missionTimeSec, progLampLit })) {
           this.executeCommand(action, "CREW");
         }
       },
@@ -1414,8 +1122,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.vehicle.handoffLaunchToCislunar({
       onSwitchToCislunar: (cislunarStep) => {
         const { missionTimeSec } = cislunarStep.state;
-        this.cislunarCrew.resetDynamic(missionTimeSec);
-        this.cislunarCrew.scheduleProcedure({
+        this.crew.resetForCislunar(missionTimeSec);
+        this.crew.cislunar.scheduleProcedure({
           id: "epo-p00",
           missionTimeSec: missionTimeSec + 2,
           keys: PARKING_ORBIT_KEYS,
@@ -1604,7 +1312,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         missionTimeSec: tCrew,
         progLampLit: this.orbitComputer.isProgLampLit(),
       };
-      for (const action of this.cislunarCrew.step(seen)) {
+      for (const action of this.crew.stepCislunar(seen)) {
         this.executeCommand(action, "CREW");
       }
       this.flyDocking();
@@ -1662,7 +1370,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The crew is at the DSKY, or watching the PTC roll build up. */
   private isCrewBusy(): boolean {
     const { missionTimeSec, angularVelocityBodyRadPerSec } = this.cislunarStep.state;
-    const typing = this.operationMode === "AUTO" && this.cislunarCrew.isTyping(missionTimeSec);
+    const typing = this.operationMode === "AUTO" && this.crew.isCislunarTyping(missionTimeSec);
     const rollRate = angularVelocityBodyRadPerSec[2];
     const startingPtc =
       this.vehicle.columbia.isSteering() && this.cislunarComputer.isRollingForPtc();
@@ -1678,7 +1386,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private nextParkingOrbitEventSec(): number | null {
     const now = this.cislunarStep.state.missionTimeSec;
     const times = [this.injectionTimeSec ?? NEVER_SEC];
-    const keySec = this.flightCrew.nextParkingOrbitKeySec(now, this.tliPlan);
+    const keySec = this.crew.flight.nextParkingOrbitKeySec(now, this.tliPlan);
     if (keySec !== null) times.push(keySec);
     if (!this.injectionMissed) times.push(this.expectedInjectionSec());
     const next = Math.min(...times);
@@ -1693,7 +1401,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The last minutes in parking orbit: the crew keys P15, and the LVDC counts down by itself. */
   private watchParkingOrbit(): void {
     const { missionTimeSec } = this.cislunarStep.state;
-    this.flightCrew.stepParkingOrbit(missionTimeSec, this.tliPlan, this.cislunarCrew);
+    this.crew.flight.stepParkingOrbit(missionTimeSec, this.tliPlan, this.crew.cislunar);
 
     const tIgnSec = this.injectionTimeSec;
     if (this.cislunarStep.cislunar.engineIgnited) {
@@ -1767,7 +1475,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       return;
     }
     if (stackConfig === "CSM_LM_DOCKED") return;
-    this.dockingPilot.takeOver(
+    this.crew.dockingPilot.takeOver(
       this.cislunarStep.state.missionTimeSec,
       stackConfig === "SIVB_STACK" ? "ON_SATURN" : lmDocked ? "CAPTURED" : "LOOSE"
     );
@@ -1775,10 +1483,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   /** What the crew sees through the docking window, and what their hands do about it. */
   private flyDocking(): void {
-    if (!this.dockingPilot.flying) return;
+    if (!this.crew.dockingPilot.flying) return;
     const { lmDocked } = this.cislunarStep.cislunar;
     const bodies = lmDocked ? null : this.vehicle.columbia.cislunarPhysics.dockingBodies();
-    const actions = this.dockingPilot.step({
+    const actions = this.crew.stepDocking({
       missionTimeSec: this.cislunarStep.state.missionTimeSec,
       sight: bodies ? lookThroughDockingSight(...bodies) : null,
       captured: lmDocked,
@@ -1829,7 +1537,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private nextCrewStartSec(): number | null {
     const burn = this.coastBurns[0];
     if (!burn) return null;
-    return this.flightCrew.nextCoastBurnKeySec(
+    return this.crew.flight.nextCoastBurnKeySec(
       burn,
       this.crewPads.pad(burn),
       this.coastBurnTimeSec(burn)
@@ -1840,24 +1548,24 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private isTurningPlatform(): boolean {
     return (
       this.cislunarComputer.isTorquingPlatform() ||
-      this.flightCrew.isPlatformTurnedFor(this.coastBurns[0])
+      this.crew.flight.isPlatformTurnedFor(this.coastBurns[0])
     );
   }
 
   /** The crew turns the platform if the PAD says so, then keys the burn in. The CMC flies it. */
   private workNextCoastBurn(): void {
     const { missionTimeSec } = this.cislunarStep.state;
-    const crew = this.activeLeg === "RETURN" ? this.returnCrew : this.cislunarCrew;
+    const keyboard = this.activeLeg === "RETURN" ? this.returnCrew : this.cislunarCrew;
     const burn = this.coastBurns[0];
     if (!burn) return;
 
     const pad = this.crewPads.pad(burn);
-    const action = this.flightCrew.stepCoastBurn({
+    const action = this.crew.flight.stepCoastBurn({
       missionTimeSec,
       burn,
       pad,
       burnTimeSec: this.coastBurnTimeSec(burn),
-      keyboard: crew,
+      keyboard,
     });
     if (action === null) return;
 
@@ -1896,7 +1604,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       else if (id === "LOI2") this.enterLunarParkingOrbit();
       else if (missionTimeSec < burn.cutoffSec + BURN_WATCH_SEC) return;
       else if (id === "MCC2") {
-        this.flightCrew.schedulePostBurnCoast("MCC2", missionTimeSec, this.cislunarCrew);
+        this.crew.flight.schedulePostBurnCoast("MCC2", missionTimeSec, this.crew.cislunar);
       }
     } else {
       if (burn.lit || this.cislunarStep.cislunar.engineIgnited) return;
@@ -2023,13 +1731,13 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   /** In `AUTO` the crew takes a burn still held in P40 out of the CMC before Eagle leaves. */
   private isCrewClearingP40(tToUndockSec: number): boolean {
-    const { holding, justScheduled } = this.flightCrew.stepClearP40BeforeUndock({
+    const { holding, justScheduled } = this.crew.flight.stepClearP40BeforeUndock({
       missionTimeSec: this.cislunarStep.state.missionTimeSec,
       dskyProg: this.cislunarComputer.readDsky().prog,
       tToUndockSec,
       clearWindowSec: CLEAR_P40_SEC,
       isAuto: this.operationMode === "AUTO",
-      keyboard: this.cislunarCrew,
+      keyboard: this.crew.cislunar,
     });
     if (justScheduled) {
       this.recordEvent(
@@ -2105,7 +1813,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const pad = this.doiPlan;
     if (
       !pad ||
-      !this.flightCrew.stepDoiPrep(this.vehicle.eagle.orbitalTimeSec, pad, this.cislunarCrew)
+      !this.crew.flight.stepDoiPrep(this.vehicle.eagle.orbitalTimeSec, pad, this.crew.cislunar)
     ) {
       return;
     }
@@ -2140,7 +1848,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     return (
       this.ground.eagleUplink.busy ||
       this.ground.eagleUplinkPending ||
-      this.flightCrew.isKeyingDescentPad(this.vehicle.eagle.orbitalTimeSec)
+      this.crew.flight.isKeyingDescentPad(this.vehicle.eagle.orbitalTimeSec)
     );
   }
 
@@ -2175,11 +1883,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private performHandoff2CislunarToDescent(orbiting: LmOrbitPhysicsEngine): void {
     this.vehicle.handoffOrbitToDescent(orbiting, {
       onSwitchToDescent: ({ vehicle, phase }) => {
-        this.descentCrew.takeOver(0);
+        this.crew.resetForDescent(0);
         this.descentLog.reset(vehicle, phase);
         this.activeLeg = "DESCENT";
         this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
-        this.activeContinuousCallout = null;
       },
       resetHistoryOnly: (posEnuM) => this.eventRecorder.resetHistoryOnly(posEnuM),
       recordEvent: (kind, severity, title, detail) =>
@@ -2257,7 +1964,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     const idle = !this.keyedBurn && !this.cislunarStep.cislunar.engineIgnited;
     if (phase === "MCC_BURN" && idle) return "TRANSLUNAR_COAST";
     // P20 left running after the job is done is only holding attitude.
-    return phase === "TDE_DOCKING" && !this.dockingPilot.flying ? "TRANSLUNAR_COAST" : phase;
+    return phase === "TDE_DOCKING" && !this.crew.dockingPilot.flying ? "TRANSLUNAR_COAST" : phase;
   }
 
   /** Automatic warp stays where every autopilot pass is run while the CMC steadies the ship. */
@@ -2354,7 +2061,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private triggerContinuousCallout(id: ContinuousMilestoneCalloutId): void {
     const v = this.getActiveVehicle();
-    this.activeContinuousCallout = buildContinuousCrewCallout(id, v.missionTimeSec, v.getSec);
+    this.crew.triggerContinuousCallout(id, v.missionTimeSec, v.getSec);
   }
 
   // -------------------------------------------------------------------------
@@ -2368,7 +2075,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       columbia: this.vehicle.columbia,
       propTree: this.vehicle.propTree,
       stepDescentCrew: (descentElapsedSec, progLampLit, onSurface) => {
-        for (const action of this.descentCrew.step({
+        for (const action of this.crew.stepDescent({
           missionTimeSec: descentElapsedSec,
           progLampLit,
           onSurface,
@@ -2539,9 +2246,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         : dapEquivalentStick(dap);
 
     const recentContinuous =
-      this.activeContinuousCallout &&
-      vehicle.missionTimeSec - this.activeContinuousCallout.missionTimeSec <= 30
-        ? this.activeContinuousCallout
+      this.crew.activeContinuousCallout &&
+      vehicle.missionTimeSec - this.crew.activeContinuousCallout.missionTimeSec <= 30
+        ? this.crew.activeContinuousCallout
         : null;
 
     return {
@@ -2564,7 +2271,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       crew: {
         operationMode: this.operationMode,
         stick:
-          this.operationMode === "AUTO" && !this.dockingPilot.flying
+          this.operationMode === "AUTO" && !this.crew.dockingPilot.flying
             ? autoStick
             : { pitch: input.pitchRateCmd, roll: input.rollRateCmd, yaw: input.yawRateCmd },
         lastKeypress: this.lastKeypress,
@@ -2626,47 +2333,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   // -------------------------------------------------------------------------
   // LEG 4: Lunar Ascent, Coelliptic Rendezvous & Lunar Orbit Docking
   // -------------------------------------------------------------------------
-
-  private initAscentPreset(preset: AscentScenarioPreset): void {
-    this.activeLeg = "ASCENT";
-    this.descentComputer.resetSwitches(
-      LUNAR_ASCENT_RENDEZVOUS_STAGE.defaultControlMode[this.operationMode]
-    );
-    const checkpoint = ascentCheckpoint(preset);
-    this.vehicle.setPropTree({
-      s1cPropKg: 0,
-      s2PropKg: 0,
-      s4bPropKg: 0,
-      spsPropKg: columbiaSpsPropellantKg(),
-      smRcsPropKg: 520,
-      lmDpsFuelKg: 0,
-      lmDpsOxKg: 0,
-      lmApsPropKg: checkpoint.apsPropellantKg,
-      lmRcsPropKg: checkpoint.rcsPropellantKg,
-      lmGearDeployFrac: 1.0,
-      lmUndocked: true,
-      lmStaged: checkpoint.eagle !== null,
-    });
-    // Read up before the checkpoint, except where the crew is still waiting for it
-    if (preset !== "ASCENT_FULL") {
-      if (preset === "ASCENT_LIFTOFF") {
-        this.haveAboard(checkpoint.pad, checkpoint.missionTimeSec, "KEY_ASCENT");
-      } else {
-        this.crewPads.copy(checkpoint.pad);
-      }
-      this.ground.missionControl.trackAscentReady();
-    }
-    const start = loadAscentCheckpoint(this.descentComputer, checkpoint);
-    const leg = this.beginAscentLeg(start);
-    this.eventRecorder.reset(leg.displayPositionM);
-    const { progId } = this.descentComputer.readProgramState();
-    this.recordEvent(
-      "PHASE",
-      "info",
-      `Preset Loaded: ${preset}`,
-      `The LGC is in P${String(progId).padStart(2, "0")} with what it would know by now written into its memory. ${Math.round(leg.apsPropellantKg)} kg of ascent propellant and ${Math.round(leg.rcsPropellantKg)} kg of RCS propellant aboard.`
-    );
-  }
 
   private beginAscentLeg(start: AscentLegStart): AscentLeg {
     const { spsPropKg, smRcsPropKg } = this.vehicle.propTree;
@@ -2799,203 +2465,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.returnMode = "LM_JETTISON";
     this.returnMccCompleted = false;
     this.returnMccDeltaVMps = null;
-    this.returnActiveCallout = null;
-    this.flightCrew.resetEntryPrep();
+    this.crew.clearReturnCallout();
+    this.crew.flight.resetEntryPrep();
     this.vehicle.columbia.resetReturnState();
-  }
-
-  private initReentryPreset(preset: ReentryScenarioPreset): void {
-    this.activeLeg = "RETURN";
-    this.resetReturnStateFields();
-    const columbia = this.vehicle.columbia;
-    columbia.resetSwitches(TEI_REENTRY_SPLASHDOWN_STAGE.defaultControlMode[this.operationMode]);
-
-    const init = returnCheckpoint(preset);
-    if (preset === "TEI_FULL") this.haveAboard(flightPlanPad("TEI"), init.missionTimeSec);
-    columbia.returnTimeSec = init.missionTimeSec;
-    columbia.returnGetSec = init.missionTimeSec;
-    columbia.lmJettisoned = init.lmJettisoned;
-    columbia.smJettisoned = init.smJettisoned;
-    columbia.cmRcsPropKg = init.cmRcsPropellantKg;
-
-    this.vehicle.setPropTree({
-      s1cPropKg: 0,
-      s2PropKg: 0,
-      s4bPropKg: 0,
-      spsPropKg: init.spsPropellantKg,
-      smRcsPropKg: init.smRcsPropellantKg,
-      lmDpsFuelKg: 0,
-      lmDpsOxKg: 0,
-      lmApsPropKg: 0,
-      lmRcsPropKg: 0,
-      lmGearDeployFrac: 1.0,
-      lmUndocked: true,
-      lmStaged: true,
-      smJettisoned: init.smJettisoned,
-    });
-
-    if (init.frameId === "EARTH_RECOVERY_ENU") {
-      this.returnMode = "ATMOSPHERIC_ENTRY";
-      this.returnMccCompleted = true;
-      columbia.reentryPhysics.reset(
-        {
-          missionTimeSec: init.missionTimeSec,
-          getSec: init.missionTimeSec,
-          positionEnuM: init.positionM,
-          velocityEnuMps: init.velocityMps,
-          attitude: init.attitude,
-          angularVelocityBodyRadPerSec: ZERO_VEC3,
-          cmRcsPropellantKg: init.cmRcsPropellantKg,
-          spsPropellantKg: 0,
-        },
-        this.perturbations
-      );
-      const progId = preset === "CHUTES_SPLASHDOWN" ? 67 : 63;
-      const inertial = columbia.reentryPhysics.getInertialState();
-      const state = {
-        tSec: init.missionTimeSec,
-        posEciM: inertial.positionEciM,
-        velEciMps: inertial.velocityEciMps,
-      };
-      const across = vecNormalize(vecCross(state.posEciM, state.velEciMps));
-      const platform = torquePlatform(
-        CISLUNAR_CMC_REFSMMAT,
-        torqueToYAxis(CISLUNAR_CMC_REFSMMAT, across)
-      );
-      columbia.followCapsule(columbia.reentryPhysics.step(0, { platform }));
-      this.cislunarComputer.loadReturnCheckpoint({
-        vehicle: columbia.buildReturnEciVehicleState(this.vehicle.propTree),
-        cislunar: columbia.buildReturnEciCislunarTelemetry(this.vehicle.propTree, this.timeScale),
-        platform,
-        progId,
-      });
-      this.mctResidual -= this.cislunarComputer.uplinkState(stateUplink(state, platform));
-      this.flightCrew.markEntryDone();
-      columbia.returnEntryProgId = progId;
-      columbia.returnCachedArc = predictReturnEntryArc(init.positionM, false);
-
-      const isChutes = preset === "CHUTES_SPLASHDOWN";
-      this.returnCrew.resetDynamic(init.missionTimeSec);
-      this.eventRecorder.reset(init.positionM);
-      if (!isChutes) {
-        this.triggerReturnCallout("ENTRY_INTERFACE", init.missionTimeSec, init.missionTimeSec);
-      }
-      this.recordEvent(
-        "PHASE",
-        "info",
-        `Preset Loaded: ${preset}`,
-        isChutes
-          ? "CM-107 Columbia descending subsonically at 8.5 km over the Pacific Recovery Zone — ready for drogue and Ringsail main parachutes."
-          : `CM-107 Columbia at Earth Entry Interface (121.92 km, Mach 36, -6.48 deg). The CMC flies the entry from its own navigation.`
-      );
-      return;
-    }
-
-    // ECI presets: TEI_FULL, TRANSEARTH_COAST, SM_JETTISON
-    columbia.returnCsm = {
-      posEci: init.positionM,
-      velEci: init.velocityMps,
-      attitude: init.attitude,
-      omegaBody: ZERO_VEC3,
-    };
-
-    if (preset === "TEI_FULL") {
-      this.returnMode = "LM_JETTISON";
-      this.coastBurns = ["TEI"];
-      const fwd = quatRotateVec(init.attitude, [0, 0, 1]);
-      columbia.returnCompanion = {
-        posEci: vecAddScaled(init.positionM, fwd, 7.9),
-        velEci: [...init.velocityMps] as Vec3,
-        attitude: buildCislunarAttitude(vecScale(fwd, -1), LUNAR_EQUATOR_FRAME.basisZ),
-        omegaBody: ZERO_VEC3,
-      };
-      columbia.returnCompanionKind = "LM_ASCENT";
-      columbia.returnCachedArc = predictReturnEciArc(
-        init.positionM,
-        init.velocityMps,
-        init.missionTimeSec,
-        this.perturbations,
-        true
-      );
-    } else if (preset === "TRANSEARTH_COAST") {
-      this.returnMode = "TRANSEARTH_COAST";
-      columbia.returnPredEi = predictEntryInterfaceEci(
-        init.positionM,
-        init.velocityMps,
-        init.missionTimeSec,
-        84 * 3600,
-        this.perturbations
-      );
-      this.coastBurns = ["MCC5"];
-      columbia.returnCachedArc = predictReturnEciArc(
-        init.positionM,
-        init.velocityMps,
-        init.missionTimeSec,
-        this.perturbations,
-        false
-      );
-    } else {
-      // SM_JETTISON
-      this.returnMode = "SM_JETTISON";
-      this.returnMccCompleted = true;
-      columbia.returnPredEi = predictEntryInterfaceEci(
-        init.positionM,
-        init.velocityMps,
-        init.missionTimeSec,
-        12 * 3600,
-        this.perturbations
-      );
-      columbia.returnCachedArc = predictReturnEciArc(
-        init.positionM,
-        init.velocityMps,
-        init.missionTimeSec,
-        this.perturbations,
-        false
-      );
-    }
-
-    columbia.flyReturnCsmFrom(columbia.returnCsm, this.vehicle.propTree);
-    const veh = columbia.buildReturnEciVehicleState(this.vehicle.propTree);
-    const cis = columbia.buildReturnEciCislunarTelemetry(this.vehicle.propTree, this.timeScale);
-    const earthDistanceKm = Math.round(cis.earthDistanceM / 1_000);
-
-    if (preset === "SM_JETTISON") {
-      const plan = planEntry(columbia.trackReturnCsm(), CISLUNAR_CMC_REFSMMAT);
-      if (!plan) throw new Error("The SM_JETTISON checkpoint does not reach the atmosphere");
-      columbia.returnCsm = { ...columbia.returnCsm!, attitude: plan.separationAttitude };
-      columbia.flyReturnCsmFrom(columbia.returnCsm, this.vehicle.propTree);
-      this.haveAboard(plan.pad, init.missionTimeSec, "TURN_PLATFORM", "KEY_ENTRY");
-      this.cislunarComputer.loadReturnCheckpoint({
-        vehicle: columbia.buildReturnEciVehicleState(this.vehicle.propTree),
-        cislunar: cis,
-        platform: plan.platform,
-        progId: 61,
-        keyedGimbalDeg: plan.pad.gimbalDeg,
-      });
-      this.mctResidual -= this.cislunarComputer.uplinkState(plan.uplink);
-      this.flightCrew.resetEntryPrep("P62");
-    } else {
-      this.cislunarComputer.resetWithReturnUplink(
-        veh,
-        cis,
-        preset === "TRANSEARTH_COAST" ? CISLUNAR_SUBPHASE.COAST : CISLUNAR_SUBPHASE.LUNAR_ORBIT
-      );
-    }
-    const countdownSec = this.estimateReturnNextEventEtaSec() ?? 0;
-
-    this.returnCrew.resetDynamic(init.missionTimeSec);
-
-    this.eventRecorder.reset(init.positionM);
-    this.recordEvent(
-      "PHASE",
-      "info",
-      `Preset Loaded: ${preset}`,
-      preset === "TEI_FULL"
-        ? `CSM-107 Columbia in 110 km retrograde lunar orbit (${Math.round(this.vehicle.propTree.spsPropKg)} kg SPS prop); LM jettison & far-side TEI ignition in ${Math.round(countdownSec)} s.`
-        : preset === "TRANSEARTH_COAST"
-          ? `CSM-107 Columbia 15 hours into Transearth Coast (${earthDistanceKm} km from Earth); MCC-5 return trim pending.`
-          : "CSM-107 Columbia approaching Earth Entry Interface (EI - 15 min) — preparing P62 Service Module jettison."
-    );
   }
 
   /**
@@ -3011,7 +2483,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.activeLeg = "RETURN";
         this.returnMode = "LM_JETTISON";
         this.coastBurns = ["TEI"];
-        this.returnCrew.resetDynamic(tCur);
+        this.crew.resetForReturn(tCur);
         this.eventRecorder.resetHistoryOnly(csmPosEci);
         this.timeScale = clamp(this.timeScale, 0.1, this.stage.maxTimeScale);
       },
@@ -3094,7 +2566,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   private isReturnCrewTyping(): boolean {
     return (
-      this.operationMode === "AUTO" && this.returnCrew.isTyping(this.vehicle.columbia.returnTimeSec)
+      this.operationMode === "AUTO" && this.crew.isReturnTyping(this.vehicle.columbia.returnTimeSec)
     );
   }
 
@@ -3122,7 +2594,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       missionTimeSec: this.vehicle.columbia.returnTimeSec,
       progLampLit: this.cislunarComputer.isProgLampLit(),
     };
-    for (const action of this.returnCrew.step(seen)) this.executeCommand(action, "CREW");
+    for (const action of this.crew.stepReturn(seen)) this.executeCommand(action, "CREW");
   }
 
   private stepReturnEciTick(dtSec: number): number {
@@ -3138,10 +2610,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         this.workReturnBurns();
       },
       onProgram67: () =>
-        this.flightCrew.scheduleEntryMonitor(
+        this.crew.flight.scheduleEntryMonitor(
           "N67",
           this.vehicle.columbia.returnTimeSec,
-          this.returnCrew
+          this.crew.return
         ),
       onAutoSeparateAtEi: (detail) => this.separateServiceModule(detail),
       onEntryInterfaceReached: () => this.performHandoffEntryInterface(),
@@ -3210,10 +2682,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       velocityEnuMps,
       missionTimeSec
     ).isClosedOrbit;
-    this.flightCrew.schedulePostBurnCoast(
+    this.crew.flight.schedulePostBurnCoast(
       stuck ? "TEI_STUCK" : "TEI_COAST",
       columbia.returnTimeSec,
-      this.returnCrew
+      this.crew.return
     );
     this.triggerReturnCallout("TEI_CUTOFF", columbia.returnTimeSec, columbia.returnGetSec);
 
@@ -3255,7 +2727,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     columbia.returnCoastElapsedSec = 0;
     this.returnMccCompleted = true;
     columbia.refreshReturnPrediction(false);
-    this.flightCrew.schedulePostBurnCoast("MCC5", columbia.returnTimeSec, this.returnCrew);
+    this.crew.flight.schedulePostBurnCoast("MCC5", columbia.returnTimeSec, this.crew.return);
     if (flown) {
       this.returnMccDeltaVMps = this.cislunarComputer.readAccumulatedDeltaVMps();
       this.triggerReturnCallout("MCC_RETURN", columbia.returnTimeSec, columbia.returnGetSec);
@@ -3270,7 +2742,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
 
   /** When the crew takes the next step towards entry, or `null` if there is none. */
   private nextEntryStepSec(): number | null {
-    return this.flightCrew.nextEntryStepSec(
+    return this.crew.flight.nextEntryStepSec(
       this.returnMccCompleted,
       this.crewPads.entryPad(),
       FLIGHT_PLAN.entryInterfaceSec - SEPARATION_BEFORE_ENTRY_SEC
@@ -3317,12 +2789,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   /** The crew works through the entry PAD: turn the platform, `P61`, `P62`, separation. */
   private workEntryPreparation(): void {
     const pad = this.crewPads.entryPad();
-    const action = this.flightCrew.stepEntryPrep({
+    const action = this.crew.flight.stepEntryPrep({
       missionTimeSec: this.vehicle.columbia.returnTimeSec,
       mccCompleted: this.returnMccCompleted,
       pad,
       plannedSeparationSec: FLIGHT_PLAN.entryInterfaceSec - SEPARATION_BEFORE_ENTRY_SEC,
-      keyboard: this.returnCrew,
+      keyboard: this.crew.return,
     });
     if (action === "NO_PAD") {
       this.recordEvent(
@@ -3374,7 +2846,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private separateServiceModule(detail: string): void {
     this.ground.received.actedOn("ENTRY_PAD");
     this.returnMode = "SM_JETTISON";
-    this.flightCrew.markEntryDone();
+    this.crew.flight.markEntryDone();
     this.vehicle.columbia.separateServiceModule({
       detail,
       propTree: this.vehicle.propTree,
@@ -3383,10 +2855,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       recordEvent: (kind, severity, title, detailStr) =>
         this.recordEvent(kind, severity, title, detailStr),
     });
-    this.flightCrew.scheduleEntryMonitor(
+    this.crew.flight.scheduleEntryMonitor(
       "N64",
       this.vehicle.columbia.returnTimeSec,
-      this.returnCrew
+      this.crew.return
     );
   }
 
@@ -3417,10 +2889,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       recordEvent: (kind, severity, title, detail) =>
         this.recordEvent(kind, severity, title, detail),
       onProgram67: () =>
-        this.flightCrew.scheduleEntryMonitor(
+        this.crew.flight.scheduleEntryMonitor(
           "N67",
           this.vehicle.columbia.returnTimeSec,
-          this.returnCrew
+          this.crew.return
         ),
     });
     this.vehicle.columbia.observeAtmosphericEntry(
@@ -3436,7 +2908,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     missionTimeSec: number,
     getSec: number
   ): void {
-    this.returnActiveCallout = buildReentryCrewCallout(id, missionTimeSec, getSec);
+    this.crew.triggerReturnCallout(id, missionTimeSec, getSec);
   }
 
   private getEffectiveReturnPhase(): ReentryPhase {
@@ -3527,9 +2999,9 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       : dapEquivalentStick(dap);
 
     const recentCallout =
-      this.returnActiveCallout &&
-      vehicle.missionTimeSec - this.returnActiveCallout.missionTimeSec <= 30
-        ? this.returnActiveCallout
+      this.crew.returnActiveCallout &&
+      vehicle.missionTimeSec - this.crew.returnActiveCallout.missionTimeSec <= 30
+        ? this.crew.returnActiveCallout
         : null;
 
     return {

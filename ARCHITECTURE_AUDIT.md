@@ -6,7 +6,7 @@ Recorded from the read-only `Architecture Separation Auditor` pass over `fronten
 - **Physical Vehicle Hierarchy (`frontend/src/sim/vehicle/`):** `SpaceVehicle` (AS-506 assembly) composes `SaturnV` (S-IC/S-II/S-IVB + LVDC), `Columbia` (CSM-107: SM, CM, CMC Colossus, docking probe, `controls`, `cockpitView`), and `Eagle` (LM-5: descent stage, ascent stage, LGC Luminary, landing/rendezvous radars, `controls`, `cockpitView`). Each craft owns its own engines, tanks, computers, sensors, and manipulable cockpit controls across the full 195-hour mission; numerical coordinate frames (`KSC_ENU`, `ECI`, `TRANQUILITY_ENU`, `RECOVERY_ENU`) stay internal to the vehicle.
 - **Two Halves of Mission Legs:** `MissionControl` owns what ground plans (transmitting strictly through `RadioLink` via `GroundLink`); `ApolloCrew` owns what the crew does (reading only `CockpitView` + `PadBook`, driving only `controls`).
 - **Thin Top-Level Coordinator:** `UnifiedMissionSimulation` shrinks from 5,889 lines to <500 lines once `GroundLink`, `SaturnV`, `Columbia`, `Eagle`, `SpaceVehicle`, `ApolloCrew`, `ScenarioFactory`, and `SnapshotProjector` are extracted.
-- **Phases:** 1. Seal H1/H2 leaks (Done) → 2. `GroundLink` + `SaturnV` + `Columbia` → 3. `Eagle` + `SpaceVehicle` → 4. Unified `ApolloCrew` + `ScenarioFactory` → 5. `SnapshotProjector` + ESLint guardrails + full 92-file sim gate.
+- **Phases:** 1. Seal H1/H2 leaks (Done) → 2. `GroundLink` + `SaturnV` + `Columbia` (Done) → 3. `Eagle` + `SpaceVehicle` (Done) → 4. Unified `ApolloCrew` + `ScenarioFactory` (Done) → 5. `SnapshotProjector` + Coordinator Cleanup + ESLint Guardrails (In Progress).
 
 ---
 
@@ -57,8 +57,8 @@ Recorded from the read-only `Architecture Separation Auditor` pass over `fronten
   - `frontend/src/sim/unifiedMissionSimulation.ts:2630,2776,2984` invoke `flightPlanPad()` during live flight instead of static `FLIGHT_PLAN` timestamps or radio-delivered PADs.
 - [ ] **M2 — Embedded S-IVB attitude-hold controller inside `physics/saturnTarget.ts`**
   - `frontend/src/physics/saturnTarget.ts:93-102` (`holdTorque()`) runs a quaternion PD controller on the separated S-IVB target inside `physics/` (stepped by `physics/cislunarPhysics.ts:81`), bypassing `lvdc/`.
-- [ ] **M3 — CMC jump-in checkpoint erasable-memory writes scattered across live flight harnesses**
-  - `frontend/src/sim/launchComputerHarness.ts:155-189` (`loadAscentCheckpoint`) and `frontend/src/sim/cislunarComputerHarness.ts:141-227,418-499` (`enterPad`, `enterCheckpoint`, `resetWithReturnUplink`, `loadReturnCheckpoint`) live inside live harnesses instead of `sim/agcCheckpoint.ts`. *(Verified: none execute mid-flight in `FULL_MISSION`.)*
+- [x] **M3 — CMC jump-in checkpoint erasable-memory writes scattered across live flight harnesses (Fixed in Phase 4)**
+  - Consolidated all CMC pad/checkpoint erasable-memory writers (`writeLaunchPadMemory`, `writeLaunchAscentCheckpointMemory`, `writeCislunarCheckpointMemory`, `writeCmcReturnUplinkMemory`, `writeCmcReturnCheckpointExtras`) into `frontend/src/sim/agcCheckpoint.ts`; `launchComputerHarness.ts` and `cislunarComputerHarness.ts` now contain zero production `erasable[...] =` writes.
 
 ### Low Severity (Logged — Deferred)
 

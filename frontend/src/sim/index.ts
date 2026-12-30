@@ -10,6 +10,7 @@ export * from "./launchComputerHarness";
 export * from "./launchInterface";
 export * from "./launchSimulation";
 export * from "./missionSimulation";
+export * from "./scenarioFactory";
 export * from "./stageDirector";
 export * from "./timeWarp";
 export * from "./unifiedMissionSimulation";

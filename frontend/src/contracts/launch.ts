@@ -239,6 +239,18 @@ export interface SaturnVGeometry {
     readonly padDeckZ: number;
     readonly lutHeightM: number;
     readonly lutOffsetEnuM: Vec3;
+    /** 4x Saturn V Hold-Down Arm height above Mobile Launcher deck (m; authentic 11 ft = 3.35 m). */
+    readonly holdDownArmHeightM: number;
+    /** Mobile Launcher steel platform box thickness (m; authentic 25 ft = 7.62 m). */
+    readonly mlThicknessM: number;
+    /** 6x Mobile Launcher mount mechanism / support pedestal height (m; authentic 22 ft = 6.71 m). */
+    readonly pedestalHeightM: number;
+    /** Elevated LC-39A artificial concrete pad hill height above Florida grade (m; authentic 42 ft = 12.80 m). */
+    readonly padHillHeightM: number;
+    /** Square exhaust blast opening through Mobile Launcher deck (m; authentic 45 x 45 ft = 13.72 m). */
+    readonly exhaustOpeningM: number;
+    /** North-South concrete flame trench width through the pad hill (m; authentic 58 ft = 17.68 m). */
+    readonly flameTrenchWidthM: number;
   };
 }
 
@@ -291,5 +303,11 @@ export const SATURN_V_GEOMETRY: SaturnVGeometry = {
     padDeckZ: 0,
     lutHeightM: 120,
     lutOffsetEnuM: [-24, 0, 0],
+    holdDownArmHeightM: 3.35,
+    mlThicknessM: 7.62,
+    pedestalHeightM: 6.71,
+    padHillHeightM: 12.8,
+    exhaustOpeningM: 13.72,
+    flameTrenchWidthM: 17.68,
   },
 };

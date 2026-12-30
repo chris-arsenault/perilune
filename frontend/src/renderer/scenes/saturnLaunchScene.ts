@@ -19,6 +19,7 @@ import {
 } from "../../contracts";
 import { buildDynamicOverlays } from "../dynamicOverlay";
 import {
+  KSC_GROUND_LEVEL_Z_M,
   buildEarthOrbitalShell,
   buildKscPadGeometry,
   computeEarthOrbitalShellKey,
@@ -27,6 +28,11 @@ import {
   type EarthOrbitalShell,
   type KscPadGeometry,
 } from "../geometry/kscPadGeometry";
+import {
+  buildKscArticulatedClamps,
+  computeKscArticulatedPadState,
+} from "../geometry/kscClampsGeometry";
+import { appendKscAnimatedVehicles } from "../geometry/kscVehiclesGeometry";
 import {
   SATURN_V_RENDER_CONSTANTS,
   buildDetachedSubAssemblyGeometry,
@@ -74,6 +80,7 @@ interface SaturnLaunchGpu {
   readonly worldOverlayGpu: GpuLineBuffer;
   readonly plumeGpu: GpuLineBuffer;
   readonly kscPadLineGpu: GpuLineBuffer;
+  readonly kscClampsLineGpu: GpuLineBuffer;
   readonly kscCoastLineGpu: GpuLineBuffer;
   readonly kscPadOccluderGpu: GpuSolidMesh;
   readonly earthGridGpu: GpuLineBuffer;
@@ -81,7 +88,7 @@ interface SaturnLaunchGpu {
   readonly detachedSubAssemblies: Map<SaturnVSubAssemblyId, CompanionGpuEntry>;
 }
 
-const DEFAULT_LAUNCH_POS_ENU: Vec3 = [0, 0, 42];
+const DEFAULT_LAUNCH_POS_ENU: Vec3 = [0, 0, 32.3];
 
 /**
  * SceneDriver for Apollo 11 Saturn V Launch to Earth Parking Orbit (`LAUNCH_TLI`).
@@ -100,6 +107,7 @@ export class SaturnLaunchScene implements SceneDriver {
   // Reusable CPU line batches (zero per-frame allocations once warmed up)
   private readonly saturnVBatch = new LineSegmentBatch(4096);
   private readonly stowedLmBatch = new LineSegmentBatch(2048);
+  private readonly kscClampsBatch = new LineSegmentBatch(2048);
   private readonly worldOverlayBatch = new LineSegmentBatch(4096);
   private readonly plumeBatch = new LineSegmentBatch(2048);
 
@@ -148,6 +156,7 @@ export class SaturnLaunchScene implements SceneDriver {
       worldOverlayGpu: linePipeline.createLineBuffer(),
       plumeGpu: linePipeline.createLineBuffer(),
       kscPadLineGpu: linePipeline.createLineBuffer(),
+      kscClampsLineGpu: linePipeline.createLineBuffer(),
       kscCoastLineGpu: linePipeline.createLineBuffer(),
       kscPadOccluderGpu: linePipeline.createSolidMesh(emptySolid, false),
       earthGridGpu: linePipeline.createLineBuffer(),
@@ -330,6 +339,20 @@ export class SaturnLaunchScene implements SceneDriver {
       }
     }
 
+    // Rebuild dynamic articulated LC-39A clamps, TSMs, 9x LUT swing arms & animated KSC site
+    // vehicles while near Kennedy Space Center (< 2,500 m from pad)
+    const padDistM = Math.hypot(refPosEnu[0], refPosEnu[1], refPosEnu[2]);
+    if (this.kscPadGeo && padDistM < 2_500) {
+      this.kscClampsBatch.reset();
+      const clampState = computeKscArticulatedPadState(snapshot, nowMs);
+      buildKscArticulatedClamps(this.kscClampsBatch, clampState);
+      appendKscAnimatedVehicles(this.kscClampsBatch, nowMs, refPosEnu, KSC_GROUND_LEVEL_Z_M);
+      res.kscClampsLineGpu.upload(this.kscClampsBatch, gl.DYNAMIC_DRAW);
+    } else if (res.kscClampsLineGpu.segmentCount > 0) {
+      this.kscClampsBatch.reset();
+      res.kscClampsLineGpu.upload(this.kscClampsBatch, gl.DYNAMIC_DRAW);
+    }
+
     // Rebuild dynamic launch overlays (Earth limb, atmo arcs, plumes, Max-Q cone, vectors, ribbon)
     this.worldOverlayBatch.reset();
     this.plumeBatch.reset();
@@ -437,7 +460,14 @@ export class SaturnLaunchScene implements SceneDriver {
         if (isSic) {
           const atmoDensity = clamp((launch?.atmosphere.densityKgM3 ?? 1.225) / 1.225, 0, 1);
           const thrustFrac = clamp(this.svState.engineThrustN / 33_850_000, 0.35, 1.15);
-          const plumeLen = (54 + 34 * (1 - atmoDensity)) * clamp(thrustFrac, 0.6, 1.1);
+          const baseAltAglM = Math.max(0, svOriginEnu[2]);
+          const freePlumeLen = (54 + 34 * (1 - atmoDensity)) * clamp(thrustFrac, 0.6, 1.1);
+          // Clamp downward F-1 plume at the flame-trench floor/deflector while over Pad 39A
+          // so volumetric fire never punches below the -27.13 m trench floor
+          const plumeLen =
+            padDistM < 250
+              ? Math.min(freePlumeLen, baseAltAglM + Math.abs(KSC_GROUND_LEVEL_Z_M) - 1.5)
+              : freePlumeLen;
           const halfR = 3.9 + 5.8 * (1 - atmoDensity);
           const nozzleFrac = clamp(SATURN_V_RENDER_CONSTANTS.f1ExitRadiusM / halfR, 0.14, 0.72);
           const outR = SATURN_V_RENDER_CONSTANTS.f1OutboardRadiusM * 0.70710678;
@@ -484,6 +514,46 @@ export class SaturnLaunchScene implements SceneDriver {
               slot.outerColor[2] = 0.14;
               slot.nozzleRadiusFrac = nozzleFrac;
               slot.timeSec = timeSec + eIdx * 0.17;
+            }
+          }
+
+          // Volumetric bilateral North & South flame-trench fire blowback jets erupting out
+          // of both LC-39A trench portals while Saturn V is below 95 m AGL
+          if (baseAltAglM < 95 && activeGraphics.proceduralSurfaceFx) {
+            const trenchFade = clamp(1 - baseAltAglM / 95, 0, 1) * clamp(thrustFrac, 0.25, 1.0);
+            const trenchBlowZ = KSC_GROUND_LEVEL_Z_M + 4.4 - camera.positionEnuM[2];
+            const trenchBlowX = -camera.positionEnuM[0];
+            for (const dirSign of [-1, 1] as const) {
+              const slot = drawLists.acquireVolumetricSlot();
+              const startY = dirSign * 9.0 - camera.positionEnuM[1];
+              if (
+                buildOrientedPlumeBoxTransform(
+                  trenchBlowX,
+                  startY,
+                  trenchBlowZ,
+                  0,
+                  dirSign * 0.988,
+                  0.155,
+                  92 + 48 * trenchFade,
+                  8.4 + 4.6 * trenchFade,
+                  viewProjMat,
+                  slot.modelMat,
+                  slot.invModelMat,
+                  slot.mvp
+                )
+              ) {
+                slot.kind = VOLUMETRIC_KIND.ROCKET_PLUME_ATMO;
+                slot.intensity = 0.92 * trenchFade;
+                slot.atmoDensity = 1.0;
+                slot.coreColor[0] = 1.0;
+                slot.coreColor[1] = 0.88;
+                slot.coreColor[2] = 0.56;
+                slot.outerColor[0] = 1.0;
+                slot.outerColor[1] = 0.42;
+                slot.outerColor[2] = 0.12;
+                slot.nozzleRadiusFrac = 0.38;
+                slot.timeSec = timeSec * 1.15 + (dirSign > 0 ? 0.5 : 0);
+              }
             }
           }
         } else {
@@ -593,6 +663,17 @@ export class SaturnLaunchScene implements SceneDriver {
         XRAY_RGB.terrain,
         0.82
       );
+      if (res.kscClampsLineGpu.segmentCount > 0) {
+        drawLists.pushXrayLine(
+          res.kscClampsLineGpu,
+          this.kscMvpMat,
+          0.78,
+          0.00008,
+          0.12,
+          XRAY_RGB.terrain,
+          0.76
+        );
+      }
     }
     if (!isCockpit) {
       drawLists.pushXrayLine(
@@ -643,6 +724,9 @@ export class SaturnLaunchScene implements SceneDriver {
     }
     if (this.kscPadGeo) {
       drawLists.pushFrontLine(res.kscPadLineGpu, this.kscMvpMat, 0.00004);
+      if (res.kscClampsLineGpu.segmentCount > 0) {
+        drawLists.pushFrontLine(res.kscClampsLineGpu, this.kscMvpMat, 0.000035);
+      }
     }
     drawLists.pushFrontLine(res.worldOverlayGpu, viewProjMat, 0.000006);
     drawLists.pushFrontLine(res.saturnVLineGpu, this.vehicleMvpMat, 0.00003);
@@ -664,6 +748,9 @@ export class SaturnLaunchScene implements SceneDriver {
     }
     if (this.kscPadGeo) {
       drawLists.pushBloomLine(res.kscPadLineGpu, this.kscMvpMat);
+      if (res.kscClampsLineGpu.segmentCount > 0) {
+        drawLists.pushBloomLine(res.kscClampsLineGpu, this.kscMvpMat);
+      }
     }
     drawLists.pushBloomLine(res.worldOverlayGpu, viewProjMat);
     drawLists.pushBloomLine(res.saturnVLineGpu, this.vehicleMvpMat);
@@ -688,6 +775,7 @@ export class SaturnLaunchScene implements SceneDriver {
     this.gpu.worldOverlayGpu.dispose();
     this.gpu.plumeGpu.dispose();
     this.gpu.kscPadLineGpu.dispose();
+    this.gpu.kscClampsLineGpu.dispose();
     this.gpu.kscCoastLineGpu.dispose();
     this.gpu.kscPadOccluderGpu.dispose();
     this.gpu.earthGridGpu.dispose();

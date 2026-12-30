@@ -115,6 +115,20 @@ export {
   type KscPadGeometry,
 } from "./geometry/kscPadGeometry";
 export {
+  APOLLO11_LUT_SWING_ARMS,
+  buildKscArticulatedClamps,
+  computeKscArticulatedPadState,
+  createDefaultKscArticulatedPadState,
+  type KscArticulatedPadState,
+  type LutSwingArmSpec,
+} from "./geometry/kscClampsGeometry";
+export { appendKscBuildings } from "./geometry/kscBuildingsGeometry";
+export {
+  KSC_VEHICLE_LANDMARKS,
+  appendKscAnimatedVehicles,
+  appendKscStaticVehicles,
+} from "./geometry/kscVehiclesGeometry";
+export {
   LM_GEOMETRY_CONSTANTS,
   applyDpsGimbalRotation,
   buildLmAscentOccluder,

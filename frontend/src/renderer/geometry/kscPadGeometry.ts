@@ -33,21 +33,34 @@ import {
   type Vec3Mut,
 } from "../math";
 import { PALETTE, withAlpha, type Rgba } from "../palette";
+import { appendKscBuildings } from "./kscBuildingsGeometry";
+import { appendKscStaticVehicles } from "./kscVehiclesGeometry";
 import { addSolidBox, pushWireBox, sphericalCurvatureDropM } from "./primitives";
 
-/** Surrounding Florida sea-level / concrete ground plane elevation below Mobile Launcher deck (m). */
-export const KSC_GROUND_LEVEL_Z_M = -18.0;
+/**
+ * Surrounding Florida sea-level / concrete ground plane elevation below Mobile Launcher deck (m):
+ * `-(7.62 m ML + 6.71 m pedestals + 12.80 m pad hill) = -27.13 m`.
+ */
+export const KSC_GROUND_LEVEL_Z_M = -(
+  SATURN_V_GEOMETRY.pad.mlThicknessM +
+  SATURN_V_GEOMETRY.pad.pedestalHeightM +
+  SATURN_V_GEOMETRY.pad.padHillHeightM
+);
 
 /**
  * Radius of the solid curved Earth sphere-cap depth occluder (m).
- * Inset 36 m beneath `EARTH_RADIUS` so LC-39A ground (`-18 m`), Florida coastline,
- * 72° azimuth corridor, and geographic orbital lat/lon grid chords (`≤ 15 km` / `≤ 0.2°`)
- * remain strictly above the occluder sphere at every midpoint.
+ * Inset 48 m beneath `EARTH_RADIUS` so LC-39A trench floor (`-27.13 m`), Florida coastline,
+ * 72° azimuth corridor, and geographic orbital lat/lon grid chords (`≤ 15 km` / `≤ 0.2°`,
+ * sagitta `≤ 9.7 m`) remain strictly above the occluder sphere at every midpoint.
  */
-export const EARTH_OCCLUDER_RADIUS_M = EARTH_RADIUS - 36.0;
+export const EARTH_OCCLUDER_RADIUS_M = EARTH_RADIUS - 48.0;
 
-/** Radius of the curved Earth geographic latitude/longitude wireframe grid (m). */
-export const EARTH_GRID_RADIUS_M = EARTH_RADIUS - 10.0;
+/**
+ * Radius of the curved Earth geographic latitude/longitude wireframe grid (m).
+ * Sits at `-28.5 m` (below the `-27.13 m` LC-39A trench floor so orbital gridlines never
+ * cut across the pad hill, while staying `> 9.8 m` strictly above `EARTH_OCCLUDER_RADIUS_M`).
+ */
+export const EARTH_GRID_RADIUS_M = EARTH_RADIUS - 28.5;
 
 /** Static GPU-ready KSC LC-39A pad, LUT, crawlerway, coastline & corridor geometry. */
 export interface KscPadGeometry {
@@ -160,21 +173,23 @@ export function buildKscPadGeometry(): KscPadGeometry {
     return cachedKscPadGeo;
   }
 
-  const padBatch = new LineSegmentBatch(4096);
+  const padBatch = new LineSegmentBatch(8192);
   const coastAndCorridorBatch = new LineSegmentBatch(2048);
   const occluder = new SolidMeshBuilder();
 
-  const zDeck = SATURN_V_GEOMETRY.pad.padDeckZ; // 0.0 m
-  const zMlBot = -7.6;
-  const zGround = KSC_GROUND_LEVEL_Z_M; // -18.0 m
+  const pad = SATURN_V_GEOMETRY.pad;
+  const zDeck = pad.padDeckZ; // 0.00 m (Mobile Launcher top deck)
+  const zMlBot = zDeck - pad.mlThicknessM; // -7.62 m (bottom of 25 ft ML steel platform)
+  const zHardstand = zMlBot - pad.pedestalHeightM; // -14.33 m (top of concrete Pad A hill, below 22 ft pedestals)
+  const zGround = KSC_GROUND_LEVEL_Z_M; // -27.13 m (flame trench floor & Merritt Island grade)
 
   // =========================================================================
-  // 1. MOBILE LAUNCHER (ML) STEEL DECK & 4 HOLD-DOWN ARMS (Z = -7.6..0.0 m)
+  // 1. LAYER 1: MOBILE LAUNCHER (ML) STEEL PLATFORM (48.8 x 41.1 x 7.62 m)
   // =========================================================================
-  const mlMinX = -38;
-  const mlMaxX = 14;
-  const mlMinY = -21;
-  const mlMaxY = 21;
+  const mlMinX = -36.0;
+  const mlMaxX = 12.8; // exact 48.8 m (160 ft)
+  const mlMinY = -20.55;
+  const mlMaxY = 20.55; // exact 41.1 m (135 ft)
 
   pushWireBox(
     padBatch,
@@ -185,61 +200,54 @@ export function buildKscPadGeometry(): KscPadGeometry {
     zMlBot,
     zDeck,
     PALETTE.kscMobileLauncher,
-    1.55
+    1.6
   );
-  // Deck perimeter framing & top stiffening beams
-  for (const gx of [-30, -18, -8, 8]) {
+  // 2-story internal ML structural deck level (visible in Chimera Pass 2 X-ray cross-section!)
+  const zMlMid = 0.5 * (zMlBot + zDeck);
+  padBatch.pushPolyline(
+    [
+      [mlMinX, mlMinY, zMlMid],
+      [mlMaxX, mlMinY, zMlMid],
+      [mlMaxX, mlMaxY, zMlMid],
+      [mlMinX, mlMaxY, zMlMid],
+    ],
+    withAlpha(PALETTE.kscMobileLauncher, 0.58),
+    1.0,
+    0,
+    true
+  );
+  // Deck stiffening cross-girders & perimeter ribs
+  for (const gx of [-30, -20, -11, 9]) {
     padBatch.pushSegment([gx, mlMinY, zDeck], [gx, mlMaxY, zDeck], PALETTE.kscConcrete, 1.0);
+    padBatch.pushSegment(
+      [gx, mlMinY, zMlBot],
+      [gx, mlMaxY, zMlBot],
+      withAlpha(PALETTE.kscConcrete, 0.72),
+      0.9
+    );
   }
   for (const gy of [-12, 12]) {
     padBatch.pushSegment([mlMinX, gy, zDeck], [mlMaxX, gy, zDeck], PALETTE.kscConcrete, 1.0);
   }
 
-  // Exhaust blast cutout centered beneath Saturn V F-1 engines
-  const holeR = 7.4;
-  pushWireBox(
-    padBatch,
-    -holeR,
-    holeR,
-    -holeR,
-    holeR,
-    zMlBot,
-    zDeck,
-    PALETTE.kscLutAmber,
-    1.4,
-    0.15
+  // Exact 13.72 x 13.72 m (45 x 45 ft) Exhaust Blast Opening centered beneath 5x F-1 engines
+  const holeR = pad.exhaustOpeningM * 0.5; // 6.86 m
+  pushWireBox(padBatch, -holeR, holeR, -holeR, holeR, zMlBot, zDeck, PALETTE.kscLutAmber, 1.5, 0.2);
+  // Inner exhaust shaft thermal liner ring at mid-depth
+  padBatch.pushPolyline(
+    [
+      [-holeR, -holeR, zMlMid],
+      [holeR, -holeR, zMlMid],
+      [holeR, holeR, zMlMid],
+      [-holeR, holeR, zMlMid],
+    ],
+    withAlpha(PALETTE.kscLutAmber, 0.65),
+    1.05,
+    0.1,
+    true
   );
 
-  // 4 Saturn V Hold-Down Arms gripping S-IC base skirt
-  const holdAngles = [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75];
-  for (const a of holdAngles) {
-    const ca = Math.cos(a);
-    const sa = Math.sin(a);
-    const basePt: Vec3 = [ca * 8.4, sa * 8.4, zDeck];
-    const kneePt: Vec3 = [ca * 7.6, sa * 7.6, zDeck + 3.2];
-    const tipPt: Vec3 = [ca * 5.25, sa * 5.25, zDeck + 2.8];
-    const innerBase: Vec3 = [ca * 6.8, sa * 6.8, zDeck];
-    padBatch.pushPolyline([basePt, kneePt, tipPt], PALETTE.kscLutAmber, 1.7, 0.2, false);
-    padBatch.pushSegment(innerBase, kneePt, PALETTE.kscMobileLauncher, 1.2);
-    padBatch.pushSegment(innerBase, tipPt, PALETTE.kscMobileLauncher, 1.1);
-  }
-
-  // 3 Tail Service Masts (TSMs) on West (-X) edge of exhaust pit
-  for (const ty of [-4.6, 0, 4.6]) {
-    pushWireBox(
-      padBatch,
-      -10.8,
-      -8.4,
-      ty - 0.85,
-      ty + 0.85,
-      zDeck,
-      zDeck + 6.4,
-      PALETTE.kscMobileLauncher,
-      1.15
-    );
-  }
-
-  // Solid matte-void occluder for Mobile Launcher platform (split around exhaust pit!)
+  // Solid matte-void occluder for Mobile Launcher platform (split into 4 boxes around blast shaft!)
   addSolidBox(
     occluder,
     mlMinX + 0.15,
@@ -278,112 +286,267 @@ export function buildKscPadGeometry(): KscPadGeometry {
   );
 
   // =========================================================================
-  // 2. ELEVATED CONCRETE PAD 39A PYRAMID & NORTH-SOUTH FLAME TRENCH
+  // 2. LAYER 2: 6x MOBILE LAUNCHER SUPPORT PEDESTALS (6.71 m / 22 ft TALL)
+  //    Open gap between Z = -14.33 m and -7.62 m exposes the elevated ML
+  //    bridging cleanly across the North-South flame trench in cross-section!
   // =========================================================================
-  const padTopRing: Vec3[] = [
-    [-54, -48, zMlBot],
-    [40, -48, zMlBot],
-    [40, 48, zMlBot],
-    [-54, 48, zMlBot],
+  // 6 mount-mechanism piers: 4 outer corners + 2 trench-flanking piers (clear of X = +/-8.84 m trench)
+  const pedestalCoords: readonly [number, number][] = [
+    [-33.0, -17.2],
+    [-33.0, 17.2],
+    [-11.4, -17.2],
+    [-11.4, 17.2],
+    [10.8, -17.2],
+    [10.8, 17.2],
   ];
-  const padBotRing: Vec3[] = [
-    [-116, -110, zGround],
-    [102, -110, zGround],
-    [102, 110, zGround],
-    [-116, 110, zGround],
-  ];
-  padBatch.pushPolyline(padTopRing, PALETTE.kscConcrete, 1.5, 0, true);
-  padBatch.pushPolyline(padBotRing, PALETTE.kscConcrete, 1.35, 0, true);
-  for (let i = 0; i < 4; i++) {
-    padBatch.pushSegment(padTopRing[i], padBotRing[i], PALETTE.kscConcrete, 1.35);
-    // Clean intermediate slope tier ring
-    const next = (i + 1) % 4;
-    const mid0: Vec3 = [
-      0.5 * (padTopRing[i][0] + padBotRing[i][0]),
-      0.5 * (padTopRing[i][1] + padBotRing[i][1]),
-      0.5 * (zMlBot + zGround),
+  for (const [px, py] of pedestalCoords) {
+    const hwBot = 2.05;
+    const hwTop = 1.42;
+    const botRing: Vec3[] = [
+      [px - hwBot, py - hwBot, zHardstand],
+      [px + hwBot, py - hwBot, zHardstand],
+      [px + hwBot, py + hwBot, zHardstand],
+      [px - hwBot, py + hwBot, zHardstand],
     ];
-    const mid1: Vec3 = [
-      0.5 * (padTopRing[next][0] + padBotRing[next][0]),
-      0.5 * (padTopRing[next][1] + padBotRing[next][1]),
-      0.5 * (zMlBot + zGround),
+    const topRing: Vec3[] = [
+      [px - hwTop, py - hwTop, zMlBot],
+      [px + hwTop, py - hwTop, zMlBot],
+      [px + hwTop, py + hwTop, zMlBot],
+      [px - hwTop, py + hwTop, zMlBot],
     ];
-    padBatch.pushSegment(mid0, mid1, withAlpha(PALETTE.kscConcrete, 0.55), 0.95);
-  }
-  // Solid concrete pyramid occluder split cleanly on East/West sides of the Flame Trench
-  const occWestBot: Vec3[] = [
-    [-115, -109, zGround],
-    [-10, -109, zGround],
-    [-10, 109, zGround],
-    [-115, 109, zGround],
-  ];
-  const occWestTop: Vec3[] = [
-    [-53.5, -47.5, zMlBot - 0.1],
-    [-10, -47.5, zMlBot - 0.1],
-    [-10, 47.5, zMlBot - 0.1],
-    [-53.5, 47.5, zMlBot - 0.1],
-  ];
-  occluder.addClosedPrism(occWestBot, occWestTop);
-
-  const occEastBot: Vec3[] = [
-    [10, -109, zGround],
-    [101, -109, zGround],
-    [101, 109, zGround],
-    [10, 109, zGround],
-  ];
-  const occEastTop: Vec3[] = [
-    [10, -47.5, zMlBot - 0.1],
-    [39.5, -47.5, zMlBot - 0.1],
-    [39.5, 47.5, zMlBot - 0.1],
-    [10, 47.5, zMlBot - 0.1],
-  ];
-  occluder.addClosedPrism(occEastBot, occEastTop);
-
-  // Flame Trench concrete walls (North-South channel) + triangular wedge flame deflector
-  const ftHalfW = 9.5;
-  const ftLen = 104;
-  for (const sx of [-ftHalfW, ftHalfW]) {
-    padBatch.pushSegment([sx, -ftLen, zGround], [sx, ftLen, zGround], PALETTE.kscFlameTrench, 1.35);
-    padBatch.pushSegment([sx, -48, zMlBot], [sx, 48, zMlBot], PALETTE.kscFlameTrench, 1.35);
-    for (const fy of [-48, -24, 0, 24, 48]) {
-      padBatch.pushSegment([sx, fy, zGround], [sx, fy, zMlBot], PALETTE.kscFlameTrench, 1.0);
+    padBatch.pushPolyline(botRing, PALETTE.kscPedestal, 1.35, 0.05, true);
+    padBatch.pushPolyline(topRing, PALETTE.kscPedestal, 1.4, 0.08, true);
+    for (let i = 0; i < 4; i++) {
+      const next = (i + 1) % 4;
+      padBatch.pushSegment(botRing[i], topRing[i], PALETTE.kscPedestal, 1.35, 0.05);
+      // Cross-bracing on tapered steel mount-mechanism faces
+      padBatch.pushSegment(botRing[i], topRing[next], withAlpha(PALETTE.kscPedestal, 0.55), 0.85);
     }
-  }
-  // Wedge flame deflector directly beneath Saturn V F-1 blast pit
-  const defApexL: Vec3 = [-7.5, 0, zMlBot + 0.2];
-  const defApexR: Vec3 = [7.5, 0, zMlBot + 0.2];
-  padBatch.pushSegment(defApexL, defApexR, PALETTE.kscLutAmber, 1.5, 0.18);
-  for (const sy of [-15, 15]) {
-    padBatch.pushSegment([-7.5, sy, zGround], [7.5, sy, zGround], PALETTE.kscFlameTrench, 1.2);
-    padBatch.pushSegment(defApexL, [-7.5, sy, zGround], PALETTE.kscFlameTrench, 1.15);
-    padBatch.pushSegment(defApexR, [7.5, sy, zGround], PALETTE.kscFlameTrench, 1.15);
-  }
-
-  // 4 Pad perimeter lightning/camera masts
-  for (const [mx, my] of [
-    [-108, -104],
-    [96, -104],
-    [96, 104],
-    [-108, 104],
-  ] as const) {
-    padBatch.pushSegment([mx, my, zGround], [mx, my, zGround + 34], PALETTE.kscConcrete, 1.2);
-    padBatch.pushCircle(
-      [mx, my, zGround + 34],
-      [1, 0, 0],
-      [0, 1, 0],
-      1.2,
-      8,
+    // Upper hydraulic jacking collar ring right beneath the ML bottom girder
+    padBatch.pushPolyline(
+      [
+        [px - hwTop - 0.35, py - hwTop - 0.35, zMlBot - 0.85],
+        [px + hwTop + 0.35, py - hwTop - 0.35, zMlBot - 0.85],
+        [px + hwTop + 0.35, py + hwTop + 0.35, zMlBot - 0.85],
+        [px - hwTop - 0.35, py + hwTop + 0.35, zMlBot - 0.85],
+      ],
       PALETTE.kscLutAmber,
-      1.1,
-      0.25
+      1.15,
+      0.1,
+      true
+    );
+    occluder.addClosedPrism(
+      botRing.map(([x, y, z]) => [x * 0.99 + px * 0.01, y * 0.99 + py * 0.01, z + 0.1] as Vec3),
+      topRing.map(([x, y, z]) => [x * 0.99 + px * 0.01, y * 0.99 + py * 0.01, z - 0.1] as Vec3)
+    );
+  }
+  // 4 Secondary Extensible Stabilizer Columns beneath ML corners
+  for (const [sx, sy] of [
+    [-22.0, -18.5],
+    [-22.0, 18.5],
+    [-11.4, -7.8],
+    [-11.4, 7.8],
+  ] as const) {
+    padBatch.pushSegment(
+      [sx, sy, zHardstand],
+      [sx, sy, zMlBot],
+      withAlpha(PALETTE.kscPedestal, 0.8),
+      1.15
     );
   }
 
   // =========================================================================
-  // 3. ICONIC 120 m RED/AMBER LAUNCH UMBILICAL TOWER (LUT) AT [-24, 0, 0]
+  // 3. LAYER 3: ELEVATED CONCRETE PAD 39A ARTIFICIAL HILL, 5% CRAWLERWAY RAMP,
+  //    EXACT 17.68 m NORTH-SOUTH FLAME TRENCH & INVERTED-V WEDGE DEFLECTOR
   // =========================================================================
-  const [lutX, lutY, lutZ0] = SATURN_V_GEOMETRY.pad.lutOffsetEnuM;
-  const lutH = SATURN_V_GEOMETRY.pad.lutHeightM; // 120 m
+  const padTopRing: Vec3[] = [
+    [-62, -55, zHardstand],
+    [50, -55, zHardstand],
+    [50, 55, zHardstand],
+    [-62, 55, zHardstand],
+  ];
+  const padBotRing: Vec3[] = [
+    [-124, -118, zGround],
+    [112, -118, zGround],
+    [112, 118, zGround],
+    [-124, 118, zGround],
+  ];
+  padBatch.pushPolyline(padTopRing, PALETTE.kscConcrete, 1.55, 0, true);
+  padBatch.pushPolyline(padBotRing, PALETTE.kscConcrete, 1.35, 0, true);
+  for (let i = 0; i < 4; i++) {
+    padBatch.pushSegment(padTopRing[i], padBotRing[i], PALETTE.kscConcrete, 1.35);
+    // Intermediate sloped concrete retaining terrace ring
+    const next = (i + 1) % 4;
+    const mid0: Vec3 = [
+      0.5 * (padTopRing[i][0] + padBotRing[i][0]),
+      0.5 * (padTopRing[i][1] + padBotRing[i][1]),
+      0.5 * (zHardstand + zGround),
+    ];
+    const mid1: Vec3 = [
+      0.5 * (padTopRing[next][0] + padBotRing[next][0]),
+      0.5 * (padTopRing[next][1] + padBotRing[next][1]),
+      0.5 * (zHardstand + zGround),
+    ];
+    padBatch.pushSegment(mid0, mid1, withAlpha(PALETTE.kscConcrete, 0.58), 0.95);
+  }
+  // Authentic 5% Grade West Crawlerway Ramp climbing from grade (-27.13 m) up to hardstand (-14.33 m)
+  const rampMinX = -192;
+  const rampMaxX = -62;
+  for (const ry of [-20.5, -7.6, 7.6, 20.5]) {
+    padBatch.pushSegment(
+      [rampMinX, ry, zGround + 0.3],
+      [rampMaxX, ry, zHardstand + 0.15],
+      PALETTE.kscCrawlerway,
+      1.3
+    );
+  }
+  for (const f of [0.25, 0.5, 0.75]) {
+    const rx = rampMinX + (rampMaxX - rampMinX) * f;
+    const rz = zGround + (zHardstand - zGround) * f + 0.2;
+    padBatch.pushSegment(
+      [rx, -20.5, rz],
+      [rx, 20.5, rz],
+      withAlpha(PALETTE.kscConcrete, 0.52),
+      0.85
+    );
+  }
+
+  // Exact 17.68 m (58 ft) wide North-South Flame Trench cutting completely through the hill!
+  const ftHalfW = pad.flameTrenchWidthM * 0.5; // 8.84 m
+  const ftHalfLen = 68.5; // 137 m (450 ft) total trench wall length
+  const ftApronLen = 118; // paved flame-trench apron extending out to pad base
+
+  // Solid concrete hill occluders split cleanly on East/West sides of the 17.68 m Flame Trench
+  const occWestBot: Vec3[] = [
+    [-123, -117, zGround],
+    [-ftHalfW - 0.15, -117, zGround],
+    [-ftHalfW - 0.15, 117, zGround],
+    [-123, 117, zGround],
+  ];
+  const occWestTop: Vec3[] = [
+    [-61.5, -54.5, zHardstand - 0.12],
+    [-ftHalfW - 0.15, -54.5, zHardstand - 0.12],
+    [-ftHalfW - 0.15, 54.5, zHardstand - 0.12],
+    [-61.5, 54.5, zHardstand - 0.12],
+  ];
+  occluder.addClosedPrism(occWestBot, occWestTop);
+
+  const occEastBot: Vec3[] = [
+    [ftHalfW + 0.15, -117, zGround],
+    [111, -117, zGround],
+    [111, 117, zGround],
+    [ftHalfW + 0.15, 117, zGround],
+  ];
+  const occEastTop: Vec3[] = [
+    [ftHalfW + 0.15, -54.5, zHardstand - 0.12],
+    [49.5, -54.5, zHardstand - 0.12],
+    [49.5, 54.5, zHardstand - 0.12],
+    [ftHalfW + 0.15, 54.5, zHardstand - 0.12],
+  ];
+  occluder.addClosedPrism(occEastBot, occEastTop);
+
+  // Flame Trench concrete walls, floor expansion joints & vertical structural pilasters
+  for (const sx of [-ftHalfW, ftHalfW]) {
+    padBatch.pushSegment(
+      [sx, -ftApronLen, zGround],
+      [sx, ftApronLen, zGround],
+      PALETTE.kscFlameTrench,
+      1.4
+    );
+    padBatch.pushSegment([sx, -55, zHardstand], [sx, 55, zHardstand], PALETTE.kscConcrete, 1.45);
+    // Sloped trench wing-walls descending from +/-55 m to +/-ftHalfLen
+    padBatch.pushSegment(
+      [sx, -55, zHardstand],
+      [sx, -ftHalfLen, zGround],
+      PALETTE.kscFlameTrench,
+      1.3
+    );
+    padBatch.pushSegment(
+      [sx, 55, zHardstand],
+      [sx, ftHalfLen, zGround],
+      PALETTE.kscFlameTrench,
+      1.3
+    );
+    for (const fy of [-55, -36, -18, 0, 18, 36, 55]) {
+      padBatch.pushSegment([sx, fy, zGround], [sx, fy, zHardstand], PALETTE.kscFlameTrench, 1.05);
+    }
+  }
+  // Trench floor cross-ribs (emphasizes trench depth in cross-section)
+  for (const fy of [-68, -44, -22, 22, 44, 68]) {
+    padBatch.pushSegment(
+      [-ftHalfW, fy, zGround + 0.08],
+      [ftHalfW, fy, zGround + 0.08],
+      withAlpha(PALETTE.kscFlameTrench, 0.72),
+      0.95
+    );
+  }
+
+  // Rail-Mounted 45-deg Inverted-V Wedge Flame Deflector directly beneath exhaust opening
+  const defHalfX = 7.6; // 15.2 m wide
+  const defHalfY = 11.45; // 22.9 m long
+  const defApexZ = zGround + 11.6; // -15.53 m (1.2 m below hardstand lip, directly splitting F-1 jet!)
+  const defApexL: Vec3 = [-defHalfX, 0, defApexZ];
+  const defApexR: Vec3 = [defHalfX, 0, defApexZ];
+  padBatch.pushSegment(defApexL, defApexR, PALETTE.kscDeflectorRidge, 1.85, 0.3);
+  for (const sy of [-defHalfY, defHalfY]) {
+    padBatch.pushSegment(
+      [-defHalfX, sy, zGround],
+      [defHalfX, sy, zGround],
+      PALETTE.kscFlameTrench,
+      1.35
+    );
+    padBatch.pushSegment(defApexL, [-defHalfX, sy, zGround], PALETTE.kscDeflectorRidge, 1.35, 0.12);
+    padBatch.pushSegment(defApexR, [defHalfX, sy, zGround], PALETTE.kscDeflectorRidge, 1.35, 0.12);
+    // Mid-slope horizontal heat-shield plate seam
+    padBatch.pushSegment(
+      [-defHalfX, sy * 0.5, 0.5 * (defApexZ + zGround)],
+      [defHalfX, sy * 0.5, 0.5 * (defApexZ + zGround)],
+      withAlpha(PALETTE.kscDeflectorRidge, 0.65),
+      1.0
+    );
+  }
+  // 3 Interior transverse refractory deflector truss ribs
+  for (const rx of [-3.8, 0, 3.8]) {
+    padBatch.pushPolyline(
+      [
+        [rx, -defHalfY, zGround],
+        [rx, 0, defApexZ],
+        [rx, defHalfY, zGround],
+      ],
+      withAlpha(PALETTE.kscDeflectorRidge, 0.8),
+      1.15,
+      0.1,
+      false
+    );
+  }
+  // Twin flame-deflector transport rail tracks running South out of trench
+  for (const railX of [-6.2, 6.2]) {
+    padBatch.pushSegment(
+      [railX, -ftApronLen, zGround + 0.15],
+      [railX, defHalfY, zGround + 0.15],
+      withAlpha(PALETTE.kscMobileLauncher, 0.62),
+      0.95
+    );
+  }
+  // Solid triangular-prism occluder for the inverted-V wedge deflector (occludes back-face fire!)
+  const w0 = occluder.addVertex(-defHalfX + 0.15, -defHalfY + 0.2, zGround + 0.1);
+  const w1 = occluder.addVertex(defHalfX - 0.15, -defHalfY + 0.2, zGround + 0.1);
+  const w2 = occluder.addVertex(defHalfX - 0.15, defHalfY - 0.2, zGround + 0.1);
+  const w3 = occluder.addVertex(-defHalfX + 0.15, defHalfY - 0.2, zGround + 0.1);
+  const waL = occluder.addVertex(-defHalfX + 0.15, 0, defApexZ - 0.12);
+  const waR = occluder.addVertex(defHalfX - 0.15, 0, defApexZ - 0.12);
+  occluder.addQuad(w0, w1, waR, waL); // South 45-deg face
+  occluder.addQuad(w2, w3, waL, waR); // North 45-deg face
+  occluder.addTriangle(w0, waL, w3); // West triangular endcap
+  occluder.addTriangle(w1, w2, waR); // East triangular endcap
+  occluder.addQuad(w0, w3, w2, w1); // Base resting on trench floor
+
+  // =========================================================================
+  // 4. ICONIC 120 m RED/AMBER LAUNCH UMBILICAL TOWER (LUT) AT [-24, 0, 0]
+  //    (Moving 9x swing arms, 4x hold-down arms & 3x TSMs live in kscClampsGeometry.ts!)
+  // =========================================================================
+  const [lutX, lutY, lutZ0] = pad.lutOffsetEnuM;
+  const lutH = pad.lutHeightM; // 120 m
   const bays = 17;
   const bayH = lutH / bays;
 
@@ -431,7 +594,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
     prevLutRing = curRing;
   }
 
-  // Central elevator shaft inside LUT (wireframe + subtle solid core occluder)
+  // Central dual-elevator shaft inside LUT (wireframe + solid core occluder)
   pushWireBox(
     padBatch,
     lutX - 2.1,
@@ -453,7 +616,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
     lutZ0 + lutH - 2.2
   );
 
-  // Iconic Hammerhead Crane atop the 120 m LUT
+  // Iconic 25-Ton Hammerhead Crane atop the 120 m LUT
   const craneZ0 = lutZ0 + lutH;
   const craneZ1 = craneZ0 + 6.5;
   pushWireBox(
@@ -468,7 +631,7 @@ export function buildKscPadGeometry(): KscPadGeometry {
     1.5,
     0.15
   );
-  // Boom reaching East toward Saturn V + counterweight tail to West
+  // Boom reaching East toward Saturn V + counterweight tail to West + hoist pendant cable
   padBatch.pushSegment(
     [lutX - 10, lutY, craneZ0 + 2.5],
     [lutX + 18, lutY, craneZ0 + 2.5],
@@ -490,109 +653,34 @@ export function buildKscPadGeometry(): KscPadGeometry {
     1.35,
     0.12
   );
+  padBatch.pushSegment(
+    [lutX + 14, lutY, craneZ0 + 2.5],
+    [lutX + 14, lutY, craneZ0 - 9.0],
+    withAlpha(PALETTE.kscLutAmber, 0.72),
+    0.9
+  );
 
-  // 9 Umbilical / Service Swing Arms reaching East (+X) from LUT to Saturn V stack
-  const swingArms: readonly { z: number; tipX: number; isWhiteRoom?: boolean }[] = [
-    { z: 14.0, tipX: -5.4 },
-    { z: 24.0, tipX: -5.4 },
-    { z: 34.0, tipX: -5.4 },
-    { z: 44.5, tipX: -5.4 }, // S-IC / S-II interstage
-    { z: 56.0, tipX: -5.4 }, // S-II mid
-    { z: 68.0, tipX: -5.2 }, // S-II / S-IVB interstage
-    { z: 78.0, tipX: -3.6 }, // S-IVB tank
-    { z: 85.2, tipX: -3.5 }, // Instrument Unit umbilical arm!
-    { z: 97.5, tipX: -2.25, isWhiteRoom: true }, // Apollo Crew Access White Room Arm #9!
-  ];
-
-  for (const arm of swingArms) {
-    const startX = lutX + lutHalfWidthAt(arm.z);
-    const armCol = arm.isWhiteRoom ? PALETTE.kscWhiteRoom : PALETTE.kscLutAmber;
-    const armGlow = arm.isWhiteRoom ? 0.35 : 0.1;
-    const armW = arm.isWhiteRoom ? 1.55 : 1.25;
-    const halfY = arm.isWhiteRoom ? 1.15 : 0.72;
-    const hZ = arm.isWhiteRoom ? 2.4 : 1.35;
-
-    // Truss boom from LUT East face to Saturn V service interface
+  // Apollo Crew Emergency High-Speed Slidewire Cables (Level 320 ft -> Slidewire Bunker at [-350, -62])
+  const swStartX = lutX - lutHalfWidthAt(97.5);
+  const swEndX = -350;
+  const swEndZ = earthCurvatureDropM(swEndX, -62) + zGround + 9.2;
+  for (const syOff of [-3.5, 0, 3.5]) {
     padBatch.pushSegment(
-      [startX, lutY - halfY, arm.z],
-      [arm.tipX, lutY - halfY, arm.z],
-      armCol,
-      armW,
-      armGlow
+      [swStartX, lutY + syOff * 0.6, 97.5],
+      [swEndX, -62 + syOff, swEndZ],
+      withAlpha(PALETTE.kscLutAmber, 0.42),
+      0.85
     );
-    padBatch.pushSegment(
-      [startX, lutY + halfY, arm.z],
-      [arm.tipX, lutY + halfY, arm.z],
-      armCol,
-      armW,
-      armGlow
-    );
-    padBatch.pushSegment(
-      [startX, lutY - halfY, arm.z + hZ],
-      [arm.tipX, lutY - halfY, arm.z + hZ],
-      armCol,
-      armW * 0.85,
-      armGlow
-    );
-    padBatch.pushSegment(
-      [startX, lutY + halfY, arm.z + hZ],
-      [arm.tipX, lutY + halfY, arm.z + hZ],
-      armCol,
-      armW * 0.85,
-      armGlow
-    );
-    // End connector collar & mid-span vertical truss stanchions
-    const midX = 0.5 * (startX + arm.tipX);
-    for (const sx of [midX, arm.tipX]) {
-      padBatch.pushSegment(
-        [sx, lutY - halfY, arm.z],
-        [sx, lutY - halfY, arm.z + hZ],
-        armCol,
-        armW * 0.8,
-        armGlow
-      );
-      padBatch.pushSegment(
-        [sx, lutY + halfY, arm.z],
-        [sx, lutY + halfY, arm.z + hZ],
-        armCol,
-        armW * 0.8,
-        armGlow
-      );
-      padBatch.pushSegment(
-        [sx, lutY - halfY, arm.z],
-        [sx, lutY + halfY, arm.z],
-        armCol,
-        armW * 0.8,
-        armGlow
-      );
-      padBatch.pushSegment(
-        [sx, lutY - halfY, arm.z + hZ],
-        [sx, lutY + halfY, arm.z + hZ],
-        armCol,
-        armW * 0.8,
-        armGlow
-      );
-    }
-
-    // Apollo White Room enclosed crew cabin box right beside the Command Module hatch
-    if (arm.isWhiteRoom) {
-      pushWireBox(
-        padBatch,
-        arm.tipX - 3.6,
-        arm.tipX + 0.15,
-        lutY - 1.45,
-        lutY + 1.45,
-        arm.z - 0.15,
-        arm.z + 2.85,
-        PALETTE.kscWhiteRoom,
-        1.65,
-        0.42
-      );
-    }
   }
 
   // =========================================================================
-  // 4. CRAWLERWAY LEADING WEST + VAB DISTANT SILHOUETTE + VIEWING STAND
+  // 5. 1969 APOLLO 11 KSC BUILDINGS, PROPELLANT FARMS, CRAWLERWAY & VEHICLES
+  // =========================================================================
+  appendKscBuildings(padBatch, occluder, zGround);
+  appendKscStaticVehicles(padBatch, occluder, zGround);
+
+  // =========================================================================
+  // 6. CAPE CANAVERAL / FLORIDA ATLANTIC COASTLINE CONTOURS
   // =========================================================================
   const pushEarthLine = (
     target: LineSegmentBatch,
@@ -622,50 +710,6 @@ export function buildKscPadGeometry(): KscPadGeometry {
     }
     target.pushPolyline(pts, color, widthPx, glowWeight, false);
   };
-
-  // Twin crawlerway gravel lanes heading West from pad ramp toward VAB
-  const cwXStops = [-116, -240, -500, -900, -1500, -2400, -3600, -4900];
-  for (const laneY of [-19, -7, 7, 19]) {
-    const lanePts = cwXStops.map((x) => {
-      // Authentic gentle curve southward near the VAB turn
-      const bendY = x < -2400 ? ((x + 2400) / -2500) * -950 : 0;
-      return [x, laneY + bendY] as const;
-    });
-    pushEarthLine(padBatch, lanePts, PALETTE.kscCrawlerway, 1.2, 0, 0.35);
-  }
-  // Distant iconic Vehicle Assembly Building (VAB) wireframe block (~5 km WSW of LC-39A)
-  const vabX = -5150;
-  const vabY = -1020;
-  const vabZ0 = earthCurvatureDropM(vabX, vabY) + zGround;
-  pushWireBox(
-    padBatch,
-    vabX - 80,
-    vabX + 80,
-    vabY - 79,
-    vabY + 79,
-    vabZ0,
-    vabZ0 + 160,
-    PALETTE.kscConcrete,
-    1.35
-  );
-
-  // LC-39A Press / Spectator Viewing Berm marker (~340 m SW of pad)
-  const viewX = -240;
-  const viewY = -240;
-  const viewZ = earthCurvatureDropM(viewX, viewY) + zGround;
-  padBatch.pushCircle(
-    [viewX, viewY, viewZ + 0.5],
-    [1, 0, 0],
-    [0, 1, 0],
-    14,
-    16,
-    PALETTE.kscConcrete,
-    1.0
-  );
-
-  // =========================================================================
-  // 5. CAPE CANAVERAL / FLORIDA ATLANTIC COASTLINE CONTOURS
-  // =========================================================================
   // Atlantic Ocean shoreline (Playalinda Beach just +650 m E of LC-39A, curving
   // around Cape Canaveral to the SE, running down Florida East Coast & North toward Daytona)
   const atlanticCoastKm: readonly (readonly [number, number])[] = [

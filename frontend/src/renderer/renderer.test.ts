@@ -121,6 +121,7 @@ import {
 } from "./geometry/primitives";
 import {
   EARTH_OCCLUDER_RADIUS_M,
+  KSC_GROUND_LEVEL_Z_M,
   appendEarthAtmosphericHorizonAndBands,
   buildEarthOrbitalShell,
   buildKscPadGeometry,
@@ -129,6 +130,12 @@ import {
   earthOrbitalShellKeysEqual,
   evaluateEarthAltitudeM,
 } from "./geometry/kscPadGeometry";
+import {
+  APOLLO11_LUT_SWING_ARMS,
+  buildKscArticulatedClamps,
+  computeKscArticulatedPadState,
+} from "./geometry/kscClampsGeometry";
+import { appendKscAnimatedVehicles } from "./geometry/kscVehiclesGeometry";
 import {
   LM_GEOMETRY_CONSTANTS,
   buildLmAscentOccluder,
@@ -1802,6 +1809,89 @@ describe("KSC Launch Complex 39A pad, 120 m LUT & Curved Earth Horizon geometry"
 
     assertBatchMidpointsAboveOccluder(pad.coastAndCorridorBatch, pad.originEnuM);
     assertBatchMidpointsAboveOccluder(shell.gridBatch, shell.originEnuM);
+    // All 1969 KSC pad structures, vehicles & Ring 1-3 buildings stay strictly above Earth occluder
+    assertBatchMidpointsAboveOccluder(pad.padBatch, pad.originEnuM);
+  });
+
+  it("models exact 3-layer LC-39A dimensions, articulated clamps/swing arms, 1969 KSC vehicles/buildings & bilateral fire blowback", () => {
+    const padSpec = SATURN_V_GEOMETRY.pad;
+    expect(padSpec.holdDownArmHeightM).toBeCloseTo(3.35, 2);
+    expect(padSpec.mlThicknessM).toBeCloseTo(7.62, 2);
+    expect(padSpec.pedestalHeightM).toBeCloseTo(6.71, 2);
+    expect(padSpec.exhaustOpeningM).toBeCloseTo(13.72, 2);
+    expect(padSpec.flameTrenchWidthM).toBeCloseTo(17.68, 2);
+    expect(KSC_GROUND_LEVEL_Z_M).toBeCloseTo(-27.13, 2);
+
+    const pad = buildKscPadGeometry();
+    // Rich 1969 KSC launch complex (3-layer pad + LUT + Ring 1-3 buildings + Crawler/MSS/M113/trucks)
+    expect(pad.padBatch.segmentCount).toBeGreaterThan(2_000);
+    expect(pad.occluderMesh.indices.length / 3).toBeGreaterThan(200);
+    const bounds = getBatchZBounds(pad.padBatch);
+    expect(bounds.minZ).toBeLessThanOrEqual(KSC_GROUND_LEVEL_Z_M + 0.5);
+    expect(bounds.maxZ).toBeGreaterThanOrEqual(padSpec.lutHeightM + 6);
+
+    // Verify articulated clamps, 3x TSMs & 9x LUT swing arms lock on pad and retract monotonically at liftoff
+    const padSnapLocked = makeMockLaunchSnapshot({
+      positionEnuM: [0, 0, 32.3],
+      engineThrustN: 0,
+    });
+    const lockedWithHold: ObservatorySnapshot = {
+      ...padSnapLocked,
+      vehicle: {
+        ...padSnapLocked.vehicle,
+        mass: { ...padSnapLocked.vehicle.mass, cgBodyM: [0, 0, 32.3] },
+      },
+      launch: { ...padSnapLocked.launch!, holdDownReleased: false },
+    };
+    const liftoffSnap: ObservatorySnapshot = {
+      ...lockedWithHold,
+      vehicle: { ...lockedWithHold.vehicle, positionEnuM: [0, 0, 62.3] },
+      launch: { ...lockedWithHold.launch!, holdDownReleased: true, engineThrustN: 33_850_000 },
+    };
+
+    const stLocked = computeKscArticulatedPadState(lockedWithHold, 1_000);
+    const stLiftoff = computeKscArticulatedPadState(liftoffSnap, 4_000);
+    expect(stLocked.holdDownRetractFrac).toBe(0);
+    expect(stLocked.tsmRetractFrac).toBe(0);
+    expect(stLocked.swingArmRetractFrac).toBe(0);
+    expect(stLiftoff.holdDownRetractFrac).toBeCloseTo(1, 2);
+    expect(stLiftoff.tsmRetractFrac).toBeCloseTo(1, 2);
+    expect(stLiftoff.swingArmRetractFrac).toBeGreaterThan(0.95);
+    expect(stLiftoff.whiteRoomRetractFrac).toBeCloseTo(1, 2);
+    expect(APOLLO11_LUT_SWING_ARMS.length).toBe(9);
+    expect(APOLLO11_LUT_SWING_ARMS[8].z).toBeCloseTo(97.5, 1);
+
+    const clampsLockedBatch = new LineSegmentBatch(2048);
+    buildKscArticulatedClamps(clampsLockedBatch, stLocked);
+    expect(clampsLockedBatch.segmentCount).toBeGreaterThan(300);
+    assertAllFinite(clampsLockedBatch.getDataView());
+
+    // Animated vehicles (patrol truck, tracking dish, LH2 flare, beacons) move cleanly over time
+    const animT0 = new LineSegmentBatch(1024);
+    const animT1 = new LineSegmentBatch(1024);
+    appendKscAnimatedVehicles(animT0, 1_000, [0, 0, 32.3], KSC_GROUND_LEVEL_Z_M);
+    appendKscAnimatedVehicles(animT1, 6_000, [0, 0, 90.0], KSC_GROUND_LEVEL_Z_M);
+    expect(animT0.segmentCount).toBeGreaterThan(60);
+    expect(animT1.segmentCount).toBe(animT0.segmentCount);
+    assertAllFinite(animT0.getDataView());
+    assertAllFinite(animT1.getDataView());
+    // Confirm patrol truck / tracking dish vertices actually moved between timestamps
+    const v0 = animT0.getDataView();
+    const v1 = animT1.getDataView();
+    let maxDelta = 0;
+    for (let i = 0; i < v0.length; i++) {
+      maxDelta = Math.max(maxDelta, Math.abs(v1[i] - v0[i]));
+    }
+    expect(maxDelta).toBeGreaterThan(1.0);
+
+    // 3-layer ignition fire blowback fires immediately at T+0 (baseAltAglM = 0)
+    const blowWorld = new LineSegmentBatch(512);
+    const blowPlume = new LineSegmentBatch(512);
+    pushKscFlameTrenchBillows(blowWorld, blowPlume, 0, 33_850_000, [-240, -240, 0], 3_200);
+    expect(blowPlume.segmentCount).toBeGreaterThan(30);
+    expect(blowWorld.segmentCount).toBeGreaterThan(80);
+    assertAllFinite(blowWorld.getDataView());
+    assertAllFinite(blowPlume.getDataView());
   });
 });
 
@@ -2032,7 +2122,7 @@ describe("CameraStageProfile registry & dynamic near/far scaling", () => {
     const upDownrange = launchProfile.evaluateLocalUp([1_000_000, 0, 0]);
     expect(upDownrange[0]).toBeGreaterThan(0.1);
     const clampedPos = launchProfile.clampAboveSurface([0, 0, -500], 3.0, TRANQUILITY_TERRAIN_META);
-    expect(clampedPos[2]).toBeGreaterThanOrEqual(-15.5);
+    expect(clampedPos[2]).toBeGreaterThanOrEqual(KSC_GROUND_LEVEL_Z_M + 2.5);
   });
 });
 
@@ -3339,10 +3429,10 @@ describe("Continuous Mission Phase 2 — Folded LM Gear, SLA Stowage, Undocking/
       drawLists
     );
 
-    // Pass 1 keeps opaque SLA occluder; Pass 2 includes KSC + Saturn V + stowed LM-5 inside SLA
+    // Pass 1 keeps opaque SLA occluder; Pass 2 includes KSC pad + articulated clamps + Saturn V + stowed LM-5
     expect(drawLists.occluderCount).toBe(3);
-    expect(drawLists.xrayLineCount).toBe(3);
-    const stowedSlot = drawLists.xrayLines[2];
+    expect(drawLists.xrayLineCount).toBe(4);
+    const stowedSlot = drawLists.xrayLines[3];
     expect(stowedSlot.buffer?.segmentCount).toBeGreaterThan(350);
     expect(stowedSlot.colorOverride).toEqual(XRAY_RGB.stowedLm);
     expect(stowedSlot.alphaScale).toBeGreaterThan(0.4);

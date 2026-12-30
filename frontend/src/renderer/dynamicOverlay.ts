@@ -465,8 +465,14 @@ export function pushLunarSurfaceInteractionFx(
 }
 
 /**
- * Emit KSC LC-39A North-South flame-trench exhaust tongues & rising steam billows
- * while Saturn V is below 120 m AGL with Stage 1 F-1 engines firing (zero allocations).
+ * Emit KSC LC-39A 3-layer flame-trench fire blowback & rising deluge steam billows
+ * while Saturn V is below 120 m AGL with Stage 1 F-1 engines firing (zero allocations):
+ *   1. White-hot vertical F-1 blast column plunging through the 13.72 m ML exhaust opening
+ *      and open 6.71 m pedestal gap onto the inverted-V flame deflector apex
+ *   2. Bilateral 45-deg deflector impingement fire fan splitting exhaust North & South
+ *   3. Supersonic incandescent fire blowback tongues roaring along the 17.68 m trench walls
+ *      and erupting upward out of BOTH North (+Y) & South (-Y) trench portals
+ *   4. Expanding white/amber deluge steam billows + ML blast-pit rim blowback sparks
  */
 export function pushKscFlameTrenchBillows(
   batch: LineSegmentBatch,
@@ -494,69 +500,134 @@ export function pushKscFlameTrenchBillows(
     return;
   }
 
-  const trenchFloorZ = KSC_GROUND_LEVEL_Z_M + 1.4; // -16.6 m
+  const trenchFloorZ = KSC_GROUND_LEVEL_Z_M + 1.2; // -25.93 m (just above -27.13 m trench floor)
+  const deflectorApexZ = KSC_GROUND_LEVEL_Z_M + 11.6; // -15.53 m
   const trenchRelX = -cameraPosEnuM[0];
   const trenchRelY = -cameraPosEnuM[1];
   const trenchRelZ = trenchFloorZ - cameraPosEnuM[2];
+  const apexRelZ = deflectorApexZ - cameraPosEnuM[2];
+  const deckRelZ = -cameraPosEnuM[2];
 
-  // Burst out BOTH North (+Y) and South (-Y) portals of the LC-39A Flame Trench
+  // 0. Vertical white-hot F-1 blast column plunging through ML pit & 6.71 m pedestal gap onto apex
+  const colIntensity = clamp(intensity * (1 - Math.max(0, vehicleAltAglM) / 65), 0, 1);
+  if (colIntensity > 0.04) {
+    for (let s = 0; s < 6; s++) {
+      const ang = (s / 6) * Math.PI * 2 + timeSec * 4.2;
+      const rTop = 1.4 + 2.6 * ((s % 2) + 0.4);
+      const rBot = rTop * 1.45;
+      _fxP0[0] = trenchRelX + Math.cos(ang) * rTop;
+      _fxP0[1] = trenchRelY + Math.sin(ang) * rTop;
+      _fxP0[2] = deckRelZ + Math.min(vehicleAltAglM, 4.0);
+
+      _fxP1[0] = trenchRelX + Math.cos(ang + 0.15) * rBot;
+      _fxP1[1] = trenchRelY + Math.sin(ang + 0.15) * rBot;
+      _fxP1[2] = apexRelZ + 0.4;
+
+      _fxCol0[0] = 1.0;
+      _fxCol0[1] = 0.92;
+      _fxCol0[2] = 0.72;
+      _fxCol0[3] = clamp(colIntensity * 0.92, 0.1, 0.96);
+
+      plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol0, 2.5, 0.92 * colIntensity);
+    }
+    // Blast-pit rim incandescent blowback curls around ML deck opening & hold-down shields
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2 + timeSec * 1.8;
+      const phase = (timeSec * 3.4 + k * 0.19) % 1;
+      const r0 = 5.8;
+      const r1 = 7.4 + phase * 6.5 * colIntensity;
+      _fxP0[0] = trenchRelX + Math.cos(a) * r0;
+      _fxP0[1] = trenchRelY + Math.sin(a) * r0;
+      _fxP0[2] = deckRelZ - 0.8;
+      _fxP1[0] = trenchRelX + Math.cos(a) * r1;
+      _fxP1[1] = trenchRelY + Math.sin(a) * r1;
+      _fxP1[2] = deckRelZ + 1.4 + phase * 4.2 * colIntensity;
+
+      const f = Math.sin(phase * Math.PI) * colIntensity;
+      _fxCol0[0] = 1.0;
+      _fxCol0[1] = 0.72;
+      _fxCol0[2] = 0.32;
+      _fxCol0[3] = clamp(f * 0.75, 0.05, 0.82);
+      plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol0, 1.85, 0.65 * f);
+    }
+  }
+
+  // Burst out BOTH North (+Y) and South (-Y) portals of the 17.68 m LC-39A Flame Trench
   for (let dirSign = -1; dirSign <= 1; dirSign += 2) {
-    // 1. Incandescent F-1 flame-trench exhaust tongues rushing along the trench walls
-    for (let lane = -2; lane <= 2; lane++) {
-      const cycle = (timeSec * 2.1 + (lane + 2) * 0.21 + (dirSign > 0 ? 0.37 : 0)) % 1;
-      const lateralX = lane * 2.8 + Math.sin(timeSec * 7.5 + lane * 2.3) * 0.9;
-      const y0 = dirSign * (10 + cycle * 26);
-      const y1 = dirSign * (34 + cycle * 58);
-      const y2 = dirSign * (64 + cycle * 92);
-      const z0 = trenchRelZ + 1.8;
-      const z1 = trenchRelZ + 3.2 + cycle * 5.0;
-      const z2 = trenchRelZ + 7.0 + cycle * 19.0 * intensity;
+    // 1. Bilateral 45-deg wedge deflector impingement streaks + supersonic trench fire blowback
+    for (let lane = -3; lane <= 3; lane++) {
+      const cycle = (timeSec * 2.35 + (lane + 3) * 0.17 + (dirSign > 0 ? 0.37 : 0)) % 1;
+      const lateralX = lane * 2.15 + Math.sin(timeSec * 8.2 + lane * 2.1) * 0.75;
+
+      // Impingement sweep sliding down the 45-deg wedge face (Y = 0 -> +/-12 m, Z = apex -> floor)
+      if (colIntensity > 0.04) {
+        _fxP0[0] = trenchRelX + lateralX * 0.85;
+        _fxP0[1] = trenchRelY + dirSign * 0.8;
+        _fxP0[2] = apexRelZ + 0.25;
+        _fxP1[0] = trenchRelX + lateralX;
+        _fxP1[1] = trenchRelY + dirSign * 12.2;
+        _fxP1[2] = trenchRelZ + 0.8;
+
+        _fxCol0[0] = 1.0;
+        _fxCol0[1] = 0.84;
+        _fxCol0[2] = 0.48;
+        _fxCol0[3] = clamp(colIntensity * 0.85, 0.08, 0.92);
+        plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol0, 2.35, 0.86 * colIntensity);
+      }
+
+      // Supersonic fire tongues roaring down the 137 m trench and curling skyward at the portal exits
+      const y0 = dirSign * (11 + cycle * 32);
+      const y1 = dirSign * (44 + cycle * 66);
+      const y2 = dirSign * (86 + cycle * 114);
+      const z0 = trenchRelZ + 1.4;
+      const z1 = trenchRelZ + 3.8 + cycle * 6.5;
+      const z2 = trenchRelZ + 11.5 + cycle * (28.0 + 14.0 * intensity) * intensity;
 
       const fade = Math.sin(cycle * Math.PI) * intensity;
       _fxP0[0] = trenchRelX + lateralX;
       _fxP0[1] = trenchRelY + y0;
       _fxP0[2] = z0;
 
-      _fxP1[0] = trenchRelX + lateralX * 1.35;
+      _fxP1[0] = trenchRelX + lateralX * 1.42;
       _fxP1[1] = trenchRelY + y1;
       _fxP1[2] = z1;
 
-      _fxP2[0] = trenchRelX + lateralX * 2.35;
+      _fxP2[0] = trenchRelX + lateralX * 2.65;
       _fxP2[1] = trenchRelY + y2;
       _fxP2[2] = z2;
 
       _fxCol0[0] = 1.0;
-      _fxCol0[1] = 0.64;
-      _fxCol0[2] = 0.22;
-      _fxCol0[3] = clamp(fade * 0.88, 0.08, 0.92);
+      _fxCol0[1] = 0.62;
+      _fxCol0[2] = 0.2;
+      _fxCol0[3] = clamp(fade * 0.92, 0.08, 0.95);
 
-      _fxCol1[0] = 0.78;
-      _fxCol1[1] = 0.86;
-      _fxCol1[2] = 0.96;
-      _fxCol1[3] = clamp(fade * 0.56, 0.05, 0.68);
+      _fxCol1[0] = 0.84;
+      _fxCol1[1] = 0.9;
+      _fxCol1[2] = 0.98;
+      _fxCol1[3] = clamp(fade * 0.62, 0.05, 0.72);
 
-      plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol0, 2.3, 0.78 * fade);
-      batch.pushSegment(_fxP1, _fxP2, _fxCol1, 1.75, 0.28 * fade);
+      plumeBatch.pushSegment(_fxP0, _fxP1, _fxCol0, 2.55, 0.88 * fade);
+      batch.pushSegment(_fxP1, _fxP2, _fxCol1, 1.85, 0.34 * fade);
     }
 
-    // 2. Rolling steam/exhaust vector billow rings expanding out past the trench exits
-    for (let ringIdx = 0; ringIdx < 4; ringIdx++) {
-      const phase = (timeSec * 0.72 + ringIdx * 0.25 + (dirSign > 0 ? 0.12 : 0)) % 1;
-      const yDist = dirSign * (44 + phase * 126);
-      const zRise = trenchRelZ + 3.5 + phase * phase * (24.0 + 12.0 * intensity);
-      const radius = (6.5 + phase * 22.0) * (0.75 + 0.25 * intensity);
-      const alpha = (1 - phase) * Math.min(1, phase * 4.5) * intensity * 0.52;
+    // 2. Rolling deluge steam & exhaust blowback vortex rings surging out of North & South portals
+    for (let ringIdx = 0; ringIdx < 5; ringIdx++) {
+      const phase = (timeSec * 0.78 + ringIdx * 0.2 + (dirSign > 0 ? 0.11 : 0)) % 1;
+      const yDist = dirSign * (48 + phase * 155);
+      const zRise = trenchRelZ + 4.0 + phase * phase * (34.0 + 18.0 * intensity);
+      const radius = (7.2 + phase * 26.0) * (0.78 + 0.25 * intensity);
+      const alpha = (1 - phase) * Math.min(1, phase * 4.5) * intensity * 0.56;
 
-      _fxCenter[0] = trenchRelX + Math.sin(timeSec * 2.4 + ringIdx * 1.7) * 3.5;
+      _fxCenter[0] = trenchRelX + Math.sin(timeSec * 2.6 + ringIdx * 1.7) * 4.2;
       _fxCenter[1] = trenchRelY + yDist;
       _fxCenter[2] = zRise;
 
-      _fxCol1[0] = 0.82 + 0.16 * (1 - phase);
-      _fxCol1[1] = 0.84 + 0.05 * (1 - phase);
-      _fxCol1[2] = 0.92 - 0.35 * (1 - phase);
+      _fxCol1[0] = 0.86 + 0.14 * (1 - phase);
+      _fxCol1[1] = 0.84 + 0.06 * (1 - phase);
+      _fxCol1[2] = 0.94 - 0.42 * (1 - phase);
       _fxCol1[3] = alpha;
 
-      batch.pushCircle(_fxCenter, _fxAxisX, _fxAxisY, radius, 16, _fxCol1, 1.45, 0.22 * alpha);
+      batch.pushCircle(_fxCenter, _fxAxisX, _fxAxisY, radius, 16, _fxCol1, 1.55, 0.28 * alpha);
     }
   }
 }

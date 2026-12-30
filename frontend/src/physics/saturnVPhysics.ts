@@ -535,8 +535,6 @@ function buildCurvedLaunchCondition(params: {
     -sinP,
   ];
 
-  const positionEnuM: Vec3 = [r * localUp[0], r * localUp[1], r * localUp[2] - EARTH_RADIUS];
-
   const fpaRad = params.flightPathAngleDeg * DEG_TO_RAD;
   const vHoriz = params.speedMps * Math.cos(fpaRad);
   const vVert = params.speedMps * Math.sin(fpaRad);
@@ -560,6 +558,20 @@ function buildCurvedLaunchCondition(params: {
     cp * localDownrange[2] - sp * localUp[2],
   ];
   const attitude = quatFromBasisEnu(bodyXEnu, LAUNCH_PORT_UNIT_ENU, bodyZEnu);
+
+  let positionEnuM: Vec3 = [r * localUp[0], r * localUp[1], r * localUp[2] - EARTH_RADIUS];
+  if (params.activeStage === 1) {
+    const stage1Mass = computeSaturnVMassProperties(
+      1,
+      params.s1cPropKg,
+      params.s2PropKg,
+      params.s4bPropKg,
+      params.interstageAttached,
+      params.lesAttached,
+      DEFAULT_PERTURBATIONS.cgShiftWithBurn
+    );
+    positionEnuM = vecAddScaled(positionEnuM, bodyZEnu, stage1Mass.cgBodyM[2]);
+  }
 
   return {
     missionTimeSec: params.missionTimeSec,
@@ -591,11 +603,20 @@ export function createSaturnVPresetInitialCondition(
 
   switch (preset) {
     case "LAUNCH_FULL":
-    default:
+    default: {
+      const liftoffMass = computeSaturnVMassProperties(
+        1,
+        s1PropFull,
+        s2PropFull,
+        s3PropFull,
+        true,
+        true,
+        DEFAULT_PERTURBATIONS.cgShiftWithBurn
+      );
       return {
         missionTimeSec: 0,
         getSec: 0,
-        positionEnuM: ZERO_VEC3,
+        positionEnuM: [0, 0, SATURN_V_GEOMETRY.pad.padDeckZ + liftoffMass.cgBodyM[2]],
         velocityEnuMps: ZERO_VEC3,
         attitude: IDENTITY_QUAT,
         angularVelocityBodyRadPerSec: ZERO_VEC3,
@@ -610,6 +631,7 @@ export function createSaturnVPresetInitialCondition(
         enginesIgnited: false,
         centerEngineCutoff: false,
       };
+    }
 
     case "MAX_Q":
       return buildCurvedLaunchCondition({
@@ -809,6 +831,14 @@ export class SaturnVPhysicsEngine {
     this.companions = [];
 
     this.recomputeMass();
+    if (!this.holdDownReleased && this.activeStage === 1) {
+      // Hold-down clamps lock S-IC base (Z_body = 0) flush on Mobile Launcher padDeckZ
+      this.posEnu = [
+        this.posEnu[0],
+        this.posEnu[1],
+        SATURN_V_GEOMETRY.pad.padDeckZ + this.mass.cgBodyM[2],
+      ];
+    }
     const aeroEval = evaluateSaturnVAerodynamics(
       this.posEnu,
       this.velEnu,
@@ -867,10 +897,25 @@ export class SaturnVPhysicsEngine {
     };
   }
 
+  /**
+   * Compute reported geometric altitude above LC-39A pad deck / Earth datum (m).
+   * During Stage 1 (pad & S-IC ascent), reports exact height of the S-IC engine exit plane
+   * (`Z_body = 0`) so liftoff sits at `0.0 m` and tower clearance occurs when the base clears
+   * the 120 m LUT. Once in space (Stages 2–4), reports COM altitude above spherical Earth.
+   */
+  private getReportedAltitudeM(): number {
+    if (this.activeStage === 1) {
+      const cgOffsetEnu = quatRotateVec(this.attitude, this.mass.cgBodyM);
+      const basePosEnu = vecSub(this.posEnu, cgOffsetEnu);
+      return Math.max(0, getEarthAltitudeM(basePosEnu));
+    }
+    return Math.max(0, getEarthAltitudeM(this.posEnu));
+  }
+
   /** Produce an immutable telemetry snapshot of the current Saturn V vehicle state. */
   getSnapshot(): SaturnVStepResult {
     const eulerAnglesRad = quatToEulerZYX(this.attitude);
-    const altitudeM = Math.max(0, getEarthAltitudeM(this.posEnu));
+    const altitudeM = this.getReportedAltitudeM();
     const { verticalSpeedMps: radialVelMps, horizontalSpeedMps } = decomposeSurfaceVelocity(
       this.posEnu,
       this.velEnu,
@@ -1238,7 +1283,7 @@ export class SaturnVPhysicsEngine {
     this.handleStagingAndJettisons(cmd);
     this.recomputeMass();
 
-    const altStart = Math.max(0, getEarthAltitudeM(this.posEnu));
+    const altStart = this.getReportedAltitudeM();
     const atmStart = evaluateUs76Atmosphere(altStart);
 
     // 2. Evaluate ambient-pressure propulsion
@@ -1259,6 +1304,13 @@ export class SaturnVPhysicsEngine {
         // Still clamped on LC-39A pad deck: consume any ignition buildup propellant, sense +1g on IMU
         this.consumeActivePropellant(prop.massFlowKgPerSec * h);
         this.recomputeMass();
+        if (this.activeStage === 1) {
+          this.posEnu = [
+            this.posEnu[0],
+            this.posEnu[1],
+            SATURN_V_GEOMETRY.pad.padDeckZ + this.mass.cgBodyM[2],
+          ];
+        }
         const aeroPad = evaluateSaturnVAerodynamics(
           this.posEnu,
           this.velEnu,
@@ -1398,15 +1450,14 @@ export class SaturnVPhysicsEngine {
     this.attitude = rk4.state.quat;
     this.omegaBody = rk4.state.omegaBody;
 
-    // Prevent tunneling below Earth datum if engines are shut off right after liftoff
-    const altAfter = getEarthAltitudeM(this.posEnu);
+    // Prevent tunneling below Earth datum / ML pad deck if engines are shut off right after liftoff
+    const altAfter =
+      this.activeStage === 1
+        ? getEarthAltitudeM(vecSub(this.posEnu, quatRotateVec(this.attitude, this.mass.cgBodyM)))
+        : getEarthAltitudeM(this.posEnu);
     if (altAfter < 0) {
       const up = getEarthLocalUpUnitEnu(this.posEnu);
-      this.posEnu = [
-        up[0] * EARTH_RADIUS,
-        up[1] * EARTH_RADIUS,
-        up[2] * EARTH_RADIUS - EARTH_RADIUS,
-      ];
+      this.posEnu = vecAddScaled(this.posEnu, up, -altAfter);
       const vRad = vecDot(this.velEnu, up);
       if (vRad < 0) {
         this.velEnu = vecAddScaled(this.velEnu, up, -vRad);
@@ -1433,7 +1484,7 @@ export class SaturnVPhysicsEngine {
     this.lastAtmosphere = finalAero.atmosphere;
     this.maxQPa = finalAero.telemetry.maxQPa;
 
-    if (!this.towerCleared && Math.max(0, altAfter) >= SATURN_V_GEOMETRY.pad.lutHeightM) {
+    if (!this.towerCleared && this.getReportedAltitudeM() >= SATURN_V_GEOMETRY.pad.lutHeightM) {
       this.towerCleared = true;
     }
 

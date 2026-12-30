@@ -1349,18 +1349,18 @@ export function buildGraphicsButtonPopup(graphics: GraphicsSettings, open = fals
   const tone: PopupTone = mode === "ULTRA" ? "emerald" : mode === "CLASSIC" ? "amber" : "cyan";
   return {
     category: "VIEWPORT",
-    title: "CHIMERA HD ENGINE (GFX)",
+    title: "3D RENDERING & SHADERS (GFX)",
     badge: { label: `${mode} · ${enabled}/${total}`, tone },
-    what: "Controls the 8-feature Chimera HD WebGL2 rendering engine: lit dark technical surfaces, dynamic spill lighting, ray-marched atmospheres & volumetric plumes, analytical eclipse shadows, GPU silhouettes, procedural surface FX, and RGBA16F HDR Dual-Kawase bloom.",
+    what: "Controls the 8-feature WebGL2 wireframe & shader pipeline: lit dark technical surfaces, dynamic spill lighting, ray-marched atmospheres & volumetric plumes, analytical eclipse shadows, GPU silhouettes, procedural surface FX, and RGBA16F HDR Dual-Kawase bloom.",
     howToRead:
       "Click GFX to toggle individual GPU shaders in real time or flip 1-click between ULTRA (ALL ON) and CLASSIC (WIREFRAME) for an instant A/B visual comparison.",
     now: `${mode} MODE · ${enabled}/${total} GPU UPGRADES ACTIVE`,
     means: open
       ? "Graphics panel is open — switch ULTRA ↔ CLASSIC in one click or toggle any individual rendering shader."
       : mode === "ULTRA"
-        ? "All 8 Chimera HD rendering upgrades are active."
+        ? "All 8 WebGL2 shader upgrades are active."
         : mode === "CLASSIC"
-          ? "Classic matte-void wireframe mode is active (all 8 rendering upgrades disabled for A/B comparison)."
+          ? "Classic matte-void wireframe mode is active (all 8 shader upgrades disabled for A/B comparison)."
           : `Custom rendering profile active with ${enabled} of ${total} GPU upgrades enabled.`,
     tone,
     hint: "A/B COMPARE: ULTRA (ALL ON) ↔ CLASSIC (WIREFRAME)",
@@ -1382,17 +1382,17 @@ export function buildGraphicsPresetPopup(
       tone: active ? tone : "muted",
     },
     what: isUltra
-      ? "Enables all 8 Chimera HD WebGL2 rendering upgrades simultaneously — lit surfaces, dynamic lighting, ray-marched atmosphere, ray-traced shadows, volumetric FX, GPU silhouettes, procedural surface FX, and HDR filmic bloom."
-      : "Disables all 8 Chimera HD rendering upgrades in one click to restore the pure classic matte-void wireframe baseline.",
+      ? "Enables all 8 WebGL2 shader upgrades simultaneously — lit surfaces, dynamic lighting, ray-marched atmosphere, ray-traced shadows, volumetric FX, GPU silhouettes, procedural surface FX, and HDR filmic bloom."
+      : "Disables all 8 WebGL2 shader upgrades in one click to restore the pure classic matte-void wireframe baseline.",
     howToRead:
       "Flip between ULTRA and CLASSIC mid-flight to judge the exact visual contribution of the upgraded shader pipeline in real time.",
     now: active ? `${preset} ACTIVE` : `CURRENT MODE: ${currentMode}`,
     means: active
       ? isUltra
-        ? "All 8 Chimera HD GPU shaders are running."
+        ? "All 8 WebGL2 GPU shaders are running."
         : "Pure classic wireframe baseline is active."
       : isUltra
-        ? "Click to enable all 8 Chimera HD rendering upgrades at once."
+        ? "Click to enable all 8 WebGL2 shader upgrades at once."
         : "Click to disable all 8 upgrades and compare against classic wireframe.",
     tone: active ? tone : "cyan",
   };
@@ -1409,7 +1409,7 @@ export function buildGraphicsItemPopup(
     badge: { label: enabled ? "ON" : "OFF", tone: enabled ? "emerald" : "muted" },
     what: item.what,
     howToRead: `GPU Technique: ${item.technique} Best observed in: ${item.showcase}.`,
-    now: enabled ? "ENABLED (CHIMERA HD)" : "DISABLED (CLASSIC)",
+    now: enabled ? "ENABLED (ULTRA)" : "DISABLED (CLASSIC)",
     means: enabled
       ? `${item.label} is active on the GPU. Best showcase: ${item.showcase}.`
       : item.offEffect,
@@ -1763,8 +1763,8 @@ export function buildAudioPopup(
         label: soundState.muted ? "MUTED" : soundState.unlocked ? "LIVE" : "LOCKED",
         tone: soundState.muted ? "muted" : soundState.unlocked ? "emerald" : "amber",
       },
-      what: `Master audio switch combining Apollo 11 radio, procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-state live Voltaflora Dynamic Modular Rig soundtrack.`,
-      howToRead: `Voltaflora's Dynamic Modular Rig synthesizes all ${SOUNDTRACK_TRACK_COUNT} continuous mission states from one unified .vf rig—morphing seamlessly across staggered multi-bar transitions, reversible telemetry layers (High Thrust, 1202 Alarm, Lunar LOS, Comm Blackout), and real-time macros with unbroken reverb/delay tails.`,
+      what: `Master audio switch combining Apollo 11 radio, procedural cockpit SFX (DSKY boops, alarm klaxons, F-1/J-2, SPS, DPS & RS-18 APS engine shudders, pyrotechnic staging, RR lock, docking latch, SM jettison, hypersonic plasma roar, S-band blackout static/AOS, drogue & main chutes, Pacific splashdown) and a ${SOUNDTRACK_TRACK_COUNT}-state live adaptive modular soundtrack.`,
+      howToRead: `The live modular synthesizer plays all ${SOUNDTRACK_TRACK_COUNT} continuous mission states—morphing seamlessly across staggered multi-bar transitions, reversible telemetry layers (High Thrust, 1202 Alarm, Lunar LOS, Comm Blackout), and real-time macros with unbroken reverb/delay tails.`,
       now: soundState.muted
         ? "MUTED"
         : soundState.unlocked
@@ -1774,8 +1774,8 @@ export function buildAudioPopup(
         ? "Radio, music and cockpit sounds are muted. Captions stay on."
         : soundState.unlocked
           ? layerSummary
-            ? `Voltaflora Dynamic Rig active on ${soundState.activeStage} with live telemetry layers (${layerSummary}).`
-            : `Voltaflora Dynamic Rig active — synthesizing the ${soundState.activeStage} mission state.`
+            ? `Adaptive soundtrack active on ${soundState.activeStage} with live telemetry layers (${layerSummary}).`
+            : `Adaptive soundtrack active — synthesizing the ${soundState.activeStage} mission state.`
           : "Browsers require one click to unlock Web Audio. Click to enable audio.",
       tone: soundState.muted ? "muted" : "emerald",
     };
@@ -1784,16 +1784,16 @@ export function buildAudioPopup(
     const active = soundState.musicEnabled && !soundState.muted;
     return {
       category: "TRANSPORT",
-      title: "VOLTAFLORA DYNAMIC RIG",
+      title: "ADAPTIVE SOUNDTRACK (BGM)",
       badge: { label: soundState.musicEnabled ? "ON" : "OFF", tone: active ? "cyan" : "muted" },
-      what: `Toggles the ${SOUNDTRACK_TRACK_COUNT}-state live Voltaflora Dynamic Modular Rig spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with staggered transitions, reversible telemetry layers, milestone blooms, and real-time macros.`,
+      what: `Toggles the ${SOUNDTRACK_TRACK_COUNT}-state live adaptive modular soundtrack spanning all 5 Apollo 11 stages (Launch, Cislunar & LOI, Powered Descent, Lunar Ascent & Rendezvous, and TEI, Reentry & Splashdown) with staggered transitions, reversible telemetry layers, milestone blooms, and real-time macros.`,
       howToRead:
         "Independent from cockpit SFX — mute music while keeping DSKY beeps and thruster audio.",
       now: soundState.musicEnabled ? `STATE: ${stateTitleUpper}${rigNowSuffix}` : "OFF",
       means: active
         ? layerSummary
-          ? `Dynamic rig active with reversible layers (${layerSummary}) and unbroken shimmer/delay tails.`
-          : "Voltaflora Dynamic Modular Rig is synthesizing live with unbroken reverb/delay tails."
+          ? `Adaptive soundtrack active with reversible layers (${layerSummary}) and unbroken shimmer/delay tails.`
+          : "Adaptive modular soundtrack is synthesizing live with unbroken reverb/delay tails."
         : soundState.muted
           ? "Music is enabled but master audio is currently muted."
           : "Background music is turned off.",

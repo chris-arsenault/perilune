@@ -84,10 +84,25 @@ export function HelpModal({ phone, onClose, onTakeTour }: HelpModalProps) {
               ))}
               {block.terms && (
                 <dl>
-                  {block.terms.map(({ term, text }) => (
+                  {block.terms.map(({ term, text, href, linkLabel }) => (
                     <div key={term}>
                       <dt>{term}</dt>
-                      <dd>{text}</dd>
+                      <dd>
+                        {text}
+                        {href && (
+                          <>
+                            {" "}
+                            <a
+                              className="obs-help-link"
+                              href={href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {linkLabel ?? href}
+                            </a>
+                          </>
+                        )}
+                      </dd>
                     </div>
                   ))}
                 </dl>

@@ -93,13 +93,13 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   },
   {
     element: '[data-testid="btn-graphics"]',
-    title: "Chimera HD graphics",
+    title: "3D graphics & shaders",
     text: "Open GFX to A/B switch in one click between ULTRA and CLASSIC wireframe, or toggle each of the 8 GPU shaders individually.",
   },
   {
     element: '[data-testid="btn-learn"]',
     title: "Mission whiteboards",
-    text: "Open LEARN for 4 live-synced Arconis Mission Whiteboards and interactive labs covering the Saturn V stack, AGC internals, rendezvous phasing, and the reentry corridor.",
+    text: "Open LEARN for 4 live-synced Mission Whiteboards and interactive labs covering the Saturn V stack, AGC internals, rendezvous phasing, and the reentry corridor.",
   },
   {
     element: '[data-testid="btn-help"]',

@@ -4224,6 +4224,23 @@ body,
   margin: 0;
 }
 
+.obs-help-link {
+  color: var(--accent-cyan);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  word-break: break-word;
+}
+
+.obs-help-link:hover {
+  color: #8df2ff;
+}
+
+.obs-help-link:focus-visible {
+  outline: 1px solid var(--accent-cyan);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 /* driver.js popover in the observatory's colours */
 .driver-popover.obs-tour {
   --driver-popover-font-family: var(--font-sans);

@@ -137,6 +137,21 @@ describe("Help", () => {
     expect(find("help-content")?.textContent).toContain("USS Hornet");
     press("help-topic-alarm");
     expect(find("help-content")?.textContent).toContain("alarm 1202");
+    press("help-topic-credits");
+    const creditsContent = find("help-content");
+    expect(creditsContent?.textContent).toContain("Utilized packages");
+    expect(creditsContent?.textContent).toContain("Arconis");
+    expect(creditsContent?.textContent).toContain("Voltaflora");
+    expect(creditsContent?.textContent).toContain("Inspired by");
+    expect(creditsContent?.textContent).toContain("Chimera");
+    const links = [...(creditsContent?.querySelectorAll("a") ?? [])].map((a) =>
+      a.getAttribute("href")
+    );
+    expect(links).toEqual([
+      "https://arconis.ahara.io",
+      "https://voltaflora.ahara.io",
+      "https://www.chimera.audio/",
+    ]);
     press("help-tour");
     expect(find("help-modal")).toBeNull();
     expect(tourTitle()).toBe(DESKTOP_TOUR[0].title);

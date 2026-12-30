@@ -3,6 +3,8 @@
 export interface HelpTerm {
   readonly term: string;
   readonly text: string;
+  readonly href?: string;
+  readonly linkLabel?: string;
 }
 
 export interface HelpBlock {
@@ -62,7 +64,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Mission Whiteboards & Learning Studio (LEARN)",
         paragraphs: [
-          "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open Perilune's Learning Studio with 4 live-synced Arconis Mission Whiteboards — Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor — alongside 5 interactive labs (Rocket Equation, Launch Window, AGC Executive / 1202 Alarm, Rendezvous Phasing, and Reentry Corridor).",
+          "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open Perilune's Learning Studio with 4 live-synced Mission Whiteboards — Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor — alongside 5 interactive labs (Rocket Equation, Launch Window, AGC Executive / 1202 Alarm, Rendezvous Phasing, and Reentry Corridor).",
           "Every whiteboard patches live telemetry from the running flight so you can click any block to inspect its physics or flight software without leaving the mission.",
         ],
       },
@@ -227,7 +229,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           "During deep-space coasts (Translunar Coast, Transearth Coast) and high-warp parking orbits (32× and above), Perilune automatically pulls out to the 1:1 System MAP and returns smoothly to close-up CHASE for burns, docking, lunar landing/ascent, and reentry. Press M (or click any camera button) to override at any time; in System MAP, use the bottom-left SYS | EARTH | SHIP | MOON strip (or press Tab) to focus any body or jump straight back to CHASE.",
           "The scale bar shows how long the drawn line would be in real life at the current zoom.",
           "LAYERS turns drawn extras on and off, such as the path flown, the path predicted, speed arrows and engine plumes.",
-          "GFX opens the Chimera HD Rendering Engine panel where you can switch in one click between ULTRA (ALL ON) and CLASSIC (WIREFRAME), or toggle each of the 8 shader upgrades individually.",
+          "GFX opens the 3D Rendering & Shaders panel where you can switch in one click between ULTRA (ALL ON) and CLASSIC (WIREFRAME), or toggle each of the 8 shader upgrades individually.",
         ],
       },
       {
@@ -250,12 +252,12 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
   },
   {
     id: "graphics",
-    title: "Chimera HD rendering & GFX",
+    title: "3D rendering & shaders (GFX)",
     blocks: [
       {
         heading: "1-click ULTRA / CLASSIC A/B switch",
         paragraphs: [
-          "Open GFX in the top bar (or GRAPHICS ENGINE inside MORE / MENU on a phone) to compare Perilune's Chimera HD WebGL2 rendering upgrades against the original matte-void wireframe look in real time.",
+          "Open GFX in the top bar (or GRAPHICS ENGINE inside MORE / MENU on a phone) to compare Perilune's 8 WebGL2 lighting, atmosphere, shadow, and volumetric shader upgrades against the pure matte-void wireframe look in real time.",
           "Click CLASSIC (WIREFRAME) to turn all 8 GPU upgrades off at once, and ULTRA (ALL ON) to turn all 8 back on. Your choices are saved automatically in your browser.",
         ],
         terms: [
@@ -577,10 +579,50 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Sound",
         paragraphs: [
-          "Voltaflora plays 14 live arrangements across the five legs of the mission. Listen for the launch melody in the lunar landing fanfare and again at splashdown. A quieter passage covers the parachute descent.",
+          "A live adaptive modular synthesizer plays 14 continuous arrangements across the five legs of the mission. Listen for the launch melody in the lunar landing fanfare and again at splashdown. A quieter passage covers the parachute descent.",
           "Thrust, computer alarms, lunar signal loss and reentry blackout change the instruments as you fly. Echoes and reverb carry across transitions. The music dips when a radio recording plays.",
           "Procedural effects include DSKY keys, alarms, engine vibration, staging, radar lock, docking, plasma roar, blackout static, parachutes and splashdown.",
           "Browsers keep a page silent until you click or press something. After that you can toggle music (BGM) and effects (SFX) separately, or mute everything.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "credits",
+    title: "Packages & inspiration",
+    blocks: [
+      {
+        heading: "Utilized packages",
+        paragraphs: [
+          "Perilune runs entirely as a static browser application and embeds two standalone client-side engines for its learning diagrams and adaptive music:",
+        ],
+        terms: [
+          {
+            term: "Arconis",
+            text: "Powers the interactive dark-blueprint Mission Whiteboards in LEARN — local in-browser vector diagrams, KaTeX equations, live telemetry patching, and walkthrough slides.",
+            href: "https://arconis.ahara.io",
+            linkLabel: "arconis.ahara.io",
+          },
+          {
+            term: "Voltaflora",
+            text: "Powers the 14-state live adaptive modular soundtrack, morphing across mission legs and telemetry layers in real time via Web Audio and AudioWorklet.",
+            href: "https://voltaflora.ahara.io",
+            linkLabel: "voltaflora.ahara.io",
+          },
+        ],
+      },
+      {
+        heading: "Inspired by",
+        paragraphs: [
+          "Perilune's high-contrast vector wireframe rendering style draws direct visual inspiration from:",
+        ],
+        terms: [
+          {
+            term: "Chimera",
+            text: "Jameson Hodge's physically modeled vocal-tract synthesizer plugin, whose crisp high-contrast vector display aesthetic inspired Perilune's 3D wireframe spacecraft and orbital views.",
+            href: "https://www.chimera.audio/",
+            linkLabel: "chimera.audio",
+          },
         ],
       },
     ],

@@ -5825,7 +5825,8 @@ describe("Stage 5: TEI, Reentry & Splashdown (TEI_REENTRY_SPLASHDOWN) UI, Therma
       activeRigLayers: ["high_thrust", "comm_blackout"],
     });
     expect(audioPopup.what).toContain("14-state");
-    expect(audioPopup.what).toContain("Voltaflora Dynamic Modular Rig");
+    expect(audioPopup.what).toContain("adaptive modular soundtrack");
+    expect(audioPopup.what).not.toMatch(/voltaflora/i);
     expect(audioPopup.howToRead).toContain("14 continuous mission states");
     expect(audioPopup.howToRead).toContain("reversible telemetry layers");
     expect(audioPopup.now).toBe("STATE: HOMEWARD PLASMA · LAYERS: HIGH THRUST + COMM BLACKOUT");
@@ -5989,7 +5990,8 @@ describe("Interactive GFX Settings UI (Phase 4)", () => {
       gfxBtn.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
     });
     const btnPopup = document.body.querySelector('[data-testid="observatory-popup"]');
-    expect(btnPopup?.textContent).toContain("CHIMERA HD ENGINE (GFX)");
+    expect(btnPopup?.textContent).toContain("3D RENDERING & SHADERS (GFX)");
+    expect(btnPopup?.textContent).not.toMatch(/chimera/i);
     expect(btnPopup?.textContent).toContain("ULTRA · 8/8");
 
     // Open GFX popover on click

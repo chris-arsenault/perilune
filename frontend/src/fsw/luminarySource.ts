@@ -50,12 +50,24 @@ import { BODY_AXES_SOURCE } from "./bodyAxesSource";
 import { assembleAgc, toAgc15, toAgc15Frac, toAgcDP } from "../agc";
 import type { AgcRomImage } from "../contracts";
 import {
+  ASCENT_ERASABLE,
+  ASCENT_LOAD_COMMITS,
+  ASCENT_LOAD_TESTS,
+  ASCENT_SOURCE,
+} from "./ascentSource";
+import {
   IGNITION_COUNTDOWN_SOURCE,
   KEYED_BURN_ABS_SOURCE,
   KEYED_BURN_CONSTANTS_SOURCE,
   LOAD_BREAK_SOURCE,
   loadProcSource,
 } from "./keyedBurnSource";
+import {
+  INTERPRETER_ERASABLE,
+  INTERPRETER_FIXED_SOURCE,
+  INTERPRETER_SOURCE,
+} from "./interpreterSource";
+import { rendezvousCells, rendezvousSource } from "./rendezvousListings";
 import { ORBIT_NAV_SOURCE, orbitNavErasableEquates } from "./orbitNavSource";
 
 /** Exact fixed-point scaling constants shared between `.agc` FSW and telemetry bridge. */
@@ -379,7 +391,7 @@ export const FSW_ERASABLE = {
 export const EXEC_LIMITS = { CORE_SETS: 8, VAC_AREAS: 5 } as const;
 
 /** MCTs per DUMMYJOB pass (EXEC_LOOP with nothing to do, plus DUMMYJOB itself). */
-export const IDLE_LOOP_MCT = 45;
+export const IDLE_LOOP_MCT = 48;
 
 /**
  * Phase-plane switching law, assembled into the ROM and reported in telemetry.
@@ -461,9 +473,9 @@ function generateAtanTable(): string {
   return lines.join("\n");
 }
 
-/** Emit symbolic `EQUALS` definitions matching `FSW_ERASABLE` exactly. */
-function generateErasableEquates(): string {
-  return Object.entries(FSW_ERASABLE)
+/** Emit symbolic `EQUALS` definitions for a set of erasable cells. */
+function erasableEquates(cells: Readonly<Record<string, number>>): string {
+  return Object.entries(cells)
     .map(([name, addr]) => `${name.padEnd(14, " ")} EQUALS  0o${addr.toString(8).padStart(4, "0")}`)
     .join("\n");
 }
@@ -479,8 +491,10 @@ export const LUMINARY_SOURCE: string = `
 # ==============================================================================
 # ERASABLE CORE SYMBOL MAP (Unswitched E0: 0o0061..0o0331)
 # ==============================================================================
-${generateErasableEquates()}
+${erasableEquates(FSW_ERASABLE)}
 ${orbitNavErasableEquates()}
+${erasableEquates(INTERPRETER_ERASABLE)}
+${erasableEquates(ASCENT_ERASABLE)}
 
 # Hardware & channel constants
 # Note: TIME3/4/5 trigger positiveOverflow on 0o37777 -> 0o40000 (1 tick after 0o37777),
@@ -538,7 +552,7 @@ VEC_DN: RESUME                          # 0o4040: DOWNRUPT
         NOOP
         NOOP
         NOOP
-VEC_RD: RESUME                          # 0o4044: RADARRUPT
+VEC_RD: TCF     ISR_RAD                 # 0o4044: RADARRUPT (rendezvous radar reading)
         NOOP
         NOOP
         NOOP
@@ -592,6 +606,8 @@ EXEC_LOOP:
         TCF     EXEC_CHK_OVF
 EXEC_PRO_ACT:
         # Acknowledge flashing VERB/NOUN & OPR_ERR prompt on crew PRO press
+        CA      K_ONE
+        TS      PRO_KEY
         CA      ZERO
         TS      DSKY_FLASH
         TS      DSKY_OPRERR
@@ -639,7 +655,10 @@ EXEC_CHK_MON:
         TCF     EXEC_LOOP
 EXEC_NO_JOB:
         RELINT
-        TCF     DUMMYJOB
+        # Rendezvous mathematics runs in the time that nothing else wants
+        CA      IP_ON
+        BZF     DUMMYJOB
+        TCF     INTERP
 EXEC_RUN_SERV:
         # The crew gave up P63. Doing it here, between passes, keeps a pass that is already
         # under way from finishing with half of its program changed.
@@ -662,6 +681,14 @@ EXEC_CHK_STOP:
 EXEC_STOP:
         TC      ENGINE_OFF
 EXEC_DISPATCH:
+        # From the first selection of P12 the ascent stage's own programs run
+        CA      ASC_ON
+        BZF     EXEC_CHK_P12
+        TCF     EXEC_ASC
+EXEC_CHK_P12:
+        CA      PROG_ID
+        AD      KM_12
+        BZF     EXEC_P12
         # P00, P30 and P40 fly in orbit, without the landing navigation and guidance
         CA      PROG_ID
         BZF     EXEC_ORBIT
@@ -717,6 +744,16 @@ EXEC_GUID:
         CA      BB_BANK10
         TS      FB
         TC      KLOUT_ENTRY
+        TCF     EXEC_END_SERV
+EXEC_P12:
+        CA      ZERO
+        TS      HAVE_TIG                # Not the time keyed for PDI
+        CA      K_ONE
+        TS      ASC_ON
+EXEC_ASC:
+        CA      BB_BANK15
+        TS      FB
+        TC      ASCSERV_ENTRY
         TCF     EXEC_END_SERV
 EXEC_ORBIT:
         CA      BB_BANK11
@@ -798,6 +835,7 @@ BAILOUT:
         CA      K_R12_ALM
         WRITE   CHAN_DSKY_OUT
         CA      K_CH11_ALM
+        AD      ENG_BIT                 # A restart must not stop the ascent engine
         WRITE   CHAN_DSALMOUT
         # Software restart: every scheduled job is flushed and its core set and VAC freed.
         # Navigation state survives, and the flushed SERVICER cycles are owed to NAVINT
@@ -818,6 +856,15 @@ BAILOUT:
 ISR_T6:
         XCH     ARUPT                   # Save A
         LXCH    LRUPT                   # Save L
+        CA      ASC_ON
+        BZF     T6_DESCENT
+        QXCH    QRUPT
+        CA      BB_BANK16
+        TS      FB
+        TC      ASCT6_ENTRY
+        QXCH    QRUPT
+        TCF     T6_DONE
+T6_DESCENT:
         # Fine minimum-impulse RCS shutoff fired by TIME6 (0.625 ms resolution)
         CA      T6_MASK_5
         WRITE   CHAN_PYJETS             # Shut off fine-pulse Pitch/Roll jets
@@ -825,6 +872,7 @@ ISR_T6:
         WRITE   CHAN_ROLLJETS           # Shut off fine-pulse Yaw jets
         CA      ZERO
         TS      DAP_MIN_IMP
+T6_DONE:
         LXCH    LRUPT                   # Restore L
         XCH     ARUPT                   # Restore A
         RESUME                          # Restore BB/Z/BRUPT atomically
@@ -840,10 +888,21 @@ ISR_T5:
         AD      K_RAN_OUT
         AD      K_T5_INIT
         TS      TIME5
+        CA      ASC_ON
+        BZF     T5_DESCENT
+        CA      BB_BANK06
+        TS      FB
+        TC      BODYAXES
+        CA      BB_BANK16
+        TS      FB
+        TC      ASCDAP_ENTRY
+        TCF     T5_DONE
+T5_DESCENT:
         # Switch FB to Bank 06 and execute 3-axis Phase-Plane DAP + Trim Gimbal
         CA      BB_BANK06
         TS      FB
         TC      DAPEXEC_ENTRY
+T5_DONE:
         QXCH    QRUPT
         LXCH    LRUPT
         XCH     ARUPT
@@ -952,6 +1011,19 @@ ISR_UP:
         XCH     ARUPT
         RESUME
 
+        ROUTINE RADARRUPT
+ISR_RAD:
+        XCH     ARUPT
+        LXCH    LRUPT
+        QXCH    QRUPT
+        CA      BB_BANK15
+        TS      FB
+        TC      RADRUPT_ENTRY
+        QXCH    QRUPT
+        LXCH    LRUPT
+        XCH     ARUPT
+        RESUME
+
         ROUTINE HANDRUPT
 ISR_HAND:
         XCH     ARUPT
@@ -974,6 +1046,10 @@ BB_BANK10:      BBCON   10
 BB_BANK11:      BBCON   11
 BB_BANK12:      BBCON   12
 BB_BANK13:      BBCON   13
+BB_BANK14:      BBCON   14
+BB_BANK15:      BBCON   15
+BB_BANK16:      BBCON   16
+KM_12:          DEC     -12
 K_ONE:          DEC     1
 KM_ONE:         DEC     -1
 K_FIVE:         DEC     5
@@ -998,7 +1074,7 @@ K_ALM_1201:     OCT     01201           # Executive Overflow: No VAC Areas
 K_BIT14:        OCT     20000           # Channel 0o32 active-low PRO key bit
 K_R12_ALM:      OCT     61400           # Relay 12 (0o14 << 11) | PROG (0o400) | RESTART (0o1000)
 K_CH11_ALM:     OCT     00262           # DSALMOUT: COMP_ACTY | KEY_REL | VN_FLASH | RESTART
-
+${INTERPRETER_FIXED_SOURCE}
 # ==============================================================================
 # BANK 03 (FIXED-FIXED 0o6000..0o7777): MATHLIB & TRIGONOMETRIC TABLES
 # ==============================================================================
@@ -2310,11 +2386,6 @@ KLUMPP_ENTRY:
         QXCH    M_RET2                  # Save Bank 02 return address
         INCR    PHASE_TICKS
 
-        # 0. Stage 4 Lunar Ascent & Rendezvous programs (P12, P32, P33, P34, P35: PROG_ID <= 62)
-        CA      PROG_ID
-        AD      GM_PROG62
-        BZMF    KL_ASC_REND
-
         # 1. Check safety & touchdown cutoff discretes on Channel 0o30 (active-low!)
         READ    CHAN_MODE_FLAGS
         TS      M_TMP9                  # Cache Channel 0o30
@@ -3194,27 +3265,6 @@ P66_KLUMPP_FLY:
         TS      M_TMP1                  # dS_m
         TCF     P64_COMP
 
-# ---- P12 Powered Ascent & P32/P33/P34/P35 Rendezvous Standby (DPS Off, Hardware CDU Commands) ----
-        ROUTINE P12ASC
-KL_ASC_REND:
-        CA      ZERO
-        TS      THROT_CMD
-        TS      DPS_IGN_FLG
-        TS      TGO_WORD
-        TS      ACMD_S
-        TS      ACMD_Y
-        TS      ACMD_R
-        WRITE   CHAN_DPS_THROTTLE       # Keep Descent Propulsion System strictly OFF
-        TS      THRUST
-        # Mirror hardware CDU command counters (0o51..0o53) into DAP attitude targets
-        CA      CDUXCMD
-        TS      CDUX_CMD
-        CA      CDUYCMD
-        TS      CDUY_CMD
-        CA      CDUZCMD
-        TS      CDUZ_CMD
-        TCF     KL_PHASE_RET
-
 # ---- P68_LANDED: Engine Off, Surface Standby ----
         ROUTINE P68LAND
 P68LAND:
@@ -3315,7 +3365,6 @@ G_CUTOFF_MASK:  OCT     00003           # CONTACT (0o1) | ENG_STOP (0o2)
 GM_CUTOFF_MASK: DEC     -3
 G_MODE_MASK:    OCT     00014           # Control mode bits 3..2
 G_POS_CLR:      OCT     77775           # Clear bit 1 (POS2)
-GM_PROG62:      DEC     -62
 GM_PROG63:      DEC     -63
 GM_PROG64:      DEC     -64
 GM_PROG65:      DEC     -65
@@ -3368,8 +3417,15 @@ DAPEXEC_ENTRY:
 
         # If landed (PROG 68), disable all RCS jets & return cleanly
         CA      PROG_ID
+        BZF     DAP_P00
         AD      DM_PROG68
         BZF     DAP_OFF
+        TCF     DAP_LIVE
+DAP_P00:
+        CA      LANDED_OK               # Idling on the Moon
+        BZF     DAP_LIVE
+        TCF     DAP_OFF
+DAP_LIVE:
 
         # Initialize previous CDU angles on very first 10 Hz pass
         CA      DAP_INIT_OK
@@ -4303,6 +4359,10 @@ DSKY_LAMPS_SUB:
         TS      I_TMP0
         # Radar ALT/VEL lamps ON when radar unlocked (Channel 0o33 active-low = 1!)
         # In orbit (P00, P30, P40) the landing radar is not in use, so its lamps stay off
+        CA      ASC_ON
+        BZF     DM_LR_LAMPS
+        TCF     DM_VEL_OFF
+DM_LR_LAMPS:
         CA      PROG_ID
         BZF     DM_VEL_OFF
         AD      YM_P30
@@ -4345,11 +4405,18 @@ DM_WR_R12:
         WRITE   CHAN_DSKY_OUT
 
         # Channel 0o11 (DSALMOUT): COMP_ACTY (blinks with SERV_CNT LSB), KEY_REL, VN_FLASH, OPR_ERR, RESTART
-        CA      ZERO
+        # and the ascent engine, which this channel also holds on. The ascent programs light COMP_ACTY
+        # for as long as the interpreter has work
+        CA      ENG_BIT
         TS      I_TMP0
+        CA      ASC_ON
+        BZF     DM_CA_SERV
+        CA      IP_ON
+        TCF     DM_CA
+DM_CA_SERV:
         CA      SERV_CNT
         MASK    Y_ONE
-        BZF     DM_CA_OFF
+DM_CA:  BZF     DM_CA_OFF
         CA      Y_C11_COMP
         ADS     I_TMP0
 DM_CA_OFF:
@@ -4409,6 +4476,19 @@ DEC_2DIG:
 
 # ---- DSKY Helper: Convert signed 15-bit integer A -> I_SIGN (-1/+1) + 5 DSKY codes I_D0..I_D4 ----
 DEC_5DIG:
+        XCH     I_TMP2
+        CA      BLANKS
+        BZF     D5_SHOW
+        CA      ZERO
+        TS      I_SIGN
+        TS      I_D0
+        TS      I_D1
+        TS      I_D2
+        TS      I_D3
+        TS      I_D4
+        RETURN
+D5_SHOW:
+        XCH     I_TMP2
         BZMF    D5_NONPOS
         TS      I_TMP2
         CA      Y_ONE
@@ -4687,28 +4767,43 @@ KP_P63_QUIT:
         TS      QUIT_RQ                 # The guidance job makes the change
         TCF     KP_PROG_DONE
 KP_NOT_P63:
+        CA      ASC_ON
+        BZF     KP_NOT_ASC
+        # Ascent and rendezvous: {00, 12, 20, 32, 33, 34, 35, 41}, but not while an engine burns
+        CA      ENG_BIT
+        BZF     KP_ASC_SEL
+        TCF     KP_ERROR
+KP_ASC_SEL:
+        CA      KEY_BUF
+        BZF     KP_SET_PROG
+        AD      YM_P12
+        BZF     KP_SET_PROG
+        AD      YM_EIGHT
+        BZF     KP_SET_PROG
+        AD      YM_P12
+        BZF     KP_SET_PROG
+        AD      YM_ONE
+        BZF     KP_SET_PROG
+        AD      YM_ONE
+        BZF     KP_SET_PROG
+        AD      YM_ONE
+        BZF     KP_SET_PROG
+        AD      YM_SIX
+        BZF     KP_SET_PROG
+        TCF     KP_ERROR
+KP_NOT_ASC:
         CA      PROG_ID
         BZF     KP_ORBIT_PROG
         AD      YM_P30
         BZF     KP_ORBIT_PROG
         AD      YM_TEN
         BZF     KP_ORBIT_PROG
-        # Validate program in {12, 32, 33, 34, 35, 63, 64, 65, 66, 68}
+        # Validate program in {12, 63, 64, 65, 66, 68}, and P00 once landed
         CA      KEY_BUF
         AD      YM_P12
-        BZF     KP_SET_PROG
+        BZF     KP_P12
         CA      KEY_BUF
-        AD      YM_P32
-        BZF     KP_SET_PROG
-        CA      KEY_BUF
-        AD      YM_P33
-        BZF     KP_SET_PROG
-        CA      KEY_BUF
-        AD      YM_P34
-        BZF     KP_SET_PROG
-        CA      KEY_BUF
-        AD      YM_P35
-        BZF     KP_SET_PROG
+        BZF     KP_FROM_P68
         CA      KEY_BUF
         AD      YM_P63
         BZF     KP_SET_PROG
@@ -4731,6 +4826,17 @@ KP_CHK_CONTACT:
         MASK    Y_BIT0
         BZF     KP_SET_PROG
         TCF     KP_ERROR
+KP_FROM_P68:
+        CA      PROG_ID
+        AD      YM_P68
+        BZF     KP_IDLE_SITE
+        TCF     KP_ERROR
+KP_IDLE_SITE:
+        CA      LANDED_OK
+        BZF     KP_ERROR
+        CA      ZERO
+        TS      HAVE_SV                 # The orbit ended here
+        TCF     KP_SET_PROG
 KP_ORBIT_PROG:
         # Orbital programs {00, 30, 40} and P63, but not while the engine burns
         CA      DPS_IGN_FLG
@@ -4745,7 +4851,15 @@ KP_ORBIT_SEL:
         BZF     KP_ORBIT_P40
         AD      YM_23
         BZF     KP_ORBIT_P63
+        # From the Moon's surface, P12
+        CA      KEY_BUF
+        AD      YM_P12
+        BZF     KP_P12
         TCF     KP_ERROR
+KP_P12: # P12 starts from the place the crew confirmed with V37E68E
+        CA      LANDED_OK
+        BZF     KP_ERROR
+        TCF     KP_SET_PROG
 KP_ORBIT_P63:
         # P63 needs the uplinked state vector and landing site, and an ignition time
         CA      HAVE_SV
@@ -4771,10 +4885,24 @@ KP_ERROR:
         TCF     KP_REFRESH
 
 KP_SET_PROG:
+        # The ascent programs start afresh at every selection, even of the one that was running, or
+        # when the program changes and comes back between two looks. Not with the engine burning.
+        CA      ENG_BIT
+        BZF     KP_SELECTED
+        TCF     KP_TO_PROG
+KP_SELECTED:
+        CS      Y_ONE
+        TS      PLAST
+KP_TO_PROG:
         CA      KEY_BUF
         TS      PROG_ID                 # Switch active Luminary program!
         AD      YM_P68
         BZF     KP_LANDED
+        # P00 and P12 keep what the crew said about the landing
+        CA      KEY_BUF
+        BZF     KP_PROG_DONE
+        AD      YM_P12
+        BZF     KP_PROG_DONE
         CA      ZERO
         TCF     KP_SET_LANDED
 KP_LANDED:
@@ -4794,12 +4922,18 @@ KP_PROG_DONE:
         TCF     KP_REFRESH
 
 KP_START_V25:
-        # Data is loaded in P30 only
+        # Data is loaded in P30, and during ascent and rendezvous
+        CA      ASC_ON
+        BZF     KP_V25_P30
+        TCF     KP_LOAD
+KP_V25_P30:
         CA      PROG_ID
         AD      YM_P30
         BZF     KP_LOAD
         TCF     KP_ERROR
 KP_LOAD:
+        CA      ZERO
+        TS      BLANKS
         CA      Y_FOUR
         TS      KEY_MODE
         CA      Y_ONE
@@ -4858,6 +4992,8 @@ KP_COMMIT_VN:
         TS      DSKY_OPRERR
         TS      LAST_ALARM
         TS      DSKY_R1_OCT
+        CA      ASC_ON
+        TS      BLANKS
 
 KP_REFRESH:
         # Fast refresh of PROG/VERB/NOUN + Caution/Status Lamps (~80 MCTs)
@@ -4894,16 +5030,14 @@ YM_NINE:        DEC     -9
 Y_FOUR:         DEC     4
 Y_TEN:          DEC     10
 YM_TEN:         DEC     -10
+YM_SIX:         DEC     -6
+YM_EIGHT:       DEC     -8
 YM_V25:         DEC     -25
 YM_V37:         DEC     -37
 YM_V49:         DEC     -49
 YM_P12:         DEC     -12
 YM_P30:         DEC     -30
 YM_23:          DEC     -23             # 63 - 40
-YM_P32:         DEC     -32
-YM_P33:         DEC     -33
-YM_P34:         DEC     -34
-YM_P35:         DEC     -35
 YM_P63:         DEC     -63
 YM_P64:         DEC     -64
 YM_P65:         DEC     -65
@@ -5118,16 +5252,10 @@ KL_NORM_DSKY:
         CA      ZERO
         TS      DSKY_R1_OCT
         # Check selected display Noun (DISP_NOUN):
-        # 64 = LPD/AltRate/Alt, 76 = Ascent V_h/H_dot/Alt, 81 = Rendezvous Rng/RngRate/dV, else 68
+        # 64 = LPD/AltRate/Alt, else 68
         CA      DISP_NOUN
         AD      OM_PROG64
         BZF     KL_N64
-        CA      DISP_NOUN
-        AD      OM_NOUN76
-        BZF     KL_N76
-        CA      DISP_NOUN
-        AD      OM_NOUN81
-        BZF     KL_N81
         # Noun 68: R1 = Downrange (x100 m), R2 = TGO (s), R3 = Speed (m/s)
         CA      NAV_DOWNR
         MP      O_K032
@@ -5137,26 +5265,6 @@ KL_NORM_DSKY:
         TS      DSKY_R2
         CS      NAV_VS
         MP      O_K2048
-        TS      DSKY_R3
-        TCF     KL_RET
-KL_N76:
-        # Noun 76 (P12 Powered Ascent): R1 = V_horiz (m/s), R2 = H_dot (0.1 m/s), R3 = Alt (10 m)
-        # Driven strictly through Block II hardware input counters OPTY, INLINK, ALTM
-        CA      OPTY
-        TS      DSKY_R1
-        CA      INLINK
-        TS      DSKY_R2
-        CA      ALTM
-        TS      DSKY_R3
-        TCF     KL_RET
-KL_N81:
-        # Noun 81 (P32-P35 Rendezvous): R1 = Range (100 m), R2 = Range Rate (0.1 m/s), R3 = dV/Elev (0.1)
-        # Driven strictly through Block II hardware input counters RNRAD, RADARVEL, OPTX
-        CA      RNRAD
-        TS      DSKY_R1
-        CA      RADARVEL
-        TS      DSKY_R2
-        CA      OPTX
         TS      DSKY_R3
         TCF     KL_RET
 KL_N64:
@@ -5186,8 +5294,6 @@ OM_THROT_MIN:   DEC     -410
 OM_THROT_MAX:   DEC     -4095
 OM_AMIN_ROLL:   DEC     -512
 OM_PROG64:      DEC     -64
-OM_NOUN76:      DEC     -76
-OM_NOUN81:      DEC     -81
 O_CH14_ON:      OCT     30000
 O_MODE_MASK:    OCT     00014
 
@@ -5197,7 +5303,7 @@ O_MODE_MASK:    OCT     00014
         BANK    11
         SETLOC  2000
 
-${loadProcSource(["EXT_CDUX", "EXT_CDUY", "EXT_CDUZ"])}
+${loadProcSource(["EXT_CDUX", "EXT_CDUY", "EXT_CDUZ"], ASCENT_LOAD_TESTS, ASCENT_LOAD_COMMITS)}
 # ---- P00, P30 and P40 in lunar orbit: every 200 ms, main thread ----
         ROUTINE P40DPS
 P40D_ENTRY:
@@ -5361,7 +5467,7 @@ P_K_TGO:        DEC     812             # 0.0585 m/s per pulse / 1.18 m/s^2, x 1
 P_K_MPS:        DEC     958             # 0.0585 m/s per pulse, x 16384
 P_BIT_STOP:     OCT     00002
 P_ALM_1703:     OCT     01703
-${LOAD_BREAK_SOURCE}${ORBIT_NAV_SOURCE}`;
+${LOAD_BREAK_SOURCE}${ORBIT_NAV_SOURCE}${INTERPRETER_SOURCE}${ASCENT_SOURCE}${rendezvousSource(rendezvousCells(FSW_ERASABLE))}`;
 
 let cachedRom: AgcRomImage | null = null;
 

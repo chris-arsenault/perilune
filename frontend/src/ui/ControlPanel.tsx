@@ -33,6 +33,8 @@ export interface ControlPanelProps {
   klumpp: KlumppState | null;
   stageId?: MissionStageId;
   smJettisoned?: boolean;
+  /** Eagle's ENGINE STOP is in: the button lets it out again. */
+  engineStopLatched?: boolean;
   /** Program on Columbia's DSKY while there is docking to do. Undefined hides its controls. */
   dockingProgram?: string;
   onCommand: (command: SimCommand) => void;
@@ -68,6 +70,7 @@ export function ControlPanel({
   klumpp,
   stageId = "POWERED_DESCENT",
   smJettisoned = false,
+  engineStopLatched = false,
   dockingProgram,
   onCommand,
 }: ControlPanelProps) {
@@ -520,28 +523,48 @@ export function ControlPanel({
             )}
             <button
               type="button"
-              className={`obs-btn obs-btn--xxs ${smJettisoned ? "obs-btn--disabled" : "obs-btn--crimson"}`}
+              className={`obs-btn obs-btn--xxs ${smJettisoned ? "obs-btn--disabled" : "obs-btn--crimson"} ${engineStopLatched ? "is-active" : ""}`}
               aria-disabled={smJettisoned || undefined}
+              aria-pressed={engineStopLatched}
               onClick={() => {
                 if (!smJettisoned) {
-                  onCommand({ type: "ENGINE_STOP" });
+                  onCommand(
+                    engineStopLatched
+                      ? { type: "ENGINE_STOP", pressed: false }
+                      : { type: "ENGINE_STOP" }
+                  );
                 }
               }}
               data-testid="btn-engine-stop"
               {...explain(
                 "btn-eng-stop",
-                () => buildManualActionPopup("ENGINE_STOP", controlMode, stageId, smJettisoned),
+                () =>
+                  buildManualActionPopup(
+                    engineStopLatched ? "RELEASE_STOP" : "ENGINE_STOP",
+                    controlMode,
+                    stageId,
+                    smJettisoned
+                  ),
                 "right"
               )}
             >
-              {smJettisoned ? "NO MAIN ENG" : "ENG STOP"}
+              {smJettisoned ? "NO MAIN ENG" : engineStopLatched ? "RELEASE STOP" : "ENG STOP"}
             </button>
           </div>
         </div>
       )}
 
+      {!isAuto && stageId === "LUNAR_ASCENT_RENDEZVOUS" && (
+        <DockingControls stageId={stageId} controlMode={controlMode} onCommand={onCommand} />
+      )}
+
       {!isAuto && stageId === "CISLUNAR_LOI" && dockingProgram !== undefined && (
-        <DockingControls program={dockingProgram} controlMode={controlMode} onCommand={onCommand} />
+        <DockingControls
+          stageId={stageId}
+          program={dockingProgram}
+          controlMode={controlMode}
+          onCommand={onCommand}
+        />
       )}
 
       {/* Collapsible Physics Perturbation Lab */}

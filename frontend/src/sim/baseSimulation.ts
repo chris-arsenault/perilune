@@ -186,6 +186,13 @@ export abstract class BaseStageSimulation implements MissionStageController {
 
       case "ENGINE_STOP": {
         const computer = this.getComputer();
+        if (cmd.pressed === false) {
+          if (!this.engineStopReleases() || !computer.switches.input.engineStop) return;
+          computer.switches.input.engineStop = false;
+          computer.pushDiscretes(this.getActiveVehicle());
+          this.recordEvent("PROP", "info", "ENGINE STOP RELEASED", "The button is out again.");
+          return;
+        }
         computer.switches.input.engineStop = true;
         computer.pushDiscretes(this.getActiveVehicle());
         this.recordEvent("PROP", "warn", "ENGINE STOP", "Crew asserted Engine Stop discrete.");
@@ -268,6 +275,11 @@ export abstract class BaseStageSimulation implements MissionStageController {
     this.getComputer().switches.translation = CENTRED;
     this.onOperationModeChanged(mode);
     this.setControlMode(this.defaultControlMode(mode));
+  }
+
+  /** Whether ENGINE STOP can be let out again after it has been pressed. */
+  protected engineStopReleases(): boolean {
+    return false;
   }
 
   /** Set the active control authority mode and push updated hardware discretes. */

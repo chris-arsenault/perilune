@@ -34,6 +34,7 @@ import {
   vecNorm,
   vecNormalize,
 } from "../physics";
+import { ascentPad, columbiaUplink, planAscent } from "./ascentTargeting";
 import { DESCENT_NOTICE_SEC, descentPad, lgcUplink } from "./descentTargeting";
 import { planEntry } from "./entryPlan";
 import { FLIGHT_PLAN } from "./flightPlan";
@@ -60,6 +61,8 @@ export type TrackedPhase =
   | "LUNAR_CAPTURE_ORBIT"
   | "LUNAR_PARKING_ORBIT"
   | "DESCENT_ORBIT"
+  /** Eagle stands on the Moon; the state tracked is Columbia's. */
+  | "LUNAR_SURFACE"
   | "RENDEZVOUS_COMPLETE"
   | "TRANSEARTH_COAST";
 
@@ -82,6 +85,9 @@ const LOI1_PAD_CUTOFF_SEC = 3600;
  * 16 s of key codes, and a pass of the LGC's navigation.
  */
 const UPLINK_CHECK_SEC = 25;
+/** How long before the planned lunar liftoff its PAD goes up, and the shortest notice (s). */
+const ASCENT_PAD_LEAD_SEC = 3_600;
+const ASCENT_NOTICE_SEC = 900;
 /** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
 const MIDDLE_GIMBAL_LIMIT_DEG = 45;
 
@@ -171,6 +177,7 @@ export class MissionControl {
   /** When the PAD goes up again, with a state vector: Eagle has been behind the Moon. */
   #awaitingReturn = false;
   #lgcLoad: LgcLoadStatus | null = null;
+  #ascentAnswered = false;
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
   /** Entry as last predicted from tracking, when that was, and whether the PAD has gone up. */
@@ -232,6 +239,8 @@ export class MissionControl {
         return this.#send("DOI", now, () => targetDescentOrbit(state, DOI_ENGINE, massKg));
       case "DESCENT_ORBIT":
         return this.#sendDescentData(state, massKg);
+      case "LUNAR_SURFACE":
+        return this.#sendAscentData(state);
       case "RENDEZVOUS_COMPLETE":
         return this.#send("TEI", now, () => targetTransearthInjection(state, massKg));
       case "TRANSEARTH_COAST":
@@ -303,6 +312,20 @@ export class MissionControl {
     const late = state.tSec > this.#descentIgnitionSec - DESCENT_NOTICE_SEC;
     if (this.#lgcLoad?.loaded || late) this.#uplinkSec = null;
     else if (this.#lgcLoad?.canTakeUplink) this.#uplinkDescentState(state, lmMassKg);
+  }
+
+  /** Before liftoff: Columbia's state vector for the LGC, and the PAD. */
+  #sendAscentData(columbia: TrajectoryState): void {
+    if (this.#ascentAnswered || columbia.tSec < FLIGHT_PLAN.lunarLiftoffSec - ASCENT_PAD_LEAD_SEC) {
+      return;
+    }
+    if (isOccultedByMoon(columbia.posEciM, getMoonStateEci(columbia.tSec).positionEciM)) return;
+    this.#ascentAnswered = true;
+    const earliest = Math.max(columbia.tSec + ASCENT_NOTICE_SEC, FLIGHT_PLAN.lunarLiftoffSec);
+    const plan = planAscent(columbia, earliest);
+    if (!plan) return this.#transmit({ kind: "NO_ASCENT" }, columbia.tSec);
+    this.#transmit(columbiaUplink(columbia), columbia.tSec);
+    this.#transmit(ascentPad(plan), columbia.tSec);
   }
 
   /** Entry PAD for the crew and state vector for the CMC, from one tracking solution. */

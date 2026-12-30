@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgcAddr, AgcCpu } from "../agc";
 import { AgcChannelIds } from "../contracts";
 import { buildColossusCislunarRom, ENTRY_ERASABLE } from "../fsw";
-import { guardCmcMemory, type CmcMemoryGuard } from "./cmcMemoryGuard.test-helper";
+import { guardCmcMemory, type AgcMemoryGuard } from "./memoryGuard.test-helper";
 
 const CELL = ENTRY_ERASABLE.EN_COSB;
 
 describe("CMC memory guard", () => {
-  let guard: CmcMemoryGuard;
+  let guard: AgcMemoryGuard;
   let cpu: AgcCpu;
   beforeEach(() => {
     guard = guardCmcMemory();

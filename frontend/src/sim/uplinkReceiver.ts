@@ -3,7 +3,7 @@
  * computers sent, and they enter the LGC one at a time through `INLINK` and `UPRUPT`.
  */
 
-import type { LgcUplink } from "../contracts";
+import type { ColumbiaUplink, LgcUplink } from "../contracts";
 import { encodeLandingSite, encodeStateVector, encodeUplink, UPLINK_BLOCKS } from "../fsw";
 
 /** Time between key codes (s). */
@@ -13,16 +13,21 @@ export class UplinkReceiver {
   #words: number[] = [];
   #sinceWordSec = 0;
 
-  public accept({ stateVector, landingSite }: LgcUplink): void {
+  public accept(message: LgcUplink | ColumbiaUplink): void {
+    const { tSec, posM, velMps } = message.stateVector;
+    if (message.kind === "COLUMBIA_UPLINK") {
+      this.#words.push(
+        ...encodeUplink(UPLINK_BLOCKS.COLUMBIA_STATE.id, encodeStateVector(tSec, posM, velMps))
+      );
+      return;
+    }
+    const { landingSite } = message;
     this.#words.push(
       ...encodeUplink(
         UPLINK_BLOCKS.LANDING_SITE.id,
         encodeLandingSite(landingSite.alignSec, landingSite.posM, landingSite.lmMassKg)
       ),
-      ...encodeUplink(
-        UPLINK_BLOCKS.STATE_VECTOR.id,
-        encodeStateVector(stateVector.tSec, stateVector.posM, stateVector.velMps)
-      )
+      ...encodeUplink(UPLINK_BLOCKS.STATE_VECTOR.id, encodeStateVector(tSec, posM, velMps))
     );
   }
 

@@ -403,7 +403,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "P12 / P32 – P35 (Ascent)",
-            text: "Luminary Lunar Ascent (P12) and Coelliptic Rendezvous: P32 CSI, P33 CDH, P34 26.6° TPI, P35 TPF braking & docking.",
+            text: "Luminary Lunar Ascent (P12) and Coelliptic Rendezvous: P32 CSI, P33 CDH, P34 26.6° TPI, P35 corrections, with P20 tracking and P41 burning. The crew flies braking & docking.",
           },
           {
             term: "P61 – P67 (Return)",
@@ -415,7 +415,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "N64 / N67 / N76 / N81",
-            text: "N64 Approach LPD or Entry G-load/Vi/range; N67 splashdown target & range to Hornet; N76 P12 lunar ascent monitor; N81 ΔV & rendezvous range.",
+            text: "N64 Approach LPD or Entry G-load/Vi/range; N67 splashdown target & range to Hornet; N76 P12 lunar ascent monitor; N54 range, rate & elevation of Columbia; N81 size of the next burn.",
           },
         ],
       },

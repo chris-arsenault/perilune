@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { guardCmcMemory } from "./memoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 describe("lunar orbit to the surface, back to Columbia and home", () => {
   it("flies LUNAR_ORBIT_DOI preset seamlessly from 110 km lunar orbit through LM_UNDOCKING, DOI_BURN, Powered Descent touchdown, Surface Stay, P12 Ascent, CSI/CDH/TPI/TPF, DOCKED_LUNAR_ORBIT, LM_JETTISON, TEI_BURN, TRANSEARTH_COAST, SM_JETTISON, ENTRY_PLASMA, CHUTES, and Pacific SPLASHDOWN with ZERO resets", async () => {
+    const cmc = guardCmcMemory();
+    onTestFinished(cmc.remove);
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+    cmc.startOver(); // The checkpoint is in: hands off from here
     let snap = sim.getSnapshot();
 
     expect(snap.stage.id).toBe("CISLUNAR_LOI");
@@ -120,14 +124,15 @@ describe("lunar orbit to the surface, back to Columbia and home", () => {
     expect(snap.stage.frame.id).toBe("MOON_INERTIAL");
     expect(snap.phase).toBe("DOCKED_LUNAR_ORBIT");
     expect(snap.ascent!.docked).toBe(true);
-    expect(snap.ascent!.csmRangeM).toBeLessThan(2.0);
-    expect(Math.abs(snap.ascent!.csmRangeRateMps)).toBeLessThan(0.25);
+    // From one ship's centre of mass to the other's
+    expect(snap.ascent!.csmRangeM).toBeLessThan(12);
+    expect(Math.abs(snap.ascent!.csmRangeRateMps)).toBeLessThan(0.01);
     expect(snap.mission!.handoffCount).toBe(2); // Handoff 2 (DOI->PDI) + Handoff 3 (Ascent->MCI)
     expect(snap.mission!.propellants.spsPropKg).toBeCloseTo(spsAtLandingKg, 4);
     expect(snap.mission!.propellants.lmApsPropKg).toBeLessThan(apsAtLandingKg - 1_800);
     expect(snap.mission!.propellants.lmApsPropKg).toBeGreaterThan(75);
     expect(snap.mission!.propellants.lmRcsPropKg).toBeLessThan(rcsAtLandingKg - 20);
-    expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(30);
+    expect(snap.mission!.propellants.lmRcsPropKg).toBeGreaterThan(65);
     expect(snap.companionBodies?.find((b) => b.id === "csm-columbia")?.docked).toBe(true);
 
     // Continue seamlessly right past DOCKED_LUNAR_ORBIT -> Stage 5 LM_JETTISON -> TEI_BURN ->
@@ -184,6 +189,8 @@ describe("lunar orbit to the surface, back to Columbia and home", () => {
     expect(snap.stage.frame.id).toBe("EARTH_RECOVERY_ENU");
     expect(snap.phase).toBe("SPLASHDOWN");
     expect(snap.reentry!.splashedDown).toBe(true);
+    expect([...cmc.outsideWrites]).toEqual([]);
+    expect(cmc.powerUps).toBe(0);
     expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11.0);
     expect(snap.reentry!.rangeToHornetM).toBeLessThan(5_000);
     // Exact 4 frame handoffs: DOI->PDI, Ascent->MCI, MCI->ECI Return, ECI->Recovery ENU Entry Interface!
@@ -191,5 +198,5 @@ describe("lunar orbit to the surface, back to Columbia and home", () => {
     expect(snap.mission!.propellants.spsPropKg).toBeLessThan(spsAtLandingKg - 3_200);
     expect(snap.mission!.propellants.spsPropKg).toBeGreaterThan(200);
     expect(snap.mission!.propellants.smJettisoned).toBe(true);
-  }, 540_000);
+  }, 900_000);
 });

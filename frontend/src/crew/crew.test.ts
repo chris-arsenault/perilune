@@ -3,8 +3,6 @@ import type { DapAxisPhasePlane, DskyKey, EntryPad } from "../contracts";
 import {
   ALARM_REACTION_SEC,
   ASCENT_CREW_TAPE,
-  ASCENT_MILESTONE_KEYS,
-  ASCENT_PROCEDURES,
   AutomatedCrew,
   entryPadKeys,
   buildAscentCrewCallout,
@@ -26,15 +24,9 @@ import {
   MONITOR_N62_KEYS,
   MONITOR_N64_KEYS,
   MONITOR_N68_KEYS,
-  MONITOR_N76_KEYS,
   MONITOR_N81_KEYS,
-  PROCEED_KEYS,
   REENTRY_CREW_TAPE,
   REENTRY_MILESTONE_KEYS,
-  SELECT_P12_KEYS,
-  SELECT_P32_KEYS,
-  SELECT_P34_KEYS,
-  SELECT_P35_KEYS,
   SELECT_P61_KEYS,
   SELECT_P62_KEYS,
   SELECT_P68_KEYS,
@@ -203,43 +195,6 @@ describe("AutomatedCrew", () => {
     expect(keys).toEqual(SELECT_P68_KEYS);
   });
 
-  it("executes Stage 4 ASCENT_PROCEDURES and dynamic ASCENT_MILESTONE_KEYS (V37E 12E, V16N76E, PRO, P32/P34/P35 V16N81E)", () => {
-    const crew = new AutomatedCrew(ASCENT_PROCEDURES);
-    crew.takeOver(0);
-    const prepKeys = run(crew, 0, 12);
-    expect(prepKeys.map((k) => k.key)).toEqual([...SELECT_P12_KEYS, ...MONITOR_N76_KEYS]);
-
-    const proKeys = run(crew, 113, 116);
-    expect(proKeys.map((k) => k.key)).toEqual(PROCEED_KEYS);
-
-    const dyn = new AutomatedCrew([]);
-    dyn.resetDynamic(400);
-    dyn.scheduleProcedure({
-      id: "ascent-csi",
-      missionTimeSec: 405,
-      keys: ASCENT_MILESTONE_KEYS.P32_CSI_SELECT,
-    });
-    dyn.scheduleProcedure({
-      id: "ascent-tpi",
-      missionTimeSec: 420,
-      keys: ASCENT_MILESTONE_KEYS.P34_TPI_SELECT,
-    });
-    dyn.scheduleProcedure({
-      id: "ascent-tpf",
-      missionTimeSec: 435,
-      keys: ASCENT_MILESTONE_KEYS.P35_TPF_SELECT,
-    });
-    const dynKeys = run(dyn, 400, 445);
-    expect(dynKeys.map((k) => k.key)).toEqual([
-      ...SELECT_P32_KEYS,
-      ...MONITOR_N81_KEYS,
-      ...SELECT_P34_KEYS,
-      ...MONITOR_N81_KEYS,
-      ...SELECT_P35_KEYS,
-      ...MONITOR_N81_KEYS,
-    ]);
-  });
-
   it("works the entry PAD: P61 with the separation angles, P62, the SEP switches, then displays", () => {
     const pad: EntryPad = {
       kind: "ENTRY_PAD",
@@ -388,7 +343,7 @@ describe("Crew tape", () => {
     expect(getActiveAscentCrewCallout(0)?.text).toContain("abort stage");
     expect(getActiveAscentCrewCallout(10)?.text).toContain("Pitchover");
     expect(getActiveAscentCrewCallout(435)?.text).toContain("back in lunar orbit");
-    expect(getActiveAscentCrewCallout(9_720)?.text).toContain("26.6 degrees");
+    expect(getActiveAscentCrewCallout(9_720)?.text).toContain("TPI ignition");
     expect(getActiveAscentCrewCallout(12_780)?.text).toContain("hard dock");
 
     const dynamicDock = buildAscentCrewCallout("HARD_DOCK", 460_500, 460_500);

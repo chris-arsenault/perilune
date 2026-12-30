@@ -3,6 +3,7 @@ import type {
   ControlMode,
   CrewSwitchId,
   DskyKey,
+  MissionStageId,
   SimCommand,
   TranslationInput,
 } from "../contracts";
@@ -20,24 +21,46 @@ const PUSHES: readonly { label: string; name: string; push: TranslationInput }[]
   { label: "Y−", name: "along −Y", push: [0, -1, 0] },
 ];
 
-const SWITCHES: readonly { id: CrewSwitchId; label: string; what: string }[] = [
-  {
-    id: "CSM_LV_SEP",
-    label: "CSM/LV SEP",
-    what: "Opens the adapter panels and lets Columbia go from the S-IVB.",
-  },
-  {
-    id: "SIVB_LM_SEP",
-    label: "SIVB/LM SEP",
-    what: "Once docked, lets Eagle go from the S-IVB. Springs push the two apart.",
-  },
-];
+const SWITCHES: Partial<
+  Record<MissionStageId, readonly { id: CrewSwitchId; label: string; what: string }[]>
+> = {
+  CISLUNAR_LOI: [
+    {
+      id: "CSM_LV_SEP",
+      label: "CSM/LV SEP",
+      what: "Opens the adapter panels and lets Columbia go from the S-IVB.",
+    },
+    {
+      id: "SIVB_LM_SEP",
+      label: "SIVB/LM SEP",
+      what: "Once docked, lets Eagle go from the S-IVB. Springs push the two apart.",
+    },
+  ],
+  LUNAR_ASCENT_RENDEZVOUS: [
+    {
+      id: "LM_ABORT_STAGE_SEP",
+      label: "ABORT STAGE",
+      what: "Cuts the bolts that hold the ascent stage to the descent stage. The ascent engine cannot light before that.",
+    },
+    {
+      id: "LM_ENGINE_ARM_ASCENT",
+      label: "ENG ARM ASC",
+      what: "Lets the computer's engine-on signal reach the ascent engine's valves.",
+    },
+    {
+      id: "LM_RENDEZVOUS_RADAR",
+      label: "RR POWER",
+      what: "Switches the rendezvous radar on or off. Without it, P20 cannot correct its navigation.",
+    },
+  ],
+};
 
 const SELECT_P20: readonly DskyKey[] = ["VERB", "3", "7", "ENTR", "2", "0", "ENTR"];
 
 interface DockingControlsProps {
-  /** Program on Columbia's DSKY. */
-  program: string;
+  stageId: MissionStageId;
+  /** Program on Columbia's DSKY, while it is Columbia that docks. */
+  program?: string;
   controlMode: ControlMode;
   onCommand: (command: SimCommand) => void;
 }
@@ -52,11 +75,16 @@ function controllerNote(inP20: boolean, direct: boolean): string {
     : "The stick sets how fast the ship turns. Let go and it holds that attitude.";
 }
 
-/** Columbia's translation controller and separation switches, for a person flying by hand. */
-export function DockingControls({ program, controlMode, onCommand }: DockingControlsProps) {
+/** The ship's translation controller and separation switches, for a person flying by hand. */
+export function DockingControls({
+  stageId,
+  program,
+  controlMode,
+  onCommand,
+}: DockingControlsProps) {
   const explain = useExplain();
   const typeKeys = useKeySequence(onCommand);
-  const inP20 = program === "20";
+  const inP20 = program === undefined || program === "20";
   const [held, setHeld] = useState<TranslationInput>(CENTRED);
   const heldRef = useRef(held);
   const sendRef = useRef(onCommand);
@@ -81,9 +109,11 @@ export function DockingControls({ program, controlMode, onCommand }: DockingCont
 
   return (
     <div className="obs-manual-strip obs-manual-strip--docking" data-testid="docking-controls">
-      <div className="obs-auto-note" data-testid="docking-note">
-        {controllerNote(inP20, controlMode === "MANUAL_DIRECT")}
-      </div>
+      {program !== undefined && (
+        <div className="obs-auto-note" data-testid="docking-note">
+          {controllerNote(inP20, controlMode === "MANUAL_DIRECT")}
+        </div>
+      )}
       {!inP20 && (
         <button
           type="button"
@@ -119,7 +149,7 @@ export function DockingControls({ program, controlMode, onCommand }: DockingCont
         ))}
       </div>
       <div className="obs-manual-actions">
-        {SWITCHES.map(({ id, label, what }) => (
+        {(SWITCHES[stageId] ?? []).map(({ id, label, what }) => (
           <button
             key={id}
             type="button"
@@ -134,7 +164,7 @@ export function DockingControls({ program, controlMode, onCommand }: DockingCont
                 what,
                 howToRead: "Click once to throw the switch.",
                 now: "READY",
-                means: "Columbia's computer does not throw this switch. The crew does.",
+                means: "The computer does not throw this switch. The crew does.",
                 tone: "amber",
               }),
               "right"

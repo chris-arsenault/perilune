@@ -14,7 +14,7 @@ import {
 import { AgcAddr } from "../agc";
 import { RadioLink } from "../radio";
 import { CislunarComputerHarness } from "./cislunarComputerHarness";
-import { guardCmcMemory } from "./cmcMemoryGuard.test-helper";
+import { guardCmcMemory } from "./memoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 const cmcOf = (sim: UnifiedMissionSimulation) =>

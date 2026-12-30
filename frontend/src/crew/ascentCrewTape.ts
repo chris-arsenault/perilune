@@ -58,7 +58,7 @@ const ASCENT_CALLOUT_TEMPLATES: Readonly<
   },
   ASCENT_INSERTION: {
     speaker: "LMP",
-    text: "Cutoff! 5,532 feet per second — Eagle is back in lunar orbit, 9 by 47 miles!",
+    text: "Shutdown! Eagle is back in lunar orbit.",
     highlight: true,
   },
   CSI_BURN: {
@@ -68,12 +68,12 @@ const ASCENT_CALLOUT_TEMPLATES: Readonly<
   },
   CDH_BURN: {
     speaker: "LMP",
-    text: "CDH complete — constant 15-mile delta height below Columbia, orbital plane aligned.",
+    text: "CDH — matching our orbit to Columbia's, a constant height below.",
     highlight: true,
   },
   TPI_IGNITION: {
     speaker: "CDR",
-    text: "Columbia at 26.6 degrees elevation — TPI ignition, 130-degree intercept transfer underway!",
+    text: "TPI ignition — on our way up to Columbia.",
     highlight: true,
   },
   TPF_BRAKING: {
@@ -83,7 +83,7 @@ const ASCENT_CALLOUT_TEMPLATES: Readonly<
   },
   DOCKING_APPROACH: {
     speaker: "CDR",
-    text: "Stationkeeping at 100 feet — nose-to-drogue aligned with Columbia, closing at half a foot per second.",
+    text: "Columbia in the overhead window — lining up on the docking target, coming in slow.",
     highlight: true,
   },
   HARD_DOCK: {

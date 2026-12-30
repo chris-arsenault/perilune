@@ -928,6 +928,7 @@ export function App({ simClient: injectedClient, rendererFactory }: AppProps) {
       klumpp={snapshot?.klumpp ?? null}
       stageId={activeStage}
       smJettisoned={Boolean(activeReentry?.smJettisoned)}
+      engineStopLatched={snapshot?.crew.engineStopLatched}
       dockingProgram={dockingProgram(snapshot)}
       onCommand={sendCommand}
     />

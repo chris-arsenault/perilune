@@ -9,12 +9,13 @@ import {
   CSM_SPEC,
   DEG_TO_RAD,
   EARTH_RADIUS,
-  FOOTPAD_Z_BODY_M,
+  LM_ASCENT_SPEC,
   SIVB_TLI_SPEC,
-  TRANQUILITY_TERRAIN_META,
   ZERO_VEC3,
+  type AscentPad,
   type AscentScenarioPreset,
   type CislunarScenarioPreset,
+  type ColumbiaUplink,
   type ReentryPhase,
   type ReentryScenarioPreset,
   type Quat,
@@ -22,20 +23,19 @@ import {
 } from "../contracts";
 import {
   buildCislunarAttitude,
-  computeLunarLiftoffWindowSec,
-  createAscentRendezvousPresetState,
   DEFAULT_PTC_ROLL_RATE_RAD_S,
   eciToRecoveryEnu,
-  getSurfaceEnuZ,
+  landingSitePlatform,
   quatFromBasisEnu,
   vecAdd,
   vecAddScaled,
   vecCross,
   vecNormalize,
   vecScale,
-  type AscentRendezvousPresetBundle,
+  vecSub,
   type CislunarInitialCondition,
 } from "../physics";
+import { ascentPad, columbiaUplink, planAscent, rendezvousOrbits } from "./ascentTargeting";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, relativeToMoon, type TrajectoryState } from "./propagation";
 import { lunarVelocity, massAfterSpsBurn, referenceMission } from "./referenceMission";
@@ -43,12 +43,9 @@ import { targetEntryCorridor, type EntryPrediction } from "./targeting";
 
 const TLI_LEAD_SEC = 10;
 const LOI_LEAD_SEC = 300;
-const LIFTOFF_LEAD_SEC = 120;
 const TEI_LEAD_SEC = 330;
 const MCC5_LEAD_SEC = 330;
 const SM_JETTISON_LEAD_SEC = 900;
-/** Columbia's lead over the landing site at liftoff (deg). */
-const LIFTOFF_LEAD_PHASE_DEG = 14.5;
 
 const spsPropAt = (massKg: number, stackDryKg: number): number => Math.max(0, massKg - stackDryKg);
 
@@ -194,26 +191,98 @@ export function columbiaSpsPropellantKg(): number {
   return spsPropAt(plan.csmKg, plan.csmDryKg);
 }
 
-/** Start of a lunar ascent or rendezvous checkpoint. */
-export function ascentCheckpoint(preset: AscentScenarioPreset): AscentRendezvousPresetBundle {
-  const site = TRANQUILITY_TERRAIN_META.actualTranquilityBaseEnuM;
-  const z = getSurfaceEnuZ(site[0], site[1], true) - FOOTPAD_Z_BODY_M;
-  const near = columbiaAt(FLIGHT_PLAN.lunarLiftoffSec - 3_600);
-  const { tLiftoffSec } = computeLunarLiftoffWindowSec(
-    [site[0], site[1], z],
-    near.posMciM,
-    near.velMciMps,
-    near.tSec,
-    { targetLeadPhaseDeg: LIFTOFF_LEAD_PHASE_DEG }
-  );
-  const after: Record<AscentScenarioPreset, number> = {
-    ASCENT_FULL: -LIFTOFF_LEAD_SEC,
-    ASCENT_LIFTOFF: 0,
-    CSI_BURN: 3_420,
-    TPI_RENDEZVOUS: 9_600,
-    LUNAR_DOCKING: 12_450,
+/** Start of a lunar ascent or rendezvous checkpoint: where both ships are and what Eagle was told. */
+export interface AscentCheckpoint {
+  readonly preset: AscentScenarioPreset;
+  readonly missionTimeSec: number;
+  readonly columbia: Pick<AscentFlightState, "positionEciM" | "velocityEciMps">;
+  /** Eagle in orbit, or `null` while she stands at Tranquility Base. */
+  readonly eagle: AscentFlightState | null;
+  readonly apsPropellantKg: number;
+  readonly rcsPropellantKg: number;
+  readonly pad: AscentPad;
+  readonly uplink: ColumbiaUplink;
+}
+
+export interface AscentFlightState {
+  readonly positionEciM: Vec3;
+  readonly velocityEciMps: Vec3;
+  readonly attitude: Quat;
+}
+
+const ASCENT_FULL_LEAD_SEC = 1_000;
+const ASCENT_LIFTOFF_LEAD_SEC = 30;
+/** Rendezvous checkpoints start this long before the burn they are named for (s). */
+const RENDEZVOUS_BURN_LEAD_SEC = 660;
+const DOCKING_CHECKPOINT_AFTER_TPI_SEC = 2_600;
+
+export function ascentCheckpoint(preset: AscentScenarioPreset): AscentCheckpoint {
+  const orbit = (tSec: number): TrajectoryState => coastTo(referenceMission().loi2.cutoff, tSec);
+  const plan = planAscent(orbit(FLIGHT_PLAN.lunarLiftoffSec - 3_600), FLIGHT_PLAN.lunarLiftoffSec);
+  if (!plan) throw new Error("The planned mission has no lunar liftoff window.");
+  const { liftoffSec, csiSec, tpiSec } = plan;
+
+  const at = (tSec: number, apsPropellantKg: number, rcsPropellantKg: number) => {
+    const columbia = orbit(tSec);
+    return {
+      preset,
+      missionTimeSec: tSec,
+      columbia: { positionEciM: columbia.posEciM, velocityEciMps: columbia.velEciMps },
+      apsPropellantKg,
+      rcsPropellantKg,
+      pad: ascentPad(plan),
+      uplink: columbiaUplink(columbia),
+    };
   };
-  return createAscentRendezvousPresetState(preset, columbiaAt(tLiftoffSec + after[preset]));
+  const flying = (eagle: TrajectoryState, rcsPropellantKg: number): AscentCheckpoint => ({
+    ...at(eagle.tSec, 62, rcsPropellantKg),
+    eagle: {
+      positionEciM: eagle.posEciM,
+      velocityEciMps: eagle.velEciMps,
+      attitude: facing(vecSub(orbit(eagle.tSec).posEciM, eagle.posEciM)),
+    },
+  });
+
+  switch (preset) {
+    case "ASCENT_FULL":
+    case "ASCENT_LIFTOFF": {
+      const lead = preset === "ASCENT_FULL" ? ASCENT_FULL_LEAD_SEC : ASCENT_LIFTOFF_LEAD_SEC;
+      const aboard = at(liftoffSec - lead, LM_ASCENT_SPEC.apsPropellantLoadedKg, 245);
+      return { ...aboard, eagle: null };
+    }
+    case "CSI_BURN": {
+      const { insertion } = rendezvousOrbits(orbit(liftoffSec), liftoffSec);
+      return flying(coastTo(insertion, csiSec - RENDEZVOUS_BURN_LEAD_SEC), 180);
+    }
+    case "TPI_RENDEZVOUS": {
+      const { coelliptic } = rendezvousOrbits(orbit(liftoffSec), liftoffSec);
+      return flying(coastTo(coelliptic, tpiSec - RENDEZVOUS_BURN_LEAD_SEC), 142);
+    }
+    case "LUNAR_DOCKING": {
+      // Eagle 120 m behind and below Columbia, closing at 0.9 m/s
+      const csm = orbit(tpiSec + DOCKING_CHECKPOINT_AFTER_TPI_SEC);
+      const { posMciM, velMciMps } = relativeToMoon(csm);
+      const up = vecNormalize(posMciM);
+      const ahead = vecNormalize(vecCross(vecCross(posMciM, velMciMps), up));
+      const offset = vecAdd(vecScale(ahead, 110), vecScale(up, 45));
+      return flying(
+        {
+          tSec: csm.tSec,
+          posEciM: vecSub(csm.posEciM, offset),
+          velEciMps: vecAddScaled(csm.velEciMps, vecNormalize(offset), 0.9),
+        },
+        118
+      );
+    }
+  }
+}
+
+/** Attitude with the forward windows on `target`, the way P20 holds it. */
+function facing(target: Vec3): Quat {
+  const platform = landingSitePlatform(FLIGHT_PLAN.landingSec);
+  const forward = vecNormalize(target);
+  const up = vecNormalize(vecCross(forward, [platform[3], platform[4], platform[5]]));
+  return quatFromBasisEnu(forward, vecCross(up, forward), up);
 }
 
 /** Start of a return checkpoint. */

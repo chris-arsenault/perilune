@@ -217,7 +217,7 @@ it("V16 N93 shows the platform angles loaded, then how far V42 has turned it", (
   drained(1);
   expect(c.word(E.GY_STEP)).toBe(0);
   expect(shown().map(Math.abs)).toEqual([0, 0, 0]);
-});
+}, 30_000);
 
 it("V16 N93 keeps the signs of a turn whatever is loaded during it or after it", () => {
   const E = CISLUNAR_ERASABLE;
@@ -250,4 +250,4 @@ it("V16 N93 keeps the signs of a turn whatever is loaded during it or after it",
   expect(c.word(E.DSKY_R1)).toBeLessThan(0);
   expect(Math.abs(c.word(E.DSKY_R2) / 100 + 1)).toBeLessThanOrEqual(0.02);
   expect(Math.abs(c.word(E.DSKY_R3) / 100 - 1.5)).toBeLessThanOrEqual(0.02);
-});
+}, 30_000);

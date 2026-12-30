@@ -303,12 +303,19 @@ export const BODY_AXES_SOURCE = bodyAxesSource({
         TCF     BA_BEFORE
 BA_CHK_PROG:
         CA      PROG_ID
+        AD      BAM_12
+        BZF     BA_ASCENT               # Powered ascent turns as fast as its guidance asks
+        CA      PROG_ID
         AD      BAM_62
         BZMF    BA_BEFORE
         TCF     BA_ERRORS
+BA_ASCENT:
+        TS      ATT_OFF
+        TCF     BA_ERRORS
 `,
   slowRate: "2",
-  constants: `BAM_62:         DEC     -62
+  constants: `BAM_12:         DEC     -12
+BAM_62:         DEC     -62
 BA_SLEW:        DEC     198             # 2.2 deg
 `,
 });

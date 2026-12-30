@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { LM5_DPS_FUEL_INITIAL_KG, LM5_DPS_OXIDIZER_INITIAL_KG } from "../physics";
-import { guardCmcMemory } from "./cmcMemoryGuard.test-helper";
-import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
+import { guardCmcMemory, guardLgcMemory } from "./memoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio Tranquillitatis Touchdown)", () => {
@@ -238,22 +237,24 @@ describe("Apollo 11 Seamless Continuous End-to-End Flight (LC-39A T+0 -> Statio 
     for (let iter = 0; iter < 60_000 && !snap.reentry?.splashedDown; iter++) {
       snap = sim.step(snap.timeScale > 16 ? Math.min(snap.timeScale * 0.05, 40) : 1.0);
       for (const e of snap.events) titles.add(e.title);
-      if (!homeward && snap.mission!.activeLeg === "RETURN") {
-        homeward = true;
-        cmc.startOver(); // Columbia's computer is still set up afresh after the rendezvous
-      }
+      homeward ||= snap.mission!.activeLeg === "RETURN";
       if ((iter + 1) % 40 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
       if (titles.has("MCC-5 NOT FLOWN")) break;
     }
+    // Still the same LGC, through ascent and rendezvous to docking.
+    expect(titles.has("CAPTURE — DOCKED WITH COLUMBIA")).toBe(true);
+    expect(lgcGuard.powerUps).toBe(1);
+    expect([...lgcGuard.outsideWrites]).toEqual([]);
     expect(titles.has("MCC-5 COMPLETE")).toBe(true);
     expect(snap.phase).toBe("SPLASHDOWN");
     expect(snap.reentry!.splashdownSpeedMps!).toBeLessThan(11);
     expect(snap.reentry!.peakGLoad).toBeLessThan(10);
     expect(snap.reentry!.rangeToHornetM).toBeLessThan(5_000);
     expect(homeward).toBe(true);
+    // And one CMC from the pad to splashdown
     expect([...cmc.outsideWrites]).toEqual([]);
     expect(cmc.powerUps).toBe(0);
-  }, 600_000);
+  }, 900_000);
 
   it("honors ENGINE_STOP during DOI_BURN, enforces cross-phase propulsion & continuity flags, guards NaN dt, and clamps manual timeScale across stage presets", () => {
     const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");

@@ -333,10 +333,17 @@ export interface ManualControlInput {
 export type TranslationInput = readonly [x: -1 | 0 | 1, y: -1 | 0 | 1, z: -1 | 0 | 1];
 
 /**
- * Guarded switches on Columbia's main panel: `CSM_LV_SEP` cuts the spacecraft loose from its
- * adapter, `SIVB_LM_SEP` cuts the docked lunar module loose from the S-IVB.
+ * Guarded switches. Columbia: `CSM_LV_SEP` cuts the spacecraft loose from its adapter,
+ * `SIVB_LM_SEP` cuts the docked lunar module loose from the S-IVB. Eagle: `LM_ABORT_STAGE_SEP`
+ * cuts the ascent stage loose from the descent stage, `LM_ENGINE_ARM_ASCENT` lets the computer
+ * light the ascent engine, `LM_RENDEZVOUS_RADAR` turns the rendezvous radar on or off.
  */
-export type CrewSwitchId = "CSM_LV_SEP" | "SIVB_LM_SEP";
+export type CrewSwitchId =
+  | "CSM_LV_SEP"
+  | "SIVB_LM_SEP"
+  | "LM_ABORT_STAGE_SEP"
+  | "LM_ENGINE_ARM_ASCENT"
+  | "LM_RENDEZVOUS_RADAR";
 
 /** Historical Apollo 11 air-to-ground / flight-loop voice callout synchronized to mission time. */
 export interface CrewTapeEvent {

@@ -30,6 +30,8 @@ export interface CrewTelemetry {
    */
   stick: StickDeflection;
   lastKeypress: CrewKeypress | null;
+  /** Eagle's ENGINE STOP button is latched in. */
+  engineStopLatched?: boolean;
 }
 
 /**

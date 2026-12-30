@@ -13,7 +13,7 @@ import {
   type LmOrbitPhysicsEngine,
 } from "../physics";
 import { RadioLink } from "../radio";
-import { guardLgcMemory } from "./lgcMemoryGuard.test-helper";
+import { guardLgcMemory } from "./memoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 /** Change or drop (`null`) messages on their way to Eagle. */

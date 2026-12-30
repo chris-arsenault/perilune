@@ -16,6 +16,11 @@ const MEANINGS: Readonly<Record<number, ProgramAlarmMeaning>> = {
     detail:
       "The computer was given more work than it has room for. It restarted, dropped the queued jobs and kept its navigation.",
   },
+  0o1302: {
+    name: "Division by zero",
+    detail:
+      "The rendezvous mathematics divided by zero, so what it was working out cannot be trusted. The computer went on with zero in its place and did not restart.",
+  },
   0o1410: {
     name: "Guidance has no solution",
     detail:

@@ -4,7 +4,7 @@
  *
  * It is the computer that flew the launch. A flight from the pad carries it across with
  * `takeOver`, which writes nothing. `loadCheckpoint` starts it part-way for jump-in presets, and
- * `resetWithReturnUplink` for the return leg. Everything else here only reads its memory.
+ * `resetWithReturnUplink` for those that begin after undocking. Everything else here only reads its memory.
  */
 
 import { AgcAddr, fromAgc15, toAgc15, type AgcCpu } from "../agc";
@@ -401,7 +401,7 @@ export class CislunarComputerHarness extends BaseAgcHarness<
   public pushSensors(
     vehicle: VehicleState6Dof,
     pipaDeltaPulses: Vec3,
-    cislunar: CislunarTelemetry
+    cislunar?: CislunarTelemetry
   ): void {
     this.io.pushSensors(vehicle, pipaDeltaPulses, cislunar);
   }
@@ -428,8 +428,8 @@ export class CislunarComputerHarness extends BaseAgcHarness<
   }
 
   /**
-   * Start the CMC in lunar orbit or on the way home. Used by presets and when Columbia is taken
-   * up again after the rendezvous; from there on the same program runs to splashdown.
+   * Start the CMC in lunar orbit or on the way home. Only for presets that begin after undocking; a
+   * flight that brought Columbia there itself carries on with the computer it has.
    */
   public resetWithReturnUplink(
     vehicle: VehicleState6Dof,

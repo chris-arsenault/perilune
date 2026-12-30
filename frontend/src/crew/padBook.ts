@@ -1,12 +1,20 @@
 /** The crew's copy of the PADs read up to them. A later PAD replaces an earlier one. */
 
-import type { BurnId, DescentPad, EntryPad, GroundMessage, ManeuverPad } from "../contracts";
+import type {
+  AscentPad,
+  BurnId,
+  DescentPad,
+  EntryPad,
+  GroundMessage,
+  ManeuverPad,
+} from "../contracts";
 
 export class PadBook {
   readonly #pads = new Map<BurnId, ManeuverPad>();
   readonly #ruledOut = new Set<BurnId>();
   readonly #notNeeded = new Set<BurnId>();
   #descent: DescentPad | null = null;
+  #ascent: AscentPad | null = null;
   #entry: EntryPad | null = null;
 
   public copy(message: GroundMessage): void {
@@ -20,6 +28,8 @@ export class PadBook {
       if (message.kind === "BURN_NOT_NEEDED") this.#notNeeded.add(message.burn);
     } else if (message.kind === "DESCENT_PAD") {
       this.#descent = message;
+    } else if (message.kind === "ASCENT_PAD") {
+      this.#ascent = message;
     } else if (message.kind === "NO_DESCENT") {
       this.#descent = null;
     } else if (message.kind === "ENTRY_PAD") {
@@ -34,6 +44,10 @@ export class PadBook {
 
   public get descent(): DescentPad | null {
     return this.#descent;
+  }
+
+  public get ascent(): AscentPad | null {
+    return this.#ascent;
   }
 
   public pad(burn: BurnId): ManeuverPad | null {

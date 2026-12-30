@@ -30,6 +30,7 @@ export type CrewAction = Extract<
       | "SET_CONTROL_MODE"
       | "ROD_CLICK"
       | "REDESIGNATE_LPD"
+      | "ENGINE_STOP"
       | "SEPARATE_SM";
   }
 >;

@@ -1,7 +1,6 @@
 /** Adaptive AUTO time warp policy: cruise through quiet stretches, slow down for events. */
 
 import type {
-  AscentRendezvousTelemetry,
   CislunarTelemetry,
   GuidancePhase,
   LaunchVehicleTelemetry,
@@ -178,70 +177,6 @@ export function computeCislunarAutoTimeScale(
 }
 
 /**
- * Compute adaptive AUTO time multiplier for Apollo 11 Stage 4 Lunar Ascent & Rendezvous:
- * - `SURFACE_STAY`: brief viewing hold at `1x` right after touchdown/load, ramps smoothly up to
- *   `256x` across the lunar stay, and slows cleanly back to `1x` 25 s before the dynamic liftoff window.
- * - `ASCENT_BURN`: `1x` at staging/liftoff and near cutoff, `2x`–`4x` during steady mid-burn climb.
- * - `ASCENT_ORBIT`: ramps smoothly up to `128x`–`256x` between CSI, CDH, TPI, and TPF, slowing
- *   cleanly back to `1x` well ahead of every burn.
- * - Active orbital burns (`CSI_BURN`, `CDH_BURN`, `TPI_BURN`, `TPF_BRAKING`) and `LUNAR_DOCKING` /
- *   `DOCKED_LUNAR_ORBIT`: `1x`.
- */
-export function computeAscentAutoTimeScale(
-  ascent: AscentRendezvousTelemetry,
-  phase: GuidancePhase,
-  alarmCode: number | null = null,
-  surfaceStayElapsedSec = 0,
-  timeToNextEventSec: number | null = null,
-  ascentCoastElapsedSec = 0
-): number {
-  if (
-    alarmCode !== null ||
-    phase === "CSI_BURN" ||
-    phase === "CDH_BURN" ||
-    phase === "TPI_BURN" ||
-    phase === "TPF_BRAKING" ||
-    phase === "LUNAR_DOCKING" ||
-    phase === "DOCKED_LUNAR_ORBIT"
-  ) {
-    return 1;
-  }
-
-  const eta = timeToNextEventSec ?? ascent.nextManeuverEtaSec;
-
-  if (phase === "SURFACE_STAY") {
-    if (eta === null || eta <= 25) return 1;
-    if (surfaceStayElapsedSec < 8) return 1;
-    if (eta <= 90) return 32;
-    if (eta <= 300) return 64;
-    if (eta <= 7_200) return 256;
-    return 1_024;
-  }
-
-  if (phase === "ASCENT_BURN") {
-    if (!ascent.apsIgnited || ascent.burnElapsedSec < 20 || ascent.timeToCutoffSec <= 25) {
-      return 1;
-    }
-    if (ascent.burnElapsedSec >= 35 && ascent.timeToCutoffSec > 45) {
-      return 4;
-    }
-    return 2;
-  }
-
-  if (phase === "ASCENT_ORBIT") {
-    if (ascent.activeManeuver !== "NONE") return 1;
-    if (ascentCoastElapsedSec < 8) return 1;
-    if (eta === null || eta <= 30) return 1;
-    if (eta <= 120) return 32;
-    if (eta <= 400) return 64;
-    if (eta <= 1_200) return 128;
-    return 256;
-  }
-
-  return 1;
-}
-
-/**
  * Compute adaptive AUTO time multiplier for Apollo 11 Stage 5: TEI, Reentry & Splashdown (`RETURN`):
  * - Holds `1x` for the first `8 s` of coast legs so `AutomatedCrew` completes `V37E`/`V16` DSKY
  *   keystrokes cleanly before higher warp engages.
@@ -356,15 +291,10 @@ export interface ContinuousAutoTimeScaleInput {
   readonly alarmCode: number | null;
   readonly launch?: LaunchVehicleTelemetry;
   readonly cislunar?: CislunarTelemetry;
-  readonly ascent?: AscentRendezvousTelemetry;
   readonly reentry?: ReentryTelemetry;
   readonly radarOverloadActive?: boolean;
   /** Elapsed time since PDI during Leg 3 (`DESCENT`, s). */
   readonly descentElapsedSec?: number;
-  /** Elapsed time in `SURFACE_STAY` during Leg 4 (`ASCENT`, s). */
-  readonly surfaceStayElapsedSec?: number;
-  /** Elapsed time in the current orbital coast during Leg 4 (`ASCENT_ORBIT`, s). */
-  readonly ascentCoastElapsedSec?: number;
   /** Elapsed time in Earth Parking Orbit (`EARTH_ORBIT` coast) during Leg 2 (`CISLUNAR`, s). */
   readonly epoCoastElapsedSec?: number;
   /** Elapsed time in the current coast/entry leg during Leg 5 (`RETURN`, s). */
@@ -399,17 +329,6 @@ export function computeContinuousAutoTimeScale(input: ContinuousAutoTimeScaleInp
         ? { ...vehicle, missionTimeSec: Math.max(0, input.descentElapsedSec) }
         : vehicle;
     return computeAutoTimeScale(descentVeh, phase, alarmCode, input.radarOverloadActive ?? false);
-  }
-
-  if (activeLeg === "ASCENT" && input.ascent) {
-    return computeAscentAutoTimeScale(
-      input.ascent,
-      phase,
-      alarmCode,
-      input.surfaceStayElapsedSec ?? 0,
-      input.timeToNextEventSec ?? null,
-      input.ascentCoastElapsedSec ?? 0
-    );
   }
 
   if (activeLeg === "RETURN" && input.reentry) {

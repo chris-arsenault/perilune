@@ -32,6 +32,8 @@ export const UPLINK_BLOCKS = {
   STATE_VECTOR: { id: 1, words: 14 },
   /** Platform alignment time (DP, cs), landing site (3 DP) on platform axes, LM mass (kg). */
   LANDING_SITE: { id: 2, words: 9 },
+  /** Columbia's state vector for rendezvous, laid out like the first block. */
+  COLUMBIA_STATE: { id: 3, words: 14 },
 } as const;
 
 /** Stages of P63 before ignition, in `P63_PH`. 0 once the engine is lit, or outside P63. */
@@ -900,6 +902,8 @@ UP_BLOCK:
         BZF     UP_BLK_SV
         AD      UM_ONE
         BZF     UP_BLK_LS
+        AD      UM_ONE
+        BZF     UP_BLK_SV
         TCF     UP_REJECT
 UP_BLK_SV:
         CA      U_FOURTEEN
@@ -941,7 +945,24 @@ UP_V33:
         TCF     UP_REJECT
 UP_ACCEPT:
         CA      UP_BLK
+        AD      UM_THREE
+        BZF     UP_CM
+        CA      UP_BLK
         TS      UP_RDY
+        TCF     UP_CLOSE
+
+UP_CM:  # Columbia's state waits in its own buffer for the rendezvous programs
+        CA      U_THIRTEEN
+UP_CM_LP:
+        TS      I_TMP0
+        INDEX   I_TMP0
+        CA      UP_BUF
+        INDEX   I_TMP0
+        TS      CM_BUF
+        CCS     I_TMP0
+        TCF     UP_CM_LP
+        CA      U_ONE
+        TS      CM_NEW
         TCF     UP_CLOSE
 
 UP_REJECT:
@@ -971,6 +992,8 @@ UM_FIVE:        DEC     -5
 UM_SEVEN:       DEC     -7
 U_NINE:         DEC     9
 U_FOURTEEN:     DEC     14
+U_THIRTEEN:     DEC     13
+UM_THREE:       DEC     -3
 U_32:           DEC     32
 U_71:           DEC     71
 UM_992:         DEC     -992

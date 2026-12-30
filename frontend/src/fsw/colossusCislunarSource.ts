@@ -1826,6 +1826,8 @@ CD_CR_OUT:
 
 # ---- Manual Direct RHC Mode (P/Q/R_RHC counters -> TVC / SM RCS) ----
 CD_MANUAL:
+        CA      ZERO
+        TS      HOLD_ON                 # Afterwards hold the attitude the crew leaves it in
         CA      Q_RHC                   # Pitch stick (-1024..+1024)
         MP      D_K1024                 # / 16 -> -64..+64
         TC      CD_CLAMP_63

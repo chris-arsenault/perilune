@@ -211,7 +211,8 @@ export type SimCommand =
   | { type: "REDESIGNATE_LPD"; downrangeClicks: number; crossrangeClicks: number }
   | { type: "ROD_CLICK"; deltaClicks: number }
   | { type: "ENGAGE_P66" }
-  | { type: "ENGINE_STOP" }
+  /** The button latches. `pressed: false` lets it out again, which only Eagle's can do. */
+  | { type: "ENGINE_STOP"; pressed?: boolean }
   /** The guarded CM/SM SEP switches. */
   | { type: "SEPARATE_SM" };
 

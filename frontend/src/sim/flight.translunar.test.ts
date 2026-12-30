@@ -4,7 +4,7 @@ import { DockingPilot } from "../crew";
 import { SaturnVLvdc } from "../lvdc";
 import { quatRotateVec, vecDot, vecNorm, vecNormalize } from "../physics";
 import { RadioLink } from "../radio";
-import { guardCmcMemory } from "./cmcMemoryGuard.test-helper";
+import { guardCmcMemory } from "./memoryGuard.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
 /** Every event title seen, and its detail. */

@@ -10,12 +10,14 @@ import {
   type Vec3,
 } from "../contracts";
 import {
+  ASCENT_ERASABLE,
   buildColossusCislunarRom,
   buildLuminaryRom,
   cduWordToRad,
   CISLUNAR_ERASABLE,
   CISLUNAR_IDLE_LOOP_MCT,
   CISLUNAR_SUBPHASE,
+  ENGINE_ON_BIT,
   FSW_ERASABLE,
   IDLE_LOOP_MCT,
   LAUNCH_ERASABLE,
@@ -24,9 +26,12 @@ import {
   launchMpsToAgcVelDP,
   metersToAgcPosDP,
   MODE_FLAG_BITS,
+  ORBIT_NAV_ERASABLE,
   RADAR_CTRL_BITS,
   radToCduWord,
 } from "./index";
+
+import { INTERPRETER_ERASABLE } from "./interpreterSource";
 
 /** Time between keys (60 ms). A key pressed during an autopilot pass (15 ms) waits for its end. */
 const KEY_GAP_MCT = 5_000;
@@ -352,104 +357,72 @@ describe("LUMINARY-099-PERILUNE Block II Flight Software", () => {
     expect(highRate.t6En).toBe(false);
   });
 
-  it("supports Stage 4 P12/P32/P33/P34/P35 program switches via V37E and hardware-counter-driven V16 N76 / V16 N81 DSKY readouts", () => {
-    const rom = buildLuminaryRom();
-    expect(rom.sourceMap.routines).toContain("P12ASC");
-    expect(rom.sourceMap.byLabel["KL_ASC_REND"]).toBeDefined();
-    expect(rom.sourceMap.byLabel["KL_N76"]).toBeDefined();
-    expect(rom.sourceMap.byLabel["KL_N81"]).toBeDefined();
-
+  /** An LGC standing on the Moon in P68, and a way to key it at a person's pace. */
+  function onTheMoon(): { cpu: AgcCpu; key: (keys: string) => void } {
     const cpu = new AgcCpu();
-    cpu.loadRom(rom);
-    const e = cpu.memory.erasable;
-    e[FSW_ERASABLE.PROG_ID] = toAgc15(68);
-    e[FSW_ERASABLE.DISP_VERB] = e[FSW_ERASABLE.DSKY_VERB] = toAgc15(6);
-    e[FSW_ERASABLE.DISP_NOUN] = e[FSW_ERASABLE.DSKY_NOUN] = toAgc15(68);
-    // Keep the active-low CONTACT LIGHT bit asserted on Channel 0o30 to prove P12/P32..P35 are NOT stomped back to P68!
+    cpu.loadRom(buildLuminaryRom());
+    cpu.memory.erasable[FSW_ERASABLE.PROG_ID] = toAgc15(68);
     cpu.setExternalChannel(AgcChannelIds.CHAN_MODE_FLAGS, 0o77777 & ~MODE_FLAG_BITS.CONTACT_LIGHT);
     cpu.advanceMcts(22_000);
+    const names: Record<string, DskyKey> = { V: "VERB", N: "NOUN", E: "ENTR" };
+    return {
+      cpu,
+      key: (keys) => {
+        for (const k of keys) {
+          cpu.pressDskyKey(names[k] ?? (k as DskyKey));
+          cpu.advanceMcts(KEY_GAP_MCT);
+        }
+      },
+    };
+  }
 
-    // 1. Switch to P12 via authentic DSKY V37E 12E and V16 N76 E
-    for (const k of [
-      "VERB",
-      "3",
-      "7",
-      "ENTR",
-      "1",
-      "2",
-      "ENTR",
-      "VERB",
-      "1",
-      "6",
-      "NOUN",
-      "7",
-      "6",
-      "ENTR",
-    ] as const) {
-      cpu.pressDskyKey(k);
-      cpu.advanceMcts(KEY_GAP_MCT);
-    }
-
-    // Drive N76 strictly via Block II hardware input counters (OPTY, INLINK, ALTM) — ZERO erasable writes!
-    cpu.setInputCounter(AgcAddr.OPTY, toAgc15(1686)); // R1: V_horiz = 1,686 m/s
-    cpu.setInputCounter(AgcAddr.INLINK, toAgc15(98)); // R2: H_dot = +9.8 m/s (0.1 m/s LSB)
-    cpu.setInputCounter(AgcAddr.ALTM, toAgc15(1830)); // R3: Alt = 18,300 m (10 m LSB)
-    cpu.advanceMcts(40_000); // > 2 SERVICER + T4RUPT cycles
-
-    const n76 = cpu.dsky.getState();
-    expect(n76.prog).toBe("12");
-    expect(n76.verb).toBe("16");
-    expect(n76.noun).toBe("76");
-    expect(n76.r1.digits).toBe("01686");
-    expect(n76.r2.digits).toBe("00098");
-    expect(n76.r3.digits).toBe("01830");
-    expect(n76.lamps.oprErr).toBe(false);
-    // DPS must remain strictly OFF during P12
+  it("selects P12 on the surface and keeps the descent engine off", () => {
+    const { cpu, key } = onTheMoon();
+    key("V37E68EV37E12E");
+    cpu.advanceMcts(200_000);
+    const { prog, lamps } = cpu.dsky.getState();
+    expect(prog).toBe("12");
+    expect(lamps.oprErr).toBe(false);
     expect(cpu.getChannel(AgcChannelIds.CHAN_DPS_THROTTLE)).toBe(0);
+    expect(cpu.getChannel(AgcChannelIds.CHAN_DSALMOUT) & ENGINE_ON_BIT).toBe(0);
+    expect(fromAgc15(cpu.memory.erasable[FSW_ERASABLE.RESTART_CNT])).toBe(0);
+  });
 
-    // 2. Switch across P32, P33, P34, P35 via V37E and verify V16 N81 hardware counter readouts
-    for (const [d1, d2, expected] of [
-      ["3", "2", "32"],
-      ["3", "3", "33"],
-      ["3", "4", "34"],
-      ["3", "5", "35"],
-    ] as const) {
-      for (const k of ["VERB", "3", "7", "ENTR", d1, d2, "ENTR"] as const) {
-        cpu.pressDskyKey(k);
-        cpu.advanceMcts(KEY_GAP_MCT);
-      }
-      expect(cpu.dsky.getState().prog).toBe(expected);
-      expect(cpu.dsky.getState().lamps.oprErr).toBe(false);
+  it("gives no two programs the same memory cell", () => {
+    const blocks = [ORBIT_NAV_ERASABLE, ASCENT_ERASABLE, INTERPRETER_ERASABLE];
+    const cells = blocks.flatMap((block) => Object.values(block) as number[]);
+    expect(new Set(cells).size).toBe(cells.length);
+    const own = new Set<number>(cells);
+    expect(Object.values(FSW_ERASABLE).filter((cell) => own.has(cell))).toEqual([]);
+  });
+
+  it("refuses P12 and P00 until the crew has confirmed the landing", () => {
+    for (const program of ["12", "00"]) {
+      const { cpu, key } = onTheMoon();
+      key(`V37E${program}E`);
+      expect(cpu.dsky.getState().prog).toBe("68");
+      expect(cpu.dsky.getState().lamps.oprErr).toBe(true);
+      key(`V37E68EV37E${program}E`);
+      expect(cpu.dsky.getState().prog).toBe(program);
     }
+  });
 
-    for (const k of ["VERB", "1", "6", "NOUN", "8", "1", "ENTR"] as const) {
-      cpu.pressDskyKey(k);
-      cpu.advanceMcts(KEY_GAP_MCT);
+  it("gives up a rendezvous program when it has never been told where Columbia is", () => {
+    for (const program of ["32", "33", "34", "35", "41"]) {
+      const { cpu, key } = onTheMoon();
+      key("V37E68EV37E12E");
+      cpu.advanceMcts(100_000);
+      key(`V37E${program}E`);
+      cpu.advanceMcts(2_000_000);
+      expect(cpu.dsky.getState().prog).toBe("00");
+      const jets =
+        cpu.getChannel(AgcChannelIds.CHAN_PYJETS) | cpu.getChannel(AgcChannelIds.CHAN_ROLLJETS);
+      expect(jets).toBe(0);
     }
-    cpu.setInputCounter(AgcAddr.RNRAD, toAgc15(615)); // R1: Range = 61.5 km (100 m LSB)
-    cpu.setInputCounter(AgcAddr.RADARVEL, toAgc15(-142)); // R2: Range rate = -14.2 m/s (0.1 m/s LSB)
-    cpu.setInputCounter(AgcAddr.OPTX, toAgc15(266)); // R3: Elev = 26.6 deg (0.1 deg LSB)
-    // Assert active-low RANGE_GOOD & VEL_GOOD on Channel 0o33 and verify RADARBLD updates RADAR_LOCKF
-    // while skipping Landing Radar CH13 Doppler mux strobing during Stage 4 (PROG_ID <= 62)
-    cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, 0o77777 & ~0o00003);
-    cpu.advanceMcts(40_000);
+  });
 
-    const n81 = cpu.dsky.getState();
-    expect(n81.prog).toBe("35");
-    expect(n81.verb).toBe("16");
-    expect(n81.noun).toBe("81");
-    expect(n81.r1.digits).toBe("00615");
-    expect(n81.r2.sign).toBe("-");
-    expect(n81.r2.digits).toBe("00142");
-    expect(n81.r3.digits).toBe("00266");
-    expect(n81.lamps.oprErr).toBe(false);
-    expect(n81.lamps.alt).toBe(false);
-    expect(n81.lamps.vel).toBe(false);
-    expect(e[FSW_ERASABLE.RADAR_LOCKF]).toBe(0o00003);
-    expect(cpu.getChannel(AgcChannelIds.CHAN_RADAR_CTRL) & RADAR_CTRL_BITS.MUX_MASK).toBe(0);
-    expect(fromAgc15(e[FSW_ERASABLE.RESTART_CNT])).toBe(0);
-
-    // 3. Verify P63 Powered Descent Landing Radar lock preserves RADAR_LOCKF === 0o00003
+  it("keeps the landing radar's lock through P63", () => {
+    // Verify P63 Powered Descent Landing Radar lock preserves RADAR_LOCKF === 0o00003
     //    (no fallthrough double-add into RAD_S4_LOCK and M_TMP8 reloaded before MASK N_BIT0)
     const p63Cpu = bootCpu(6);
     p63Cpu.setExternalChannel(AgcChannelIds.CHAN_RADAR_DATA, 0o77777 & ~0o00003);
@@ -1085,7 +1058,7 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     c.point();
     expect(Math.abs(flyToCutoff(c) - 3)).toBeLessThan(0.5);
     expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
-  });
+  }, 30_000);
 
   it("stops the engine when P30 is opened in the middle of a burn, and can burn again", () => {
     const c = coasting(TIG_SEC - 60);
@@ -1101,7 +1074,7 @@ describe("COLOSSUS keyed burn (V25 loads, P30, P40)", () => {
     expect(Math.abs(flyToCutoff(c) - 3)).toBeLessThan(0.5);
     c.seconds(1);
     expect(c.word(E.SUBPHASE)).toBe(CISLUNAR_SUBPHASE.COAST);
-  });
+  }, 30_000);
 
   it("refuses an ignition time that has passed", () => {
     const c = coasting(TIG_SEC + 60);

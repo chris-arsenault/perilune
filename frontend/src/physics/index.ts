@@ -6,10 +6,12 @@
  */
 
 export * from "./ascentPhysics";
+export * from "./ascentStageFlight";
 export * from "./atmosphere";
 export * from "./cislunarPhysics";
 export * from "./cmcPlatform";
 export * from "./docking";
+export * from "./eagleDocking";
 export * from "./earthLandingSystem";
 export * from "./entryReference";
 export * from "./ephemeris";
@@ -22,7 +24,8 @@ export * from "./lmPhysics";
 export * from "./massProperties";
 export * from "./propulsion";
 export * from "./reentryPhysics";
-export * from "./rendezvousTargeting";
+export * from "./rendezvousRadar";
+export * from "./rendezvousGeometry";
 export * from "./rigidBody";
 export * from "./saturnTarget";
 export * from "./saturnVPhysics";

@@ -108,7 +108,10 @@ export interface AscentLegStart {
   readonly descentStageKg: number;
   readonly apsPropellantKg: number;
   readonly rcsPropellantKg: number;
-  readonly columbia: Pick<ColumbiaState, "positionEciM" | "velocityEciMps">;
+  /** Without an attitude she starts out with her nose on Eagle. */
+  readonly columbia: Pick<ColumbiaState, "positionEciM" | "velocityEciMps"> & {
+    readonly attitude?: Quat;
+  };
   readonly situation: AscentSituation;
 }
 
@@ -226,7 +229,8 @@ export class AscentLeg {
       eagle,
       {
         ...init.columbia,
-        attitude: buildCislunarAttitude(vecNormalize(toEagle), rollReferenceEci),
+        attitude:
+          init.columbia.attitude ?? buildCislunarAttitude(vecNormalize(toEagle), rollReferenceEci),
         massKg: totalMassKg,
         cgBodyM,
         rollReferenceEci,

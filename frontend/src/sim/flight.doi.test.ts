@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ManeuverPad, Quat, VehicleState6Dof } from "../contracts";
+import type { ManeuverPad, Quat, Vec3, VehicleState6Dof } from "../contracts";
 import { PadBook } from "../crew";
-import { LM_DOCKED_TO_CSM, quatConj, quatMul, quatRotateVec } from "../physics";
+import {
+  LM_DOCKED_TO_CSM,
+  quatConj,
+  quatInvRotateVec,
+  quatMul,
+  quatRotateVec,
+  SEPARATION_MPS,
+  vecSub,
+} from "../physics";
 import { ALSO_TUMBLED, ONCE_TUMBLED } from "./lgcAttitude.test-helper";
 import { UnifiedMissionSimulation } from "./unifiedMissionSimulation";
 
@@ -65,6 +73,29 @@ describe("DOI is flown by the LGC from what the crew keys in", () => {
     expect(snap.vehicle.altitudeM).toBeGreaterThan(14_500);
     expect(snap.vehicle.altitudeM).toBeLessThan(16_000);
   }, 120_000);
+
+  it("parts the two where they are, and Columbia backs away", () => {
+    interface Insides {
+      cislunarStep: { state: VehicleState6Dof };
+      csmOrbital: { posEci: Vec3; velEci: Vec3; attitude: Quat };
+    }
+    const sim = new UnifiedMissionSimulation("LUNAR_ORBIT_DOI");
+    const { cislunarStep, csmOrbital: csm } = sim as unknown as Insides;
+    const { state } = cislunarStep;
+    const { vehicle } = sim.getSnapshot();
+    expect(csm.attitude).toEqual(state.attitude);
+    // Her hull stays put while the centre of mass goes from the stack's to her own
+    const moved = quatInvRotateVec(state.attitude, vecSub(csm.posEci, state.positionEnuM));
+    expect(Math.hypot(moved[0], moved[1])).toBeLessThan(0.1);
+    expect(moved[2]).toBeLessThan(0);
+    const apart = vecSub(vehicle.positionEnuM, csm.posEci);
+    expect(Math.hypot(...apart)).toBeLessThan(10);
+    const push = vecSub(vehicle.velocityEnuMps, csm.velEci);
+    expect(Math.hypot(...push)).toBeCloseTo(SEPARATION_MPS, 2);
+    // She keeps that attitude through the descent
+    for (let i = 0; i < 20; i++) sim.step(20);
+    expect(csm.attitude).toEqual(state.attitude);
+  }, 30_000);
 
   it("starts from the attitude Eagle has when docked, as docking and the 3D view have it", () => {
     undockAt(ONCE_TUMBLED);

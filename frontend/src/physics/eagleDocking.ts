@@ -1,6 +1,13 @@
 /** Docking seen from Eagle: the sight in the overhead window, and how the craft sit once latched. */
 
-import { DOCKED_EYE_TO_TARGET_M, type DockingSight, type Quat, type Vec3 } from "../contracts";
+import {
+  DOCKED_EYE_TO_TARGET_M,
+  type DockingSight,
+  type MassProperties,
+  type Quat,
+  type Vec3,
+  type VehicleState6Dof,
+} from "../contracts";
 import { CSM_COLLAR_BODY_M, LM_DOCKED_TO_CSM, LM_DROGUE_BODY_M, type DockingBody } from "./docking";
 import {
   quatConj,
@@ -53,6 +60,46 @@ export function lookThroughOverheadWindow(lm: DockingBody, csm: DockingBody): Do
     lineOfSightRad: [Math.atan2(x, z), Math.atan2(y, z)],
     attitudeErrorRad: [turn[0] * scale, turn[1] * scale, turn[2] * scale],
   };
+}
+
+/** Speed at which Columbia backs away from Eagle (m/s). */
+export const SEPARATION_MPS = 0.12;
+
+interface Adrift {
+  readonly positionEciM: Vec3;
+  readonly velocityEciMps: Vec3;
+  readonly attitude: Quat;
+}
+
+/**
+ * Undocking: each keeps its place, attitude and velocity in the stack, but Columbia backs away. As on
+ * Apollo 11 that is her part, so that Eagle's orbit stays the one DOI was planned from.
+ */
+export function undock(
+  stack: Pick<
+    VehicleState6Dof,
+    "positionEnuM" | "velocityEnuMps" | "attitude" | "angularVelocityBodyRadPerSec" | "mass"
+  >,
+  csm: MassProperties,
+  lm: MassProperties
+): readonly [columbia: Adrift, eagle: Adrift] {
+  const { attitude } = stack;
+  /** A centre of mass `at` on the stack's axes, pushed at `pushMps` along the probe. */
+  const part = (at: Vec3, pushMps: number) => {
+    const arm = vecSub(at, stack.mass.cgBodyM);
+    const [x, y, z] = vecCross(stack.angularVelocityBodyRadPerSec, arm);
+    return {
+      positionEciM: vecAdd(stack.positionEnuM, quatRotateVec(attitude, arm)),
+      velocityEciMps: vecAdd(stack.velocityEnuMps, quatRotateVec(attitude, [x, y, z + pushMps])),
+    };
+  };
+  return [
+    { ...part(csm.cgBodyM, -SEPARATION_MPS), attitude },
+    {
+      ...part(onColumbia(lm.cgBodyM), 0),
+      attitude: quatMul(attitude, LM_DOCKED_TO_CSM),
+    },
+  ];
 }
 
 /** Where Eagle's centre of mass sits from Columbia's, on her axes, once latched, and the turn. */

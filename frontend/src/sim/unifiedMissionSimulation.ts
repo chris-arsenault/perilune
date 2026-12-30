@@ -28,7 +28,6 @@ import {
   clamp,
   landingSitePlatform,
   LmOrbitPhysicsEngine,
-  quatMul,
   CmReentryPhysicsEngine,
   computeCduGimbalAngles,
   computeCislunarGravityEci,
@@ -45,7 +44,9 @@ import {
   getEarthAltitudeM,
   getMoonStateEci,
   GYRO_TORQUE_RATE_DPS,
-  LM_DOCKED_TO_CSM,
+  computeCislunarMassProperties,
+  computeLmMassProperties,
+  undock,
   lookThroughDockingSight,
   getTerrainMeta,
   isOccultedByMoon,
@@ -333,6 +334,8 @@ const PLATFORM_WATCH_SEC = 200;
 const BURN_WATCH_SEC = 30;
 /** What Columbia's computer runs for after each key pressed as Eagle leaves. */
 const COLUMBIA_KEY_MCTS = 20_000;
+/** The longest undocking waits for the crew to take a burn out of the CMC (s). */
+const CLEAR_P40_SEC = 15;
 /** One revolution of a low lunar orbit (s). In orbit, a burn can always be put off by one. */
 const LUNAR_REVOLUTION_SEC = 7_100;
 
@@ -855,6 +858,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private csmOrbital: FreeBodyEciState | null = null;
   /** Time Columbia's computer has run to while the flight is followed from Eagle, if it flew here. */
   private columbiaRanToSec: number | null = null;
+  /** The crew has been told to take a waiting burn out of the CMC before undocking. */
+  private clearedP40 = false;
   private gearDeployElapsedSec = 0;
   private gearLockedLogged = false;
   private doiBurnDurationSec = 0;
@@ -1241,6 +1246,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.lmOrbit = null;
     this.csmOrbital = null;
     this.columbiaRanToSec = null;
+    this.clearedP40 = false;
     this.doiBurnDurationSec = 0;
     this.doiMissed = false;
     this.doiFlown = false;
@@ -3080,33 +3086,62 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     if (tToUndock !== null) {
       this.doiWindowSec =
         this.cislunarStep.state.missionTimeSec + tToUndock + FLIGHT_PLAN.undockBeforeDoiSec;
-      if (tToUndock <= 0) {
-        this.beginLmUndocking();
-      }
+      if (tToUndock <= 0 && !this.isCrewClearingP40(tToUndock)) this.beginLmUndocking();
     }
+  }
+
+  /** In `AUTO` the crew takes a burn still held in P40 out of the CMC before Eagle leaves. */
+  private isCrewClearingP40(tToUndockSec: number): boolean {
+    const pending = this.cislunarComputer.readPendingBurn();
+    if (this.operationMode !== "AUTO" || !pending?.armed || tToUndockSec < -CLEAR_P40_SEC) {
+      return false;
+    }
+    if (!this.clearedP40) {
+      this.clearedP40 = true;
+      this.recordEvent(
+        "ALARM",
+        "warn",
+        "COLUMBIA'S BURN WILL NOT BE FLOWN",
+        `Columbia's P40 was holding for ignition at ${pending.tIgnSec === null ? "an unknown time" : formatGet(pending.tIgnSec)}. Before undocking the crew puts her CMC back in P00.`
+      );
+      this.cislunarCrew.scheduleProcedure({
+        id: "cont-undock-p00",
+        missionTimeSec: this.cislunarStep.state.missionTimeSec,
+        keys: SELECT_P00_KEYS,
+      });
+    }
+    return true;
   }
 
   private beginLmUndocking(): void {
     const state = this.cislunarStep.state;
-    const moon = getMoonStateEci(state.missionTimeSec);
-    const rRel = vecSub(state.positionEnuM, moon.positionEciM);
-    const vRel = vecSub(state.velocityEnuMps, moon.velocityEciMps);
-    const uR = vecNormalize(rRel, LUNAR_EQUATOR_FRAME.basisX);
-    const csmAtt = buildCislunarAttitude(vRel, LUNAR_EQUATOR_FRAME.basisZ);
-
     this.propTree.lmUndocked = true;
     this.propTree.lmGearDeployFrac = 0;
     this.gearDeployElapsedSec = 0;
     this.gearLockedLogged = false;
 
-    // Eagle leaves with the attitude it had while docked, top to Columbia's nose.
-    const { lmDpsFuelKg, lmDpsOxKg, lmRcsPropKg } = this.propTree;
+    // Both keep the place, attitude and velocity they had docked, and Columbia backs away
+    const { lmDpsFuelKg, lmDpsOxKg, lmRcsPropKg, spsPropKg, smRcsPropKg } = this.propTree;
+    const [columbia, eagle] = undock(
+      state,
+      computeCislunarMassProperties(
+        "CSM_FREE_TDE",
+        0,
+        spsPropKg,
+        smRcsPropKg,
+        this.perturbations.cgShiftWithBurn
+      ),
+      computeLmMassProperties(
+        lmDpsFuelKg,
+        lmDpsOxKg,
+        lmRcsPropKg,
+        this.perturbations.cgShiftWithBurn
+      )
+    );
     this.lmOrbit = new LmOrbitPhysicsEngine(
       {
         missionTimeSec: state.missionTimeSec,
-        positionEciM: state.positionEnuM,
-        velocityEciMps: state.velocityEnuMps,
-        attitude: quatMul(state.attitude, LM_DOCKED_TO_CSM),
+        ...eagle,
         dpsFuelKg: lmDpsFuelKg,
         dpsOxidizerKg: lmDpsOxKg,
         rcsPropellantKg: lmRcsPropKg,
@@ -3114,11 +3149,10 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       },
       this.perturbations
     );
-    // CSM-107 Columbia separates gently upward (+3 m, +0.12 m/s radial) and continues in ~110 km orbit
     this.csmOrbital = {
-      posEci: vecAddScaled(state.positionEnuM, uR, 3.0),
-      velEci: vecAddScaled(state.velocityEnuMps, uR, 0.12),
-      attitude: csmAtt,
+      posEci: columbia.positionEciM,
+      velEci: columbia.velocityEciMps,
+      attitude: columbia.attitude,
       omegaBody: ZERO_VEC3,
     };
     this.keyedBurn = null;
@@ -3131,7 +3165,7 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
         "ALARM",
         "warn",
         "COLUMBIA'S BURN WILL NOT BE FLOWN",
-        `Columbia's P40 was holding for ignition at ${formatGet(leftInP40.tIgnSec)}. From undocking on Columbia only coasts, so her CMC goes back to P00.`
+        `Columbia's P40 was holding for ignition at ${formatGet(leftInP40.tIgnSec)}. From undocking on Columbia only coasts. With nobody at her DSKY, the simulator puts her CMC back in P00.`
       );
       // Her computer runs on through the landing and must not light the engine at the end of it
       for (const key of SELECT_P00_KEYS) {
@@ -3158,6 +3192,12 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       "success",
       "LM-5 EAGLE UNDOCKING — COLUMBIA & EAGLE SEPARATE",
       `LM-5 Eagle undocked from CSM-107 Columbia at alt ${(this.cislunarStep.cislunar.moonAltitudeM / 1000).toFixed(1)} km; unfolding landing gear. Eagle's own computer is in control, idling in P00.`
+    );
+    this.recordEvent(
+      "PHASE",
+      "info",
+      "COLUMBIA HELD BY THE SIMULATOR",
+      "The simulator, not a computer or a crew, backs Columbia away at 0.12 m/s and holds her attitude while Eagle is gone. Her own computer runs as in any long coast."
     );
     const { gimbalAnglesRad, gimbalLockWarning } = this.lmOrbit.state.imu;
     if (gimbalLockWarning) {
@@ -3367,10 +3407,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     );
     csm.posEci = next.pos;
     csm.velEci = next.vel;
-    csm.attitude = buildCislunarAttitude(
-      vecSub(csm.velEci, getMoonStateEci(this.lmOrbitalTimeSec).velocityEciMps),
-      LUNAR_EQUATOR_FRAME.basisZ
-    );
   }
 
   /** Keep Columbia's computer going, as in any long coast, while the flight is followed from Eagle. */
@@ -3383,11 +3419,21 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     this.runColumbiaComputer(nowSec, attitude);
   }
 
-  /** Columbia falls freely all this time, so her accelerometers have nothing to report. */
+  /**
+   * Columbia falls freely all this time, so her accelerometers have nothing to report, her engine is
+   * off and her tanks stay as they were at undocking. As in every long coast here, the computer runs
+   * its program for only a few milliseconds a minute and its clock is moved on for the rest.
+   */
   private runColumbiaComputer(toSec: number, attitude: Quat): void {
     const elapsedSec = toSec - this.columbiaRanToSec!;
     this.columbiaRanToSec = toSec;
-    this.cislunarComputer.pushSensors({ ...this.cislunarStep.state, attitude }, ZERO_VEC3);
+    const { state, cislunar } = this.cislunarStep;
+    this.cislunarComputer.pushSensors({ ...state, missionTimeSec: toSec, attitude }, ZERO_VEC3, {
+      ...cislunar,
+      stackConfig: "CSM_FREE_TDE",
+      engineIgnited: false,
+      engineThrustN: 0,
+    });
     const mcts = Math.min(COAST_AGC_MONITOR_MCTS, Math.floor(elapsedSec / AGC_MCT_SEC));
     const { mctsAdvanced } = this.cislunarComputer.advanceMcts(mcts);
     this.cislunarComputer.runClockOnly(elapsedSec - mctsAdvanced * AGC_MCT_SEC);
@@ -3936,7 +3982,6 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
       const moonNow = getMoonStateEci(this.lmVehicle.missionTimeSec);
       const csmPosMci = vecSub(this.csmOrbital.posEci, moonNow.positionEciM);
       const csmVelMci = vecSub(this.csmOrbital.velEci, moonNow.velocityEciMps);
-      this.csmOrbital.attitude = buildCislunarAttitude(csmVelMci, LUNAR_EQUATOR_FRAME.basisZ);
       const csmEnu = moonInertialToTranquilityEnu(
         csmPosMci,
         csmVelMci,
@@ -4362,7 +4407,11 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
     // A descent checkpoint has no Columbia of its own; use the planned mission's.
     const columbia =
       this.hasLiveCsmCompanion && this.csmOrbital
-        ? { positionEciM: this.csmOrbital.posEci, velocityEciMps: this.csmOrbital.velEci }
+        ? {
+            positionEciM: this.csmOrbital.posEci,
+            velocityEciMps: this.csmOrbital.velEci,
+            attitude: this.csmOrbital.attitude,
+          }
         : {
             positionEciM: vecAdd(moon.positionEciM, planned.posMciM),
             velocityEciMps: vecAdd(moon.velocityEciMps, planned.velMciMps),

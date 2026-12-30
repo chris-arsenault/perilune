@@ -31,9 +31,12 @@ import {
   PROBE_RESTITUTION,
   quatInvRotateVec,
   quatMul,
+  quatConj,
+  quatFromAxisAngle,
   quatRotateVec,
   vecAdd,
   vecAddScaled,
+  vecDot,
   vecNorm,
   vecNormalize,
   vecScale,
@@ -58,6 +61,12 @@ const EYE_RANGE_MAX_M = 500;
 /** Reach of Eagle's roof about the drogue (m). */
 const ROOF_RADIUS_M = 2.2;
 
+/** How fast Columbia is turned: more than twice what following Eagle takes. */
+const COLUMBIA_TURN_RAD_PER_SEC = 0.035;
+/** Close in, Columbia turns again once Eagle is this far off her nose, and stops here (rad). */
+const COLUMBIA_TURN_AGAIN_RAD = 0.5;
+const COLUMBIA_TURNED_RAD = 0.01;
+
 export interface ColumbiaState {
   readonly positionEciM: Vec3;
   readonly velocityEciMps: Vec3;
@@ -77,9 +86,19 @@ export interface AscentSwitches {
 /** What shut the ascent engine's valves, or that nothing was left to burn. */
 export type EngineOffCause = "LGC" | "ENGINE_STOP" | "EMPTY";
 
+/** `from` turned the shortest way toward `to`, by no more than `mostRad`. */
+function turnToward(from: Quat, to: Quat, mostRad: number): Quat {
+  const [w, ...axis] = quatMul(quatConj(from), to);
+  const side = w < 0 ? -1 : 1;
+  const angle = 2 * Math.atan2(vecNorm(axis), Math.abs(w));
+  if (angle <= mostRad) return to;
+  return quatMul(from, quatFromAxisAngle(vecScale(axis, side), mostRad));
+}
+
 export class AscentFlight {
   #switches: AscentSwitches = { engineArmed: false, radarOn: false };
   #columbia: ColumbiaState;
+  #columbiaTurns = true;
   #contact: DockingContact | null = null;
   #lastGapM: number | null = null;
   /** Once docked: where Eagle sits on Columbia's axes, and how she is turned. */
@@ -294,10 +313,20 @@ export class AscentFlight {
     const toEagle = vecSub(this.eagle.state.positionEciM, next.positionEciM);
     // Mike Collins's part, played by the simulator: point the docking probe at Eagle, rolled so
     // that Eagle can meet it without turning her middle gimbal.
+    // Close in she holds still for Eagle to line up, unless Eagle has drifted well round her.
+    const nose = quatRotateVec(c.attitude, [0, 0, 1]);
+    const offNoseRad = Math.acos(Math.min(1, Math.max(-1, vecDot(nose, vecNormalize(toEagle)))));
+    if (vecNorm(toEagle) >= COLUMBIA_HOLD_RANGE_M || offNoseRad > COLUMBIA_TURN_AGAIN_RAD) {
+      this.#columbiaTurns = true;
+    } else if (offNoseRad < COLUMBIA_TURNED_RAD) this.#columbiaTurns = false;
     const attitude =
-      this.#docked || vecNorm(toEagle) < COLUMBIA_HOLD_RANGE_M
+      this.#docked || !this.#columbiaTurns
         ? c.attitude
-        : buildCislunarAttitude(vecNormalize(toEagle), c.rollReferenceEci);
+        : turnToward(
+            c.attitude,
+            buildCislunarAttitude(vecNormalize(toEagle), c.rollReferenceEci),
+            COLUMBIA_TURN_RAD_PER_SEC * dtSec
+          );
     this.#columbia = { ...c, ...next, attitude };
     if (this.#docked) {
       const { offsetM, turn } = this.#docked;

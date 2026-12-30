@@ -72,7 +72,8 @@ describe("Eagle burning again after DOI", () => {
         tIgnSec: pad.tIgnSec + lateSec,
         deltaVMps: pad.deltaVMps + extraMps,
       };
-      fly(sim, pad.tIgnSec - 250);
+      // Keyed at automatic warp this takes three minutes, and then Eagle has to turn
+      fly(sim, pad.tIgnSec - 400);
       press(sim, maneuverPadKeys(wrong));
       const first = fly(sim, pad.tIgnSec + 4_000, (title) => title === "NO POWERED DESCENT");
       expect(first.all("NO POWERED DESCENT").map((e) => e.detail)).toEqual([
@@ -104,20 +105,29 @@ describe("Eagle burning again after DOI", () => {
 });
 
 describe("a burn still waiting in Columbia at undocking", () => {
-  it("is logged as one that will not be flown, and taken out of her computer", () => {
-    const sim = new UnifiedMissionSimulation("LOI_BURN");
-    const { crewPads } = insides(sim);
-    fly(sim, 90 * 3600, (title) => title === "DOI PAD RECEIVED");
-    const doi = crewPads.pad("DOI")!;
-    fly(sim, doi.tIgnSec - 1_500);
-    takeOver(sim);
-    press(sim, maneuverPadKeys({ ...crewPads.pad("LOI2")!, tIgnSec: doi.tIgnSec + 3_600 }));
-    expect(insides(sim).cislunarComputer.readPendingBurn()?.armed).toBe(true);
-    const { all } = fly(sim, doi.tIgnSec - 550);
-    expect(all("LM-5 EAGLE UNDOCKING — COLUMBIA & EAGLE SEPARATE")).toHaveLength(1);
-    expect(all("COLUMBIA'S BURN WILL NOT BE FLOWN")).toHaveLength(1);
-    const { cislunarComputer } = insides(sim);
-    expect(cislunarComputer.readPendingBurn()).toBeNull();
-    expect(cislunarComputer.readDsky().prog).toBe("00");
-  }, 180_000);
+  it.each(["MANUAL", "AUTO"] as const)(
+    "is logged and taken out of her computer in %s",
+    (mode) => {
+      const sim = new UnifiedMissionSimulation("LOI_BURN");
+      const { crewPads } = insides(sim);
+      fly(sim, 90 * 3600, (title) => title === "DOI PAD RECEIVED");
+      const doi = crewPads.pad("DOI")!;
+      fly(sim, doi.tIgnSec - 1_500);
+      takeOver(sim);
+      press(sim, maneuverPadKeys({ ...crewPads.pad("LOI2")!, tIgnSec: doi.tIgnSec + 3_600 }));
+      expect(insides(sim).cislunarComputer.readPendingBurn()?.armed).toBe(true);
+      sim.handleCommand({ type: "SET_OPERATION_MODE", mode });
+      const { all } = fly(sim, doi.tIgnSec - 550);
+      expect(all("LM-5 EAGLE UNDOCKING — COLUMBIA & EAGLE SEPARATE")).toHaveLength(1);
+      expect(all("COLUMBIA'S BURN WILL NOT BE FLOWN")).toHaveLength(1);
+      // The crew does it in AUTO; in MANUAL the log says that the simulator did
+      expect(all("COLUMBIA'S BURN WILL NOT BE FLOWN")[0].detail).toMatch(
+        mode === "AUTO" ? /the crew puts/ : /the simulator puts/
+      );
+      const { cislunarComputer } = insides(sim);
+      expect(cislunarComputer.readPendingBurn()).toBeNull();
+      expect(cislunarComputer.readDsky().prog).toBe("00");
+    },
+    180_000
+  );
 });

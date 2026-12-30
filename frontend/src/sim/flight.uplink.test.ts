@@ -46,6 +46,21 @@ describe("Eagle's uplink when somebody is at the DSKY", () => {
     expect(all(UPLINK)).toHaveLength(2);
   }, 120_000);
 
+  it.each([32, 128])(
+    "is sent again with warp held at %ix",
+    (timeScale) => {
+      const { sim, step, flyTo, press, all, pads } = flight();
+      flyTo(UPLINK);
+      press(["VERB"]);
+      sim.handleCommand({ type: "SET_TIME_SCALE", timeScale });
+      let snap = step(0.1);
+      while (snap.vehicle.missionTimeSec < pads.descent!.tIgnSec - 300) snap = step(timeScale / 60);
+      expect(all(NOT_TAKEN)).toHaveLength(1);
+      expect(all(UPLINK)).toHaveLength(2);
+    },
+    120_000
+  );
+
   it("waits for P00 when the time was keyed first, and says why P63 does not start", () => {
     const { sim, step, flyTo, press, all, pads } = flight();
     flyTo(UPLINK);

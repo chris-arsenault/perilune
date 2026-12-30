@@ -3626,6 +3626,8 @@ export class UnifiedMissionSimulation extends BaseStageSimulation {
   private isEagleBusy(): boolean {
     return (
       this.eagleUplink.busy ||
+      // After a refused uplink they are clearing the computer for the next one
+      (this.eagleLoadFailed && this.cislunarCrew.isTyping(this.lmOrbitalTimeSec)) ||
       (this.descentPadKeyedSec !== null && this.lmOrbitalTimeSec < this.descentPadKeyedSec)
     );
   }

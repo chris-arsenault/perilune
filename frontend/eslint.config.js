@@ -39,7 +39,7 @@ const REACT_FREE = new Set([
   "audio",
 ]);
 
-function moduleBoundary(module, allowed) {
+function moduleBoundaryPatterns(module, allowed) {
   const banned = Object.keys(ALLOWED_IMPORTS).filter((m) => m !== module && !allowed.includes(m));
   const patterns = [
     {
@@ -61,12 +61,27 @@ function moduleBoundary(module, allowed) {
       message: `src/${module} must stay free of React.`,
     });
   }
+  return patterns;
+}
+
+function moduleBoundary(module, allowed) {
   return {
     files: [`src/${module}/**/*.{ts,tsx}`],
     ignores: ["**/*.test.{ts,tsx}"],
-    rules: { "no-restricted-imports": ["error", { patterns }] },
+    rules: {
+      "no-restricted-imports": ["error", { patterns: moduleBoundaryPatterns(module, allowed) }],
+    },
   };
 }
+
+const LIVE_FLIGHT_BANNED_CHECKPOINTS = [
+  "ascentCheckpoint",
+  "cislunarCheckpoint",
+  "lunarOrbitCheckpoint",
+  "returnCheckpoint",
+  "planEntry",
+  "stateUplink",
+];
 
 export default tseslint.config(
   { ignores: ["dist-web", "dist", "coverage", "node_modules"] },
@@ -101,13 +116,108 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/{contracts,agc,lvdc,physics,fsw,crew,sim}/**/*.ts"],
+    files: ["src/{contracts,agc,lvdc,physics,fsw,crew,mission-control,radio,sim}/**/*.ts"],
     languageOptions: {
       ecmaVersion: 2022,
       globals: globals.es2022,
     },
   },
   ...Object.entries(ALLOWED_IMPORTS).map(([module, allowed]) => moduleBoundary(module, allowed)),
+  // E1: Root application shell may only import contracts, renderer, audio, ui, and sibling App
+  {
+    files: ["src/App.tsx", "src/main.tsx"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "^(\\./|\\.\\./)+(sim|physics|mission-control|agc|lvdc|fsw|crew|radio)(/|$)",
+              message:
+                "Root shell (App.tsx / main.tsx) may only import from contracts, renderer, audio, ui, and sibling App.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // E2: Prevent ui/ from bypassing static import boundaries via dynamic import() or new URL()
+  {
+    files: ["src/ui/**/*.{ts,tsx}"],
+    ignores: ["src/ui/simClient.ts", "**/*.test.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "ImportExpression[source.value=/^(\\.\\.\\/)+(sim|physics|mission-control|agc|lvdc|fsw|crew|radio)(\\/|$)/]",
+          message:
+            "src/ui may not dynamically import sim, physics, mission-control, agc, lvdc, fsw, crew, or radio modules.",
+        },
+        {
+          selector:
+            "ImportExpression > TemplateLiteral[quasis.0.value.raw=/^(\\.\\.\\/)+(sim|physics|mission-control|agc|lvdc|fsw|crew|radio)(\\/|$)/]",
+          message:
+            "src/ui may not dynamically import sim, physics, mission-control, agc, lvdc, fsw, crew, or radio modules.",
+        },
+        {
+          selector:
+            "NewExpression[callee.name='URL'][arguments.0.value=/^(\\.\\.\\/)+(sim|physics|mission-control|agc|lvdc|fsw|crew|radio)(\\/|$)/]",
+          message:
+            "Only src/ui/simClient.ts may construct a URL referencing sim or backend modules.",
+        },
+        {
+          selector:
+            "NewExpression[callee.name='URL'] > TemplateLiteral[quasis.0.value.raw=/^(\\.\\.\\/)+(sim|physics|mission-control|agc|lvdc|fsw|crew|radio)(\\/|$)/]",
+          message:
+            "Only src/ui/simClient.ts may construct a URL referencing sim or backend modules.",
+        },
+      ],
+    },
+  },
+  // E4a: Live-flight sim modules may not import jump-in checkpoint/oracle helpers from mission-control
+  {
+    files: ["src/sim/**/*.ts"],
+    ignores: ["src/sim/scenarioFactory.ts", "**/*.test.ts", "**/*.test-helper.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            ...moduleBoundaryPatterns("sim", ALLOWED_IMPORTS.sim),
+            {
+              regex: "^(\\.\\./)+mission-control$",
+              importNames: LIVE_FLIGHT_BANNED_CHECKPOINTS,
+              message:
+                "Live-flight sim modules may not import checkpoint/oracle helpers from mission-control (only src/sim/scenarioFactory.ts may load jump-in checkpoints).",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // E4b: Live-flight sim modules must never write directly to AGC erasable memory
+  {
+    files: ["src/sim/**/*.ts"],
+    ignores: ["src/sim/agcCheckpoint.ts", "**/*.test.ts", "**/*.test-helper.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "AssignmentExpression[left.type='MemberExpression'][left.object.property.name='erasable']",
+          message:
+            "Live-flight simulation code must never write directly to AGC erasable memory (only src/sim/agcCheckpoint.ts may seed checkpoint memory).",
+        },
+        {
+          selector:
+            "AssignmentExpression[left.type='MemberExpression'][left.object.name='erasable']",
+          message:
+            "Live-flight simulation code must never write directly to AGC erasable memory (only src/sim/agcCheckpoint.ts may seed checkpoint memory).",
+        },
+      ],
+    },
+  },
   {
     files: ["src/sim/**/*.worker.ts"],
     languageOptions: {

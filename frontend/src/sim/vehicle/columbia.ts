@@ -18,6 +18,7 @@ import {
   CM_REENTRY_SPEC,
   CSM_SPEC,
   EARTH_RADIUS,
+  IDENTITY_QUAT,
   LUNAR_SOI_RADIUS_M,
   MOON_RADIUS,
   RAD_TO_DEG,
@@ -53,7 +54,7 @@ import {
   type ReentryMilestoneCalloutId,
 } from "../../crew";
 import type { LvdcOrbitCommand } from "../../lvdc";
-import { cislunarCheckpoint, type TrajectoryState } from "../../mission-control";
+import type { TrajectoryState } from "../../mission-control";
 import {
   CislunarPhysicsEngine,
   CmReentryPhysicsEngine,
@@ -80,6 +81,7 @@ import {
   vecScale,
   vecSub,
   type CislunarActuatorCommand,
+  type CislunarInitialCondition,
   type CislunarStepResult,
   type CmReentryStepResult,
 } from "../../physics";
@@ -281,7 +283,6 @@ export interface CislunarHighWarpOptions {
 
 export interface CislunarEventObserverContext {
   readonly effectivePhase: GuidancePhase;
-  readonly isDynamicContinuous: boolean;
   readonly isCircularOrbit: boolean;
   readonly keyedBurn: { readonly pad: ManeuverPad; lit: boolean; cutoffSec: number | null } | null;
   readonly markScheduledBurnLit: () => BurnId | null;
@@ -311,6 +312,25 @@ export interface ReturnEciTickOptions {
   readonly recordEvent: RecordEventFn;
   readonly recordPosition: (posM: Vec3) => void;
 }
+
+/** Placeholder ECI initial condition used before `ScenarioFactory` or a handoff seeds `cislunarPhysics`. */
+const IDLE_CISLUNAR_INITIAL: CislunarInitialCondition = {
+  missionTimeSec: 0,
+  getSec: 0,
+  positionEciM: [EARTH_RADIUS + 185_000, 0, 0],
+  velocityEciMps: [0, 7_790, 0],
+  attitude: IDENTITY_QUAT,
+  angularVelocityBodyRadPerSec: ZERO_VEC3,
+  stackConfig: "SIVB_STACK",
+  activeEngine: "J2_TLI",
+  engineIgnited: false,
+  s4bPropellantKg: SIVB_TLI_SPEC.initialPropellantKg,
+  spsPropellantKg: CSM_SPEC.spsPropellantCapacityKg,
+  smRcsPropellantKg: CSM_SPEC.smRcsPropellantInitialKg,
+  slaPanelsDeployed: false,
+  lmDocked: false,
+  ptcRollActive: false,
+};
 
 /**
  * Physical CSM-107 Columbia vehicle spanning Launch, Cislunar, Undocked Lunar Orbit,
@@ -378,10 +398,7 @@ export class Columbia {
 
   constructor(perturbations: PerturbationConfig) {
     this.perturbations = { ...perturbations };
-    this.cislunarPhysics = new CislunarPhysicsEngine(
-      cislunarCheckpoint("TLI_FULL"),
-      this.perturbations
-    );
+    this.cislunarPhysics = new CislunarPhysicsEngine(IDLE_CISLUNAR_INITIAL, this.perturbations);
     this.reentryPhysics = new CmReentryPhysicsEngine(undefined, this.perturbations);
   }
 
@@ -741,9 +758,7 @@ export class Columbia {
     if (c.dominantBody !== this.prevDominantBody) {
       if (c.dominantBody === "MOON") {
         const moonDistKm = (vecDistance(v.positionEnuM, c.moonPositionEciM) / 1000).toFixed(0);
-        if (ctx.isDynamicContinuous) {
-          ctx.triggerCallout("LUNAR_SOI");
-        }
+        ctx.triggerCallout("LUNAR_SOI");
         ctx.recordEvent(
           "PHASE",
           "success",
@@ -756,7 +771,7 @@ export class Columbia {
 
     if (c.losBehindMoon !== this.prevLosBehindMoon) {
       if (c.losBehindMoon) {
-        if (ctx.isDynamicContinuous && !ctx.isCircularOrbit) {
+        if (!ctx.isCircularOrbit) {
           ctx.triggerCallout("FARSIDE_LOS");
         }
         ctx.recordEvent(
@@ -789,9 +804,7 @@ export class Columbia {
 
     if (ctx.effectivePhase !== this.prevCislunarPhase) {
       if (ctx.effectivePhase === "TRANSLUNAR_COAST") {
-        if (ctx.isDynamicContinuous) {
-          ctx.triggerCallout("TRANSLUNAR_COAST");
-        }
+        ctx.triggerCallout("TRANSLUNAR_COAST");
         ctx.recordEvent(
           "PHASE",
           "info",

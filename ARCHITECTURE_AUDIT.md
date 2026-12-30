@@ -6,7 +6,8 @@ Recorded from the read-only `Architecture Separation Auditor` pass over `fronten
 - **Physical Vehicle Hierarchy (`frontend/src/sim/vehicle/`):** `SpaceVehicle` (AS-506 assembly) composes `SaturnV` (S-IC/S-II/S-IVB + LVDC), `Columbia` (CSM-107: SM, CM, CMC Colossus, docking probe, `controls`, `cockpitView`), and `Eagle` (LM-5: descent stage, ascent stage, LGC Luminary, landing/rendezvous radars, `controls`, `cockpitView`). Each craft owns its own engines, tanks, computers, sensors, and manipulable cockpit controls across the full 195-hour mission; numerical coordinate frames (`KSC_ENU`, `ECI`, `TRANQUILITY_ENU`, `RECOVERY_ENU`) stay internal to the vehicle.
 - **Two Halves of Mission Legs:** `MissionControl` owns what ground plans (transmitting strictly through `RadioLink` via `GroundLink`); `ApolloCrew` owns what the crew does (reading only `CockpitView` + `PadBook`, driving only `controls`).
 - **Thin Top-Level Coordinator:** `UnifiedMissionSimulation` shrinks from 5,889 lines to <500 lines once `GroundLink`, `SaturnV`, `Columbia`, `Eagle`, `SpaceVehicle`, `ApolloCrew`, `ScenarioFactory`, and `SnapshotProjector` are extracted.
-- **Phases:** 1. Seal H1/H2 leaks (Done) → 2. `GroundLink` + `SaturnV` + `Columbia` (Done) → 3. `Eagle` + `SpaceVehicle` (Done) → 4. Unified `ApolloCrew` + `ScenarioFactory` (Done) → 5. `SnapshotProjector` + Coordinator Cleanup + ESLint Guardrails (In Progress).
+- **Phases:** 1. Seal H1/H2 leaks (Done) → 2. `GroundLink` + `SaturnV` + `Columbia` (Done) → 3. `Eagle` + `SpaceVehicle` (Done) → 4. Unified `ApolloCrew` + `ScenarioFactory` (Done) → 5. `SnapshotProjector` + `MissionDirector` + ESLint Guardrails + Full 96-File Gate (Done).
+- **Result:** `frontend/src/sim/unifiedMissionSimulation.ts` reduced from **5,889 lines → 460 lines (-92.2%)**.
 
 ---
 
@@ -84,10 +85,10 @@ Recorded from the read-only `Architecture Separation Auditor` pass over `fronten
 
 ---
 
-## 5. Boundary Enforcement Gaps (`eslint.config.js` & `tsconfig.pure.json`) (Logged — Deferred)
+## 5. Boundary Enforcement Gaps (`eslint.config.js` & `tsconfig.pure.json`)
 
-- [ ] **E1 — Root shell (`src/App.tsx`, `src/main.tsx`) has zero ESLint import restrictions:** `moduleBoundary()` only matches `src/${module}/**/*.{ts,tsx}`.
-- [ ] **E2 — `no-restricted-imports` misses `new URL(..., import.meta.url)` and dynamic `import()`:** `ui/simClient.ts:37` reaches `../sim/sim.worker.ts` undetected.
-- [ ] **E3 — Deep imports into allowed sibling modules are unguarded outside `mission-control/`:** Present in `audio/missionRadio.ts:2` (`../contracts/crew`), `ui/format.ts:62` (`../contracts/crew`), and `App.tsx:76,77,198`.
-- [ ] **E4 — No internal sub-boundaries inside `sim/`** separating jump-in checkpoint loaders from live-flight code (`mission-control` oracle helpers, `cpu.memory.erasable` writes).
-- [ ] **E5 — Stale pure-module glob at `eslint.config.js:88`:** Omits `mission-control` and `radio` (currently benign because `tsconfig.pure.json` covers all 9 pure modules with `types: []`).
+- [x] **E1 — Root shell (`src/App.tsx`, `src/main.tsx`) import restrictions (Fixed in Phase 5):** Enforced via `no-restricted-imports` banning `sim`, `physics`, `mission-control`, `agc`, `lvdc`, `fsw`, `crew`, and `radio`.
+- [x] **E2 — `new URL(..., import.meta.url)` and dynamic `import()` guard in `ui/` (Fixed in Phase 5):** Enforced via `no-restricted-syntax` on `src/ui/**/*.{ts,tsx}` (explicitly allowing only `src/ui/simClient.ts` and tests).
+- [ ] **E3 — Deep imports into allowed sibling modules outside `mission-control/` (Deferred):** Present in `audio/missionRadio.ts:2`, `ui/format.ts:62`, and `App.tsx:76,77,198`.
+- [x] **E4 — Internal sub-boundaries inside `sim/` (Fixed in Phase 5):** Checkpoint/oracle imports (`ascentCheckpoint`, `cislunarCheckpoint`, `lunarOrbitCheckpoint`, `returnCheckpoint`, `planEntry`, `stateUplink`) banned outside `scenarioFactory.ts`/tests; direct `*.erasable[...]=` and destructured `erasable[...]=` writes banned outside `agcCheckpoint.ts`/tests.
+- [x] **E5 — Pure-module glob in `eslint.config.js` (Fixed in Phase 5):** Updated to include `mission-control` and `radio`.

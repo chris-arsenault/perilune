@@ -129,7 +129,6 @@ export type CislunarSubMode =
 /** Simulation leg/mode fields updated by preset initializers on the host controller. */
 export interface ScenarioLegState {
   activeLeg: MissionLegId;
-  isDynamicContinuousCislunar: boolean;
   cislunarMode: CislunarSubMode;
   coastBurns: CoastBurnId[];
   injectionFlown: boolean;
@@ -169,7 +168,7 @@ export interface ScenarioHost {
 // ---------------------------------------------------------------------------
 
 export function initLaunchPreset(host: ScenarioHost, launchPreset: LaunchScenarioPreset): void {
-  host.setSimulationState({ activeLeg: "LAUNCH", isDynamicContinuousCislunar: true });
+  host.setSimulationState({ activeLeg: "LAUNCH" });
   host.vehicle.setPropTree({ ...createInitialFullPropellantTree() });
 
   const { stepResult: stepRes, progId } = host.vehicle.saturnV.resetForPreset({
@@ -195,7 +194,7 @@ export function initCislunarPreset(
   cislunarPreset: CislunarScenarioPreset
 ): void {
   const columbia = host.vehicle.columbia;
-  host.setSimulationState({ activeLeg: "CISLUNAR", isDynamicContinuousCislunar: true });
+  host.setSimulationState({ activeLeg: "CISLUNAR" });
   columbia.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[host.operationMode]);
 
   const tli = flightPlanPad("TLI");
@@ -269,7 +268,7 @@ export function initCislunarPreset(
 
 export function initLunarOrbitDoiPreset(host: ScenarioHost): void {
   const columbia = host.vehicle.columbia;
-  host.setSimulationState({ activeLeg: "CISLUNAR", isDynamicContinuousCislunar: true });
+  host.setSimulationState({ activeLeg: "CISLUNAR" });
   columbia.resetSwitches(CISLUNAR_LOI_STAGE.defaultControlMode[host.operationMode]);
 
   const init = lunarOrbitCheckpoint();

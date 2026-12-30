@@ -5,6 +5,7 @@
  */
 
 import type {
+  AwaitedMessage,
   BurnId,
   ControlMode,
   CrewTask,
@@ -14,7 +15,10 @@ import type {
   MessageFate,
   ReceivedMessageView,
 } from "../contracts";
-import { AFTER_UPLINK_SEC, crewTasks } from "./crewTimetable";
+import { crewTasks, freeComputerTask } from "./crewTimetable";
+
+/** How long automatic warp waits for a person to start on what is due (s). */
+const HOLD_SEC = 300;
 
 /** What a message is about: a later one on the same subject takes its place. */
 function subject(message: GroundMessage): string {
@@ -61,8 +65,10 @@ function followKey(task: CrewTask, key: DskyKey): CrewTask {
   }
   const register = key === "CLR" ? registerStart(keys, keysPressed) : null;
   if (register !== null) return { ...task, keysPressed: register, wrongKey: null };
-  if (keys[keysPressed] === "VERB") return task; // Between two entries a stray key spoils nothing
-  const start = keys.lastIndexOf("VERB", keysPressed);
+  if (keysPressed === 0 || keys[keysPressed] === "VERB") {
+    return task; // Between two entries a stray key spoils nothing
+  }
+  const start = Math.max(0, keys.lastIndexOf("VERB", keysPressed));
   if (key === "VERB") return { ...task, keysPressed: start + 1, wrongKey: null };
   // Until the first entry is in, these may be keys for something else
   return { ...task, keysPressed: start, wrongKey: start === 0 ? null : key };
@@ -70,6 +76,7 @@ function followKey(task: CrewTask, key: DskyKey): CrewTask {
 
 export class ReceivedMessages {
   #messages: readonly ReceivedMessageView[] = [];
+  #eagleWaitsFor: AwaitedMessage | null = null;
 
   /** Oldest first. The same array until something changes. */
   public get view(): readonly ReceivedMessageView[] {
@@ -77,12 +84,37 @@ export class ReceivedMessages {
   }
 
   /**
-   * The radio delivered this. `uplinkSec` is how long a computer still has to take in data, and
-   * `accepted` is false when the computer this was sent to would not have it.
+   * The radio delivered this. `accepted` is false when the computer it was sent to would not have
+   * it. Whether Eagle's took its data is seen only later: see `eagleData`.
    */
-  public receive(message: GroundMessage, nowSec: number, uplinkSec = 0, accepted = true): void {
-    const tasks = crewTasks(message, nowSec + uplinkSec + AFTER_UPLINK_SEC);
-    this.#add(message, nowSec, tasks, accepted ? "OPEN" : "REFUSED");
+  public receive(message: GroundMessage, nowSec: number, accepted = true): void {
+    if (!accepted) this.#add(message, nowSec, [], "REFUSED");
+    else if (message.kind === "CMC_STATE_UPLINK") this.#add(message, nowSec, [], "TAKEN");
+    else if (message.kind === "LGC_UPLINK") {
+      this.#add(message, nowSec, [], "LOADING");
+      this.#eagleWaitsFor = "DATA_LOADING";
+      this.#planDescent(nowSec);
+    } else {
+      this.#add(message, nowSec, crewTasks(message, nowSec));
+      if (message.kind === "DESCENT_PAD") this.#planDescent(nowSec);
+    }
+  }
+
+  /** Eagle's computer has finished with the uplink. It is seen to have the data, or not. */
+  public eagleData(taken: boolean, nowSec: number, canTakeUplink: boolean): void {
+    this.#close("LGC_UPLINK", taken ? "TAKEN" : "REFUSED");
+    this.#eagleWaitsFor = taken ? null : "DATA_AGAIN";
+    this.#planDescent(nowSec);
+    if (canTakeUplink) this.taskDone("FREE_COMPUTER");
+  }
+
+  /** P63 did not start, or gave up: select it again, and key in the ignition time if it is gone. */
+  public p63Stopped(hasIgnitionTime: boolean): void {
+    this.#changeTasks((task) => {
+      const again =
+        task.id === "SELECT_P63" || (task.id === "KEY_IGNITION_TIME" && !hasIgnitionTime);
+      return again && task.done ? { ...task, keysPressed: 0, done: false } : task;
+    });
   }
 
   /** This was aboard when the flight began, with these tasks already behind the crew. */
@@ -95,6 +127,21 @@ export class ReceivedMessages {
       done.includes(task.id) ? { ...task, keysPressed: task.keys.length, done: true } : task
     );
     this.#add(message, null, tasks);
+  }
+
+  /** Fastest automatic warp that leaves a person time to act on what is due (x real time). */
+  public warpLimit(nowSec: number): number {
+    let limit = Infinity;
+    for (const { fate, tasks } of this.#messages) {
+      const task = fate === "OPEN" ? tasks.find((t) => !t.done && nowSec <= t.bySec) : undefined;
+      if (!task) continue;
+      const started = task.keysPressed > 0;
+      if (started) return 1;
+      // Nobody has to fly the injection by hand, and somebody may leave any of this undone
+      if (task.id === "KEY_INJECTION" || nowSec > task.dueSec + HOLD_SEC) continue;
+      limit = Math.min(limit, Math.max(1, task.dueSec - nowSec));
+    }
+    return limit;
   }
 
   /** Somebody pressed a key on the DSKY. */
@@ -117,6 +164,18 @@ export class ReceivedMessages {
     this.#close("DESCENT", "VOID");
   }
 
+  /** What the crew can do about the descent PAD depends on what Eagle's computer holds. */
+  #planDescent(nowSec: number): void {
+    this.#messages = this.#messages.map((m) => {
+      if (m.fate !== "OPEN" || m.message.kind !== "DESCENT_PAD") return m;
+      if (m.message.stateVectorLater) return { ...m, waitingFor: "FINAL_PAD", tasks: [] };
+      const waitingFor = this.#eagleWaitsFor;
+      let tasks = waitingFor ? [] : crewTasks(m.message, nowSec);
+      if (waitingFor === "DATA_AGAIN") tasks = [freeComputerTask(nowSec, m.message.tIgnSec)];
+      return { ...m, waitingFor, tasks };
+    });
+  }
+
   #add(
     message: GroundMessage,
     receivedSec: number | null,
@@ -124,7 +183,7 @@ export class ReceivedMessages {
     fate: MessageFate = "OPEN"
   ): void {
     const about = subject(message);
-    if (fate === "OPEN") this.#close(about, "REPLACED");
+    if (fate !== "REFUSED") this.#close(about, "REPLACED");
     const id = `${this.#messages.length}-${about}-${receivedSec?.toFixed(2) ?? "aboard"}`;
     this.#messages = [
       ...this.#messages,
@@ -135,15 +194,18 @@ export class ReceivedMessages {
         fate,
         eventSec: eventSec(message),
         controlMode: neededControlMode(message),
+        waitingFor: null,
         tasks,
       },
     ];
   }
 
   #close(about: string, fate: MessageFate): void {
-    if (!this.#messages.some((m) => m.fate === "OPEN" && subject(m.message) === about)) return;
+    const stands = (m: ReceivedMessageView) =>
+      (m.fate === "OPEN" || m.fate === "LOADING") && subject(m.message) === about;
+    if (!this.#messages.some(stands)) return;
     this.#messages = this.#messages.map((m) =>
-      m.fate === "OPEN" && subject(m.message) === about ? { ...m, fate, tasks: [] } : m
+      stands(m) ? { ...m, fate, waitingFor: null, tasks: [] } : m
     );
   }
 

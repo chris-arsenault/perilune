@@ -7,6 +7,7 @@ import {
   injectionPadKeys,
   maneuverPadKeys,
   platformTorqueKeys,
+  SELECT_P00_KEYS,
   SELECT_P62_KEYS,
   SELECT_P63_KEYS,
 } from "../crew";
@@ -26,6 +27,9 @@ export const P61_LEAD_SEC = 420;
 export const P62_LEAD_SEC = 300;
 /** Pause between the end of the uplink and the crew's first key for powered descent (s). */
 export const AFTER_UPLINK_SEC = 2.0;
+
+/** `KEY REL`, `V37E 00E`: free the keyboard and idle the computer, so that it takes an uplink. */
+export const FREE_COMPUTER_KEYS: readonly DskyKey[] = ["KEY_REL", ...SELECT_P00_KEYS];
 
 /** How long the gyros take to torque the platform by these angles (s). */
 export const platformTurnSec = (torqueDeg: Vec3): number =>
@@ -72,14 +76,22 @@ function entryTasks(pad: EntryPad): CrewTask[] {
   ];
 }
 
-/** `readySec` is when a computer that is being sent data will be free for the crew's keys. */
-export function crewTasks(message: GroundMessage, readySec: number): CrewTask[] {
+/** Clear the keyboard and select P00, where the LGC takes an uplink. */
+export const freeComputerTask = (nowSec: number, bySec: number): CrewTask =>
+  task("FREE_COMPUTER", nowSec, bySec, FREE_COMPUTER_KEYS);
+
+/** What the crew does about a message, from `nowSec` on. */
+export function crewTasks(message: GroundMessage, nowSec: number): CrewTask[] {
+  return tasksFor(message, nowSec).map((t) => ({ ...t, dueSec: Math.max(t.dueSec, nowSec) }));
+}
+
+function tasksFor(message: GroundMessage, nowSec: number): CrewTask[] {
   switch (message.kind) {
     case "MANEUVER_PAD":
       return burnTasks(message);
     case "DESCENT_PAD":
       return [
-        task("KEY_IGNITION_TIME", readySec, message.tIgnSec, ignitionTimeKeys(message.tIgnSec)),
+        task("KEY_IGNITION_TIME", nowSec, message.tIgnSec, ignitionTimeKeys(message.tIgnSec)),
         task(
           "SELECT_P63",
           message.selectP63Sec,

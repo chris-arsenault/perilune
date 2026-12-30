@@ -19,6 +19,7 @@ const KEY_LABELS: Partial<Record<DskyKey, string>> = {
 export const keyLabel = (key: DskyKey): string => KEY_LABELS[key] ?? key;
 
 const PROGRAMS: Readonly<Record<string, string>> = {
+  "00": "only waits, so that data can come in",
   "15": "watches the injection burn",
   "30": "takes the numbers for a burn",
   "40": "turns the ship and burns the engine",
@@ -56,6 +57,7 @@ const NOUNS: Readonly<Record<string, string>> = {
 };
 
 function describeEntry(text: string): string {
+  if (text === "KEY_REL") return "free the keyboard";
   const program = /^V37E(\d\d)E$/.exec(text)?.[1];
   if (program) {
     const does = PROGRAMS[program];

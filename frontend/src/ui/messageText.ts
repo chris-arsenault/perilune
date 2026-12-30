@@ -1,6 +1,12 @@
 /** What Mission Control's messages say, for somebody who has never read a PAD. */
 
-import type { BurnId, CrewTaskId, GroundMessage, ReceivedMessageView } from "../contracts";
+import type {
+  AwaitedMessage,
+  BurnId,
+  CrewTaskId,
+  GroundMessage,
+  ReceivedMessageView,
+} from "../contracts";
 import { formatGet } from "./format";
 
 export interface MessageText {
@@ -25,7 +31,7 @@ const BURNS: Readonly<Record<BurnId, { name: string; purpose: string }>> = {
 export const TASK_TEXT: Readonly<Record<CrewTaskId, { title: string; why: string }>> = {
   TURN_PLATFORM: {
     title: "Turn the platform",
-    why: "The gyroscope platform tells the computer which way it points, and would jam at the angle this needs. Let it finish turning before the next step.",
+    why: "The gyroscope platform tells the computer which way it points, and would jam at the angle this needs. It turns for a few minutes by itself, and the next step need not wait for that.",
   },
   KEY_INJECTION: {
     title: "Fly the injection yourself (optional)",
@@ -34,6 +40,10 @@ export const TASK_TEXT: Readonly<Record<CrewTaskId, { title: string; why: string
   KEY_BURN: {
     title: "Key in the burn",
     why: "The computer then turns the ship, lights the engine on time and shuts it down.",
+  },
+  FREE_COMPUTER: {
+    title: "Free Eagle's computer",
+    why: "It takes data by radio only in program 00 with nothing waiting on the keyboard. Mission Control can then send the data again, if there is time.",
   },
   KEY_IGNITION_TIME: {
     title: "Key in the ignition time",
@@ -133,8 +143,10 @@ export function describeMessage(message: GroundMessage): MessageText {
       };
     case "DESCENT_PAD":
       return {
-        title: "PDI PAD",
-        lead: "The time to start powered descent, the engine burn that lands Eagle.",
+        title: message.stateVectorLater ? "EARLY PDI PAD" : "PDI PAD",
+        lead: message.stateVectorLater
+          ? "An early look at when powered descent will start, the engine burn that lands Eagle. These numbers will change."
+          : "The time to start powered descent, the engine burn that lands Eagle.",
         rows: [
           ["Start program 63", time(message.selectP63Sec)],
           ["Ignition", time(message.tIgnSec)],
@@ -159,7 +171,7 @@ export function describeMessage(message: GroundMessage): MessageText {
     case "LGC_UPLINK":
       return {
         title: "POSITION SENT TO EAGLE'S COMPUTER",
-        lead: "Mission Control typed Eagle's position, speed and landing site into its computer by radio. There is nothing to key in.",
+        lead: "Eagle's position, speed and landing site, sent straight to its computer by radio. There is nothing to key in, but the computer takes them only in program 00 with the keyboard free.",
         rows: [
           ["Position at", time(message.stateVector.tSec)],
           ["Eagle's mass", `${Math.round(message.landingSite.lmMassKg)} kg`],
@@ -181,7 +193,7 @@ export function describeMessage(message: GroundMessage): MessageText {
     case "CMC_STATE_UPLINK":
       return {
         title: "POSITION SENT TO COLUMBIA'S COMPUTER",
-        lead: "Mission Control loaded the ship's position and speed into its computer by radio. There is nothing to key in.",
+        lead: "The ship's position and speed, sent straight to its computer by radio. There is nothing to key in.",
         rows: [["Position at", time(message.timeSec)]],
       };
   }
@@ -190,6 +202,15 @@ export function describeMessage(message: GroundMessage): MessageText {
 /** What happens at the moment a message is about. */
 export const eventLabel = (message: GroundMessage): string =>
   message.kind === "ENTRY_PAD" ? "Separation" : "Ignition";
+
+export const WAIT_TEXT: Readonly<Record<AwaitedMessage, string>> = {
+  FINAL_PAD:
+    "Do not key this in yet. Eagle goes behind the Moon first. A final PAD, and the data for its computer, follow when it comes back into sight of the Earth.",
+  DATA_LOADING:
+    "Wait, and leave the keys alone. Eagle's computer is taking in its position and landing site by radio.",
+  DATA_AGAIN:
+    "Do not key this in yet. Eagle's computer did not take the position and landing site it was sent, and cannot land without them.",
+};
 
 /** Seconds that an engine may take to light, or a switch to be thrown, after its time. */
 const LATE_SEC = 10;
@@ -200,15 +221,20 @@ export const isTimeGone = (m: ReceivedMessageView, nowSec: number): boolean =>
 export function fateText(m: ReceivedMessageView, nowSec: number): string {
   if (isTimeGone(m, nowSec)) return "TIME GONE";
   switch (m.fate) {
+    case "LOADING":
+      return "GOING IN";
+    case "TAKEN":
+      return "TAKEN BY COMPUTER";
     case "DONE":
       return "DONE";
     case "REPLACED":
       return "REPLACED";
     case "REFUSED":
-      return "REFUSED";
+      return "NOT TAKEN";
     case "VOID":
       return "NO LONGER HOLDS";
     case "OPEN":
+      if (m.waitingFor && m.tasks.length === 0) return "WAIT";
       return m.tasks.length > 0 ? "TO DO" : "FOR INFORMATION";
   }
 }
@@ -219,7 +245,8 @@ export function currentMessage(
   nowSec: number
 ): ReceivedMessageView | null {
   const toDo = messages.filter(
-    (m) => m.fate === "OPEN" && m.tasks.length > 0 && !isTimeGone(m, nowSec)
+    (m) =>
+      m.fate === "OPEN" && (m.tasks.length > 0 || m.waitingFor !== null) && !isTimeGone(m, nowSec)
   );
   const eventSec = (m: ReceivedMessageView) => m.eventSec ?? Infinity;
   toDo.sort((a, b) => eventSec(a) - eventSec(b));

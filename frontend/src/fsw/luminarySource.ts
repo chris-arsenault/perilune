@@ -1667,19 +1667,24 @@ NAV_ALIGNED:
         # Add NAV_RZ -> M_DP0 = H_DP (altitude above spherical datum in DP, 32 m/HI)!
         DCA     NAV_RZ
         DAS     M_DP0
-        # Convert H_DP to NAV_ALT (1 m/LSB, clamped >= 0):
+        # Convert H_DP to NAV_ALT (1 m/LSB, held within 0..16,383):
         # Compute full HI*32 + LO/512 FIRST so altitudes < 32 m (HI == 0, LO > 0) are exact!
         CA      M_DP0
-        MP      N_K32                   # L = HI * 32 (signed, max 512*32 = 16384)
+        MP      N_K32                   # L = HI * 32 (signed); A > 0 from 16,384 m up
         LXCH    M_TMP6
-        CA      M_DP0 + 1
-        MP      N_K32                   # A = signed LO / 512!
-        AD      M_TMP6
-        BZMF    NAV_ALT_Z
+        BZMF    NAV_ALT_FITS
+        CA      N_K16383                # Too high for one word: hold the most it can say
         TS      NAV_ALT
         TCF     NAV_ALT_FIN_C
 NAV_ALT_Z:
         CA      ZERO
+        TS      NAV_ALT
+        TCF     NAV_ALT_FIN_C
+NAV_ALT_FITS:
+        CA      M_DP0 + 1
+        MP      N_K32                   # A = signed LO / 512!
+        AD      M_TMP6
+        BZMF    NAV_ALT_Z
         TS      NAV_ALT
 NAV_ALT_FIN_C:
         # Compute NAV_ALT_FIN (16 LSB = 1 m = 0.0625 m/LSB, clamped to [0, 16000] = 1000 m):
@@ -2276,6 +2281,7 @@ N_K2048:        DEC     2048            # >> 3 (8192 -> 1024 LSB/(m/s^2))
 N_K4719:        DEC     4719            # 0.28802 * 16384 (7668 - 7667.712 exact PIPA scale)
 N_K7668:        DEC     7668            # ceil(0.0585 * 131072) DP vel LO per PIPA pulse
 N_K16000:       DEC     16000
+N_K16383:       DEC     16383
 N_K02:          DEC     3277            # 0.2 * 16384
 N_K04:          DEC     6554            # 0.4 * 16384
 N_RMOON_SC:     DEC     13573           # 1,737,400 / 2,097,152 * 16384

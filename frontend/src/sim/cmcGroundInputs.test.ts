@@ -91,6 +91,18 @@ describe("the state-vector uplink", () => {
     expect(taken).toEqual(harmless);
   }, 60_000);
 
+  it("takes one whatever is half typed on the DSKY", () => {
+    for (const keys of [["VERB"], ["VERB", "3", "7", "ENTR"], ["VERB", "2", "5"]] as const) {
+      keys.forEach((key) => {
+        io.pressDskyKey(key);
+        cpu.advanceMcts(10_000);
+      });
+      expect(accepted(good)).toBe(true);
+    }
+    io.pressDskyKey("KEY_REL");
+    cpu.advanceMcts(10_000);
+  });
+
   it("takes a good one after a bad one", () => {
     expect(accepted(good.slice(0, 50))).toBe(false);
     expect(accepted(good)).toBe(true);

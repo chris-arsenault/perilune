@@ -16,6 +16,7 @@ import {
   fateText,
   isTimeGone,
   TASK_TEXT,
+  WAIT_TEXT,
 } from "./messageText";
 
 export interface MessagesPanelProps {
@@ -131,8 +132,13 @@ function CurrentMessage({
 
       {gone && (
         <p className="obs-msg-note obs-msg-note--warn" data-testid="message-gone">
-          The time for this has gone, so do not key it in now. Mission Control sends the numbers for
-          each burn only once.
+          The time for this has gone, so do not key it in now. Mission Control does not repeat the
+          numbers for a burn that was missed.
+        </p>
+      )}
+      {!gone && message.waitingFor && (
+        <p className="obs-msg-note obs-msg-note--warn" role="status" data-testid="message-wait">
+          {WAIT_TEXT[message.waitingFor]}
         </p>
       )}
       {toDo && !manual && (
@@ -173,7 +179,7 @@ function CurrentMessage({
           ))}
         </ol>
       )}
-      {toDo && !next && message.tasks.every((t) => t.done) && (
+      {toDo && !next && !message.waitingFor && message.tasks.every((t) => t.done) && (
         <p className="obs-msg-note" data-testid="message-waiting">
           Everything is keyed in. The computer does the rest at its time.
         </p>
@@ -195,7 +201,13 @@ function withoutAuto({ message }: ReceivedMessageView): string {
 function FateTag({ message, nowSec }: { message: ReceivedMessageView; nowSec: number }) {
   const text = fateText(message, nowSec);
   const tone =
-    text === "TO DO" ? "amber" : text === "DONE" ? "emerald" : text === "REFUSED" ? "crimson" : "";
+    text === "TO DO"
+      ? "amber"
+      : text === "DONE" || text === "TAKEN BY COMPUTER"
+        ? "emerald"
+        : text === "NOT TAKEN"
+          ? "crimson"
+          : "";
   return (
     <span
       className={`obs-micro-tag ${tone && `obs-micro-tag--${tone}`}`}
@@ -274,7 +286,10 @@ function TaskItem({
       </div>
       {open && (
         <>
-          <p className="obs-msg-text">{why}</p>
+          <p className="obs-msg-text">
+            {why}
+            {manual && task.id === "KEY_BURN" && nowSec < task.dueSec && " You can start sooner."}
+          </p>
           {task.keys.length > 0 && (
             <>
               <p className="obs-msg-text">

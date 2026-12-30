@@ -9,6 +9,7 @@ import {
   RAD_TO_DEG,
   type BurnId,
   type GroundMessage,
+  type LgcLoadStatus,
   type ManeuverPad,
   type Mat3,
   type Vec3,
@@ -33,7 +34,7 @@ import {
   vecNorm,
   vecNormalize,
 } from "../physics";
-import { descentPad, lgcUplink } from "./descentTargeting";
+import { DESCENT_NOTICE_SEC, descentPad, lgcUplink } from "./descentTargeting";
 import { planEntry } from "./entryPlan";
 import { FLIGHT_PLAN } from "./flightPlan";
 import { coastTo, lunarAltitudeM, type TrajectoryState } from "./propagation";
@@ -76,6 +77,11 @@ const TLI_SEARCH_LEAD_SEC = 3_000;
 /** How long before arrival at the Moon the LOI-1 PAD is worked out, and when it is too late (s). */
 const LOI1_PAD_LEAD_SEC = 3 * 3600;
 const LOI1_PAD_CUTOFF_SEC = 3600;
+/**
+ * How long after sending Eagle's data its telemetry must show them (s): twice the light time,
+ * 16 s of key codes, and a pass of the LGC's navigation.
+ */
+const UPLINK_CHECK_SEC = 25;
 /** Middle gimbal angle beyond which the platform is turned before a burn (deg). */
 const MIDDLE_GIMBAL_LIMIT_DEG = 45;
 
@@ -159,6 +165,12 @@ export class MissionControl {
   readonly #transmit: (message: GroundMessage, sentSec: number) => void;
   readonly #answered = new Set<BurnId>();
   #descentAnswered = false;
+  /** Ignition as last told to Eagle, and when its data went up, until telemetry shows them. */
+  #descentIgnitionSec = 0;
+  #uplinkSec: number | null = null;
+  /** When the PAD goes up again, with a state vector: Eagle has been behind the Moon. */
+  #awaitingReturn = false;
+  #lgcLoad: LgcLoadStatus | null = null;
   #injectionTarget: TrajectoryState | null = null;
   #platform: Mat3 = CISLUNAR_CMC_REFSMMAT;
   /** Entry as last predicted from tracking, when that was, and whether the PAD has gone up. */
@@ -252,14 +264,45 @@ export class MissionControl {
     this.#descentAnswered = false;
   }
 
-  /** Once Eagle comes round the Moon on the descent orbit: a fresh state vector and the PAD. */
+  /** What Eagle's computer said of its data, as last heard on the ground. */
+  public trackLgcLoad(status: LgcLoadStatus | null): void {
+    this.#lgcLoad = status;
+  }
+
+  /**
+   * The PAD for powered descent, once Eagle can hear it. The state vector goes with it only on the
+   * last pass before ignition, because the LGC's own navigation drifts on the way round.
+   */
   #sendDescentData(state: TrajectoryState, lmMassKg: number): void {
-    if (this.#descentAnswered) return;
-    if (isOccultedByMoon(state.posEciM, getMoonStateEci(state.tSec).positionEciM)) return;
+    if (this.#descentAnswered && !this.#awaitingReturn && this.#uplinkSec === null) return;
+    if (isOccultedByMoon(state.posEciM, getMoonStateEci(state.tSec).positionEciM)) {
+      if (this.#awaitingReturn) this.#descentAnswered = this.#awaitingReturn = false;
+      return;
+    }
+    if (this.#descentAnswered) return this.#checkUplink(state, lmMassKg);
     this.#descentAnswered = true;
+    this.#awaitingReturn = false;
+    this.#uplinkSec = null;
     const pad = descentPad(state);
-    if (pad.kind === "DESCENT_PAD") this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
+    if (pad.kind === "DESCENT_PAD") {
+      this.#descentIgnitionSec = pad.tIgnSec;
+      this.#awaitingReturn = pad.stateVectorLater;
+      if (!pad.stateVectorLater) this.#uplinkDescentState(state, lmMassKg);
+    }
     this.#transmit(pad, state.tSec);
+  }
+
+  #uplinkDescentState(state: TrajectoryState, lmMassKg: number): void {
+    this.#uplinkSec = state.tSec;
+    this.#transmit(lgcUplink(state, lmMassKg), state.tSec);
+  }
+
+  /** Watch the downlink for the data sent, and send them again if the LGC did not take them. */
+  #checkUplink(state: TrajectoryState, lmMassKg: number): void {
+    if (this.#uplinkSec === null || state.tSec < this.#uplinkSec + UPLINK_CHECK_SEC) return;
+    const late = state.tSec > this.#descentIgnitionSec - DESCENT_NOTICE_SEC;
+    if (this.#lgcLoad?.loaded || late) this.#uplinkSec = null;
+    else if (this.#lgcLoad?.canTakeUplink) this.#uplinkDescentState(state, lmMassKg);
   }
 
   /** Entry PAD for the crew and state vector for the CMC, from one tracking solution. */

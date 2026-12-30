@@ -50,9 +50,10 @@ export interface InjectionReport {
 }
 
 /**
- * Highest altitude from which powered descent can start (m). The LGC holds altitude in one word,
- * in metres, which overflows at 16,384, and a ship past its perilune climbs about 500 m more after
- * ignition. Mission Control plans by this limit.
+ * Highest altitude from which Mission Control plans powered descent (m), a little above the
+ * 15.2 km that DOI aims for. It is not where descent fails: with this limit lifted, Eagle landed
+ * from ignition at 17.4 km, climbing at 7 m/s. The LGC's altitude word stops at 16,383 m, and P63
+ * steers by that until the ship is lower.
  */
 export const PDI_MAX_ALTITUDE_M = 15_700;
 
@@ -77,6 +78,19 @@ export interface DescentPad {
   readonly selectP63Sec: number;
   /** Height above the mean surface at ignition (m). */
   readonly altitudeM: number;
+  /**
+   * Eagle goes behind the Moon again before ignition. The state vector, and a PAD to replace this
+   * one, follow when it comes back into sight.
+   */
+  readonly stateVectorLater: boolean;
+}
+
+/** What the LGC downlinks about the data Mission Control loads into it. */
+export interface LgcLoadStatus {
+  /** It has a state vector and a landing site. */
+  readonly loaded: boolean;
+  /** It is in P00 with the keyboard free, which is when it takes an uplink. */
+  readonly canTakeUplink: boolean;
 }
 
 /** Eagle's orbit does not lead to a place powered descent can start from. */

@@ -62,13 +62,23 @@ function openPage(preset: "LUNAR_ORBIT_DOI" | "TRANSEARTH_COAST") {
   return { sim, commands, draw, click };
 }
 
-const DSKY_KEYS: Readonly<Record<string, string>> = { "+": "PLUS", "−": "MINUS" };
+const DSKY_KEYS: Readonly<Record<string, string>> = {
+  "+": "PLUS",
+  "−": "MINUS",
+  "KEY REL": "KEY_REL",
+};
 
 /**
  * Do what the messages panel says, when it says so, until an event with this title. Gives the
- * titles of all events and of the messages that were at the top of the panel.
+ * titles of all events and of the messages that were at the top of the panel. `slipAt` names an
+ * event at which a stray key is pressed.
  */
-function flyByPanel({ sim, draw, click }: ReturnType<typeof openPage>, last: string, sec: number) {
+function flyByPanel(
+  { sim, draw, click }: ReturnType<typeof openPage>,
+  last: string,
+  sec: number,
+  slipAt?: string
+) {
   click("mode-toggle-manual");
   click("tab-messages");
   const events = new Set<string>();
@@ -77,9 +87,12 @@ function flyByPanel({ sim, draw, click }: ReturnType<typeof openPage>, last: str
   for (let i = 0; !events.has(last); i++) {
     const { timeScale } = sim.getSnapshot();
     const snap = sim.step(timeScale > 16 ? timeScale * 0.05 : 0.5);
-    for (const e of snap.events) events.add(e.title);
+    for (const e of snap.events) {
+      if (e.title === slipAt && !events.has(slipAt)) click("dsky-key-VERB"); // A slip of the hand
+      events.add(e.title);
+    }
     if (snap.vehicle.missionTimeSec > endSec) break;
-    if (i % 5) continue;
+    if (i % 10) continue;
     draw();
     const title = document.querySelector('[data-testid="message-current"] h2')?.textContent;
     if (title) read.add(title);
@@ -102,23 +115,33 @@ function flyByPanel({ sim, draw, click }: ReturnType<typeof openPage>, last: str
 describe("flying in MANUAL from the messages panel alone", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("lights Eagle's engine for DOI and for powered descent", () => {
+  it("lights Eagle's engine for DOI and for powered descent, in spite of a stray key", () => {
     const page = openPage("LUNAR_ORBIT_DOI");
-    const { events, read } = flyByPanel(page, "PDI — POWERED DESCENT IGNITION", 7_500);
+    const uplink = "LGC UPLINK — STATE VECTOR & LANDING SITE";
+    const last = "PDI — POWERED DESCENT IGNITION";
+    const { events, read } = flyByPanel(page, last, 7_500, uplink);
     expect(events).toContain("DOI IGNITION — LM-5 EAGLE DPS");
     expect(events).toContain("DOI CUTOFF — DESCENT TRANSFER ORBIT");
-    expect(events).toContain("PDI — POWERED DESCENT IGNITION");
+    expect(events).toContain("LGC DID NOT TAKE THE UPLINK");
+    expect(events).toContain(last);
     expect(read).toEqual(expect.arrayContaining(["DOI PAD", "PDI PAD"]));
     expect(new Set(page.commands.map((c) => c.type))).toEqual(
       new Set(["SET_OPERATION_MODE", "SET_CONTROL_MODE", "DSKY_KEY"])
     );
+    const uplinks = page.sim
+      .getSnapshot()
+      .received!.filter(({ message }) => message.kind === "LGC_UPLINK");
+    expect(uplinks.map((m) => m.fate)).toEqual(["REFUSED", "TAKEN"]);
   }, 240_000);
 
-  it("brings the capsule home", () => {
+  it("corrects the course home and brings the capsule down by the ship", () => {
     const page = openPage("TRANSEARTH_COAST");
-    const { events, read } = flyByPanel(page, "SPLASHDOWN", 260_000);
-    expect(events).toContain("SPLASHDOWN");
-    expect(read).toContain("ENTRY PAD");
+    const last = "SPLASHDOWN — USS HORNET RECOVERY ZONE";
+    const { events, read } = flyByPanel(page, last, 180_000);
+    expect(events).toContain("MCC-5 COMPLETE");
+    expect(events).toContain(last);
+    expect(read).toEqual(expect.arrayContaining(["MCC-5 PAD", "ENTRY PAD"]));
+    expect(page.sim.getSnapshot().reentry!.splashdownSpeedMps!).toBeLessThan(10);
   }, 240_000);
 
   it("does not light it with the mode switch where MANUAL put it", () => {

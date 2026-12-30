@@ -227,7 +227,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         paragraphs: [
           "The ground tracks the spacecraft, works out each engine burn and radios up the numbers. A list of numbers for one burn is called a PAD. The crew copies it down and keys it into the computer. Some data goes straight into a computer by radio instead, which is called an uplink.",
           "Open MESSAGES (MSGS on a phone) to read what has arrived. The message to act on is at the top, with the time left and every key to press, in order. A notice tells you when a new one comes in.",
-          "You see a message only once it has reached the spacecraft. Radio takes over a second to come from the Moon, and none gets through while the Moon is in the way. Mission Control sends the numbers for each burn only once, so when the time for a burn has gone, the message says so.",
+          "You see a message only once it has reached the spacecraft. Radio takes over a second to come from the Moon, and none gets through while the Moon is in the way. When the time for a burn has gone, the message says so, and Mission Control does not repeat it. Data sent straight into a computer are marked as taken only once the computer has them. If Eagle's computer was busy and refused them, MESSAGES shows the keys that free it.",
           "Not every burn has a message yet: the ones that bring Eagle back up to Columbia are worked out on board.",
         ],
       },

@@ -132,6 +132,29 @@ describe("messages panel", () => {
     expect(find("message-switch")).not.toBeNull();
   });
 
+  it("does not have an early PAD, or one the computer is not ready for, keyed in", () => {
+    const pdi = { kind: "DESCENT_PAD", tIgnSec: 9_000, selectP63Sec: 8_500, altitudeM: 15_000 };
+    const early = with1({ ...pdi, stateVectorLater: true } as GroundMessage);
+    show(at(2_000, early));
+    expect(find("message-wait")?.textContent).toContain("Do not key this in yet");
+    expect(find("message-fate")?.textContent).toBe("WAIT");
+    expect(find("message-keys")).toBeNull();
+
+    const received = with1({
+      kind: "LGC_UPLINK",
+      stateVector: { tSec: 990 },
+      landingSite: { lmMassKg: 15_000 },
+    } as GroundMessage);
+    received.receive({ ...pdi, stateVectorLater: false } as GroundMessage, 1_000);
+    show(at(1_005, received));
+    expect(find("message-wait")?.textContent).toContain("leave the keys alone");
+    received.eagleData(false, 1_020, false);
+    show(at(1_021, received));
+    expect(find("message-wait")?.textContent).toContain("did not take");
+    expect(find("task-FREE_COMPUTER")?.textContent).toContain("KEY REL");
+    expect(find("task-FREE_COMPUTER")?.textContent).toContain("start program 00");
+  });
+
   it("puts the burn that comes first on top and keeps the others below", () => {
     const received = with1(flightPlanPad("TEI"));
     received.receive(pad, 1_100);

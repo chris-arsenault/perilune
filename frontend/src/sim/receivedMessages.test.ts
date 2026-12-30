@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DskyKey, EntryPad, GroundMessage, ManeuverPad } from "../contracts";
+import type { DskyKey, EntryPad, GroundMessage, LgcUplink, ManeuverPad } from "../contracts";
 import { entryPadKeys, injectionPadKeys, maneuverPadKeys, platformTorqueKeys } from "../crew";
 import { flightPlanPad } from "../mission-control";
 import { ReceivedMessages } from "./receivedMessages";
@@ -12,7 +12,7 @@ const turned: ManeuverPad = { ...loi1, gyroTorqueDeg: [30, 0, -40] };
 
 function withPad(pad: GroundMessage = loi1) {
   const received = new ReceivedMessages();
-  received.receive(pad, 1_000, 0);
+  received.receive(pad, 1_000);
   return received;
 }
 
@@ -20,7 +20,7 @@ describe("messages received aboard", () => {
   it("shows a message with the time it arrived and nothing before that", () => {
     const received = new ReceivedMessages();
     expect(received.view).toEqual([]);
-    received.receive(loi1, 1_234.5, 0);
+    received.receive(loi1, 1_234.5);
     expect(received.view).toHaveLength(1);
     expect(only(received)).toMatchObject({ message: loi1, receivedSec: 1_234.5, fate: "OPEN" });
     expect(only(received).eventSec).toBe(loi1.tIgnSec);
@@ -38,18 +38,78 @@ describe("messages received aboard", () => {
     expect(only(withPad(tli)).tasks[0].keys).toEqual(injectionPadKeys(tli));
   });
 
-  it("waits with powered descent until the computer has taken in the uplink", () => {
-    const received = new ReceivedMessages();
-    const pad = {
+  describe("powered descent", () => {
+    const pdi = {
       kind: "DESCENT_PAD",
       tIgnSec: 5_000,
       selectP63Sec: 4_500,
       altitudeM: 15_000,
+      stateVectorLater: false,
     } as const;
-    received.receive(pad, 2_000, 12);
-    const [time, p63] = only(received).tasks;
-    expect(time).toMatchObject({ id: "KEY_IGNITION_TIME", dueSec: 2_014, bySec: 5_000 });
-    expect(p63).toMatchObject({ id: "SELECT_P63", dueSec: 4_500, bySec: 4_955 });
+    const uplink = { kind: "LGC_UPLINK" } as LgcUplink;
+    const find = (r: ReceivedMessages, kind: GroundMessage["kind"]) =>
+      r.view.findLast((m) => m.message.kind === kind)!;
+
+    it("waits until the computer has taken what it was sent, not until it is received", () => {
+      const received = withPad(uplink);
+      received.receive(pdi, 1_000);
+      expect(find(received, "LGC_UPLINK").fate).toBe("LOADING");
+      expect(only(received)).toMatchObject({ waitingFor: "DATA_LOADING", tasks: [] });
+      received.eagleData(true, 1_020, true);
+      expect(find(received, "LGC_UPLINK").fate).toBe("TAKEN");
+      expect(only(received).waitingFor).toBeNull();
+      expect(only(received).tasks).toMatchObject([
+        { id: "KEY_IGNITION_TIME", dueSec: 1_020, bySec: 5_000 },
+        { id: "SELECT_P63", dueSec: 4_500, bySec: 4_955 },
+      ]);
+    });
+
+    it("has the crew free the computer when it refused, and goes on once it has the data", () => {
+      const received = withPad(uplink);
+      received.receive(pdi, 1_000);
+      received.eagleData(false, 1_020, false);
+      expect(find(received, "LGC_UPLINK").fate).toBe("REFUSED");
+      expect(only(received).waitingFor).toBe("DATA_AGAIN");
+      expect(only(received).tasks.map((t) => t.id)).toEqual(["FREE_COMPUTER"]);
+      press(received, ["KEY_REL", "VERB", "3", "7", "ENTR", "0", "0", "ENTR"]);
+      expect(only(received).tasks[0].done).toBe(true);
+      received.receive(uplink, 1_100);
+      expect(find(received, "DESCENT_PAD")).toMatchObject({
+        waitingFor: "DATA_LOADING",
+        tasks: [],
+      });
+      received.eagleData(true, 1_120, true);
+      expect(find(received, "DESCENT_PAD").tasks[0].id).toBe("KEY_IGNITION_TIME");
+    });
+
+    it("asks for no keys when the computer is free already", () => {
+      const received = withPad(uplink);
+      received.receive(pdi, 1_000);
+      received.eagleData(false, 1_020, true);
+      expect(only(received).tasks[0].done).toBe(true);
+    });
+
+    it("holds an early PAD until the final one takes its place", () => {
+      const received = withPad({ ...pdi, stateVectorLater: true });
+      expect(only(received)).toMatchObject({ waitingFor: "FINAL_PAD", tasks: [] });
+      received.receive(uplink, 3_000);
+      expect(received.view[0]).toMatchObject({ waitingFor: "FINAL_PAD", tasks: [] });
+      received.receive(pdi, 3_000);
+      received.eagleData(true, 3_020, true);
+      expect(received.view[0].fate).toBe("REPLACED");
+      expect(only(received).tasks).toHaveLength(2);
+    });
+
+    it("has P63 keyed again when it stopped, with the time if the computer dropped it", () => {
+      const received = withPad(pdi);
+      only(received).tasks.forEach((task) => press(received, task.keys));
+      const done = () => only(received).tasks.map((t) => t.done);
+      expect(done()).toEqual([true, true]);
+      received.p63Stopped(true);
+      expect(done()).toEqual([true, false]);
+      received.p63Stopped(false);
+      expect(done()).toEqual([false, false]);
+    });
   });
 
   it("takes the crew through entry up to the separation switch", () => {
@@ -80,10 +140,10 @@ describe("messages received aboard", () => {
 
   it("lets a later message about the same burn take the earlier one's place", () => {
     const received = withPad();
-    received.receive({ ...loi1, tIgnSec: loi1.tIgnSec + 60 }, 2_000, 0);
+    received.receive({ ...loi1, tIgnSec: loi1.tIgnSec + 60 }, 2_000);
     expect(received.view.map((m) => m.fate)).toEqual(["REPLACED", "OPEN"]);
     expect(received.view[0].tasks).toEqual([]);
-    received.receive(flightPlanPad("TEI"), 3_000, 0);
+    received.receive(flightPlanPad("TEI"), 3_000);
     expect(received.view.map((m) => m.fate)).toEqual(["REPLACED", "OPEN", "OPEN"]);
     expect(new Set(received.view.map((m) => m.id)).size).toBe(3);
   });
@@ -94,7 +154,10 @@ describe("messages received aboard", () => {
     expect(only(received).fate).toBe("OPEN");
     received.actedOn("LOI1");
     expect(only(received)).toMatchObject({ fate: "DONE", tasks: [] });
-    received.receive({ kind: "DESCENT_PAD", tIgnSec: 9, selectP63Sec: 5, altitudeM: 1 }, 1, 0);
+    received.receive(flightPlanPad("DOI"), 1);
+    received.voidDescent();
+    expect(only(received).fate).toBe("OPEN");
+    received.receive({ kind: "NO_DESCENT", altitudeM: null }, 2);
     received.voidDescent();
     expect(only(received).fate).toBe("VOID");
   });
@@ -103,8 +166,31 @@ describe("messages received aboard", () => {
     const received = new ReceivedMessages();
     const target = { kind: "LVDC_INJECTION_COMMAND", tIgnSec: 9_000, deltaVMps: 3_000 } as const;
     received.receive(target, 5_000);
-    received.receive({ ...target, tIgnSec: 1 }, 6_000, 0, false);
+    received.receive({ ...target, tIgnSec: 1 }, 6_000, false);
     expect(received.view.map((m) => m.fate)).toEqual(["OPEN", "REFUSED"]);
+  });
+
+  it("holds automatic warp to real time while something is due, but not for ever", () => {
+    const received = withPad();
+    const { dueSec } = only(received).tasks[0];
+    expect(received.warpLimit(dueSec - 500)).toBe(500);
+    expect(received.warpLimit(dueSec)).toBe(1);
+    received.receive(turned, dueSec + 10); // Late: it is due at once
+    expect(only(received).tasks.map((t) => t.dueSec)).toEqual([dueSec + 10, dueSec + 10]);
+    const tli = withPad(flightPlanPad("TLI"));
+    expect(tli.warpLimit(only(tli).tasks[0].dueSec)).toBe(Infinity);
+
+    const pdi = withPad({
+      kind: "DESCENT_PAD",
+      tIgnSec: 9_000,
+      selectP63Sec: 8_000,
+      altitudeM: 15_000,
+      stateVectorLater: false,
+    });
+    expect(pdi.warpLimit(1_100)).toBe(1);
+    expect(pdi.warpLimit(1_400)).toBe(Infinity);
+    pdi.keyPressed("VERB");
+    expect(pdi.warpLimit(1_400)).toBe(1);
   });
 
   it("keeps the same array while nothing changes, so that a snapshot costs nothing", () => {

@@ -105,6 +105,12 @@ function get(testId: string): HTMLElement {
   return el;
 }
 
+function activeSliders() {
+  return container.querySelectorAll<HTMLInputElement>(
+    ".volvelle-control:not(.is-control-hidden) input"
+  );
+}
+
 function setRangeValue(el: HTMLInputElement, value: number): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   if (!setter) {
@@ -157,12 +163,18 @@ describe("MissionWhiteboardModal", () => {
     render(launchSnapshot);
     const chapter = container.querySelector(".volvelle-nav select") as HTMLSelectElement;
     const item = (id: string) => container.querySelector(`[data-volvelle-raw-id="${id}"]`);
-    const slider = () => container.querySelector(".mission-sliders input") as HTMLInputElement;
     expect(container.querySelectorAll(".volvelle-figure")).toHaveLength(1);
+    const figure = container.querySelector<HTMLElement>(".volvelle-figure")!;
+    expect(figure.dataset.volvellePresentation).toBe("briefing");
+    expect(figure.dataset.volvelleFit).toBe("contain");
+    expect(
+      figure.querySelector(".volvelle-figure__grid")?.getAttribute("data-volvelle-stage-layout")
+    ).toBe("primary-aside");
     expect(chapter.value).toBe("overview");
+    expect(activeSliders()).toHaveLength(1);
     expect(item("event")?.textContent).toBe("Launch from Pad 39A");
     const origin = item("liveDot")?.getAttribute("transform");
-    setRangeValue(slider(), 9);
+    setRangeValue(activeSliders()[0], 9);
     expect(item("event")?.textContent).toBe("Tranquility Base");
     expect(item("gear")?.getAttribute("display")).toBeNull();
     expect(item("orbiting")?.getAttribute("display")).toBeNull();
@@ -173,7 +185,7 @@ describe("MissionWhiteboardModal", () => {
     const action = (label: string) =>
       Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label)!;
     act(() => action("Sync to Live").click());
-    expect(slider().valueAsNumber).toBeLessThan(9);
+    expect(activeSliders()[0].valueAsNumber).toBeLessThan(9);
     act(() => action("Follow Live").click());
     expect(chapter.value).toBe("moon");
     render(launchSnapshot);
@@ -192,22 +204,25 @@ describe("MissionWhiteboardModal", () => {
       );
     });
     const chapter = container.querySelector(".volvelle-nav select") as HTMLSelectElement;
-    const slider = () => container.querySelector(".mission-sliders input") as HTMLInputElement;
     setSelectValue(chapter, "aim");
     expect(container.textContent).toContain("behind the Moon");
-    setRangeValue(slider(), 39.6);
+    const aim = activeSliders()[0];
+    setRangeValue(aim, 39.6);
     expect(container.textContent).toContain("Aligned");
     setSelectValue(chapter, "arrival");
-    expect(slider().valueAsNumber).toBe(39.6);
+    expect(activeSliders()[0]).toBe(aim);
+    expect(activeSliders()[0].valueAsNumber).toBe(39.6);
     expect(container.textContent).toContain("+0.02° from target");
     setSelectValue(chapter, "aim");
-    expect(slider().valueAsNumber).toBe(39.6);
-    act(() => container.querySelector<HTMLButtonElement>(".mission-actions button")!.click());
-    expect(slider().valueAsNumber).toBe(0);
+    expect(activeSliders()[0].valueAsNumber).toBe(39.6);
+    act(() =>
+      container.querySelector<HTMLButtonElement>(".volvelle-figure__actions button")!.click()
+    );
+    expect(activeSliders()[0].valueAsNumber).toBe(0);
     setSelectValue(chapter, "fuel");
     const single = () => container.querySelector('[data-volvelle-raw-id="single"]')?.textContent;
     const amount = single();
-    setRangeValue(slider(), 90);
+    setRangeValue(activeSliders()[0], 90);
     expect(single()).not.toBe(amount);
   });
 
@@ -230,7 +245,11 @@ describe("MissionWhiteboardModal", () => {
     setSelectValue(chapter, "timing");
     expect(guide.scrollTop).toBe(0);
     expect(visiblePanels()).toEqual(["window", "parking"]);
-    const [delay, loops] = guide.querySelectorAll<HTMLInputElement>(".mission-sliders input");
+    expect(guide.querySelector(".volvelle-figure__title")?.textContent).toBe(
+      "Why orbit Earth before leaving?"
+    );
+    expect(activeSliders()).toHaveLength(2);
+    const [delay, loops] = activeSliders();
     expect(label("alignment")).toBe("In window");
     setRangeValue(delay, 6);
     expect(label("alignment")).toBe("Out of plane");
@@ -253,7 +272,7 @@ describe("MissionWhiteboardModal", () => {
         <MissionWhiteboardModal snapshot={launchSnapshot} phone={false} onClose={vi.fn()} />
       );
     });
-    const slider = container.querySelector(".mission-sliders input") as HTMLInputElement;
+    const [slider] = activeSliders();
     const display = (id: string) =>
       container.querySelector(`[data-volvelle-raw-id="${id}"]`)?.getAttribute("display");
     setRangeValue(slider, 1.6);

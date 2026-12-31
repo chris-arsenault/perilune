@@ -24,7 +24,7 @@ export function MissionPlate({ snapshot }: { snapshot: ObservatorySnapshot | nul
     <section ref={guide} className="mission-guide" aria-label="Apollo flight guide">
       <div className="mission-figure" ref={host} />
       {live && (
-        <footer className="mission-live">
+        <footer className="mission-live" data-chapter={scene}>
           <strong>● Live flight</strong>
           <span>
             {live.clock} · {live.phase}
@@ -32,12 +32,13 @@ export function MissionPlate({ snapshot }: { snapshot: ObservatorySnapshot | nul
           <span>Mass {(live.mass / 1000).toFixed(1)} t</span>
           <span>Propellant {(live.propellant / 1000).toFixed(1)} t</span>
           <span>Δv {Math.round(live.deltaV)} m/s</span>
-          {scene === "timing" &&
-            live.windows.map((w) => (
+          <div className="mission-windows">
+            {live.windows.map((w) => (
               <span key={w.label}>
                 {w.label} {w.countdown}
               </span>
             ))}
+          </div>
         </footer>
       )}
     </section>

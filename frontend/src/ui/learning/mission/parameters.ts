@@ -28,9 +28,9 @@ export const controls = {
   dock: range("Departure · turn, dock and extract", 4, 6.99, 0.01),
   lunar: range("Lunar flight · orbit, land and rejoin", 7, 10.99, 0.01),
   homeward: range("Return · departure to splashdown", 11, 15, 0.01),
-  payload: range("Payload on both rockets", 10, 100, 0.01, "t"),
-  isp: range("Single engine · specific impulse", 250, 480, 1, "s"),
+  payload: range("Shared payload", 10, 100, 0.01, "t"),
+  isp: range("Specific impulse", 250, 480, 1, "s"),
   delay: range("Launch delay", -12, 12, 0.1, "h"),
-  loops: range("Wait in parking orbit", 0.5, 4, 0.1, "orbits"),
+  loops: range("Wait in orbit", 0.5, 4, 0.1, "orbits"),
   lead: range("Aim ahead of today’s Moon", -15, 75, 0.1, "°"),
 };

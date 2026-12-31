@@ -1,5 +1,5 @@
-import { VolvelleFigure, createSliderControl, type SliderControlController } from "volvelle";
-import { chapters, concepts, type Chapter } from "./chapters";
+import { VolvelleFigure } from "volvelle";
+import { chapters, concepts } from "./chapters";
 import { createExperiments } from "./experiments";
 import { flightChapter, type MissionTelemetry } from "./flight";
 import { createJourney } from "./journey";
@@ -13,12 +13,13 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
   let followChapters = false;
   const figure = new VolvelleFigure(container, {
     id: "apollo-flight",
-    title: chapter.question,
-    subtitle: "Apollo 11  /  Flight guide",
+    eyebrow: "Apollo 11  /  Flight guide",
     scenes: chapters,
     activeSceneId: chapter.id,
     concepts,
-    desktopColumns: "1.52fr 1fr",
+    presentation: "briefing",
+    stageLayout: "primary-aside",
+    fit: "contain",
     onSceneChange(id) {
       setFollow(false);
       selectChapter(id);
@@ -35,19 +36,26 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
   const drawJourney = createJourney(figure);
   const experiments = createExperiments(figure, (angle) => edit("lead", angle));
 
-  const footer = figure.footerElement;
-  const sliders = document.createElement("div");
-  sliders.className = "mission-sliders";
-  const actions = document.createElement("div");
-  actions.className = "mission-actions";
-  footer.append(sliders, actions);
+  const sliders = (Object.keys(controls) as Parameter[]).map((id) => {
+    const options = controls[id];
+    const digits = options.step === 1 ? 0 : options.step === 0.1 ? 1 : 2;
+    const slider = figure.slider({
+      id,
+      ...options,
+      value: store.getState().values[id],
+      formatValue: (v) => `${Number(v.toFixed(digits))} ${options.unit}`.trim(),
+      onChange: (value) => edit(id, value),
+    });
+    return { id, slider };
+  });
+
   function action(label: string, run: () => void) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "volvelle-btn";
     button.textContent = label;
     button.addEventListener("click", run);
-    actions.append(button);
+    figure.actionsElement.append(button);
     return button;
   }
   action("Reset Experiment", () => figure.resetExperiment());
@@ -70,34 +78,20 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
     draw();
   }
 
-  let activeSliders: SliderControlController[] = [];
-  function mountControls({ controls: keys }: Chapter) {
-    for (const slider of activeSliders) slider.dispose();
-    activeSliders = keys.map((key) => {
-      const options = controls[key];
-      const digits = options.step === 1 ? 0 : options.step === 0.1 ? 1 : 2;
-      return createSliderControl(sliders, {
-        ...options,
-        value: store.getState().values[key],
-        formatValue: (v) => `${Number(v.toFixed(digits))} ${options.unit}`.trim(),
-        onChange: (value) => edit(key, value),
-      });
-    });
-  }
-
   function selectChapter(id: string) {
     const next = chapters.find((c) => c.id === id);
     if (!next || next === chapter) return;
     chapter = next;
-    figure.update({ activeSceneId: id, title: chapter.question });
-    mountControls(chapter);
+    figure.update({ activeSceneId: id });
     draw();
     onChapter(id);
   }
 
   function draw() {
     const { values } = store.getState();
-    activeSliders.forEach((slider, i) => slider.update({ value: values[chapter.controls[i]] }));
+    for (const { id, slider } of sliders) {
+      if (chapter.controls.includes(id)) slider.update({ value: values[id] });
+    }
     switch (chapter.id) {
       case "fuel":
         experiments.fuel(values.payload, values.isp);
@@ -112,7 +106,6 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
     }
   }
 
-  mountControls(chapter);
   draw();
   return {
     update(next: MissionTelemetry) {
@@ -128,7 +121,6 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
       } else if (chapter.panels?.includes("route")) draw();
     },
     dispose() {
-      for (const slider of activeSliders) slider.dispose();
       figure.dispose();
     },
   };

@@ -22,8 +22,6 @@
 .mission-guide .volvelle-nav {
   padding: 5px var(--gutter);
   margin-inline: calc(-1 * var(--gutter));
-  order: -1;
-  grid-column: 1/-1;
   border-bottom: 1px solid #294256;
   background: #0c1e2c;
   flex-wrap: nowrap;
@@ -69,14 +67,7 @@
   gap: 10px;
   font-family: var(--font-sans);
 }
-.mission-guide .volvelle-nav-wrap {
-  display: contents;
-}
-.mission-guide .volvelle-figure__header {
-  flex-direction: column-reverse;
-  gap: 4px;
-}
-.mission-guide .volvelle-figure__subtitle {
+.mission-guide .volvelle-figure__eyebrow {
   font: 600 12px var(--font-sans);
   letter-spacing: 0.16em;
   color: #75d9e9;
@@ -105,23 +96,10 @@
   color: #aac1d2;
   font-size: 12px;
 }
-.mission-guide .volvelle-panel__stage {
-  margin: auto;
-}
 .mission-guide [data-volvelle-panel="route"] {
   background: var(--volvelle-bg);
 }
-.mission-sliders,
-.mission-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.mission-actions {
-  flex-wrap: wrap;
-}
 .mission-guide .volvelle-control {
-  flex: 1;
   padding: 5px 14px 0;
   background: var(--volvelle-surface);
   border: 1px solid var(--volvelle-border);
@@ -136,12 +114,12 @@
 .mission-guide .volvelle-control__range {
   margin: 0;
 }
-.mission-actions button {
+.mission-guide .volvelle-figure__actions button {
   border-radius: 4px;
-  padding: 0 12px;
+  padding: 0 8px;
   font: 600 13px var(--font-sans);
 }
-.mission-actions [aria-pressed="true"] {
+.mission-guide .volvelle-figure__actions [aria-pressed="true"] {
   color: var(--volvelle-live);
   border-color: currentColor;
 }
@@ -155,54 +133,36 @@
 .mission-live strong {
   color: #55ffc1;
 }
-
-@container (min-width:900px) {
-  .mission-guide .volvelle-figure {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3.4fr);
-    column-gap: 24px;
-    align-items: center;
-  }
-  .mission-guide .volvelle-figure__grid,
-  .mission-guide .volvelle-figure__footer {
-    grid-column: 1/-1;
-  }
-  .mission-guide .volvelle-figure__footer {
-    flex-direction: row;
-    align-items: center;
-  }
-  .mission-sliders {
-    flex: 1;
-  }
+.mission-windows {
+  display: flex;
+  flex-wrap: wrap;
+  gap: inherit;
 }
-@media (min-width: 950px) and (min-height: 740px) {
-  .mission-guide {
-    display: flex;
-    flex-direction: column;
-  }
-  .mission-figure {
-    flex: 1;
-    min-height: 530px;
-  }
-  .mission-guide .volvelle-figure {
-    height: 100%;
-    grid-template-rows: auto auto minmax(290px, 1fr) auto;
-  }
-  .mission-guide .volvelle-figure__grid {
-    height: 100%;
-    grid-template-rows: minmax(0, 1fr);
-  }
-  .mission-guide .volvelle-panel__stage {
-    flex: 1;
-    min-height: 0;
-  }
-  .mission-guide .volvelle-panel__svg {
-    height: 100%;
-  }
-  .mission-live {
-    padding: 9px 3%;
-    font-size: 12px;
-  }
+
+.mission-guide:has(.volvelle-layout--desktop) {
+  display: flex;
+  flex-direction: column;
+}
+.mission-figure:has(.volvelle-layout--desktop) {
+  flex: 1;
+  min-height: 530px;
+}
+.mission-guide .volvelle-layout--desktop .volvelle-figure__footer {
+  flex-direction: row;
+  align-items: center;
+}
+.mission-guide .volvelle-layout--desktop .volvelle-figure__controls {
+  flex: 1;
+}
+.mission-guide:has(.volvelle-layout--desktop) .mission-live {
+  padding: 9px 3%;
+  gap: 8px 16px;
+  font-size: 12px;
+}
+.mission-guide:has(.volvelle-layout--compact)
+  .mission-live:not([data-chapter="timing"])
+  .mission-windows {
+  display: none;
 }
 @container (max-width:640px) {
   .mission-guide .volvelle-figure {
@@ -222,11 +182,7 @@
   .mission-guide .volvelle-figure__header {
     padding: 0 5px;
   }
-  .mission-sliders {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .mission-actions button {
+  .mission-guide .volvelle-figure__actions button {
     padding: 0 6px;
     font-size: 12px;
     flex: auto;

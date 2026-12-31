@@ -1,8 +1,8 @@
 import type { SceneDef } from "volvelle";
 import type { Parameter } from "./parameters";
 
-export type Chapter = SceneDef & {
-  question: string;
+type Chapter = SceneDef & {
+  heading: string;
   controls: readonly Parameter[];
 };
 const legs = ["earthLoop", "outArc", "lunarLoop", "returnArc"];
@@ -10,7 +10,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "overview",
     title: "Overview",
-    question: "What makes it all the way back?",
+    heading: "What makes it all the way back?",
     caption:
       "Six pieces leave Florida together. Move the slider to see which ones reach the Moon and which one splashes down. Select Earth or the Moon to learn more.",
     panels: ["route", "vehicle"],
@@ -19,7 +19,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "staging",
     title: "Staging",
-    question: "Why drop an engine that still works?",
+    heading: "Why drop an engine that still works?",
     caption:
       "Once its tanks run dry, a stage becomes cargo. Slide past the first separation. The next engines can put all their effort into accelerating the smaller stack. Select a block to see its job.",
     panels: ["route", "vehicle"],
@@ -29,16 +29,16 @@ export const chapters: readonly Chapter[] = [
   {
     id: "fuel",
     title: "Delta-v",
-    question: "What does throwing away a tank buy you?",
+    heading: "What does throwing away a tank buy you?",
     caption:
-      "Delta-v (Δv) measures how much speed a rocket can gain. Double the payload. The same fuel now has to push more mass, so both bars shrink. Select the dot for the rocket equation.",
+      "Delta-v (Δv) measures how much speed a rocket can gain. Double the payload and both bars shrink. Now raise the specific impulse of the single-stage engine. Select the dot for the rocket equation.",
     panels: ["comparison", "curve"],
     controls: ["payload", "isp"],
   },
   {
     id: "timing",
     title: "Windows",
-    question: "Why orbit Earth before leaving?",
+    heading: "Why orbit Earth before leaving?",
     caption:
       "Earth turns the launch pad through the right plane only briefly. That’s a launch window. Delay liftoff to move the pad out of the green band. Once in orbit the crew can check the spacecraft and wait for the right place to restart the engine.",
     panels: ["window", "parking"],
@@ -47,7 +47,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "aim",
     title: "Aim ahead",
-    question: "Why does aiming at the Moon miss?",
+    heading: "Why does aiming at the Moon miss?",
     caption:
       "Set the angle to zero. In three days the Moon travels nearly 40° around Earth. Drag the bright handle toward its future position. The line shows your target direction, while gravity curves the actual flight.",
     panels: ["aiming", "arrival"],
@@ -56,7 +56,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "arrival",
     title: "Arrival",
-    question: "How close did you get?",
+    heading: "How close did you get?",
     caption:
       "Your angle carries over. Move it just one degree either way and compare the gap at lunar distance. Matching the Moon’s direction is only the first step. The crew still has to slow down to stay in orbit.",
     panels: ["aiming", "detail"],
@@ -65,7 +65,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "docking",
     title: "Docking",
-    question: "How do you reach a lander packed behind you?",
+    heading: "How do you reach a lander packed behind you?",
     caption:
       "Eagle rides below Columbia’s engine, inside an adapter. After the last rocket burn, Columbia pulls clear, turns its nose toward Eagle and docks. Slide through the turn to see how the crew pulls the lander free.",
     panels: ["route", "vehicle"],
@@ -75,7 +75,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "moon",
     title: "Landing",
-    question: "Why leave one astronaut in orbit?",
+    heading: "Why leave one astronaut in orbit?",
     caption:
       "Every kilogram that lands needs fuel to get down and back up. Collins keeps Columbia in orbit while Armstrong and Aldrin descend in Eagle. Slide past touchdown. The legs and landing engine stay behind.",
     panels: ["route", "vehicle"],
@@ -85,7 +85,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "home",
     title: "Return",
-    question: "Which part can survive the trip home?",
+    heading: "Which part can survive the trip home?",
     caption:
       "The service module supplies the push out of lunar orbit, then power and oxygen on the way home. Before entry the crew discards it. The capsule turns its blunt heat shield into the airflow, then opens parachutes.",
     panels: ["route", "vehicle"],
@@ -95,7 +95,7 @@ export const chapters: readonly Chapter[] = [
   {
     id: "recap",
     title: "Review",
-    question: "Where did the rest of the rocket go?",
+    heading: "Where did the rest of the rocket go?",
     caption:
       "Retrace the trip. Find the last rocket stage, Eagle’s landing gear and the service module as each finishes its job. The command module alone carries the crew and lunar samples into the Pacific.",
     panels: ["route", "vehicle"],

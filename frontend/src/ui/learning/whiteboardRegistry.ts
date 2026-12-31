@@ -14,7 +14,7 @@ import {
   expandAgcBrightIds,
   getAgcWhiteboardConcept,
 } from "./agcWhiteboardSource";
-import { buildMissionWhiteboardPatches } from "./missionWhiteboardBindings";
+
 import { buildReentryWhiteboardPatches } from "./reentryWhiteboardBindings";
 import {
   APOLLO11_REENTRY_WHITEBOARD_SOURCE,
@@ -31,13 +31,6 @@ import {
   expandRendezvousBrightIds,
   getRendezvousWhiteboardConcept,
 } from "./rendezvousWhiteboardSource";
-import {
-  APOLLO11_WHITEBOARD_SOURCE,
-  INTERACTIVE_CONCEPT_IDS,
-  WHITEBOARD_SLIDES,
-  expandWhiteboardBrightIds,
-  getWhiteboardConcept,
-} from "./whiteboardSource";
 import type {
   LearningLabId,
   WhiteboardConceptMeta,
@@ -48,13 +41,15 @@ import type {
 } from "./whiteboardTypes";
 
 /** Complete declarative descriptor for one Learning Studio whiteboard module. */
-export interface WhiteboardModuleDescriptor {
-  readonly id: WhiteboardModuleId;
+interface ModuleLabel {
   readonly numberLabel: string;
   readonly title: string;
   readonly fullTitle: string;
   readonly shortLabel: string;
   readonly subtitle: string;
+}
+export interface ArconisModule extends ModuleLabel {
+  readonly id: Exclude<WhiteboardModuleId, "mission">;
   readonly source: string;
   readonly slides: readonly WhiteboardSlideMeta[];
   readonly interactiveIds: readonly string[];
@@ -66,18 +61,7 @@ export interface WhiteboardModuleDescriptor {
   readonly getConcept: (id: string) => WhiteboardConceptMeta | null;
 }
 
-function buildMissionModuleBinding(
-  snapshot: ObservatorySnapshot | null
-): WhiteboardModuleBindingResult {
-  const result = buildMissionWhiteboardPatches(snapshot);
-  return {
-    patches: result.patches,
-    activeFocusId: result.activeSequenceId,
-    activeTopicId: result.activeTopicId,
-    activeSlideId: result.activeSlideId,
-    recommendedLab: result.recommendedLab,
-  };
-}
+export type WhiteboardModuleDescriptor = ArconisModule | (ModuleLabel & { readonly id: "mission" });
 
 const MISSION_MODULE: WhiteboardModuleDescriptor = {
   id: "mission",
@@ -85,20 +69,7 @@ const MISSION_MODULE: WhiteboardModuleDescriptor = {
   title: "Mission & Stack",
   fullTitle: "APOLLO 11 · MISSION & STACK",
   shortLabel: "01 MISSION",
-  subtitle: "MODULE 01 · BLOCK NOTATION & SATURN V STACK",
-  source: APOLLO11_WHITEBOARD_SOURCE,
-  slides: WHITEBOARD_SLIDES,
-  interactiveIds: INTERACTIVE_CONCEPT_IDS,
-  labs: [
-    { id: "rocket", label: "ROCKET EQUATION", shortLabel: "ROCKET EQ" },
-    { id: "window", label: "LAUNCH & TLI WINDOWS", shortLabel: "WINDOWS" },
-  ],
-  defaultLab: "rocket",
-  hintText:
-    "Click any mission block, vehicle stage, or physics card to inspect · Drag to pan · Ctrl+Scroll to zoom",
-  buildBinding: buildMissionModuleBinding,
-  expandBrightIds: expandWhiteboardBrightIds,
-  getConcept: getWhiteboardConcept,
+  subtitle: "From Pad 39A to splashdown",
 };
 
 const AGC_MODULE: WhiteboardModuleDescriptor = {

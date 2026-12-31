@@ -3,22 +3,17 @@ import { ArconisViewer, type ViewerHandle, type ViewerPatchMap } from "arconis/v
 import type { ObservatorySnapshot } from "../../contracts";
 import { ModalDialog } from "../ModalDialog";
 import { AgcExecLab } from "./AgcExecLab";
-import { LaunchWindowLab } from "./LaunchWindowLab";
+import { MissionPlate } from "./mission/MissionPlate";
 import { ReentryCorridorLab } from "./ReentryCorridorLab";
 import { RendezvousPhasingLab } from "./RendezvousPhasingLab";
-import { RocketEquationLab } from "./RocketEquationLab";
+
 import {
   WHITEBOARD_MODULES,
   getWhiteboardModule,
   recommendWhiteboardModuleForSnapshot,
-  type WhiteboardModuleDescriptor,
+  type ArconisModule,
 } from "./whiteboardRegistry";
-import type {
-  LearningLabId,
-  WhiteboardConceptMeta,
-  WhiteboardModuleBindingResult,
-  WhiteboardModuleId,
-} from "./whiteboardTypes";
+import type { LearningLabId, WhiteboardConceptMeta, WhiteboardModuleId } from "./whiteboardTypes";
 import "./whiteboard.css";
 
 export interface MissionWhiteboardModalProps {
@@ -42,10 +37,6 @@ function getSnapshotPhaseKey(snapshot: ObservatorySnapshot | null): string {
 
 function getOpenLabButtonLabel(lab: LearningLabId): string {
   switch (lab) {
-    case "rocket":
-      return "OPEN ROCKET EQ LAB";
-    case "window":
-      return "OPEN LAUNCH WINDOW LAB";
     case "agc-exec":
       return "OPEN 1202 & DAP LAB";
     case "rendezvous-phasing":
@@ -57,10 +48,6 @@ function getOpenLabButtonLabel(lab: LearningLabId): string {
 
 function renderLabPanel(labId: LearningLabId, snapshot: ObservatorySnapshot | null) {
   switch (labId) {
-    case "rocket":
-      return <RocketEquationLab snapshot={snapshot} />;
-    case "window":
-      return <LaunchWindowLab snapshot={snapshot} />;
     case "agc-exec":
       return <AgcExecLab snapshot={snapshot} />;
     case "rendezvous-phasing":
@@ -71,7 +58,6 @@ function renderLabPanel(labId: LearningLabId, snapshot: ObservatorySnapshot | nu
 }
 
 interface ThrottledWhiteboardState {
-  readonly binding: WhiteboardModuleBindingResult;
   readonly committedSnapshot: ObservatorySnapshot | null;
 }
 
@@ -80,10 +66,7 @@ interface ThrottledWhiteboardState {
  * on first mount or any mission stage/phase/leg/alarm transition. Only computes patches
  * for the currently active module and recomputes immediately when `activeModule` switches.
  */
-function useThrottledWhiteboardBinding(
-  snapshot: ObservatorySnapshot | null,
-  activeModule: WhiteboardModuleDescriptor
-): ThrottledWhiteboardState {
+function useThrottledSnapshot(snapshot: ObservatorySnapshot | null): ThrottledWhiteboardState {
   const [committedSnapshot, setCommittedSnapshot] = useState<ObservatorySnapshot | null>(snapshot);
   const latestSnapshotRef = useRef<ObservatorySnapshot | null>(snapshot);
   const lastCommitMsRef = useRef<number | null>(null);
@@ -129,33 +112,147 @@ function useThrottledWhiteboardBinding(
     };
   }, []);
 
-  const binding = useMemo(
-    () => activeModule.buildBinding(committedSnapshot),
-    [activeModule, committedSnapshot]
-  );
-
-  return { binding, committedSnapshot };
+  return { committedSnapshot };
 }
 
-/**
- * Full dark-blueprint Apollo 11 Learning Studio modal uniting all 4 live-patched
- * Arconis whiteboards (Mission & Stack, AGC & Info Flow, Orbits & Rendezvous,
- * Reentry Corridor) with guided walkthrough steppers, concept inspectors, and
- * interactive physics/flight-computer mini-labs.
- */
 export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhiteboardModalProps) {
   const [activeModuleId, setActiveModuleId] = useState<WhiteboardModuleId>("mission");
   const activeModule = useMemo(() => getWhiteboardModule(activeModuleId), [activeModuleId]);
 
-  const { binding, committedSnapshot } = useThrottledWhiteboardBinding(snapshot, activeModule);
-  // Compile-time structural compatibility verification with arconis/viewer
-  const viewerPatches: ViewerPatchMap = binding.patches;
+  const { committedSnapshot } = useThrottledSnapshot(snapshot);
 
   const recommendedModuleId = useMemo(
     () => recommendWhiteboardModuleForSnapshot(committedSnapshot),
     [committedSnapshot]
   );
 
+  const [labOpen, setLabOpen] = useState(false);
+  const [mobilePane, setMobilePane] = useState<"BOARD" | "LAB">("BOARD");
+  const modules = (
+    <>
+      {/* Multi-Module Learning Studio Switcher */}
+      {!phone ? (
+        <nav
+          className="wb-module-bar"
+          role="tablist"
+          aria-label="Learning Whiteboard Modules"
+          data-testid="wb-module-bar"
+        >
+          {WHITEBOARD_MODULES.map((mod) => {
+            const isActive = mod.id === activeModule.id;
+            const isRecommended = mod.id === recommendedModuleId;
+            return (
+              <button
+                key={mod.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`wb-module-tab ${isActive ? "is-active" : ""} ${isRecommended ? "is-recommended" : ""}`}
+                onClick={() => setActiveModuleId(mod.id)}
+                data-testid={`wb-module-tab-${mod.id}`}
+              >
+                <span className="wb-module-tab-num">{mod.numberLabel}</span>
+                <span className="wb-module-tab-title">{mod.title.toUpperCase()}</span>
+                {isRecommended && (
+                  <span
+                    className={`wb-module-live-tag ${isActive ? "is-current" : ""}`}
+                    data-testid={`wb-module-live-${mod.id}`}
+                  >
+                    LIVE NOW
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      ) : (
+        <div className="wb-module-bar wb-module-bar--phone" data-testid="wb-module-bar">
+          <select
+            className="wb-module-select"
+            aria-label="Learning whiteboard module"
+            value={activeModule.id}
+            onChange={(e) => setActiveModuleId(e.target.value as WhiteboardModuleId)}
+            data-testid="wb-module-select"
+          >
+            {WHITEBOARD_MODULES.map((mod) => {
+              const isRecommended = mod.id === recommendedModuleId;
+              return (
+                <option key={mod.id} value={mod.id}>
+                  {mod.numberLabel} {mod.title.toUpperCase()}
+                  {isRecommended ? " · LIVE NOW" : ""}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      )}
+    </>
+  );
+  return (
+    <ModalDialog
+      labelledBy="whiteboard-title"
+      className={`obs-whiteboard-modal ${phone ? "is-phone" : ""}`}
+      testId="mission-whiteboard-modal"
+      onClose={onClose}
+    >
+      {activeModule.id === "mission" ? (
+        <>
+          <header className="mission-header">
+            <h1 className="wb-title" id="whiteboard-title">
+              {activeModule.fullTitle}
+            </h1>
+            <button type="button" className="obs-btn" onClick={onClose} data-testid="wb-close">
+              CLOSE
+            </button>
+          </header>
+          {modules}
+          <MissionPlate snapshot={committedSnapshot} />
+        </>
+      ) : (
+        <DiagramBoard
+          key={activeModule.id}
+          activeModule={activeModule}
+          committedSnapshot={committedSnapshot}
+          phone={phone}
+          onClose={onClose}
+          labOpen={labOpen}
+          setLabOpen={setLabOpen}
+          mobilePane={mobilePane}
+          setMobilePane={setMobilePane}
+        >
+          {modules}
+        </DiagramBoard>
+      )}
+    </ModalDialog>
+  );
+}
+
+function DiagramBoard({
+  activeModule,
+  committedSnapshot,
+  phone,
+  onClose,
+  children,
+  labOpen,
+  setLabOpen,
+  mobilePane,
+  setMobilePane,
+}: {
+  activeModule: ArconisModule;
+  committedSnapshot: ObservatorySnapshot | null;
+  phone: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+  labOpen: boolean;
+  setLabOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  mobilePane: "BOARD" | "LAB";
+  setMobilePane: (pane: "BOARD" | "LAB") => void;
+}) {
+  const binding = useMemo(
+    () => activeModule.buildBinding(committedSnapshot),
+    [activeModule, committedSnapshot]
+  );
+  const viewerPatches: ViewerPatchMap = binding.patches;
   const viewerHandleRef = useRef<ViewerHandle | null>(null);
   const [viewerReadyCount, setViewerReadyCount] = useState(0);
   const [slideIndex, setSlideIndex] = useState(0);
@@ -163,9 +260,8 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
   const [brightIds, setBrightIds] = useState<readonly string[] | null>(null);
   const [followLive, setFollowLive] = useState(false);
   const [selectedConcept, setSelectedConcept] = useState<WhiteboardConceptMeta | null>(null);
-  const [labOpen, setLabOpen] = useState(false);
+
   const [activeLab, setActiveLab] = useState<LearningLabId>(() => binding.recommendedLab);
-  const [mobilePane, setMobilePane] = useState<"BOARD" | "LAB">("BOARD");
 
   const activeSlide = activeModule.slides[slideIndex] ?? activeModule.slides[0];
 
@@ -183,23 +279,6 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
     }
     viewerHandleRef.current?.flyTo(binding.activeFocusId, { fill: 0.72, animate: true });
   }, [followLive, binding.activeFocusId, viewerReadyCount]);
-
-  const handleSelectModule = useCallback(
-    (nextId: WhiteboardModuleId) => {
-      if (nextId === activeModuleId) {
-        return;
-      }
-      const nextModule = getWhiteboardModule(nextId);
-      setActiveModuleId(nextId);
-      setSlideIndex(0);
-      setSlideDimmingActive(false);
-      setBrightIds(null);
-      setFollowLive(false);
-      setSelectedConcept(null);
-      setActiveLab(nextModule.defaultLab);
-    },
-    [activeModuleId]
-  );
 
   const handleOverviewFit = useCallback(() => {
     setFollowLive(false);
@@ -288,7 +367,7 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
         setLabOpen(true);
       }
     },
-    [phone]
+    [phone, setLabOpen, setMobilePane]
   );
 
   const handleDismissConcept = useCallback(() => {
@@ -316,12 +395,7 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
   const showLab = phone ? mobilePane === "LAB" : labOpen;
 
   return (
-    <ModalDialog
-      labelledBy="whiteboard-title"
-      className={`obs-whiteboard-modal ${phone ? "is-phone" : ""}`}
-      testId="mission-whiteboard-modal"
-      onClose={onClose}
-    >
+    <>
       {/* Header & Controls Bar */}
       <header className="wb-header">
         <div className="wb-title-block">
@@ -405,65 +479,7 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
           </button>
         </div>
       </header>
-
-      {/* Multi-Module Learning Studio Switcher */}
-      {!phone ? (
-        <nav
-          className="wb-module-bar"
-          role="tablist"
-          aria-label="Learning Whiteboard Modules"
-          data-testid="wb-module-bar"
-        >
-          {WHITEBOARD_MODULES.map((mod) => {
-            const isActive = mod.id === activeModule.id;
-            const isRecommended = mod.id === recommendedModuleId;
-            return (
-              <button
-                key={mod.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`wb-module-tab ${isActive ? "is-active" : ""} ${isRecommended ? "is-recommended" : ""}`}
-                onClick={() => handleSelectModule(mod.id)}
-                data-testid={`wb-module-tab-${mod.id}`}
-              >
-                <span className="wb-module-tab-num">{mod.numberLabel}</span>
-                <span className="wb-module-tab-title">{mod.title.toUpperCase()}</span>
-                {isRecommended && (
-                  <span
-                    className={`wb-module-live-tag ${isActive ? "is-current" : ""}`}
-                    data-testid={`wb-module-live-${mod.id}`}
-                  >
-                    LIVE NOW
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      ) : (
-        <div className="wb-module-bar wb-module-bar--phone" data-testid="wb-module-bar">
-          <select
-            className="wb-module-select"
-            aria-label="Learning whiteboard module"
-            value={activeModule.id}
-            onChange={(e) => handleSelectModule(e.target.value as WhiteboardModuleId)}
-            data-testid="wb-module-select"
-          >
-            {WHITEBOARD_MODULES.map((mod) => {
-              const isRecommended = mod.id === recommendedModuleId;
-              return (
-                <option key={mod.id} value={mod.id}>
-                  {mod.numberLabel} {mod.title.toUpperCase()}
-                  {isRecommended ? " · LIVE NOW" : ""}
-                </option>
-              );
-            })}
-          </select>
-        </div>
-      )}
-
-      {/* Phone BOARD / LAB Switcher */}
+      {children} {/* Phone BOARD / LAB Switcher */}
       {phone && (
         <div className="wb-mobile-switcher" role="tablist" aria-label="Whiteboard View">
           <button
@@ -488,7 +504,6 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
           </button>
         </div>
       )}
-
       {/* Main Split Body */}
       <div className="wb-body">
         {showCanvas && (
@@ -615,7 +630,7 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
           </aside>
         )}
       </div>
-    </ModalDialog>
+    </>
   );
 }
 

@@ -5,6 +5,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   base: "./",
   plugins: [voltaflora(), react()],
+  optimizeDeps: { include: ["volvelle/viewer", "volvelle/document"] },
   build: {
     outDir: "dist-web",
     assetsInlineLimit: 0,
@@ -18,6 +19,7 @@ export default defineConfig({
           ) {
             return "vendor-react";
           }
+          if (id.includes("node_modules/volvelle/")) return "learning-volvelle";
           if (id.includes("/src/renderer/")) {
             return "renderer-webgl";
           }

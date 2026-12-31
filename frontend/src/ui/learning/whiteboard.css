@@ -477,7 +477,7 @@
 }
 
 /* ==========================================================================
-   Shared Lab Styles (RocketEquationLab & LaunchWindowLab)
+   Shared Lab Styles
    ========================================================================== */
 
 .wb-lab-panel {
@@ -748,8 +748,6 @@
   color: #d6e3f7;
 }
 
-/* Saturn V 3-Stage Breakdown */
-.wb-stage-breakdown,
 .wb-live-windows {
   display: flex;
   flex-direction: column;
@@ -765,40 +763,13 @@
   color: #c7d6ec;
 }
 
-.wb-stage-list,
 .wb-window-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.wb-stage-card {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 7px 9px;
-  background: rgba(13, 22, 38, 0.85);
-  border: 1px solid var(--border-hairline);
-}
-
-.wb-stage-card-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.wb-stage-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--line-muted);
-}
-
-/* Launch Window Schematic & Status */
+/* Schematic & Status */
 .wb-window-status-row {
   display: flex;
   align-items: center;
@@ -863,47 +834,11 @@
   stroke-dasharray: 3 4;
 }
 
-.wb-svg-plane-band {
-  fill: rgba(255, 158, 44, 0.08);
-  stroke: rgba(255, 158, 44, 0.35);
-  stroke-width: 1;
-}
-
-.wb-svg-plane-band.is-aligned {
-  fill: rgba(50, 245, 154, 0.09);
-  stroke: rgba(50, 245, 154, 0.4);
-}
-
 .wb-svg-note {
   fill: #7d93b5;
   font-family: var(--font-mono);
   font-size: 7.5px;
   letter-spacing: 0.06em;
-}
-
-.wb-svg-moon-orbit {
-  fill: none;
-  stroke: #243854;
-  stroke-width: 1.2;
-}
-
-.wb-svg-lead-arc {
-  fill: none;
-  stroke: var(--accent-cyan);
-  stroke-width: 2;
-}
-
-.wb-svg-epo {
-  fill: none;
-  stroke: rgba(56, 232, 255, 0.65);
-  stroke-width: 1.2;
-  stroke-dasharray: 3 3;
-}
-
-.wb-svg-earth {
-  fill: #0d2a45;
-  stroke: var(--accent-cyan);
-  stroke-width: 1.4;
 }
 
 .wb-svg-earth-label {
@@ -918,30 +853,6 @@
   font-family: var(--font-mono);
   font-size: 8px;
   font-weight: 700;
-}
-
-.wb-svg-moon-now {
-  fill: #647b9c;
-  stroke: #a5b9d6;
-  stroke-width: 1;
-}
-
-.wb-svg-moon-arr {
-  fill: #eef4ff;
-  stroke: var(--accent-emerald);
-  stroke-width: 1.4;
-}
-
-.wb-svg-soi {
-  fill: rgba(125, 147, 181, 0.08);
-  stroke: #50688a;
-  stroke-width: 1.2;
-  stroke-dasharray: 3 3;
-}
-
-.wb-svg-soi.is-captured {
-  fill: rgba(50, 245, 154, 0.16);
-  stroke: var(--accent-emerald);
 }
 
 .wb-svg-muted-label {

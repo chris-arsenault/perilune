@@ -23,7 +23,8 @@
     "driver.js": "1.14.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "voltaflora": "github:chris-arsenault/voltaflora#main&path:/frontend"
+    "voltaflora": "github:chris-arsenault/voltaflora#main&path:/frontend",
+    "volvelle": "github:chris-arsenault/volvelle#main&path:/frontend"
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",

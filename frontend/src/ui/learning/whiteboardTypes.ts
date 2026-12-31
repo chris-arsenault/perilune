@@ -43,8 +43,7 @@ export type WhiteboardConceptCategory =
   "sequence" | "vehicle" | "concept" | "live" | "hardware" | "maneuver";
 
 /** Interactive mini-lab identifier associated with a concept, slide, or module. */
-export type LearningLabId =
-  "rocket" | "window" | "agc-exec" | "rendezvous-phasing" | "reentry-corridor";
+export type LearningLabId = "agc-exec" | "rendezvous-phasing" | "reentry-corridor";
 
 /** Tab descriptor for a module's interactive mini-lab drawer. */
 export interface WhiteboardLabTabSpec {

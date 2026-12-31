@@ -65,7 +65,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "Mission Whiteboards & Learning Studio (LEARN)",
         paragraphs: [
           "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open Perilune's Learning Studio with 4 live-synced Mission Whiteboards — Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor — alongside 5 interactive labs (Rocket Equation, Launch Window, AGC Executive / 1202 Alarm, Rendezvous Phasing, and Reentry Corridor).",
-          "Every whiteboard patches live telemetry from the running flight so you can click any block to inspect its physics or flight software without leaving the mission.",
+          "In Mission & Stack, trace the route with the slider, compare rocket stages and drag the aim point ahead of the Moon. The green dot tracks your flight. Sync to Live returns the slider to the flight, and Follow Live changes chapters as the mission advances.",
         ],
       },
       {
@@ -598,8 +598,14 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         ],
         terms: [
           {
+            term: "Volvelle",
+            text: "Draws the interactive mission route, changing spacecraft and experiments in Mission & Stack.",
+            href: "https://volvelle.ahara.io",
+            linkLabel: "volvelle.ahara.io",
+          },
+          {
             term: "Arconis",
-            text: "Powers the interactive dark-blueprint Mission Whiteboards in LEARN — local in-browser vector diagrams, KaTeX equations, live telemetry patching, and walkthrough slides.",
+            text: "Powers the AGC, orbits and reentry whiteboards in LEARN, including vector diagrams, equations, live telemetry and walkthrough slides.",
             href: "https://arconis.ahara.io",
             linkLabel: "arconis.ahara.io",
           },

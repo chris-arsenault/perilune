@@ -140,6 +140,7 @@ describe("Help", () => {
     press("help-topic-credits");
     const creditsContent = find("help-content");
     expect(creditsContent?.textContent).toContain("Utilized packages");
+    expect(creditsContent?.textContent).toContain("Volvelle");
     expect(creditsContent?.textContent).toContain("Arconis");
     expect(creditsContent?.textContent).toContain("Voltaflora");
     expect(creditsContent?.textContent).toContain("Inspired by");
@@ -148,6 +149,7 @@ describe("Help", () => {
       a.getAttribute("href")
     );
     expect(links).toEqual([
+      "https://volvelle.ahara.io",
       "https://arconis.ahara.io",
       "https://voltaflora.ahara.io",
       "https://www.chimera.audio/",

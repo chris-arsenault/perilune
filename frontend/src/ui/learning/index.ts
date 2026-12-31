@@ -2,7 +2,6 @@ export * from "./agcExecLab";
 export * from "./agcWhiteboardBindings";
 export * from "./agcWhiteboardSource";
 export * from "./launchWindowLab";
-export * from "./missionWhiteboardBindings";
 export * from "./reentryCorridorLab";
 export * from "./reentryWhiteboardBindings";
 export * from "./reentryWhiteboardSource";

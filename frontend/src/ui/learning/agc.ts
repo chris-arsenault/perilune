@@ -3,6 +3,8 @@ import { EARTH_MOON_DISTANCE_M, type ObservatorySnapshot } from "../../contracts
 import { formatOctal } from "../format";
 import {
   AGC_EXEC_PRESET_1202,
+  AGC_EXEC_PRESET_NOMINAL_P63,
+  type AgcExecSimInput,
   AGC_EXEC_SLIDER_BOUNDS,
   DAP_PHASE_SLIDER_BOUNDS,
   evaluateAgcExecLoad,
@@ -11,6 +13,8 @@ import {
 } from "./agcExecLab";
 import {
   answer,
+  inspect,
+  explain,
   comparison,
   dim,
   earth,
@@ -32,7 +36,11 @@ import {
   text,
   white,
 } from "./art";
-import { mountLesson, type Chapter } from "./lesson";
+import { mountLesson, type Chapter, type Edit } from "./lesson";
+
+function radioTime(ms: number) {
+  return ms < 100 ? ms.toFixed(1) + " ms" : (ms / 1000).toFixed(2) + " s";
+}
 
 const distance = Math.round(EARTH_MOON_DISTANCE_M / 1000);
 const stages = [
@@ -92,13 +100,22 @@ const controls = {
   rate: { label: "Rate error", ...DAP_PHASE_SLIDER_BOUNDS.rateErrorDegPerSec, unit: "°/s" },
 };
 type Key = keyof typeof controls;
+function workload(input: AgcExecSimInput) {
+  return {
+    radar: input.rrSlewStealPct,
+    guidance: input.guidanceRadarPct,
+    background: input.backgroundDisplayPct,
+  };
+}
+const overload = workload(AGC_EXEC_PRESET_1202);
 const chapters: Chapter<Key>[] = [
   {
     id: "crew",
     title: "Control loop",
     heading: "Which computer steers the spacecraft?",
     caption:
-      "Follow a measurement from the sensor to the computer and out to the hardware. Change stages to compare the Saturn V computer with the Apollo Guidance Computer (AGC). The crew display stays with your live flight.",
+      "The rocket has its own computer. Eagle and Columbia each carry an Apollo Guidance Computer (AGC). Choose a flight stage, then select Measure, Decide or Act to trace one steering correction.",
+    presets: { Launch: { leg: 0 }, Landing: { leg: 2 }, Return: { leg: 3 } },
     panels: ["loop", "orders"],
     controls: ["leg"],
   },
@@ -107,7 +124,12 @@ const chapters: Chapter<Key>[] = [
     title: "Radio delay",
     heading: "Could Houston steer Eagle by radio?",
     caption:
-      "A report has to reach Earth before a correction can come back. Stretch the radio path to the Moon and count how many times Eagle can check its attitude while it waits.",
+      "Houston must hear about a turn before it can send a correction. Select Near Earth, then drag Eagle toward the Moon. Count how many steering checks fit into one radio round trip.",
+    presets: {
+      "Near Earth": { distance: 400 },
+      Halfway: { distance: distance / 2 },
+      "At Moon": { distance },
+    },
     panels: ["signal", "latency"],
     controls: ["distance"],
   },
@@ -116,7 +138,8 @@ const chapters: Chapter<Key>[] = [
     title: "Inside the AGC",
     heading: "How does the AGC store a negative number?",
     caption:
-      "Each data word has 15 bits plus a parity bit. Try +42 and −42. Watch every bit change when the sign flips. The registers on the right show the actual computer in your flight.",
+      "The AGC stores a negative number by flipping all 15 bits, including the sign. Compare +42 and −42. Select a group of bits to see how the crew reads it, or a live register to learn its job.",
+    presets: { "+42": { word: 42 }, Zero: { word: 0 }, "−42": { word: -42 } },
     panels: ["bits", "registers"],
     controls: ["word"],
   },
@@ -125,7 +148,12 @@ const chapters: Chapter<Key>[] = [
     title: "Alarm 1202",
     heading: "How can a radar overload the computer?",
     caption:
-      "The rendezvous radar takes processor time even during landing. Move its overhead from 0 to 13% and watch the same jobs run out of space. The next slide shows how Eagle recovers.",
+      "A radar pulse can interrupt the computer even when the crew isn’t using that radar. Compare Radar off and Alarm 1202. Then try 1201 and select the workspace that fills up first.",
+    presets: {
+      "Radar off": { ...overload, radar: 0 },
+      "Alarm 1202": overload,
+      "Alarm 1201": { radar: 0, guidance: 80, background: 10 },
+    },
     panels: ["budget", "pool"],
     controls: ["radar", "guidance"],
   },
@@ -134,7 +162,12 @@ const chapters: Chapter<Key>[] = [
     title: "Priority restart",
     heading: "What keeps running after an alarm?",
     caption:
-      "A priority restart clears unfinished work and brings back the jobs Eagle needs to land. Raise display demand until the alarm appears. The guidance load carries over from the previous slide.",
+      "The computer can postpone a display update, but Eagle still needs steering. Select a job to see what would happen without it. Try Overload, then No margin to see when a restart stops helping.",
+    presets: {
+      Normal: workload(AGC_EXEC_PRESET_NOMINAL_P63),
+      Overload: overload,
+      "No margin": { radar: 25, guidance: 80, background: 20 },
+    },
     panels: ["jobs", "relief"],
     controls: ["radar", "background"],
   },
@@ -143,12 +176,188 @@ const chapters: Chapter<Key>[] = [
     title: "Steering jets",
     heading: "When should the autopilot fire a jet?",
     caption:
-      "A turning spacecraft can coast toward its target. Set a small angle error and change the turn rate. The same motion can warrant a jet pulse during powered flight and a coast in free flight.",
+      "Drag the dot left or right to change the pointing error, up or down to change how fast Eagle turns. Inside the green band the jets stay off. Compare the same motion during powered flight and a coast.",
+    presets: {
+      "At rest": { angle: 1, rate: 0 },
+      Coasting: { angle: 1, rate: 1.7 },
+      Braking: { angle: 1, rate: 3 },
+    },
     panels: ["plane", "bands"],
     controls: ["angle", "rate"],
   },
 ];
 const concepts = {
+  platform: explain(
+    "How the rocket senses a turn",
+    "Gyros hold the ST-124M platform in a known orientation while the rocket turns around it. Accelerometers measure how the rocket’s velocity changes.",
+    "The launch computer combines the measurements with its last estimate of position and speed."
+  ),
+  landingSensor: explain(
+    "How high is the ground?",
+    "The landing radar sends beams down to the surface. Travel time reveals distance, and the frequency shift tells the crew how fast Eagle moves relative to the ground.",
+    "The landing radar helps Eagle descend. The separate rendezvous radar is for finding Columbia."
+  ),
+  inertial: explain(
+    "Keeping track without a radio",
+    "The command module’s inertial instruments measure acceleration and orientation. The computer uses them to keep track of speed and where the capsule is headed.",
+    "During radio blackout, those measurements still reach the onboard computer."
+  ),
+  lvdc: explain(
+    "Why Saturn V has a computer",
+    "The Launch Vehicle Digital Computer rides above the third stage. It estimates where the rocket is going and steers the engines to put the spacecraft on the intended path.",
+    "Columbia’s crew can monitor the launch even though another computer is steering."
+  ),
+  guidanceComputer: explain(
+    "What Eagle decides",
+    "During braking, guidance compares Eagle’s estimated position and velocity with the state needed for landing. It calculates how hard to fire and where to point the engine.",
+    "A difference in horizontal speed changes how much thrust must go toward braking instead of supporting Eagle against gravity."
+  ),
+  entryComputer: explain(
+    "Steering after the engine is gone",
+    "Columbia’s computer estimates how far the capsule will travel as drag slows it down. It can command a roll to change how much lift points up.",
+    "Try the bank experiment in Reentry Corridor to see how that changes splashdown."
+  ),
+  gimbals: explain(
+    "Steering a rocket under power",
+    "A gimbal lets an engine pivot. Tilting the thrust slightly off the line through the center of mass turns the rocket.",
+    "The sensors measure the resulting turn so the computer can stop it at the right time."
+  ),
+  departureEngine: explain(
+    "A second start in Earth orbit",
+    "The S-IVB stage first helps finish the climb into orbit. It restarts to raise the far end of the orbit to the Moon’s distance.",
+    "The cutoff time matters. A small speed error can become a large miss after several days."
+  ),
+  throttle: explain(
+    "One engine, two jobs",
+    "Eagle tilts the descent engine’s thrust to cancel horizontal speed. As it slows, more thrust points down toward the Moon.",
+    "Throttle controls thrust magnitude. Attitude controls the direction of the push."
+  ),
+  rollJets: explain(
+    "How small jets steer a heavy capsule",
+    "Pairs of jets apply a turning force to the capsule. Rolling the capsule rotates its aerodynamic lift, which changes the flight path.",
+    "The jets turn Columbia. Drag does most of the slowing."
+  ),
+  program: explain(
+    "Program · the current task",
+    "The program number tells the crew which major guidance routine is active. P11 monitors ascent. P63 guides the first part of lunar descent.",
+    "These green digits belong to the running flight. Changing the lesson’s stage leaves them alone."
+  ),
+  verb: explain(
+    "Verb · what to do",
+    "The crew requests an operation with a two-digit verb. For example, Verb 06 asks the computer to display decimal data.",
+    "A verb is only half of a request. The noun supplies the subject."
+  ),
+  noun: explain(
+    "Noun · which data",
+    "A noun identifies a particular set of quantities. The same display command can ask for different information by changing the noun.",
+    "The noun also determines what units and scale to use when reading the registers."
+  ),
+  display: explain(
+    "Reading the three windows",
+    "R1, R2 and R3 show signed digits on the crew’s display and keyboard, called the DSKY. Their meaning depends on the selected noun.",
+    "The crew sees formatted data here. The next slides show the words used inside the computer."
+  ),
+  houston: explain(
+    "What Houston can send",
+    "Ground tracking can refine the spacecraft’s position and velocity. Mission Control sends updated numbers and instructions over the radio.",
+    "The crew can use a new target for minutes or hours. A steadying jet has to respond in a fraction of a second."
+  ),
+  farSide: explain(
+    "When the Moon blocks the signal",
+    "A direct radio link needs a clear path to Earth. Behind the Moon, rock blocks the signal regardless of how long the crew waits.",
+    "The travel times in this experiment assume an unobstructed path."
+  ),
+  interrupt: explain(
+    "Ten steering checks each second",
+    "A timer interrupt gives the digital autopilot a regular opportunity to read the attitude errors and command the jets.",
+    "Only complete 100 ms intervals count here. A check does not always mean a jet fires."
+  ),
+  octal: explain(
+    "Why the display uses groups of three",
+    "Three bits can represent eight values. Read a lit bit as 4, 2 or 1 from left to right and add them. A group of 101 reads as 5.",
+    "Five octal digits are enough to write all 15 data bits. The separate parity bit checks for errors."
+  ),
+  sign: explain(
+    "Why all the bits flip",
+    "One’s complement uses the pattern opposite the positive number for its negative. In a 15-bit word the two patterns add to 32,767.",
+    "Flipping all zeros gives all ones. Both patterns represent zero. The slider uses positive zero."
+  ),
+  accumulator: explain(
+    "A · accumulator",
+    "Many arithmetic instructions take one input from A and leave the result there. The next instruction can use it immediately.",
+    "The extra high bit in the accumulator lets the computer detect overflow."
+  ),
+  low: explain(
+    "L · lower word",
+    "One word can be too coarse for navigation. The computer can keep the less significant part of a calculation in L.",
+    "A and L together can represent a result with more precision than either alone."
+  ),
+  returnAddress: explain(
+    "Q · where to return",
+    "When a routine calls another routine, the computer saves the address to come back to in Q.",
+    "A routine can be reused from many places because the return address travels with each call."
+  ),
+  counter: explain(
+    "Z · where to read next",
+    "Z tracks the address of the next instruction. A branch changes that address to make a decision or repeat a calculation.",
+    "Watch the live value while the flight runs. An address describes a location in memory, not a measurement."
+  ),
+  requested: explain(
+    "A hundred milliseconds of computer time",
+    "The gold bar adds the time needed by guidance, radar interruptions and background work. A demand of 105% means 105 milliseconds of work arrive every 100 milliseconds.",
+    "A backlog can fill the computer’s job slots. Compare Normal with Overload to see when new jobs start arriving faster than the computer can finish them."
+  ),
+  retained: explain(
+    "What survives the restart?",
+    "The restart keeps critical guidance work and discards lower priority jobs. Radar interruptions still take processor time even while those jobs are gone.",
+    "Try increasing the guidance demand. If the protected work alone fills the computer, dropping background jobs can’t clear the backlog."
+  ),
+  radarCost: explain(
+    "Why an unused radar costs time",
+    "Signals from the rendezvous radar can trigger repeated hardware counter updates. Each update borrows time the processor could have spent finishing a job.",
+    "Compare the orange segment with the spare time above it. The radar does not have to be running a guidance program to matter."
+  ),
+  core: explain(
+    "1202 · no place for the next job",
+    "A Core Set is a small block of memory the Executive uses to keep track of a job. Delayed work can occupy all eight while the next job is waiting to start.",
+    "Alarm 1202 means the request for another Core Set failed. A busy processor is one way the backlog can build."
+  ),
+  vector: explain(
+    "1201 · nowhere to do the math",
+    "A vector accumulator is scratch space for calculations such as position and velocity. Some jobs need one of these five areas as well as a Core Set.",
+    "In the 1201 example there is still time left in the interval. The missing resource is a place to work."
+  ),
+  nav: explain(
+    "Navigation · where are we?",
+    "The navigation routine adds the latest measured changes in velocity to its running estimate, accounting for lunar gravity.",
+    "Without that estimate, guidance would keep aiming from an old position."
+  ),
+  landingGuide: explain(
+    "Guidance · where should we go?",
+    "Guidance works out the thrust needed to slow Eagle and reach the landing area. It needs the new position and velocity from navigation.",
+    "Restart protection brings this calculation back so the descent can continue."
+  ),
+  refresh: explain(
+    "Why a display update can wait",
+    "A monitor request repeatedly formats fresh numbers for the crew. Dropping that job frees time without erasing the underlying navigation estimate.",
+    "A stale display is a problem for the crew, but Eagle can keep steering while the computer catches up."
+  ),
+  downlink: explain(
+    "What Houston misses",
+    "The downlink job prepares measurements for the ground. Skipping a report creates a gap in Houston’s view of the flight.",
+    "Onboard guidance can still use the measurements that would have gone into that report."
+  ),
+  brake: explain(
+    "Why fire against a turn?",
+    "A jet changes the rate of rotation. Even if Eagle is pointing a little short of the target, it may already be turning fast enough to overshoot.",
+    "Try Braking. The controller can ask for a negative pulse while the pointing error is still positive."
+  ),
+  deadband: explain(
+    "A little drift saves fuel",
+    "Inside the coast band a jet pulse would cost propellant for little improvement. The band shifts with rate because the spacecraft will keep turning.",
+    "The powered-flight band is narrow to keep engine thrust pointed correctly. In free flight the crew can tolerate more drift."
+  ),
+
   loop: {
     title: "The guidance loop",
     summary:
@@ -174,7 +383,7 @@ const concepts = {
   pools: {
     title: "Two kinds of workspace",
     summary:
-      "The Executive needs a Core Set to track each job. Some calculations also need a vector accumulator (VAC). If a job cannot get a Core Set, the computer signals 1202. No free VAC means 1201. To see 1201, set the display load to zero on the restart slide, then return here and try 80% guidance with no radar overhead.",
+      "The Executive needs a Core Set to track each job. Some calculations also need a vector accumulator (VAC). If a job cannot get a Core Set, the computer signals 1202. No free VAC means 1201. Compare the two alarm examples to see which pool runs out.",
     keyTakeaway:
       "This teaching model estimates job demand from CPU load. Real alarms depend on resource requests and timing. Sync estimates the split from the live total.",
   },
@@ -210,15 +419,12 @@ function liveValues(s: ObservatorySnapshot) {
       path === undefined
         ? undefined
         : Math.min(distance, Math.max(0, Math.round(path / 100000) * 100)),
-    radar: exec.rrSlewStealPct,
-    guidance: exec.guidanceRadarPct,
-    background: exec.backgroundDisplayPct,
+    ...workload(exec),
     angle: dap.angleErrorDeg,
     rate: dap.rateErrorDegPerSec,
   };
 }
 export function mountAgc(container: HTMLElement, onChapter: (id: string) => void) {
-  const alarm = AGC_EXEC_PRESET_1202;
   return mountLesson<Key, ObservatorySnapshot>(container, onChapter, {
     id: "apollo-guidance",
     chapters,
@@ -231,9 +437,9 @@ export function mountAgc(container: HTMLElement, onChapter: (id: string) => void
         leg: { kind: "follow", fallback: 0 },
         distance: { kind: "follow", fallback: distance },
         word: { kind: "local", initial: -42 },
-        radar: { kind: "follow", fallback: alarm.rrSlewStealPct },
-        guidance: { kind: "follow", fallback: alarm.guidanceRadarPct },
-        background: { kind: "follow", fallback: alarm.backgroundDisplayPct },
+        radar: { kind: "follow", fallback: overload.radar },
+        guidance: { kind: "follow", fallback: overload.guidance },
+        background: { kind: "follow", fallback: overload.background },
         angle: { kind: "follow", fallback: 1 },
         rate: { kind: "follow", fallback: 0 },
       },
@@ -248,27 +454,36 @@ export function mountAgc(container: HTMLElement, onChapter: (id: string) => void
   });
 }
 
-function setup(f: VolvelleFigure) {
+function setup(f: VolvelleFigure, edit: Edit<Key>) {
+  const loopTopics = [
+    ["platform", "lvdc", "gimbals"],
+    ["platform", "lvdc", "departureEngine"],
+    ["landingSensor", "guidanceComputer", "throttle"],
+    ["inertial", "entryComputer", "rollJets"],
+  ];
   const loop = panel(
     f,
     "loop",
     "From measurement to motion",
-    "One steering cycle",
+    "Select a block",
     `
  <path d="M105 100H455V196H105V100" fill="none" stroke="${ice}" stroke-width="2" stroke-dasharray="5 5"/>
  <path d="M184 93l12 7-12 7M364 93l12 7-12 7M98 170l7-12 7 12" fill="${ice}"/>
  ${["Measure", "Decide", "Act"]
    .map(
-     (k, i) => `<g transform="translate(${102 + i * 178} 0)">
+     (
+       k,
+       i
+     ) => `<g id="task${i}" data-concept="${loopTopics[0][i]}" transform="translate(${102 + i * 178} 0)">
  ${text(0, 34, k, [ice, mint, gold][i], 18, "middle")}
  <rect x="-77" y="52" width="154" height="99" rx="6" fill="#102c40" stroke="${[ice, mint, gold][i]}"/>
  ${field("node" + i, 0, 133, 16, "middle", 600)}</g>`
    )
    .join("")}
- <g transform="translate(102 84)" stroke="${ice}" fill="none" stroke-width="2">
+ <g pointer-events="none" transform="translate(102 84)" stroke="${ice}" fill="none" stroke-width="2">
  <circle r="20"/><ellipse rx="9" ry="20" transform="rotate(-35)"/><ellipse rx="20" ry="8" transform="rotate(-35)"/></g>
- <g transform="translate(280 84)" stroke="${mint}" fill="none" stroke-width="2"><rect x="-20" y="-17" width="40" height="34"/><rect x="-12" y="-9" width="24" height="18"/>${repeat(5, (i) => `<path d="M-27 ${i * 7 - 14}h7m40 0h7"/>`)}</g>
- <g transform="translate(458 80) rotate(-20)"><path d="M-6 -14H6L16 10H-16Z" fill="${white}"/><path d="M-12 13H12L0 35Z" fill="${gold}"/></g>
+ <g pointer-events="none" transform="translate(280 84)" stroke="${mint}" fill="none" stroke-width="2"><rect x="-20" y="-17" width="40" height="34"/><rect x="-12" y="-9" width="24" height="18"/>${repeat(5, (i) => `<path d="M-27 ${i * 7 - 14}h7m40 0h7"/>`)}</g>
+ <g pointer-events="none" transform="translate(458 80) rotate(-20)"><path d="M-6 -14H6L16 10H-16Z" fill="${white}"/><path d="M-12 13H12L0 35Z" fill="${gold}"/></g>
  <rect x="141" y="179" width="278" height="30" fill="#0b1d2c"/>${text(280, 201, "Measure the new motion", ice, 16, "middle")}
  ${result("loop")}`
   );
@@ -280,9 +495,9 @@ function setup(f: VolvelleFigure) {
     `
  ${text(24, 33, "Display &amp; keyboard")}${link("loop")}
  <rect x="25" y="51" width="300" height="164" rx="6" fill="#071921" stroke="${line}"/>
- ${["Program", "Verb", "Noun"].map((label, i) => text(79 + i * 97, 73, label, dim, 14, "middle") + field("key" + i, 79 + i * 97, 105, 23, "middle", 600)).join("")}
+ ${["Program", "Verb", "Noun"].map((label, i) => inspect(["program", "verb", "noun"][i], label, text(79 + i * 97, 73, label, dim, 14, "middle") + field("key" + i, 79 + i * 97, 105, 23, "middle", 600))).join("")}
  <path d="M45 117H305" stroke="${line}"/>
- ${repeat(3, (i) => text(61, 143 + i * 28, "R" + (i + 1), dim) + field("reg" + i, 284, 143 + i * 28, 21, "end", 600))}
+ <g data-concept="display">${repeat(3, (i) => text(61, 143 + i * 28, "R" + (i + 1), dim) + field("reg" + i, 284, 143 + i * 28, 21, "end", 600))}</g>
  ${result("orders", 175)}`,
     350
   );
@@ -292,8 +507,8 @@ function setup(f: VolvelleFigure) {
     "Earth to Eagle",
     "Light time only",
     `
- <g transform="translate(65 111)">${earth}</g>
- <g transform="translate(495 111)">${moon}</g>
+ <g data-concept="houston" aria-label="Houston" transform="translate(65 111)">${earth}</g>
+ <g data-concept="farSide" aria-label="Far side of the Moon" transform="translate(495 111)">${moon}</g>
  ${text(65, 191, "Earth", ice, 16, "middle")}${text(495, 191, "Moon", dim, 16, "middle")}
  <path id="trip" fill="none" stroke="${gold}" stroke-width="2" stroke-dasharray="6 4"/>
  <path d="M134 85l-14 7 14 7" fill="${gold}"/>
@@ -302,6 +517,15 @@ function setup(f: VolvelleFigure) {
  ${text(280, 189, "Reply to Eagle", gold, 16, "middle")}
  ${result("signal")}`
   );
+  const radioHandle = signal.pointHandle({
+    label: "Move Eagle along the radio path",
+    x: 441,
+    y: 111,
+    lockY: true,
+    xDomain: [151, 441],
+    xStep: 1,
+    onChange: ({ x }) => edit({ distance: 100 * Math.round(((x - 151) * distance) / 29000) }),
+  });
   const latency = panel(
     f,
     "latency",
@@ -309,7 +533,7 @@ function setup(f: VolvelleFigure) {
     "100 ms per check",
     `
  ${text(24, 33, "Time to react")}${link("radio")}
- ${repeat(30, (i) => `<rect id="tick${i}" x="${30 + (i % 10) * 30}" y="${67 + Math.floor(i / 10) * 42}" width="21" height="29" rx="3"/>`)}
+ <g data-concept="interrupt" aria-label="Onboard timer checks">${repeat(30, (i) => `<rect id="tick${i}" x="${30 + (i % 10) * 30}" y="${67 + Math.floor(i / 10) * 42}" width="21" height="29" rx="3"/>`)}</g>
  ${text(175, 210, "Each block is one complete check", dim, 15, "middle")}${result("latency", 175)}`,
     350
   );
@@ -321,7 +545,10 @@ function setup(f: VolvelleFigure) {
     `
  ${["Positive magnitude", "Stored word"]
    .map(
-     (label, i) => `<g transform="translate(23 ${35 + i * 104})">${text(0, 0, label, dim)}
+     (
+       label,
+       i
+     ) => `<g data-concept="${i ? "sign" : "octal"}" transform="translate(23 ${35 + i * 104})">${text(0, 0, label, dim)}
  ${field("oct" + i, 514, 0, 17, "end")}${repeat(
    15,
    (j) => `<g transform="translate(${j * 33 + Math.floor(j / 3) * 7} 14)">
@@ -333,17 +560,25 @@ function setup(f: VolvelleFigure) {
  ${text(23, 217, "↑ Sign bit", gold, 14)}
  ${result("bits")}`
   );
-  const registers = readings(f, "registers", "Inside the AGC", "Live · octal", "Registers", "word");
+  const registers = readings(
+    f,
+    "registers",
+    "Inside the AGC",
+    "Live · octal",
+    "Registers",
+    "word",
+    ["accumulator", "low", "returnAddress", "counter"]
+  );
   const load = panel(
     f,
     "budget",
     "Processor time",
     "Estimated per 100 ms",
     `
- ${text(28, 36, "Guidance", ice)}${text(176, 36, "Display", mint)}${text(327, 36, "Radar overhead", gold)}
+ ${inspect("landingGuide", "Guidance", text(28, 36, "Guidance", ice))}${inspect("refresh", "Display", text(176, 36, "Display", mint))}${inspect("radarCost", "Radar overhead", text(327, 36, "Radar overhead", gold))}
  ${text(28, 80, "Without radar overhead", dim)}${field("baseline", 532, 80, 17, "end", 600)}
  ${text(28, 161, "With radar overhead", dim)}${field("demand", 532, 161, 17, "end", 600)}
- ${repeat(2, (i) => `<g transform="translate(28 ${93 + 81 * i})"><rect width="504" height="24" rx="3" fill="#203c50"/>${repeat(i + 2, (j) => `<rect id="load${i}${j}" height="24" fill="${[ice, mint, gold][j]}"/>`)}</g>`)}
+ ${repeat(2, (i) => `<g transform="translate(28 ${93 + 81 * i})"><rect width="504" height="24" rx="3" fill="#203c50"/>${repeat(i + 2, (j) => `<rect data-concept="${["landingGuide", "refresh", "radarCost"][j]}" aria-label="${["Guidance", "Display", "Radar"][j]}" id="load${i}${j}" height="24" fill="${[ice, mint, gold][j]}"/>`)}</g>`)}
  <path d="M375.6 88V205" stroke="${white}" stroke-dasharray="4 3"/>${text(375, 220, "100 ms available", white, 14, "middle")}
  ${result("budget")}`
   );
@@ -359,7 +594,7 @@ function setup(f: VolvelleFigure) {
      (
        n,
        i
-     ) => `<g transform="translate(24 ${76 + i * 86})">${text(0, 0, i ? "Vector areas" : "Core Sets")}${field("used" + i, 302, 0, 16, "end", 600)}
+     ) => `<g data-concept="${i ? "vector" : "core"}" transform="translate(24 ${76 + i * 86})"><rect y="-23" width="302" height="65" fill="transparent"/>${text(0, 0, i ? "Vector areas" : "Core Sets")}${field("used" + i, 302, 0, 16, "end", 600)}
  ${repeat(n, (j) => `<rect id="slot${i}${j}" x="${(j * 307) / n}" y="14" width="${307 / n - 6}" height="25" rx="3"/>`)}</g>`
    )
    .join("")}
@@ -370,7 +605,7 @@ function setup(f: VolvelleFigure) {
     f,
     "jobs",
     "The restart list",
-    "In priority order",
+    "Select any job",
     `
  ${[
    "Autopilot jets",
@@ -381,7 +616,11 @@ function setup(f: VolvelleFigure) {
    "Telemetry formatting",
  ]
    .map(
-     (name, i) => `<g transform="translate(26 ${32 + i * 35})">
+     (
+       name,
+       i
+     ) => `<g data-concept="${["interrupt", "nav", "landingGuide", "landingSensor", "refresh", "downlink"][i]}" transform="translate(26 ${32 + i * 35})">
+ <rect y="-22" width="508" height="34" fill="transparent"/>
  ${text(0, 0, name)}${field("priority" + i, 222, 0, 14)}${field("job" + i, 507, 0, 16, "end", 600)}</g>`
    )
    .join("")}
@@ -393,7 +632,8 @@ function setup(f: VolvelleFigure) {
     "Time recovered",
     "CPU demand",
     "Priority restart",
-    "restart"
+    "restart",
+    ["requested", "retained"]
   );
   const tight = evaluateDapPhasePlane({
     angleErrorDeg: 0,
@@ -418,11 +658,25 @@ function setup(f: VolvelleFigure) {
    ) => `<path d="M70 ${26 + i * 42}H490M${70 + i * 105} 26V194" stroke="${i === 2 ? "#759cb4" : line}" stroke-dasharray="4 3"/>
  ${text(56, 31 + i * 42, String(4 - 2 * i), dim, 14, "end")}${text(70 + i * 105, 215, 5 * i - 10 + "°", dim, 14, "middle")}`
  )}
- <polygon points="${band}" fill="#287064" stroke="${mint}" stroke-width="1.6"/>
- ${text(158, 75, "− jet", gold, 20, "middle")}${text(401, 161, "+ jet", ice, 20, "middle")}
- <circle id="point" r="7" stroke="#081522" stroke-width="2" fill="white"/>
+ <polygon data-concept="deadband" aria-label="Coast band" points="${band}" fill="#287064" stroke="${mint}" stroke-width="1.6"/>
+ ${inspect("brake", "Negative jet", text(158, 75, "− jet", gold, 20, "middle"))}${inspect("brake", "Positive jet", text(401, 161, "+ jet", ice, 20, "middle"))}
+
  ${result("plane")}`
   );
+  const steering = plane.pointHandle({
+    label: "Pointing error and turn rate",
+    x: x(1),
+    y: y(0),
+    xDomain: [x(-10), x(10)],
+    yDomain: [y(4), y(-4)],
+    xStep: 2.1,
+    yStep: 2.1,
+    onChange: (pt) =>
+      edit({
+        angle: Math.round((pt.x - x(0)) / 2.1) / 10,
+        rate: Math.round((y(0) - pt.y) / 2.1) / 10,
+      }),
+  });
   const bands = panel(
     f,
     "bands",
@@ -432,7 +686,10 @@ function setup(f: VolvelleFigure) {
  ${text(24, 33, "Jet command")}${link("plane")}
  ${["Powered", "Free flight"]
    .map(
-     (name, i) => `<g transform="translate(24 ${77 + i * 84})">
+     (
+       name,
+       i
+     ) => `<g data-concept="${i ? "deadband" : "brake"}" transform="translate(24 ${77 + i * 84})">
  ${text(0, 0, name)}${field("verdict" + i, 302, 0, 17, "end", 600)}
  <rect y="17" width="302" height="16" rx="3" fill="#203c50"/>
  <rect id="zone${i}" y="17" height="16" fill="#499988"/>
@@ -446,6 +703,12 @@ function setup(f: VolvelleFigure) {
     if (id === "crew") {
       const [, sensor, computer, actuator, goal, note] = stages[v.leg];
       loop.setBindings({
+        ...Object.fromEntries(
+          loopTopics[v.leg].map((concept, i) => [
+            "task" + i,
+            { attrs: { "data-concept": concept } },
+          ])
+        ),
         node0: ink(sensor, ice),
         node1: ink(computer, mint),
         node2: ink(actuator, gold),
@@ -474,13 +737,14 @@ function setup(f: VolvelleFigure) {
       const end = 151 + (v.distance / distance) * 290,
         ms = (2000 * v.distance) / 299792.458,
         checks = Math.floor(ms / 100);
+      radioHandle.update({ x: end });
       signal.setBindings({
         lander: move(end, 110),
         trip: { attrs: { d: `M${end} 92H119M119 131H${end}l-9 -6m9 6-9 6` } },
         ...answer(
           "signal",
-          (ms / 1000).toFixed(2) + " s round trip",
-          (ms / 2000).toFixed(2) + " s each way, before anyone thinks or speaks",
+          radioTime(ms) + " round trip",
+          radioTime(ms / 2) + " each way, before anyone thinks or speaks",
           gold
         ),
       });
@@ -535,12 +799,23 @@ function setup(f: VolvelleFigure) {
         ice
       );
     } else if (id === "steer") {
+      steering.update({ x: x(v.angle), y: y(v.rate) });
+      const command = evaluateDapPhasePlane({
+        angleErrorDeg: v.angle,
+        rateErrorDegPerSec: v.rate,
+        wideDeadband: false,
+      });
       plane.setBindings({
-        point: { attrs: { cx: x(v.angle), cy: y(v.rate) } },
         ...answer(
           "plane",
-          "Angle error " + v.angle.toFixed(1) + "°",
-          "The white dot is the current angle and rate",
+          command.firing === 0
+            ? "Coast without firing"
+            : command.firing * v.rate < 0
+              ? "Brake the turn"
+              : command.firing > 0
+                ? "Pulse the positive jet"
+                : "Pulse the negative jet",
+          "Angle " + v.angle.toFixed(1) + "° · rate " + v.rate.toFixed(1) + "°/s",
           ice
         ),
       });

@@ -1,8 +1,10 @@
 import { VolvelleFigure, type ExperimentStore, type SceneDef, type ConceptDef } from "volvelle";
 
+export type Edit<K extends string> = (changes: Partial<Record<K, number>>) => void;
 export type Chapter<K extends string> = Omit<SceneDef, "controls"> & {
   heading: string;
   controls: readonly K[];
+  presets?: Readonly<Record<string, Partial<Record<K, number>>>>;
 };
 interface Control {
   label: string;
@@ -24,7 +26,7 @@ interface Lesson<K extends string, L> {
   liveReadouts: readonly string[];
   setup: (
     figure: VolvelleFigure,
-    edit: (key: K, value: number) => void
+    edit: Edit<K>
   ) => (chapter: Chapter<K>, values: Record<K, number>, live: L | undefined) => void;
 }
 
@@ -72,9 +74,25 @@ export function mountLesson<K extends string, L>(
       value: store.getState().values[id],
       formatValue:
         options.format ?? ((v) => `${Number(v.toFixed(digits))} ${options.unit ?? ""}`.trim()),
-      onChange: (value) => edit(id, value),
+      onChange: (value) => {
+        beginEdit();
+        store.setValue(id, value);
+        draw();
+      },
     });
     return { id, slider };
+  });
+
+  const scenarios = chapters.flatMap((scene) => {
+    if (!scene.presets) return [];
+    const options = Object.entries(scene.presets).map(([label, values]) => ({
+      id: label,
+      label,
+      values,
+    }));
+    const bar = figure.presetBar<Record<K, number>>(options, edit);
+    bar.element.hidden = scene !== chapter;
+    return [{ scene, bar }];
   });
 
   function action(label: string, run: () => void) {
@@ -100,11 +118,16 @@ export function mountLesson<K extends string, L>(
     }
   }
 
-  function edit(key: K, value: number) {
+  function beginEdit() {
+    figure.closeConcept();
     setFollow(false);
     // Keep the conditions of a manually adjusted experiment fixed together.
     if (!startsLive && store.getState().followLive) store.setFollowLive(false);
-    store.setValue(key, value);
+  }
+
+  function edit(changes: Partial<Record<K, number>>) {
+    beginEdit();
+    store.setValues(changes);
     draw();
   }
 
@@ -112,6 +135,7 @@ export function mountLesson<K extends string, L>(
     const next = chapters.find((c) => c.id === id);
     if (!next || next === chapter) return;
     chapter = next;
+    for (const { scene, bar } of scenarios) bar.element.hidden = scene !== chapter;
     figure.update({ activeSceneId: id });
     draw();
     onChapter(id);

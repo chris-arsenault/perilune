@@ -1,4 +1,4 @@
-import type { VolvelleFigure } from "volvelle";
+import type { VolvelleFigure, ConceptDef } from "volvelle";
 
 export const ice = "#81e8f4",
   mint = "#7ce5d0",
@@ -8,17 +8,33 @@ export const ice = "#81e8f4",
   line = "#35566d",
   red = "#ff9a89";
 
+// Volvelle owns the popover, keyboard activation and focus return.
+export function explain(
+  title: string,
+  summary: string,
+  keyTakeaway: string,
+  formula?: string
+): ConceptDef {
+  return { title, summary, keyTakeaway, formula };
+}
+
+export function inspect(concept: string, label: string, svg: string) {
+  return `<g data-concept="${concept}" aria-label="${label}">${svg}</g>`;
+}
+
 export function panel(
   figure: VolvelleFigure,
   id: string,
   title: string,
   label: string,
   svg: string,
-  width = 560
+  width = 560,
+  onConceptTrigger?: (concept: string, triggerId: string) => void
 ) {
   return figure.svgPanel({
     id,
     title,
+    onConceptTrigger,
     viewBox: [0, 0, width, 300],
     scaleBadge: { mode: "schematic", label },
     svg: `<g font-family="system-ui,sans-serif" font-size="16" fill="${white}">${svg}</g>`,
@@ -61,7 +77,8 @@ export function comparison(
   title: string,
   unit: string,
   topic: string,
-  concept: string
+  concept: string,
+  explanations: readonly [string, string]
 ) {
   const chart = panel(
     figure,
@@ -72,7 +89,8 @@ export function comparison(
  ${text(24, 33, topic, white, 17)}${link(concept)}
  ${repeat(
    2,
-   (i) => `<g transform="translate(24 ${80 + i * 85})">
+   (i) => `<g data-concept="${explanations[i]}" transform="translate(24 ${80 + i * 85})">
+ <rect y="-23" width="302" height="60" fill="transparent"/>
  ${field(id + "Key" + i, 0, 0)}${field(id + "Value" + i, 302, 0, 17, "end", 600)}
  <rect width="302" y="13" height="20" rx="3" fill="#203c50"/>
  <rect id="${id}Bar${i}" y="13" height="20" rx="3"/>
@@ -109,7 +127,8 @@ export function readings(
   title: string,
   badge: string,
   topic: string,
-  concept: string
+  concept: string,
+  explanations?: readonly [string, string, string, string]
 ) {
   const meter = panel(
     figure,
@@ -120,7 +139,10 @@ export function readings(
  ${text(24, 33, topic, white, 17)}${link(concept)}
  ${repeat(
    4,
-   (i) => `<g transform="translate(24 ${79 + i * 42})">
+   (
+     i
+   ) => `<g transform="translate(24 ${79 + i * 42})" ${explanations ? `data-concept="${explanations[i]}"` : ""}>
+ <rect y="-24" width="302" height="36" fill="transparent"/>
  ${field(id + "Name" + i, 0, 0, 15)}${field(id + "Data" + i, 302, 0, 17, "end", 600)}
  </g>`
  )}

@@ -246,3 +246,42 @@
 .mission-guide .volvelle-axis__tick line {
   stroke: #809aaf;
 }
+
+/* Keep the three example flights together above the common flight actions. */
+.mission-guide .volvelle-figure__actions:has(.volvelle-preset-bar) {
+  display: grid;
+  grid-template-columns: auto auto auto;
+  gap: 6px;
+}
+.mission-guide .volvelle-layout--desktop .volvelle-figure__actions:has(.volvelle-preset-bar) {
+  flex: 0 0 304px;
+}
+.mission-guide .volvelle-preset-bar:not([hidden]) {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px;
+}
+.mission-guide .volvelle-preset-bar[hidden] {
+  display: none;
+}
+.mission-guide .volvelle-figure__actions:has(.volvelle-preset-bar) button {
+  min-height: 35px;
+  padding-inline: 4px;
+}
+.mission-guide .volvelle-btn--preset {
+  color: var(--volvelle-accent);
+  background: #123044;
+}
+.mission-guide .volvelle-panel__svg [data-concept]:is(:hover, :focus-visible) {
+  filter: brightness(1.24);
+  outline: 1px solid var(--volvelle-accent);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+.mission-guide:has(.volvelle-preset-bar) .volvelle-panel__svg g[data-concept] > text:first-of-type {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 4px;
+}

@@ -18,7 +18,7 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
 
     setup(figure, edit) {
       const drawJourney = createJourney(figure);
-      const experiments = createExperiments(figure, (angle) => edit("lead", angle));
+      const experiments = createExperiments(figure, (angle) => edit({ lead: angle }));
 
       return (chapter, values, live) => {
         switch (chapter.id) {

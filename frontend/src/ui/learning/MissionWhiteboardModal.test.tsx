@@ -474,6 +474,25 @@ describe("Multi-Module Learning Studio Integration", () => {
     Array.from(container.querySelectorAll("button")).find((el) => el.textContent === name)!;
   const click = (name: string) => act(() => action(name).click());
 
+  const activePanel = ".volvelle-panel:not(.is-panel-hidden)";
+  const examples = () =>
+    Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".volvelle-preset-bar:not([hidden]) button")
+    );
+  const applyExample = (name: string) =>
+    act(() =>
+      examples()
+        .find((el) => el.textContent === name)!
+        .click()
+    );
+  const title = () => container.querySelector(".volvelle-concept-popover__title")?.textContent;
+  const open = (id: string) => {
+    const trigger = container.querySelector(`${activePanel} [data-concept="${id}"]`)!;
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+  };
+
   it("mounts one lesson at a time and navigates every experiment using real Volvelle controls", () => {
     render(null);
     for (const id of ["agc", "rendezvous", "reentry"]) {
@@ -488,6 +507,16 @@ describe("Multi-Module Learning Studio Integration", () => {
         const panels = container.querySelectorAll(".volvelle-panel:not(.is-panel-hidden)");
         expect(panels).toHaveLength(2);
         expect(panels[1].querySelector("[data-concept]")).not.toBeNull();
+        const target = panels[0].querySelector("[data-concept]")!;
+        act(() => {
+          target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        });
+        expect(title()).toBeTruthy();
+        expect(
+          container.querySelector(".volvelle-concept-popover__summary")?.textContent
+        ).toBeTruthy();
+        click("Close");
+        expect(examples()).toHaveLength(3);
         expect(activeSliders().length).toBeGreaterThan(0);
         for (const bound of ["min", "max"] as const) {
           for (const control of activeSliders()) setRangeValue(control, Number(control[bound]));
@@ -501,9 +530,85 @@ describe("Multi-Module Learning Studio Integration", () => {
     expect(container.querySelectorAll(".volvelle-figure")).toHaveLength(1);
   });
 
+  it("explains the active steering loop and compares the two workspace failures", () => {
+    render(null);
+    choose("agc");
+    open("platform");
+    expect(title()).toContain("rocket");
+    applyExample("Landing");
+    expect(title()).toBeUndefined();
+    open("landingSensor");
+    expect(title()).toContain("ground");
+    scene("alarm");
+    expect(title()).toBeUndefined();
+    applyExample("Radar off");
+    expect(value("poolAnswer")).toBe("Jobs fit");
+    applyExample("Alarm 1202");
+    expect(value("poolAnswer")).toBe("Alarm 1202");
+    expect(value("used0")).toContain("full");
+    applyExample("Alarm 1201");
+    expect(value("poolAnswer")).toBe("Alarm 1201");
+    expect(value("used1")).toContain("full");
+    open("vector");
+    expect(title()).toContain("1201");
+  });
+
+  it("moves Eagle at a selected waypoint and shows the consequence of missing the braking burn", () => {
+    render(null);
+    choose("rendezvous");
+    open("cdh");
+    expect(title()).toContain("CDH");
+    expect(slider("step").valueAsNumber).toBe(2);
+    expect(value("routeAnswer")).toBe("Hold below Columbia");
+    scene("transfer");
+    applyExample("No braking");
+    const drift = parseFloat(value("arcAnswer")!);
+    expect(drift).toBeGreaterThan(0);
+    applyExample("Half burn");
+    expect(Math.abs(parseFloat(value("arcAnswer")!) - drift / 2)).toBeLessThanOrEqual(1);
+    applyExample("Match");
+    expect(value("arcAnswer")).toBe("Speeds matched");
+  });
+
+  it("samples one return across altitude and blackout and selects chute milestones", () => {
+    render(null);
+    choose("reentry");
+    scene("corridor");
+    applyExample("On target");
+    const peak = value("loadsData3");
+    setRangeValue(slider("cursor"), 0);
+    expect(value("loadsData1")).toBe("11.00 km/s");
+    expect(value("loadsData3")).toBe(peak);
+    scene("blackout");
+    expect(value("radioData0")).toBe("Clear");
+    const dot = container.querySelector(`${activePanel} [data-volvelle-handle]`)!;
+    act(() => {
+      dot.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true })
+      );
+    });
+    expect(value("radioData0")).toBe("Clear");
+    scene("corridor");
+    expect(slider("cursor").valueAsNumber).toBe(1);
+    setRangeValue(slider("cursor"), 32);
+    scene("blackout");
+    expect(value("radioData0")).toBe("Blackout");
+    scene("chutes");
+    open("drogues");
+    expect(value("descentAnswer")).toBe("Two drogues");
+    expect(title()).toContain("small canopies");
+    open("mains");
+    expect(value("descentAnswer")).toBe("Three main parachutes");
+  });
+
   it("uses the same AGC workload through priority restart and compares both coast bands", () => {
     render(launchSnapshot);
     choose("agc");
+    scene("radio");
+    applyExample("Near Earth");
+    expect(value("signalAnswer")).toBe("2.7 ms round trip");
+    applyExample("At Moon");
+    expect(value("latencyAnswer")).toBe("25 local checks");
     scene("memory");
     expect(value("oct1")).toBe("77725 octal");
     setRangeValue(slider("word"), 42);

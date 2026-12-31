@@ -100,3 +100,14 @@ export function missionTelemetry(s: ObservatorySnapshot | null) {
     homeward: position >= 11 ? position : 14.3,
   };
 }
+
+export type MissionTelemetry = ReturnType<typeof missionTelemetry>;
+
+export function flightChapter(position: number) {
+  if (position < 3) return "staging";
+  if (position < 4) return "timing";
+  if (position < 5) return "aim";
+  if (position < 7) return "docking";
+  if (position < 11) return "moon";
+  return "home";
+}

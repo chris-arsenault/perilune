@@ -155,17 +155,17 @@ describe("MissionWhiteboardModal", () => {
         );
       });
     render(launchSnapshot);
-    const chapter = container.querySelector(".mission-nav select") as HTMLSelectElement;
-    const item = (id: string) => container.querySelector(`[data-svg-id="${id}"]`);
-    const slider = () =>
-      container.querySelector(".volvelle-controls-tray input") as HTMLInputElement;
+    const chapter = container.querySelector(".volvelle-nav select") as HTMLSelectElement;
+    const item = (id: string) => container.querySelector(`[data-volvelle-raw-id="${id}"]`);
+    const slider = () => container.querySelector(".mission-sliders input") as HTMLInputElement;
+    expect(container.querySelectorAll(".volvelle-figure")).toHaveLength(1);
     expect(chapter.value).toBe("overview");
     expect(item("event")?.textContent).toBe("Launch from Pad 39A");
     const origin = item("liveDot")?.getAttribute("transform");
     setRangeValue(slider(), 9);
     expect(item("event")?.textContent).toBe("Tranquility Base");
-    expect(item("gear")?.getAttribute("display")).toBe("inline");
-    expect(item("orbiting")?.getAttribute("display")).toBe("inline");
+    expect(item("gear")?.getAttribute("display")).toBeNull();
+    expect(item("orbiting")?.getAttribute("display")).toBeNull();
     expect(item("liveDot")?.getAttribute("transform")).toBe(origin);
     render(descentSnapshot);
     expect(item("liveDot")?.getAttribute("transform")).not.toBe(origin);
@@ -175,6 +175,10 @@ describe("MissionWhiteboardModal", () => {
     act(() => action("Sync to Live").click());
     expect(slider().valueAsNumber).toBeLessThan(9);
     act(() => action("Follow Live").click());
+    expect(chapter.value).toBe("moon");
+    render(launchSnapshot);
+    expect(chapter.value).toBe("staging");
+    render(descentSnapshot);
     expect(chapter.value).toBe("moon");
     act(() => action("Next →").click());
     expect(chapter.value).toBe("home");
@@ -187,9 +191,8 @@ describe("MissionWhiteboardModal", () => {
         <MissionWhiteboardModal snapshot={launchSnapshot} phone={false} onClose={vi.fn()} />
       );
     });
-    const chapter = container.querySelector(".mission-nav select") as HTMLSelectElement;
-    const slider = () =>
-      container.querySelector(".volvelle-controls-tray input") as HTMLInputElement;
+    const chapter = container.querySelector(".volvelle-nav select") as HTMLSelectElement;
+    const slider = () => container.querySelector(".mission-sliders input") as HTMLInputElement;
     setSelectValue(chapter, "aim");
     expect(container.textContent).toContain("behind the Moon");
     setRangeValue(slider(), 39.6);
@@ -199,15 +202,49 @@ describe("MissionWhiteboardModal", () => {
     expect(container.textContent).toContain("+0.02° from target");
     setSelectValue(chapter, "aim");
     expect(slider().valueAsNumber).toBe(39.6);
-    act(() =>
-      container.querySelector<HTMLButtonElement>(".volvelle-viewer__action-button")!.click()
-    );
+    act(() => container.querySelector<HTMLButtonElement>(".mission-actions button")!.click());
     expect(slider().valueAsNumber).toBe(0);
     setSelectValue(chapter, "fuel");
-    const single = () => container.querySelector('[data-svg-id="single"]')?.textContent;
+    const single = () => container.querySelector('[data-volvelle-raw-id="single"]')?.textContent;
     const amount = single();
     setRangeValue(slider(), 90);
     expect(single()).not.toBe(amount);
+  });
+
+  it("updates both launch window controls and restores the route when returning from a lab", () => {
+    act(() => {
+      root.render(
+        <MissionWhiteboardModal snapshot={launchSnapshot} phone={true} onClose={vi.fn()} />
+      );
+    });
+    const chapter = container.querySelector<HTMLSelectElement>(".volvelle-nav select")!;
+    const guide = container.querySelector<HTMLElement>(".mission-guide")!;
+    const visiblePanels = () =>
+      Array.from(
+        guide.querySelectorAll<HTMLElement>("[data-volvelle-panel]:not(.is-panel-hidden)"),
+        (panel) => panel.dataset.volvellePanel
+      );
+    const label = (id: string) =>
+      guide.querySelector(`[data-volvelle-raw-id="${id}"]`)?.textContent;
+    guide.scrollTop = 125;
+    setSelectValue(chapter, "timing");
+    expect(guide.scrollTop).toBe(0);
+    expect(visiblePanels()).toEqual(["window", "parking"]);
+    const [delay, loops] = guide.querySelectorAll<HTMLInputElement>(".mission-sliders input");
+    expect(label("alignment")).toBe("In window");
+    setRangeValue(delay, 6);
+    expect(label("alignment")).toBe("Out of plane");
+    const wait = label("wait");
+    setRangeValue(loops, 0.5);
+    expect(label("wait")).not.toBe(wait);
+    expect(label("checkout")).toBe("Under one lap");
+    setSelectValue(chapter, "docking");
+    expect(visiblePanels()).toEqual(["route", "vehicle"]);
+    expect(guide.querySelectorAll(".volvelle-path-marker[transform]")).toHaveLength(4);
+    expect(label("event")).toBe("Turn and dock");
+    setSelectValue(chapter, "timing");
+    expect(label("checkout")).toBe("Under one lap");
+    expect(label("alignment")).toBe("Out of plane");
   });
 
   it("sheds the correct hardware and restores it when scrubbing backwards", () => {
@@ -216,26 +253,26 @@ describe("MissionWhiteboardModal", () => {
         <MissionWhiteboardModal snapshot={launchSnapshot} phone={false} onClose={vi.fn()} />
       );
     });
-    const slider = container.querySelector(".volvelle-controls-tray input") as HTMLInputElement;
+    const slider = container.querySelector(".mission-sliders input") as HTMLInputElement;
     const display = (id: string) =>
-      container.querySelector(`[data-svg-id="${id}"]`)?.getAttribute("display");
+      container.querySelector(`[data-volvelle-raw-id="${id}"]`)?.getAttribute("display");
     setRangeValue(slider, 1.6);
     expect(display("first")).toBe("none");
-    expect(display("second")).toBe("inline");
+    expect(display("second")).toBeNull();
     setRangeValue(slider, 6.5);
     expect(display("third")).toBe("none");
-    expect(display("lander")).toBe("inline");
+    expect(display("lander")).toBeNull();
     expect(display("gear")).toBe("none");
     setRangeValue(slider, 10.25);
     expect(display("descent")).toBe("none");
-    expect(display("lander")).toBe("inline");
+    expect(display("lander")).toBeNull();
     setRangeValue(slider, 14.8);
     expect(display("lander")).toBe("none");
     expect(display("sm")).toBe("none");
-    expect(display("chutes")).toBe("inline");
+    expect(display("chutes")).toBeNull();
     setRangeValue(slider, 0);
-    expect(display("first")).toBe("inline");
-    expect(display("sm")).toBe("inline");
+    expect(display("first")).toBeNull();
+    expect(display("sm")).toBeNull();
     expect(display("chutes")).toBe("none");
   });
 
@@ -305,7 +342,7 @@ describe("MissionWhiteboardModal", () => {
       );
     });
 
-    expect(container.querySelector(".volvelle-viewer")).not.toBeNull();
+    expect(container.querySelector(".volvelle-figure")).not.toBeNull();
     expect(find("wb-mobile-tab-lab")).toBeNull();
 
     // Escape key (dialog cancel event) invokes onClose

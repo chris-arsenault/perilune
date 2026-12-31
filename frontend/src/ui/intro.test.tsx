@@ -139,7 +139,7 @@ describe("Help", () => {
     expect(find("help-content")?.textContent).toContain("alarm 1202");
     press("help-topic-credits");
     const creditsContent = find("help-content");
-    expect(creditsContent?.textContent).toContain("Utilized packages");
+    expect(creditsContent?.textContent).toContain("Packages used");
     expect(creditsContent?.textContent).toContain("Volvelle");
     expect(creditsContent?.textContent).toContain("Arconis");
     expect(creditsContent?.textContent).toContain("Voltaflora");

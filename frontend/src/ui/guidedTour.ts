@@ -30,7 +30,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-center-clear",
     title: "The flight view",
-    text: "This is the flight itself, paused while you look around. Drag to turn the camera and scroll to zoom. The camera buttons at the top right include the crew's window and the KSP-style 1:1 System MAP / CHASE toggle (M to switch, Tab or SYS | EARTH | SHIP | MOON to refocus).",
+    text: "This is the flight itself, paused while you look around. Drag to turn the camera and scroll to zoom. The camera buttons at the top right include the crew's window and the 1:1 System MAP / CHASE toggle (M to switch, Tab or SYS | EARTH | SHIP | MOON to refocus).",
   },
   {
     element: ".obs-flight-stats",
@@ -40,7 +40,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-stage-switch",
     title: "Mission legs & checkpoints",
-    text: "Apollo 11 flies continuously across all 5 legs — LAUNCH, CISLUNAR, DESCENT, ASCENT, and RETURN — with zero resets from Pad 39A to Pacific splashdown. These buttons highlight the live leg automatically and let you jump to any stage or PRESET checkpoint anytime.",
+    text: "Apollo 11 flies continuously across all 5 legs (LAUNCH, CISLUNAR, DESCENT, ASCENT, and RETURN) from Pad 39A to Pacific splashdown. These buttons highlight the current leg and let you jump to any leg or PRESET checkpoint.",
   },
   {
     element: '[aria-label="Simulation Transport Controls"]',
@@ -55,7 +55,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: ".obs-fdai",
     title: "8-ball",
-    text: "Shows which way the spacecraft is pointing, like the artificial horizon in an aeroplane.",
+    text: "Shows which way the spacecraft is pointing, like the artificial horizon in an airplane.",
   },
   {
     element: ".obs-controls",
@@ -94,7 +94,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: '[data-testid="btn-graphics"]',
     title: "3D graphics & shaders",
-    text: "Open GFX to A/B switch in one click between ULTRA and CLASSIC wireframe, or toggle each of the 8 GPU shaders individually.",
+    text: "Open GFX to switch between ULTRA and CLASSIC wireframe, or toggle each of the 8 visual effects individually.",
   },
   {
     element: '[data-testid="btn-learn"]',
@@ -122,7 +122,7 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: ".obs-phone-transport",
     title: "Time and camera",
-    text: "Pause, change speed, or pick another camera — including the KSP-style 1:1 System MAP / CHASE view (M, Tab, and SYS | EARTH | SHIP | MOON focus bar). AUTO speed slows down for the important moments.",
+    text: "Pause, change speed, or pick another camera, including the 1:1 System MAP / CHASE view (M, Tab, and SYS | EARTH | SHIP | MOON focus bar). AUTO speed slows down for the important moments.",
   },
   {
     element: ".obs-phone-sheet",
@@ -151,7 +151,7 @@ export const PHONE_TOUR: readonly TourStep[] = [
   {
     element: ".obs-phone-sheet",
     title: "Guidance and vehicle",
-    text: `${GUIDANCE_TEXT} Switch to VEHICLE for mass, fuel, heat shield, chutes, and the event log, or scroll to GRAPHICS ENGINE for the ULTRA / CLASSIC wireframe switch and 8 GPU shaders.`,
+    text: `${GUIDANCE_TEXT} Switch to VEHICLE for mass, fuel, heat shield, chutes, and the event log, or scroll to GRAPHICS ENGINE for the ULTRA / CLASSIC wireframe switch and 8 visual effects.`,
     phonePanel: "MORE",
   },
   {

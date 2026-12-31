@@ -29,15 +29,15 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           "Perilune is a simulator of Apollo 11 with the lid off. You see the spacecraft fly, and next to it you see the computer that is flying it.",
           "Two simulations run side by side. One is the physical world: gravity, engines, fuel, and the way the vehicle turns and moves. The other is the Apollo Guidance Computer, or AGC, emulated one instruction at a time.",
           "The two are connected only the way the real hardware was. The computer reads sensors and switches, and sends signals to engines and thrusters. It is never told where the spacecraft really is, so it can be wrong, and it can run out of time.",
-          "Perilune flies the entire 195-hour Apollo 11 mission continuously from Pad 39A to Tranquility Base, back up to lunar orbit hard dock with CSM-107 Columbia, and all the way home through TEI, atmospheric plasma reentry, and Pacific Ocean splashdown with zero resets. Eagle rides folded inside the Saturn V from liftoff, fuel is carried across every stage, and every transition between Earth launch, Earth–Moon space, the lunar surface, lunar orbit rendezvous, and Pacific reentry is an exact mathematical coordinate handoff.",
+          "Perilune flies the entire 195-hour Apollo 11 mission in one continuous flight, from Pad 39A to Tranquility Base, back up to dock with Columbia in lunar orbit, and home to splashdown in the Pacific. Eagle rides folded inside the Saturn V from liftoff, fuel stays with each stage across the whole mission, and each leg carries directly into the next.",
           "The name comes from perilune, the lowest point of an orbit around the Moon. That is where Eagle began its landing.",
         ],
       },
       {
         heading: "How real is it?",
         paragraphs: [
-          "The computer's instructions, memory layout and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modelled on the originals, but they are not the 1969 code.",
-          "During Saturn V launch and the S-IVB trans-lunar injection burn, both real flight computers run side by side: IBM's Instrument Unit LVDC (with its own ST-124M inertial platform) steers the rocket and sequences staging, while the emulated Block II CMC monitors on its own IMU in P11/P15. In MANUAL it takes over as CMC BACKUP: at once during the launch, and for the injection burn if P15 is running. Once the S-IVB detaches after TLI, the Block II AGC has 100% primary command for TD&E, translunar coast, LOI-1, the lunar landing, lunar ascent & rendezvous, and TEI, atmospheric reentry & Pacific splashdown.",
+          "The computer's instructions, memory layout, and timing follow the original machine. The flight programs running on it were written for this project in the AGC's own language. They are modeled on the originals, but they are not the 1969 code.",
+          "During Saturn V launch and the burn that sends the spacecraft to the Moon, both real flight computers run side by side. IBM's Instrument Unit computer (the LVDC) steers the rocket and sequences staging, while Columbia's emulated AGC monitors from its own guidance platform in P11 and P15. In MANUAL, the AGC takes over as backup: immediately during launch, and for the Moon-departure burn if P15 is running. Once the third stage separates, the AGC flies the rest of the mission.",
         ],
       },
     ],
@@ -64,15 +64,15 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Mission Whiteboards & Learning Studio (LEARN)",
         paragraphs: [
-          "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open Perilune's Learning Studio with 4 live-synced Mission Whiteboards — Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor — alongside 5 interactive labs (Rocket Equation, Launch Window, AGC Executive / 1202 Alarm, Rendezvous Phasing, and Reentry Corridor).",
-          "In Mission & Stack, trace the route with the slider, compare rocket stages and drag the aim point ahead of the Moon. The green dot tracks your flight. Sync to Live returns the slider to the flight, and Follow Live changes chapters as the mission advances.",
+          "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open four live-synced mission whiteboards: Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor. The last three also include interactive labs for the 1202 alarm and autopilot, rendezvous phasing, and the reentry corridor.",
+          "In Mission & Stack, trace the route with the slider, compare rocket stages, and drag the aim point ahead of the Moon. The green dot tracks your flight. Sync to Live returns the slider to the flight, and Follow Live changes chapters as the mission advances.",
         ],
       },
       {
         heading: "A good first ten minutes",
         paragraphs: [
-          "By default, FULL MISSION starts on Pad 39A and flies straight through all 195 hours to Tranquility Base, lunar orbit hard dock, and Pacific Ocean splashdown near USS Hornet — let AUTO speed carry you from launch through Earth orbit, TLI, cislunar coast (up to 4,096×), lunar orbit, undocking, touchdown, lunar liftoff, rendezvous, TEI, Transearth Coast, glowing plasma entry, and chutes. The LAUNCH, CISLUNAR, DESCENT, ASCENT, and RETURN buttons track your live leg automatically and double as jump-in checkpoints whenever you want to skip ahead.",
-          "Next, jump straight to LUNAR DOI to watch Eagle undock and deploy its landing legs, pick 1202 ALARM to see the computer overload and recover, launch off the Moon from LIFTOFF or TPI RNDZ to dock with Columbia, ride the glowing AVCOAT heat shield from ENTRY EI through S-band blackout and parachutes, or start from HOVER, switch to MANUAL, and try to land it yourself.",
+          "FULL MISSION starts on Pad 39A and flies all five legs from liftoff to splashdown near USS Hornet. Leave AUTO speed on to fast-forward through the long coasts (up to 4,096×) while slowing down for staging, burns, landing, and entry. The LAUNCH, CISLUNAR, DESCENT, ASCENT, and RETURN buttons highlight your current leg and let you jump straight to any checkpoint.",
+          "When you want to explore specific moments, jump to LUNAR DOI to watch Eagle undock and unfold its legs, pick 1202 ALARM to see the computer overload and recover, launch off the Moon from LIFTOFF or TPI RNDZ to dock with Columbia, ride the heat shield from ENTRY EI through blackout and parachutes, or start at HOVER, switch to MANUAL, and try to land it yourself.",
         ],
       },
     ],
@@ -84,19 +84,19 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "FULL MISSION & CHECKPOINTS",
         paragraphs: [
-          "Apollo 11 runs as one continuous 195-hour flight from Pad 39A to the Sea of Tranquility, back to lunar orbit docking with CSM-107 Columbia, and home to Pacific Ocean splashdown near USS Hornet (CV-12). Every stage tab (LAUNCH, CISLUNAR, DESCENT, ASCENT, RETURN) and preset button lets you jump directly into a key moment for exploration or debugging, and the mission continues seamlessly forward from there.",
+          "Apollo 11 runs as one continuous 195-hour flight across five legs. Every leg tab (LAUNCH, CISLUNAR, DESCENT, ASCENT, RETURN) and preset button jumps straight to a key moment, and the mission continues forward from there.",
         ],
       },
       {
         heading: "LAUNCH",
         paragraphs: [
-          "16 July 1969. The Saturn V leaves Pad 39A in Florida and reaches Earth parking orbit in a little under twelve minutes, carrying Columbia and a folded Eagle inside the third-stage adapter. Each stage burns until empty, drops away, and hands off seamlessly to Earth orbit and TLI.",
-          "Pad 39A models Kennedy Space Center Launch Complex 39A in 3D: articulated hold-down clamps, Tail Service Masts, all 9 Launch Umbilical Tower (LUT) swing arms and the White Room, the water deluge ring and flame trench, plus the surrounding Vehicle Assembly Building (VAB), Launch Control Center (LCC), Crawler-Transporter, Mobile Service Structure (MSS), cryogenic propellant farms, and Pad 39B down the coast.",
+          "16 July 1969. The Saturn V leaves Pad 39A in Florida and reaches Earth parking orbit in a little under twelve minutes, carrying Columbia and a folded Eagle inside the third-stage adapter. Each stage burns until empty and drops away until the third stage reaches Earth orbit.",
+          "Pad 39A is modeled in 3D with its hold-down clamps, umbilical tower swing arms, flame trench, and surrounding Kennedy Space Center landmarks, including the Vehicle Assembly Building, Launch Control Center, Crawler-Transporter, and Pad 39B down the coast.",
         ],
         terms: [
           {
             term: "FULL MISSION",
-            text: "The primary continuous 195-hour flight from KSC Pad 39A to Tranquility Base, lunar orbit docking, TEI, reentry, and Pacific Ocean splashdown with zero resets.",
+            text: "The full 195-hour flight from Pad 39A to Tranquility Base, lunar orbit docking, and Pacific Ocean splashdown.",
           },
           {
             term: "MAX-Q",
@@ -126,7 +126,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "COAST",
-            text: "Falling towards the Moon with the engines off, turning slowly so the Sun heats every side evenly.",
+            text: "Falling toward the Moon with the engines off, turning slowly so the Sun heats every side evenly.",
           },
           {
             term: "LOI-1 & LOI-2",
@@ -163,56 +163,56 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "ASCENT",
         paragraphs: [
-          "21 July 1969. Pyrotechnic bolts separate Eagle's Ascent Stage from the left-behind Descent Stage on Tranquility Base, and the fixed-thrust RS-18 Ascent Engine climbs into lunar orbit under Block II LGC Program 12. Eagle then tracks CSM-107 Columbia with its Rendezvous Radar (P20) and flies Coelliptic Rendezvous (P32 CSI → P33 CDH → P34 26.6° TPI → P35 midcourse corrections TPM, with P41 executing each RCS burn) while the crew flies braking and docking by hand to hard-dock in lunar orbit.",
+          "21 July 1969. Explosive bolts separate Eagle's upper cabin from its lower landing stage on Tranquility Base, and the fixed-thrust ascent engine climbs into lunar orbit under program P12. Eagle then tracks Columbia with its rendezvous radar (P20) and flies a sequence of thruster burns (P32–P35 and P41) to catch up, before the crew brakes and docks by hand.",
         ],
         terms: [
           {
             term: "ASCENT FULL",
-            text: "Starts on Tranquility Base awaiting Columbia's overflight window, then executes staging, P12 ascent, coelliptic rendezvous, and docking.",
+            text: "Starts on Tranquility Base waiting for Columbia to pass overhead, then flies liftoff, rendezvous, and docking.",
           },
           {
             term: "LIFTOFF",
-            text: "Pyrotechnic separation and fixed 15.57 kN RS-18 APS ignition off the Descent Stage into lunar orbit.",
+            text: "Eagle's upper stage separates from the landing legs and fires its ascent engine into lunar orbit.",
           },
           {
             term: "CSI BURN",
-            text: "Concentric Sequence Initiation at first apolune to establish the lower coelliptic catch-up corridor below Columbia.",
+            text: "First catch-up burn at the top of Eagle's orbit, setting up a lower path that steadily closes on Columbia.",
           },
           {
             term: "TPI RNDZ",
-            text: "Terminal Phase Initiation when Columbia rises to 26.6° above Eagle's local horizon, firing the Lambert intercept arc.",
+            text: "Terminal Phase Initiation: when Columbia rises 26.6° above Eagle's horizon, Eagle fires onto an intercept path.",
           },
           {
             term: "DOCKING",
-            text: "Final braking gates and nose-to-nose RCS closure to hard-dock with CSM-107 Columbia in 110 km lunar orbit.",
+            text: "Final braking and nose-to-nose thruster maneuvers to dock with Columbia in 110 km lunar orbit.",
           },
         ],
       },
       {
         heading: "RETURN",
         paragraphs: [
-          "22–24 July 1969. With crew and lunar samples aboard CSM-107 Columbia, Eagle's Ascent Stage is jettisoned and the AJ10-137 SPS fires behind the Moon for Trans-Earth Injection (TEI). After a 60-hour Transearth Coast and MCC-5 trim, Columbia jettisons the Service Module about 14 minutes before 400,000 ft Entry Interface, rides its ~2,700 K AVCOAT heat shield through S-band plasma blackout under CMC P63–P67 bank-angle lifting control (12-jet CM-RCS), and descends under 2 drogues and 3 Ringsail main chutes to Pacific Ocean splashdown near USS Hornet (CV-12).",
+          "22–24 July 1969. Once the crew and lunar samples are aboard Columbia, Eagle's ascent stage is cast off and the service module engine fires behind the Moon to head home (Trans-Earth Injection). After a 60-hour coast and a small course trim, Columbia drops the service module about 14 minutes before hitting the upper atmosphere. The capsule turns its heat shield forward, banks with its thrusters to steer lift through radio blackout, and drops under parachutes to splash down near USS Hornet.",
         ],
         terms: [
           {
             term: "TEI FULL",
-            text: "Starts in 110 km lunar orbit prior to LM jettison and far-side TEI SPS ignition, flying continuously home to Pacific splashdown.",
+            text: "Starts in 110 km lunar orbit before Eagle is released and the return burn fires behind the Moon.",
           },
           {
             term: "TEC COAST",
-            text: "Transearth Coast across Earth–Moon space with MCC-5 midcourse targeting onto the -6.48° Entry Interface corridor (warpable up to 4,096×).",
+            text: "The 60-hour coast back toward Earth, including the midcourse trim onto the narrow entry corridor (up to 4,096× speed).",
           },
           {
             term: "SM JETT",
-            text: "Service Module separation about 14 minutes before Entry Interface, exposing CM-107's blunt AVCOAT heat shield on 12-jet CM-RCS.",
+            text: "Service module separation about 14 minutes before atmospheric entry, exposing the capsule's heat shield.",
           },
           {
             term: "ENTRY EI",
-            text: "Entry Interface at 400,000 ft (121.92 km) and 11.0 km/s: hypersonic lifting bank reversals, ~6.5 G peak deceleration, ~2,700 K plasma heating, and S-band blackout.",
+            text: "Entry Interface at 400,000 ft (122 km) and 11 km/s: banking maneuvers to manage heat and G-load (peaking near 6.5 G) through radio blackout.",
           },
           {
             term: "CHUTES",
-            text: "24,000 ft conical ribbon drogues, 10,000 ft triple 25.4 m Ringsail main parachutes, and ~9 m/s Pacific Ocean splashdown near USS Hornet.",
+            text: "Drogue chutes open at 24,000 ft, three main parachutes follow at 10,000 ft, and Columbia splashes down in the Pacific near USS Hornet.",
           },
         ],
       },
@@ -225,11 +225,11 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         paragraphs: [
           "The middle of the screen is the flight itself. Drag to look around. Scroll or pinch to zoom.",
-          "The camera buttons jump between useful places: following the vehicle (CHASE), looking out of the crew's window, watching from the ground (including KSC LC-39A with its articulated hold-down clamps, Tail Service Masts, 9 LUT swing arms & White Room, deluge ring, VAB, LCC, Crawler-Transporter, MSS, propellant farms, and Pad 39B), and switching to the KSP-style 1:1 real-scale System MAP (Earth 6,371 km radius, Moon 1,737 km radius, zoomable out to 3,500,000 km). The choices adapt automatically to each mission leg.",
-          "During deep-space coasts (Translunar Coast, Transearth Coast) and high-warp parking orbits (32× and above), Perilune automatically pulls out to the 1:1 System MAP and returns smoothly to close-up CHASE for burns, docking, lunar landing/ascent, and reentry. Press M (or click any camera button) to override at any time; in System MAP, use the bottom-left SYS | EARTH | SHIP | MOON strip (or press Tab) to focus any body or jump straight back to CHASE.",
+          "The camera buttons jump between useful views: following the vehicle (CHASE), looking out the crew's window, watching from the ground (including Pad 39A), and pulling out to the 1:1 System MAP (Earth, Moon, and spacecraft at true scale, zoomable out to 3,500,000 km). The available cameras adapt to each mission leg.",
+          "During deep-space coasts and fast parking orbits (32× and above), Perilune automatically switches out to the 1:1 System MAP, then returns to CHASE for burns, docking, landing, ascent, and entry. Press M or click any camera button to override at any time. In System MAP, use the bottom-left SYS | EARTH | SHIP | MOON bar (or press Tab) to focus a body or return to CHASE.",
           "The scale bar shows how long the drawn line would be in real life at the current zoom.",
-          "LAYERS turns drawn extras on and off, such as the path flown, the path predicted, speed arrows and engine plumes.",
-          "GFX opens the 3D Rendering & Shaders panel where you can switch in one click between ULTRA (ALL ON) and CLASSIC (WIREFRAME), or toggle each of the 8 shader upgrades individually.",
+          "LAYERS turns drawn extras on and off, such as the path flown, the path predicted, speed arrows, and engine plumes.",
+          "GFX opens the 3D Rendering & Shaders panel, where you can switch between ULTRA (ALL ON) and CLASSIC (WIREFRAME), or toggle each of the 8 visual effects individually.",
         ],
       },
       {
@@ -255,43 +255,43 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     title: "3D rendering & shaders (GFX)",
     blocks: [
       {
-        heading: "1-click ULTRA / CLASSIC A/B switch",
+        heading: "Switch between Ultra and Classic",
         paragraphs: [
-          "Open GFX in the top bar (or GRAPHICS ENGINE inside MORE / MENU on a phone) to compare Perilune's 8 WebGL2 lighting, atmosphere, shadow, and volumetric shader upgrades against the pure matte-void wireframe look in real time.",
-          "Click CLASSIC (WIREFRAME) to turn all 8 GPU upgrades off at once, and ULTRA (ALL ON) to turn all 8 back on. Your choices are saved automatically in your browser.",
+          "Open GFX in the top bar (or GRAPHICS ENGINE inside MORE / MENU on a phone) to compare Perilune's 8 WebGL2 lighting, atmosphere, shadow, and plume effects against the plain wireframe look.",
+          "Click CLASSIC (WIREFRAME) to turn all 8 off at once, or ULTRA (ALL ON) to turn them back on. Your choices are saved automatically in your browser.",
         ],
         terms: [
           {
             term: "LIT SURFACES",
-            text: "Dark matte analytical normals, Fresnel silhouette rims, and 13.8° grazing solar relief on spacecraft and planetary globes.",
+            text: "Adds shaded hulls, soft rim lighting, and low-angle sunlight across the spacecraft, Earth, and Moon.",
           },
           {
             term: "DYNAMIC LIGHT",
-            text: "Real-time spill light cast onto hulls and structures from F-1/J-2/DPS engine plumes, incandescent reentry plasma, and surface bounce.",
+            text: "Casts live light onto the hull and pad from engine plumes, reentry plasma, and surface bounce.",
           },
           {
             term: "ATMOSPHERE",
-            text: "Ray-marched Earth Rayleigh/Mie limb scattering, warm sunset terminator glow, and subtle lunar Earthshine rim.",
+            text: "Adds Earth's blue atmospheric limb, sunset glow along the day-night edge, and faint Earthshine on the Moon.",
           },
           {
             term: "RAY SHADOWS",
-            text: "Analytical Sun–Earth/Moon eclipse umbra & penumbra plus grazing-sun lunar crater shadows across Tranquility Base.",
+            text: "Casts eclipse shadows from Earth and the Moon, plus low-sun crater shadows across Tranquility Base.",
           },
           {
             term: "VOLUMETRIC FX",
-            text: "Ray-marched atmospheric Mach-diamond rocket plumes, expanded vacuum nozzle glow, and detached hypersonic reentry bow shock.",
+            text: "Renders layered atmospheric rocket plumes, wide vacuum nozzle glow, and the reentry bow shock.",
           },
           {
             term: "SILHOUETTES",
-            text: "View-dependent GPU outer contour and crease ink edges around curved hulls, engine nozzles, chutes, and globes.",
+            text: "Draws ink outlines along curved hulls, nozzles, parachutes, and globes.",
           },
           {
             term: "SURFACE FX",
-            text: "Infinite-resolution shader iso-contours plus Pad 39A flame-trench wash, LM lunar dust spray (<30 m), and Pacific splashdown ripples.",
+            text: "Draws terrain contour lines along with Pad 39A flame-trench wash, lunar landing dust below 30 m, and splashdown ripples.",
           },
           {
             term: "HDR BLOOM",
-            text: "Full-scene RGBA16F floating-point HDR framebuffer with AgX filmic tone mapping and 4-level Dual-Kawase optical bloom.",
+            text: "Adds filmic tone mapping and soft glow around bright plumes, sunlight, and reentry plasma.",
           },
         ],
       },
@@ -314,7 +314,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
             term: "ALT",
             text: "Height. Above sea level during launch and Pacific reentry, above the terrain below during lunar landing, and above whichever body (Earth or Moon) dominates during cislunar/return spaceflight.",
           },
-          { term: "DNR", text: "Launch only: how far the rocket has travelled from the pad." },
+          { term: "DNR", text: "Launch only: how far the rocket has traveled from the pad." },
           {
             term: "MOON, DOCK, PERI",
             text: "Trip to the Moon only: the distance to the Moon, the gap left while docking, or how close to the Moon the present path will pass.",
@@ -326,7 +326,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "ERTH / HRNT / G-LD / SINK",
-            text: "Return & Reentry only: distance to Earth during Transearth Coast (ERTH), surface range to USS Hornet CV-12 (HRNT), sensed atmospheric deceleration G-load (G-LD), AVCOAT heat-shield temperature & comm blackout, Mach number, and chute sink rate (SINK).",
+            text: "Return only: distance to Earth during coast (ERTH), distance to USS Hornet (HRNT), deceleration G-load (G-LD), heat-shield temperature and radio blackout, Mach number, and parachute sink rate (SINK).",
           },
           {
             term: "THR",
@@ -334,7 +334,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "FUEL / RCS",
-            text: "Propellant left in the current stage, plus ΔV it can still produce. After Service Module jettison in Stage 5, this cell switches to CM-107's 12-jet RCS propellant reserve.",
+            text: "Propellant left in the current stage, plus the ΔV it can still produce. After Service Module separation during Return, this switches to Columbia's 12-jet RCS reserve.",
           },
           {
             term: "ORB",
@@ -402,11 +402,11 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Shortcut buttons (MANUAL mode)",
         paragraphs: [
-          "Switch the top bar to MANUAL to reveal stage-specific shortcut buttons directly beneath the keypad. Verb/Noun macros type paced 7-key Apollo command sequences for you, KEY REL sends a single key-release press, and during Lunar Descent RR OVERLOAD injects Rendezvous Radar cycle-stealing interrupts so you can trigger and observe a live 1202/1201 program alarm.",
+          "Switch the top bar to MANUAL to reveal shortcut buttons beneath the keypad. Verb/Noun shortcuts type the 7-key commands for you, KEY REL sends a single key-release press, and during Lunar Descent RR OVERLOAD makes the Rendezvous Radar steal computer time so you can trigger a live 1202 or 1201 alarm.",
         ],
       },
       {
-        heading: "5-Stage Programs, Verbs & Nouns Cheat Sheet",
+        heading: "Programs, Verbs & Nouns by leg",
         terms: [
           {
             term: "P11 / P15",
@@ -469,7 +469,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "The 8-ball",
         paragraphs: [
-          "The FDAI, nicknamed the 8-ball, shows which way the spacecraft is pointing. It does the job of the artificial horizon in an aeroplane.",
+          "The FDAI, nicknamed the 8-ball, shows which way the spacecraft is pointing. It does the job of the artificial horizon in an airplane.",
           "The numbers beside it show the angles, how far off the computer thinks they are, and how fast the vehicle is turning.",
           "GIMBAL LOCK is a warning that the vehicle has turned to an angle where the guidance platform could lose track of direction.",
         ],
@@ -478,10 +478,28 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "AUTO and MANUAL",
         paragraphs: [
           "In AUTO, the flight computer flies while a scripted crew presses the DSKY keys. It keys in the numbers that Mission Control sends, starts the programs, calls up displays and answers alarms. If a message never arrives, the crew has nothing to key in and the burn is not made. The stick on screen moves to show what the autopilot is doing.",
-          'In MANUAL, the scripted crew stops and both the stick and the keys are yours. Nobody keys in the next burn or throws crew switches unless you do: open MESSAGES and follow the keys shown there. If you switch back from MANUAL to AUTO while off-program or rotating faster than 10°/s, Perilune logs "AUTO RESUMED OUT OF ALIGNMENT" in the event log and continues forward without resetting.',
+          'In MANUAL, the scripted crew stops and both the stick and the DSKY keys are yours. Nobody enters the next burn or throws crew switches unless you do: open MESSAGES and follow the keys shown there. If you switch back to AUTO while off-program or rotating faster than 10°/s, Perilune logs "AUTO RESUMED OUT OF ALIGNMENT" in the event log and continues without resetting.',
           "The mode switch below the stick says how much the computer does. At PGNS AUTO it turns the ship itself. At ATT HOLD it holds the angle you leave it at. At MANUAL you fire the thrusters yourself. Choosing MANUAL at the top of the page moves this switch away from PGNS AUTO, and Eagle's computer will not light the descent engine until you set it back. MESSAGES reminds you and has a button for it.",
-          "During docking and rendezvous in MANUAL, hold the 6-way translation buttons (FWD, AFT, X+, X−, Y+, Y−) to translate with RCS jets (during Cislunar TD&E, select P20 first so the CMC accepts hand-controller translation). Crew-thrown separation and arming switches appear alongside them when applicable: CSM/LV SEP and SIVB/LM SEP during TD&E, ABORT STAGE, ENG ARM ASC, and RR POWER during Lunar Ascent, and CM/SM SEP before Earth reentry. The red ENG STOP button latches in — while latched, the computer terminates every burn immediately until you click RELEASE STOP to unlatch it.",
-          "Drag the stick or use the keyboard to fly by hand. During the Saturn V launch, MANUAL hands the steering from the rocket's own computer to Columbia's (CMC BACKUP). For the injection burn it does so only if P15 is running; otherwise the rocket's computer flies the burn. During Lunar Descent, unless the switch is at PGNS AUTO, you fly P66 Rate-of-Descent with ±1 ft/s clicks while the AGC regulates the throttleable DPS. During Lunar Ascent, the RS-18 APS is fixed-thrust and non-throttleable — you steer with the 16-jet LM RCS (plus ENG STOP). During Earth Reentry after Service Module jettison, there is no main engine: A/D (or left/right stick) rolls CM-107's offset-CG lifting bank angle via the 12-jet CM-RCS to steer range and peak G-load.",
+          "During docking and rendezvous in MANUAL, hold the 6-way translation buttons (FWD, AFT, X+, X−, Y+, Y−) to nudge the ship with thrusters (during Cislunar TD&E, select P20 first so Columbia's computer accepts hand-controller translation). Crew separation and arming switches appear beside them when needed. The red ENG STOP button latches in and cuts off every burn until you click RELEASE STOP.",
+          "Drag the stick or use the keyboard to fly by hand. What MANUAL controls depends on the leg:",
+        ],
+        terms: [
+          {
+            term: "Launch & TLI",
+            text: "Hands steering from the rocket's own computer to Columbia's (CMC BACKUP). For TLI, it takes over only if P15 is running.",
+          },
+          {
+            term: "Lunar Descent",
+            text: "Unless the switch is at PGNS AUTO, you fly P66 rate-of-descent with ±1 ft/s clicks while the computer throttles the engine.",
+          },
+          {
+            term: "Lunar Ascent",
+            text: "The ascent engine has fixed thrust and cannot be throttled. Steer with the 16-jet RCS, or cut the engine with ENG STOP.",
+          },
+          {
+            term: "Earth Reentry",
+            text: "After Service Module separation there is no main engine. Use A/D (or left/right stick) to roll Columbia's lifting bank angle with the 12-jet RCS to steer range and peak G-load.",
+          },
         ],
       },
       {
@@ -538,14 +556,14 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         heading: "GUIDANCE",
         paragraphs: [
           "DAP is the Digital Autopilot, the part of the software that keeps the vehicle pointing the right way. The three square phase-plane plots show angle error across and angular rate up; whenever the dot crosses a switching line, the autopilot fires thrusters or gimbals to push it back.",
-          "Below the plots, the guidance panel adapts to each mission leg: IBM LVDC / ST-124M IGM steering & IU discretes during Launch and TLI, Klumpp landing guidance & 4-beam Landing Radar during Descent, P12 / P32–P35 Coelliptic Rendezvous & Rendezvous Radar during Lunar Ascent, and CMC P61–P67 lifting bank-angle guidance & Entry Interface (-6.48°) corridor predictions during Earth Return.",
+          "Below the plots, the guidance panel adapts to each leg: Saturn V launch guidance during ascent, landing guidance and the four-beam radar during descent, rendezvous radar and catch-up burns during lunar ascent, and entry corridor and bank-angle guidance during return.",
         ],
       },
       {
         heading: "VEHICLE",
         paragraphs: [
-          "This is the physical truth: 6-DOF mass, center of gravity, engines, RCS thruster matrices, and stage-specific hardware — Saturn V Max-Q aero & staging, CSM/LM TD&E docking, LM landing struts, Ascent Stage pyrotechnic separation, and CM-107's glowing AVCOAT heat shield, S-band comm blackout, and Earth Landing System (2× drogues & 3× Ringsail main chutes).",
-          "At the bottom of every vehicle view, the Continuous Mission panel tracks the 5-leg progress strip, exact frame handoffs, the T+0 carried propellant tree across every tank in the stack, and the chronological event log.",
+          "This is the physical truth: mass, center of gravity, engines, thruster firings, and the hardware active on the current leg, from Saturn V staging and docking to Eagle's landing legs, ascent separation, and Columbia's heat shield, radio blackout, and parachutes.",
+          "At the bottom of every vehicle view, the Continuous Mission panel tracks your progress across all five legs, the fuel remaining in every tank, and the event log.",
         ],
       },
     ],
@@ -557,15 +575,15 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         terms: [
           { term: "Space", text: "Play or pause." },
-          { term: ". (full stop)", text: "Run one computer instruction." },
+          { term: ". (period)", text: "Run one computer instruction." },
           { term: "1 to 5", text: "Choose a camera." },
           {
             term: "M",
-            text: "Toggle between close-up CHASE view and 1:1 real-scale System MAP view (overrides auto-switch for the current flight phase).",
+            text: "Switch between close-up CHASE view and the 1:1 System MAP (overrides auto-switching for the current phase).",
           },
           {
             term: "Tab",
-            text: "Cycle SYS / EARTH / SHIP / MOON focus targets while in 1:1 System MAP view.",
+            text: "Cycle SYS, EARTH, SHIP, and MOON focus targets while in System MAP view.",
           },
           { term: "[ and ]", text: "Show or hide the left and right panels." },
           { term: "W and S", text: "Pitch, in MANUAL." },
@@ -592,26 +610,26 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
     title: "Packages & inspiration",
     blocks: [
       {
-        heading: "Utilized packages",
+        heading: "Packages used",
         paragraphs: [
-          "Perilune runs entirely as a static browser application and embeds two standalone client-side engines for its learning diagrams and adaptive music:",
+          "Perilune runs entirely in your browser and uses three standalone engines for its learning diagrams and adaptive music:",
         ],
         terms: [
           {
             term: "Volvelle",
-            text: "Draws the interactive mission route, changing spacecraft and experiments in Mission & Stack.",
+            text: "Draws the interactive mission route, changing spacecraft, and experiments in Mission & Stack.",
             href: "https://volvelle.ahara.io",
             linkLabel: "volvelle.ahara.io",
           },
           {
             term: "Arconis",
-            text: "Powers the AGC, orbits and reentry whiteboards in LEARN, including vector diagrams, equations, live telemetry and walkthrough slides.",
+            text: "Powers the AGC, orbits, and reentry whiteboards in LEARN, including vector diagrams, equations, live telemetry, and walkthrough slides.",
             href: "https://arconis.ahara.io",
             linkLabel: "arconis.ahara.io",
           },
           {
             term: "Voltaflora",
-            text: "Powers the 14-state live adaptive modular soundtrack, morphing across mission legs and telemetry layers in real time via Web Audio and AudioWorklet.",
+            text: "Plays the 14-state adaptive modular soundtrack in real time via Web Audio and AudioWorklet, shifting with each mission leg and flight event.",
             href: "https://voltaflora.ahara.io",
             linkLabel: "voltaflora.ahara.io",
           },
@@ -619,13 +637,11 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       },
       {
         heading: "Inspired by",
-        paragraphs: [
-          "Perilune's high-contrast vector wireframe rendering style draws direct visual inspiration from:",
-        ],
+        paragraphs: ["Perilune's wireframe look was inspired by:"],
         terms: [
           {
             term: "Chimera",
-            text: "Jameson Hodge's physically modeled vocal-tract synthesizer plugin, whose crisp high-contrast vector display aesthetic inspired Perilune's 3D wireframe spacecraft and orbital views.",
+            text: "Jameson Hodge's physically modeled vocal-tract synthesizer plugin, whose high-contrast vector display inspired Perilune's 3D spacecraft and orbital views.",
             href: "https://www.chimera.audio/",
             linkLabel: "chimera.audio",
           },

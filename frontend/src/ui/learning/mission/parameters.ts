@@ -23,7 +23,7 @@ function range(label: string, min: number, max: number, step: number, unit = "")
 }
 
 export const controls = {
-  position: range("Trace the trip · 0 launch to 15 splashdown", 0, 15, 0.01),
+  position: range("Trace the trip", 0, 15, 0.01),
   launch: range("Launch · stage one to parking orbit", 0, 3.99, 0.01),
   dock: range("Departure · turn, dock and extract", 4, 6.99, 0.01),
   lunar: range("Lunar flight · orbit, land and rejoin", 7, 10.99, 0.01),
@@ -32,5 +32,5 @@ export const controls = {
   isp: range("Specific impulse", 250, 480, 1, "s"),
   delay: range("Launch delay", -12, 12, 0.1, "h"),
   loops: range("Wait in orbit", 0.5, 4, 0.1, "orbits"),
-  lead: range("Aim ahead of today’s Moon", -15, 75, 0.1, "°"),
+  lead: range("Aim ahead of the Moon", -15, 75, 0.1, "°"),
 };

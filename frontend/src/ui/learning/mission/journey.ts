@@ -11,11 +11,11 @@ const events = [
   ["Departure burn", "The third stage fires for a second time."],
   ["Turn and dock", "Columbia turns to face the stowed lander."],
   ["Coast to the Moon", "Columbia has pulled Eagle out of the rocket."],
-  ["Lunar orbit", "The service engine brakes both spacecraft."],
+  ["Lunar orbit", "The service module’s engine brakes both spacecraft."],
   ["Two flight paths", "Eagle descends. Columbia stays in orbit."],
   ["Tranquility Base", "The lower stage becomes a launch pad."],
   ["Reunion in orbit", "The crew and samples transfer to Columbia."],
-  ["Leaving the Moon", "The service engine sends the crew home."],
+  ["Leaving the Moon", "The service module’s engine sends the crew home."],
   ["Coast to Earth", "The service module still supplies power."],
   ["Approaching Earth", "The crew prepares the capsule for entry."],
   ["Atmospheric entry", "Only the capsule has a heat shield."],
@@ -60,7 +60,7 @@ function eventAt(t: number) {
   if (t >= 10.6 && t < 11) return ["Eagle released", "The crew releases the empty ascent stage."];
   if (t >= 13.9 && t < 14) return ["Service module away", "The heat shield is exposed for entry."];
   if (t >= 14.6 && t < 15)
-    return ["Parachutes open", "Parachutes slow the capsule over the Pacific."];
+    return ["Parachutes open", "Three main chutes slow the capsule over the Pacific."];
   return events[Math.floor(t)];
 }
 
@@ -152,7 +152,7 @@ export function createJourney(figure: VolvelleFigure) {
     title: "Spacecraft",
     viewBox: [0, 0, 420, 270],
     svg: vehicle,
-    scaleBadge: { mode: "schematic", label: "Unscaled inventory" },
+    scaleBadge: { mode: "schematic", label: "Not to scale" },
   });
   for (const progress of [0.3, 0.75])
     path.pathMarker({ pathId: "outward", progress, symbolId: "outArrow" });

@@ -32,7 +32,7 @@ export function createExperiments(figure: VolvelleFigure, setLead: (degrees: num
  <rect id="a" x="24" y="142" height="36" fill="#67c1ed"/><rect id="b" y="142" height="36" fill="#76dec8"/><rect id="c" y="142" height="36" fill="#b6a3ff"/>
  <g font-size="14" fill="#b2c9db"><text x="24" y="200">0</text><text x="174" y="200">6</text><text x="333" y="200">12</text><text x="487" y="200">18</text></g>
  <text id="breakdown" x="24" y="241"/>
- <text id="sameMass" x="24" y="284" fill="#a8c7da"/><text x="24" y="309" fill="#a8c7da">Each Saturn stage keeps its own engine efficiency.</text>`
+ <text id="sameMass" x="24" y="284" fill="#a8c7da"/><text x="24" y="309" fill="#a8c7da">Each Saturn V stage keeps its own engine efficiency.</text>`
   );
 
   const launch = art(
@@ -183,7 +183,7 @@ export function createExperiments(figure: VolvelleFigure, setLead: (degrees: num
       rotation: { text: signed(rotation, 1) },
       alignment: { text: shot.inLaunchPlaneWindow ? "In window" : "Out of plane" },
       sunlight: {
-        text: `Sun ${shot.tranquilitySunElevationDeg.toFixed(1)}° · ${shot.inSunLightingWindow ? "low" : "outside"}`,
+        text: `Sun ${shot.tranquilitySunElevationDeg.toFixed(1)}° · ${shot.inSunLightingWindow ? "in window" : "outside"}`,
       },
     });
     parking.setBindings({

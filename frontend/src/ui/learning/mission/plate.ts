@@ -58,7 +58,7 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
     figure.actionsElement.append(button);
     return button;
   }
-  action("Reset Experiment", () => figure.resetExperiment());
+  action("Reset", () => figure.resetExperiment());
   const sync = action("Sync to Live", () => figure.syncToLive());
   const follow = action("Follow Live", () => setFollow(!followChapters));
   follow.setAttribute("aria-pressed", "false");

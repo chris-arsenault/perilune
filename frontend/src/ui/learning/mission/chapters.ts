@@ -12,7 +12,7 @@ export const chapters: readonly Chapter[] = [
     title: "Overview",
     heading: "What makes it all the way back?",
     caption:
-      "Six pieces leave Florida together. Move the slider to see which ones reach the Moon and which one splashes down. Select Earth or the Moon to learn more.",
+      "Three rocket stages and two spacecraft leave Florida together. Move the slider to see which parts reach the Moon, and how little comes back. Select Earth or the Moon for details.",
     panels: ["route", "vehicle"],
     controls: ["position"],
   },
@@ -21,7 +21,7 @@ export const chapters: readonly Chapter[] = [
     title: "Staging",
     heading: "Why drop an engine that still works?",
     caption:
-      "Once its tanks run dry, a stage becomes cargo. Slide past the first separation. The next engines can put all their effort into accelerating the smaller stack. Select a block to see its job.",
+      "Once its tanks run dry, a stage becomes dead weight. Slide past the first separation so the next engines push only the lighter stack. Select a block to see its job.",
     panels: ["route", "vehicle"],
     controls: ["launch"],
     dimIds: legs.filter((id) => id !== "earthLoop"),
@@ -31,7 +31,7 @@ export const chapters: readonly Chapter[] = [
     title: "Delta-v",
     heading: "What does throwing away a tank buy you?",
     caption:
-      "Delta-v (Δv) measures how much speed a rocket can gain. Double the payload and both bars shrink. Now raise the specific impulse of the single-stage engine. Select the dot for the rocket equation.",
+      "Delta-v (Δv) is the total speed change a rocket can produce. Double the payload and both bars shrink; raise the single-stage engine’s specific impulse (efficiency) to see how far better engines get you. Select the dot for the rocket equation.",
     panels: ["comparison", "curve"],
     controls: ["payload", "isp"],
   },
@@ -40,7 +40,7 @@ export const chapters: readonly Chapter[] = [
     title: "Windows",
     heading: "Why orbit Earth before leaving?",
     caption:
-      "Earth turns the launch pad through the right plane only briefly. That’s a launch window. Delay liftoff to move the pad out of the green band. Once in orbit the crew can check the spacecraft and wait for the right place to restart the engine.",
+      "Earth’s rotation aligns the launch pad with the Moon’s path only briefly, creating a launch window. Delay liftoff to shift the pad out of the green band. Once in parking orbit, the crew checks the spacecraft and waits for the right point to restart the engine.",
     panels: ["window", "parking"],
     controls: ["delay", "loops"],
   },
@@ -49,7 +49,7 @@ export const chapters: readonly Chapter[] = [
     title: "Aim ahead",
     heading: "Why does aiming at the Moon miss?",
     caption:
-      "Set the angle to zero. In three days the Moon travels nearly 40° around Earth. Drag the bright handle toward its future position. The line shows your target direction, while gravity curves the actual flight.",
+      "At 0°, you aim straight at where the Moon is now, but in three days it travels nearly 40° around Earth. Drag the handle toward its future position; the line shows your lead angle, while gravity curves the actual path.",
     panels: ["aiming", "arrival"],
     controls: ["lead"],
   },
@@ -58,7 +58,7 @@ export const chapters: readonly Chapter[] = [
     title: "Arrival",
     heading: "How close did you get?",
     caption:
-      "Your angle carries over. Move it just one degree either way and compare the gap at lunar distance. Matching the Moon’s direction is only the first step. The crew still has to slow down to stay in orbit.",
+      "Nudge the angle by one degree either way and watch the miss distance jump at lunar range. Getting close is not enough: the crew still has to brake to enter lunar orbit.",
     panels: ["aiming", "detail"],
     controls: ["lead"],
   },
@@ -67,7 +67,7 @@ export const chapters: readonly Chapter[] = [
     title: "Docking",
     heading: "How do you reach a lander packed behind you?",
     caption:
-      "Eagle rides below Columbia’s engine, inside an adapter. After the last rocket burn, Columbia pulls clear, turns its nose toward Eagle and docks. Slide through the turn to see how the crew pulls the lander free.",
+      "Eagle rides below Columbia’s engine inside an adapter. After the third stage finishes its burn, Columbia pulls clear, turns around to dock, and extracts the lander.",
     panels: ["route", "vehicle"],
     controls: ["dock"],
     dimIds: legs.filter((id) => id !== "outArc"),
@@ -77,7 +77,7 @@ export const chapters: readonly Chapter[] = [
     title: "Landing",
     heading: "Why leave one astronaut in orbit?",
     caption:
-      "Every kilogram that lands needs fuel to get down and back up. Collins keeps Columbia in orbit while Armstrong and Aldrin descend in Eagle. Slide past touchdown. The legs and landing engine stay behind.",
+      "Every kilogram that lands costs fuel to slow down, and fuel again if it has to climb back up. Collins keeps Columbia in orbit while Armstrong and Aldrin descend in Eagle, leaving the legs and landing engine on the surface.",
     panels: ["route", "vehicle"],
     controls: ["lunar"],
     dimIds: legs.filter((id) => id !== "lunarLoop"),
@@ -87,7 +87,7 @@ export const chapters: readonly Chapter[] = [
     title: "Return",
     heading: "Which part can survive the trip home?",
     caption:
-      "The service module supplies the push out of lunar orbit, then power and oxygen on the way home. Before entry the crew discards it. The capsule turns its blunt heat shield into the airflow, then opens parachutes.",
+      "The service module supplies the push out of lunar orbit, along with power and oxygen for the coast back. Before entry the crew discards it, turns the capsule’s blunt heat shield into the airflow, and lets parachutes slow the final drop.",
     panels: ["route", "vehicle"],
     controls: ["homeward"],
     dimIds: legs.filter((id) => id !== "returnArc"),
@@ -95,9 +95,9 @@ export const chapters: readonly Chapter[] = [
   {
     id: "recap",
     title: "Review",
-    heading: "Where did the rest of the rocket go?",
+    heading: "What gets left behind",
     caption:
-      "Retrace the trip. Find the last rocket stage, Eagle’s landing gear and the service module as each finishes its job. The command module alone carries the crew and lunar samples into the Pacific.",
+      "Trace the full flight from launch to splashdown and watch each discarded piece drop away: three Saturn V stages, both halves of Eagle, and the service module. Only the command module carries the crew and lunar samples into the Pacific.",
     panels: ["route", "vehicle"],
     controls: ["position"],
   },
@@ -108,10 +108,10 @@ export const concepts = {
     title: "The rocket equation",
     category: "Ideal speed change",
     summary:
-      "Divide the mass just before the burn by the mass just after it, before dropping any hardware. The logarithm makes each further gain in speed cost more fuel.",
+      "Divide the rocket’s mass before a burn by its mass once the propellant is spent, before dropping any empty hardware. The logarithm makes each further gain in speed cost more fuel.",
     formula: "\\Delta v = I_{sp} g_0 \\ln(m_{start}/m_{end})",
     keyTakeaway:
-      "Higher specific impulse means more thrust per unit of propellant flow. The curve ignores gravity and drag.",
+      "Higher specific impulse means more thrust from each kilogram of fuel. The curve ignores gravity and drag.",
   },
   eagle: {
     title: "LM · Lunar module",
@@ -121,40 +121,40 @@ export const concepts = {
   serviceModule: {
     title: "SM · Service module",
     summary:
-      "The large engine at the back of Columbia slows both spacecraft into lunar orbit. It fires again for the journey home. Fuel cells supply electricity and water.",
+      "The large engine at the back of Columbia slows both spacecraft into lunar orbit and fires again for the journey home. Fuel cells supply electricity and water.",
   },
   commandModule: {
     title: "CM · Command module",
     summary:
-      "The crew rides here during launch and entry. The heat shield on the wide end protects the cabin as Earth’s atmosphere slows it down.",
+      "The crew rides here during launch and entry. The heat shield on the blunt base protects the cabin as Earth’s atmosphere slows it down.",
   },
   parking: {
-    title: "A pause at orbital speed",
+    title: "Parking orbit",
     category: "Earth",
     summary:
-      "The rocket is falling toward Earth, but moves sideways fast enough to keep missing it. The crew can check the spacecraft before committing to the Moon.",
-    keyTakeaway: "The third stage can wait in orbit without burning fuel for thrust.",
+      "The rocket is falling toward Earth, but moves sideways fast enough to keep missing it. That gives the crew time to check the spacecraft before committing to the Moon.",
+    keyTakeaway: "The third stage can wait in orbit without firing its engine.",
   },
   landing: {
-    title: "Two spacecraft, two jobs",
+    title: "Lunar orbit rendezvous",
     category: "Moon",
     summary:
-      "Eagle has legs and a landing engine. Columbia has the heat shield and the fuel for the return to Earth. They need to meet again in lunar orbit.",
-    keyTakeaway: "Only the lightest part of Eagle has to climb back up.",
+      "Eagle carries the legs and landing engine; Columbia carries the heat shield and return fuel. Splitting the jobs keeps the lander light, as long as both craft meet again in lunar orbit.",
+    keyTakeaway: "Only Eagle’s small upper cabin has to climb back off the Moon.",
   },
   firstStage: {
     title: "S-IC · First stage",
     summary:
-      "Five F-1 engines burn kerosene and liquid oxygen. They lift the whole stack through the thickest part of the atmosphere.",
+      "Five F-1 engines burn kerosene and liquid oxygen to lift the whole stack through the thickest part of the atmosphere.",
   },
   secondStage: {
     title: "S-II · Second stage",
     summary:
-      "Five J-2 engines burn liquid hydrogen and oxygen. Most of the speed they add is sideways, building toward orbit.",
+      "Five J-2 engines burn liquid hydrogen and oxygen, adding most of the sideways speed needed for orbit.",
   },
   restart: {
     title: "S-IVB · Third stage",
     summary:
-      "One J-2 engine fires twice. The first burn completes Earth orbit. The second stretches that orbit all the way out to the Moon.",
+      "One J-2 engine fires twice: first to reach Earth orbit, then to stretch that orbit out to the Moon.",
   },
 };

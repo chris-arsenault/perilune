@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   base: "./",
   plugins: [voltaflora(), react()],
-  optimizeDeps: { include: ["arconis/viewer", "volvelle", "volvelle/react"] },
+  optimizeDeps: { include: ["volvelle", "volvelle/react"] },
   build: {
     outDir: "dist-web",
     assetsInlineLimit: 0,

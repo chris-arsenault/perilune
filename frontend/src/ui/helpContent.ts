@@ -64,7 +64,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Mission Whiteboards & Learning Studio (LEARN)",
         paragraphs: [
-          "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open four live-synced mission whiteboards: Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor. The last three also include interactive labs for the 1202 alarm and autopilot, rendezvous phasing, and the reentry corridor.",
+          "Click LEARN in the top bar (or LEARN · WHITEBOARDS inside MENU on a phone) to open four live-synced mission whiteboards: Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor. Use Next to step through a lesson or choose a question from the menu between the arrows. The sliders run experiments without changing the flight. Select an underlined link for the reasoning behind a result.",
           "In Mission & Stack, trace the route with the slider, compare rocket stages, and drag the aim point ahead of the Moon. The green dot tracks your flight. Sync to Live returns the slider to the flight, and Follow Live changes chapters as the mission advances.",
         ],
       },
@@ -617,15 +617,9 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         terms: [
           {
             term: "Volvelle",
-            text: "Draws the interactive mission route, changing spacecraft, and experiments in Mission & Stack.",
+            text: "Draws the interactive diagrams, plots and experiments in all four mission whiteboards.",
             href: "https://volvelle.ahara.io",
             linkLabel: "volvelle.ahara.io",
-          },
-          {
-            term: "Arconis",
-            text: "Powers the AGC, orbits, and reentry whiteboards in LEARN, including vector diagrams, equations, live telemetry, and walkthrough slides.",
-            href: "https://arconis.ahara.io",
-            linkLabel: "arconis.ahara.io",
           },
           {
             term: "Voltaflora",

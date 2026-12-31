@@ -1,75 +1,20 @@
 // @vitest-environment happy-dom
 
-import { StrictMode, act, useEffect } from "react";
+import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ArconisViewerProps, ViewerHandle } from "arconis/viewer";
+
 import type { ObservatorySnapshot } from "../../contracts";
 import { createDefaultOverlayFlags } from "../../renderer";
 import { createStageController } from "../../sim/stageDirector";
 import { ObservatoryPopupProvider } from "../ObservatoryPopup";
 import { PhoneShell } from "../PhoneShell";
 import { TopBar } from "../TopBar";
-import { AgcExecLab } from "./AgcExecLab";
-
-import { ReentryCorridorLab } from "./ReentryCorridorLab";
-import { RendezvousPhasingLab } from "./RendezvousPhasingLab";
-
-import { APOLLO11_AGC_WHITEBOARD_SOURCE, AGC_WHITEBOARD_SLIDES } from "./agcWhiteboardSource";
-import {
-  APOLLO11_REENTRY_WHITEBOARD_SOURCE,
-  REENTRY_WHITEBOARD_SLIDES,
-} from "./reentryWhiteboardSource";
-import {
-  APOLLO11_RENDEZVOUS_WHITEBOARD_SOURCE,
-  RENDEZVOUS_WHITEBOARD_SLIDES,
-} from "./rendezvousWhiteboardSource";
 import {
   WHITEBOARD_MODULES,
   getWhiteboardModule,
   recommendWhiteboardModuleForSnapshot,
 } from "./whiteboardRegistry";
-// Capture latest ArconisViewer props and expose a deterministic mock ViewerHandle
-let latestViewerProps: ArconisViewerProps | null = null;
-let mockHandle: ViewerHandle;
-
-function createMockViewerHandle(): ViewerHandle {
-  return {
-    fit: vi.fn(() => true),
-    zoomIn: vi.fn(),
-    zoomOut: vi.fn(),
-    getScale: vi.fn(() => 1),
-    flyTo: vi.fn(() => true),
-    flyToItems: vi.fn(() => true),
-    setBright: vi.fn(),
-    getSlides: vi.fn(() => []),
-    goToSlide: vi.fn((deck: string, index: number) => {
-      const slide = AGC_WHITEBOARD_SLIDES[index];
-      return slide ? { id: slide.id, name: slide.title, deck, slide: slide.number } : null;
-    }),
-    applyPatches: vi.fn(),
-  };
-}
-
-vi.mock("arconis/viewer", () => ({
-  ArconisViewer: (props: ArconisViewerProps) => {
-    latestViewerProps = props;
-    const { onReady } = props;
-    useEffect(() => {
-      onReady?.(mockHandle);
-      return () => onReady?.(null);
-    }, [onReady]);
-    return (
-      <div
-        data-testid="mock-arconis-viewer"
-        data-theme={props.theme}
-        data-show-grid={String(Boolean(props.showGrid))}
-      />
-    );
-  },
-}));
-
-// Import after vi.mock so MissionWhiteboardModal receives the mocked arconis/viewer
 import { MissionWhiteboardModal } from "./MissionWhiteboardModal";
 
 let container: HTMLDivElement;
@@ -136,8 +81,7 @@ function setSelectValue(el: HTMLSelectElement, value: string): void {
 
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  latestViewerProps = null;
-  mockHandle = createMockViewerHandle();
+
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -511,104 +455,163 @@ describe("LEARN entry point wiring", () => {
 });
 
 describe("Multi-Module Learning Studio Integration", () => {
-  it("switches across all 4 modules via the lesson selector and desktop tabs with distinct sources, live patches, and clean state resets", () => {
+  const render = (snapshot: ObservatorySnapshot | null, phone = false) =>
     act(() => {
       root.render(
-        <MissionWhiteboardModal snapshot={descentSnapshot} phone={false} onClose={vi.fn()} />
+        <StrictMode>
+          <MissionWhiteboardModal snapshot={snapshot} phone={phone} onClose={vi.fn()} />
+        </StrictMode>
       );
     });
+  const choose = (id: string) => setSelectValue(get("wb-module-select") as HTMLSelectElement, id);
+  const menu = () => container.querySelector<HTMLSelectElement>(".volvelle-nav select")!;
+  const scene = (id: string) => setSelectValue(menu(), id);
+  const slider = (id: string) =>
+    container.querySelector<HTMLInputElement>(`[data-volvelle-control="${id}"] input`)!;
+  const item = (id: string) => container.querySelector(`[data-volvelle-raw-id="${id}"]`)!;
+  const value = (id: string) => item(id).textContent;
+  const action = (name: string) =>
+    Array.from(container.querySelectorAll("button")).find((el) => el.textContent === name)!;
+  const click = (name: string) => act(() => action(name).click());
 
-    // Starts on Module 01 (Mission & Stack), while recommending Module 02 (AGC) LIVE NOW for Powered Descent
-    expect(WHITEBOARD_MODULES).toHaveLength(4);
-    expect(container.querySelector(".mission-guide")).not.toBeNull();
-    expect(container.querySelector(".mission-live")).not.toBeNull();
-    const lessons = get("wb-module-select") as HTMLSelectElement;
-    expect(lessons.value).toBe("mission");
-    expect(lessons.options).toHaveLength(4);
-    expect(lessons.options[1].textContent).toContain("LIVE NOW");
-    expect(lessons.options[0].textContent).not.toContain("LIVE NOW");
-    expect(find("wb-module-bar")).toBeNull();
+  it("mounts one lesson at a time and navigates every experiment using real Volvelle controls", () => {
+    render(null);
+    for (const id of ["agc", "rendezvous", "reentry"]) {
+      choose(id);
+      expect(container.querySelectorAll(".volvelle-figure")).toHaveLength(1);
+      expect(action("Follow Live").disabled).toBe(true);
+      const options = Array.from(menu().options, (o) => o.value);
+      expect(options).toHaveLength(6);
+      for (const [index, chapter] of options.entries()) {
+        if (index) click("Next →");
+        expect(menu().value).toBe(chapter);
+        const panels = container.querySelectorAll(".volvelle-panel:not(.is-panel-hidden)");
+        expect(panels).toHaveLength(2);
+        expect(panels[1].querySelector("[data-concept]")).not.toBeNull();
+        expect(activeSliders().length).toBeGreaterThan(0);
+        for (const bound of ["min", "max"] as const) {
+          for (const control of activeSliders()) setRangeValue(control, Number(control[bound]));
+          for (const panel of panels) expect(panel.innerHTML).not.toMatch(/NaN|Infinity|undefined/);
+        }
+        click("Reset");
+      }
+    }
+    choose("mission");
+    expect(menu().value).toBe("overview");
+    expect(container.querySelectorAll(".volvelle-figure")).toHaveLength(1);
+  });
 
-    // Switch to Module 02 (AGC & Info Flow)
-    setSelectValue(lessons, "agc");
-    expect(get("wb-module-tab-agc").getAttribute("aria-selected")).toBe("true");
-    expect(latestViewerProps?.source).toBe(APOLLO11_AGC_WHITEBOARD_SOURCE);
-    expect(latestViewerProps?.patches?.agc_live_banner).toBeDefined();
-    expect(latestViewerProps?.patches?.core_live_ledger).toBeDefined();
-    expect(latestViewerProps?.brightIds).toBeNull();
-    expect(find("wb-concept-inspector")).toBeNull();
-    expect(get("wb-slide-pill").textContent).toContain(`1 / ${AGC_WHITEBOARD_SLIDES.length}`);
-    act(() => get("wb-btn-lab").click());
-    expect(find("agc-exec-lab")).not.toBeNull();
-    expect(find("wb-lab-tab-agc-exec")).not.toBeNull();
+  it("uses the same AGC workload through priority restart and compares both coast bands", () => {
+    render(launchSnapshot);
+    choose("agc");
+    scene("memory");
+    expect(value("oct1")).toBe("77725 octal");
+    setRangeValue(slider("word"), 42);
+    expect(value("oct1")).toBe(value("oct0"));
+    scene("alarm");
+    expect(value("poolAnswer")).toBe("Alarm 1202");
+    expect(value("baseline")).toBe("92 ms");
+    setRangeValue(slider("radar"), 0);
+    expect(value("poolAnswer")).toBe("Jobs fit");
+    click("Next →");
+    expect(value("job4")).toBe("Running");
+    setRangeValue(slider("radar"), 13);
+    expect(value("job4")).toBe("Dropped");
+    expect(value("job0")).toBe("Protected");
+    expect(value("reliefValue1")).toBe("85%");
+    setRangeValue(slider("background"), 0);
+    scene("alarm");
+    setRangeValue(slider("radar"), 0);
+    setRangeValue(slider("guidance"), 80);
+    expect(value("poolAnswer")).toBe("Alarm 1201");
+    scene("steer");
+    expect(value("verdict0")).toBe("+JET");
+    expect(value("verdict1")).toBe("Coast");
+    setRangeValue(slider("rate"), 3);
+    expect(value("verdict0")).toBe("-JET");
+  });
 
-    // Click an AGC concept and open its recommended lab via Concept Inspector
-    act(() => latestViewerProps?.onItemClick?.("topic_1202"));
-    expect(get("wb-concept-inspector").textContent).toContain("1202");
-    act(() => get("wb-concept-open-lab").click());
-    expect(find("agc-exec-lab")).not.toBeNull();
-
-    // Switch to Module 03 (Orbits & Rendezvous)
-    act(() => get("wb-module-tab-rendezvous").click());
-    expect(get("wb-module-tab-rendezvous").getAttribute("aria-selected")).toBe("true");
-    expect(latestViewerProps?.source).toBe(APOLLO11_RENDEZVOUS_WHITEBOARD_SOURCE);
-    expect(latestViewerProps?.patches?.orb_live_banner).toBeDefined();
-    expect(latestViewerProps?.patches?.orb_live_marker).toBeDefined();
-    expect(latestViewerProps?.brightIds).toBeNull();
-    expect(find("wb-concept-inspector")).toBeNull();
-    expect(get("wb-slide-pill").textContent).toContain(
-      `1 / ${RENDEZVOUS_WHITEBOARD_SLIDES.length}`
+  it("keeps the time comparison separate from the zoomed-in optical cue and follows real radar", () => {
+    render(launchSnapshot, true);
+    choose("rendezvous");
+    scene("cue");
+    expect(action("Sync to Live").disabled).toBe(true);
+    expect(value("sightAnswer")).toBe("Window open");
+    setRangeValue(slider("approach"), 5);
+    expect(value("sightAnswer")).toBe("Keep coasting");
+    click("Next →");
+    expect(slider("phase").valueAsNumber).toBe(10);
+    expect(parseFloat(value("until0")!)).toBeGreaterThan(parseFloat(value("until1")!));
+    setRangeValue(slider("phase"), -1);
+    expect(value("clockAnswer")).toBe("Window passed");
+    scene("cue");
+    expect(slider("approach").valueAsNumber).toBe(5);
+    click("Reset");
+    expect(value("sightAnswer")).toBe("Window open");
+    render(
+      {
+        ...ascentSnapshot,
+        phase: "TPI_BURN",
+        ascent: {
+          ...ascentSnapshot.ascent!,
+          deltaAltitudeM: 16000,
+          csmPhaseAngleDeg: 2.4,
+          csmRangeM: 82400,
+          radarLocked: true,
+        },
+      },
+      true
     );
-    expect(find("rendezvous-phasing-lab")).not.toBeNull();
-    expect(find("wb-lab-tab-rendezvous-phasing")).not.toBeNull();
-
-    // Advance slide on Module 03, then switch to Module 04 (Reentry Corridor) and verify clean reset
-    act(() => get("wb-slide-next").click());
-    expect(latestViewerProps?.brightIds).not.toBeNull();
-    act(() => get("wb-module-tab-reentry").click());
-    expect(get("wb-module-tab-reentry").getAttribute("aria-selected")).toBe("true");
-    expect(latestViewerProps?.source).toBe(APOLLO11_REENTRY_WHITEBOARD_SOURCE);
-    expect(latestViewerProps?.patches?.ent_live_banner).toBeDefined();
-    expect(latestViewerProps?.patches?.ent_live_marker).toBeDefined();
-    expect(latestViewerProps?.brightIds).toBeNull();
-    expect(get("wb-slide-pill").textContent).toContain(`1 / ${REENTRY_WHITEBOARD_SLIDES.length}`);
-    expect(find("reentry-corridor-lab")).not.toBeNull();
-    expect(find("wb-lab-tab-reentry-corridor")).not.toBeNull();
-
-    // Switch back to Module 01 (Mission & Stack) and verify the separate lab drawer is gone
-    act(() => get("wb-module-tab-mission").click());
-    expect(container.querySelector(".mission-guide")).not.toBeNull();
-    expect(find("wb-lab-drawer")).toBeNull();
+    expect(container.querySelector(".mission-live")?.textContent).toContain("82.40 km");
+    click("Follow Live");
+    expect(slider("height").valueAsNumber).toBe(16);
+    expect(slider("approach").valueAsNumber).toBeCloseTo(2.4);
+    setRangeValue(slider("height"), 30);
+    expect(action("Follow Live").getAttribute("aria-pressed")).toBe("false");
+    expect(menu().value).toBe("cue");
   });
 
-  it("switches across all 4 modules via the phone <select> dropdown and swaps mobile LAB panes cleanly", () => {
-    act(() => {
-      root.render(
-        <MissionWhiteboardModal snapshot={reentrySnapshot} phone={true} onClose={vi.fn()} />
-      );
+  it("replots the entry path as the angle changes and follows blackout through splashdown", () => {
+    render(reentrySnapshot);
+    choose("reentry");
+    scene("corridor");
+    const track = () =>
+      container
+        .querySelector('[data-volvelle-panel="path"] .volvelle-line.volvelle-tone--accent path')
+        ?.getAttribute("d");
+    const baseline = track();
+    expect(baseline).toBeTruthy();
+    expect(value("loadsAnswer")).toBe("Captured");
+    setRangeValue(slider("gamma"), -4.5);
+    expect(track()).not.toBe(baseline);
+    expect(value("loadsAnswer")).toBe("Skip out");
+    setRangeValue(slider("gamma"), -9);
+    expect(value("loadsAnswer")).toBe("Overload");
+    click("Reset");
+    scene("energy");
+    setRangeValue(slider("speed"), 7.8);
+    expect(value("peak1")).toBe(value("peak0"));
+    expect(value("energyAnswer")).toContain("1.00×");
+    click("Follow Live");
+    render({
+      ...reentrySnapshot,
+      phase: "ENTRY_PLASMA",
+      reentry: { ...reentrySnapshot.reentry!, commBlackout: true },
     });
-
-    const select = get("wb-module-select") as HTMLSelectElement;
-    expect(select.value).toBe("mission");
-    expect(select.options).toHaveLength(4);
-    expect(select.options[3]?.textContent).toContain("LIVE NOW");
-
-    setSelectValue(select, "agc");
-    expect(latestViewerProps?.source).toBe(APOLLO11_AGC_WHITEBOARD_SOURCE);
-    act(() => get("wb-mobile-tab-lab").click());
-    expect(find("agc-exec-lab")).not.toBeNull();
-
-    setSelectValue(get("wb-module-select") as HTMLSelectElement, "rendezvous");
-    expect(find("rendezvous-phasing-lab")).not.toBeNull();
-
-    setSelectValue(get("wb-module-select") as HTMLSelectElement, "reentry");
-    expect(find("reentry-corridor-lab")).not.toBeNull();
-
-    act(() => get("wb-mobile-tab-board").click());
-    expect(latestViewerProps?.source).toBe(APOLLO11_REENTRY_WHITEBOARD_SOURCE);
-    expect(latestViewerProps?.patches?.ent_live_banner).toBeDefined();
+    expect(menu().value).toBe("blackout");
+    expect(value("radioData3")).toBe("Lost");
+    render({
+      ...reentrySnapshot,
+      phase: "DROGUE_DEPLOY",
+      reentry: { ...reentrySnapshot.reentry!, earthAltitudeM: 6000 },
+    });
+    expect(menu().value).toBe("chutes");
+    expect(value("descentAnswer")).toBe("Two drogues");
+    setRangeValue(slider("altitude"), 2800);
+    expect(value("descentAnswer")).toBe("Three main parachutes");
+    setRangeValue(slider("altitude"), 0);
+    expect(value("descentAnswer")).toBe("Splashdown");
   });
-
   it("recommends the live-relevant module across alarms, CPU overload, and all 5 mission stages", () => {
     expect(recommendWhiteboardModuleForSnapshot(null)).toBe("mission");
     expect(recommendWhiteboardModuleForSnapshot(launchSnapshot)).toBe("mission");
@@ -641,111 +644,5 @@ describe("Multi-Module Learning Studio Integration", () => {
     for (const mod of WHITEBOARD_MODULES) {
       expect(getWhiteboardModule(mod.id)).toBe(mod);
     }
-  });
-});
-
-describe("AgcExecLab", () => {
-  it("supports 1202 preset, Nominal P63 preset, Sync from Live AGC, and interactive DAP phase plane tab", () => {
-    act(() => {
-      root.render(<AgcExecLab snapshot={descentSnapshot} />);
-    });
-
-    // Starts on Apollo 11 1202 preset
-    expect(find("agc-exec-lab")).not.toBeNull();
-    expect(get("agc-alarm-badge").textContent).toContain("1202");
-
-    // Switch to Nominal P63 preset -> alarm clears
-    act(() => get("agc-preset-nominal").click());
-    expect(get("agc-alarm-badge").textContent).not.toContain("1202");
-
-    // Restore 1202 preset
-    act(() => get("agc-preset-1202").click());
-    expect(get("agc-alarm-badge").textContent).toContain("1202");
-
-    // Sync from Live AGC displays synced source banner
-    act(() => get("agc-sync-live").click());
-    expect(get("agc-synced-banner").textContent).toContain("SYNCED LIVE AGC");
-
-    // Switch to DAP Phase Plane tab -> renders SVG and toggles deadbands
-    act(() => get("agc-lab-tab-dap").click());
-    expect(find("dap-phase-svg")).not.toBeNull();
-    expect(get("dap-deadband-tight").getAttribute("aria-pressed")).toBe("true");
-    act(() => get("dap-deadband-wide").click());
-    expect(get("dap-deadband-wide").getAttribute("aria-pressed")).toBe("true");
-    act(() => get("dap-sync-live").click());
-    expect(get("dap-synced-banner").textContent).toContain("SYNCED LIVE DAP");
-  });
-});
-
-describe("RendezvousPhasingLab", () => {
-  it("snaps to Apollo 11 26.6° TPI, syncs from live sim, and renders the lunar orbit SVG", () => {
-    act(() => {
-      root.render(<RendezvousPhasingLab snapshot={ascentSnapshot} />);
-    });
-
-    expect(find("rendezvous-phasing-lab")).not.toBeNull();
-    expect(find("rendezvous-phasing-svg")).not.toBeNull();
-
-    // Snap Apollo 11 TPI opens the 26.6° TPI window immediately
-    act(() => get("phasing-snap-tpi").click());
-    expect(get("phasing-status-badge").textContent).toContain("26.6° TPI WINDOW OPEN");
-    expect(get("phasing-time-to-tpi").textContent).toBe("OPEN NOW");
-
-    // Trailing far behind (+30°) switches to catch-up regime
-    act(() => get("phasing-trailing-far").click());
-    expect(get("phasing-status-badge").textContent).toContain("COELLIPTIC CATCH-UP");
-
-    // Sync from Live Sim populates from ascent snapshot and displays banner
-    act(() => get("phasing-sync-live").click());
-    expect(get("phasing-synced-banner").textContent).toContain("SYNCED:");
-  });
-});
-
-describe("ReentryCorridorLab", () => {
-  it("supports Skip-Out, LEO, Nominal presets, Sync from Live Sim, and renders non-degenerate corridor wedge paths", () => {
-    act(() => {
-      root.render(<ReentryCorridorLab snapshot={reentrySnapshot} />);
-    });
-
-    expect(find("reentry-corridor-lab")).not.toBeNull();
-    const svg = get("reentry-corridor-svg");
-    expect(get("reentry-verdict-badge").textContent).toContain("NOMINAL");
-
-    // Verify all 3 filled corridor wedge <path> elements are non-degenerate closed polygons
-    const wedgePaths = Array.from(svg.querySelectorAll("path")).filter((p) => {
-      const fill = p.getAttribute("fill") ?? "";
-      return fill.startsWith("rgba(");
-    });
-    expect(wedgePaths).toHaveLength(3);
-    const uniqueDs = new Set<string>();
-    for (const pathEl of wedgePaths) {
-      const d = pathEl.getAttribute("d") ?? "";
-      expect(d.startsWith("M ")).toBe(true);
-      expect(d.endsWith("Z")).toBe(true);
-      expect(d).not.toContain("NaN");
-      expect(d).not.toContain("Infinity");
-      const vertices = d.match(/[ML]\s*-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?/g) ?? [];
-      expect(vertices.length).toBeGreaterThanOrEqual(3);
-      uniqueDs.add(d);
-    }
-    expect(uniqueDs.size).toBe(3);
-
-    // Skip-Out preset triggers skip-out verdict
-    act(() => get("reentry-preset-skip").click());
-    expect(get("reentry-verdict-badge").textContent).toContain("SKIP");
-    expect(get("reentry-hornet-miss").textContent).toContain("SKIPPED");
-
-    // LEO preset lowers specific kinetic energy to ~1.0x LEO
-    act(() => get("reentry-preset-leo").click());
-    expect(get("reentry-kpi-energy").textContent).toContain("1.00× LEO");
-
-    // Nominal preset restores Apollo 11 lunar return corridor capture (~2.0x LEO)
-    act(() => get("reentry-preset-nominal").click());
-    expect(get("reentry-verdict-badge").textContent).toContain("NOMINAL");
-    expect(get("reentry-kpi-energy").textContent).toContain("1.99× LEO");
-
-    // Sync from Live Sim displays synced banner
-    act(() => get("reentry-sync-live").click());
-    expect(get("reentry-synced-banner").textContent).toContain("SYNCED:");
   });
 });

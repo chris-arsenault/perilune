@@ -99,7 +99,7 @@ export const DESKTOP_TOUR: readonly TourStep[] = [
   {
     element: '[data-testid="btn-learn"]',
     title: "Mission whiteboards",
-    text: "Open LEARN for 4 live-synced Mission Whiteboards and interactive labs covering the Saturn V stack, AGC internals, rendezvous phasing, and the reentry corridor.",
+    text: "Open LEARN for 4 live-synced Mission Whiteboards with experiments covering the Saturn V stack, AGC internals, rendezvous phasing, and the reentry corridor.",
   },
   {
     element: '[data-testid="btn-help"]',

@@ -116,12 +116,12 @@ export function buildLearnButtonPopup(stageId: MissionStageId = "LAUNCH_TLI"): P
     category: "MISSION",
     title: "LEARN · MISSION WHITEBOARDS",
     badge: { label: "4 MODULES", tone: "emerald" },
-    what: "Opens the live dark-blueprint Apollo 11 Learning Studio with 4 interactive Mission Control whiteboards: Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor.",
+    what: "Explore Apollo 11 in four interactive lessons covering Mission & Stack, AGC & Info Flow, Orbits & Rendezvous, and Reentry Corridor.",
     howToRead:
-      "Switch across all 4 live-patched whiteboards, follow the active mission focus, click any block to inspect its physics or flight software, or open each module's interactive mini-lab.",
+      "Choose a lesson at the top and a slide at the bottom. Adjust the sliders to test an idea, or choose Follow Live to track the flight.",
     now: `LIVE SYNC · ${stageMeta.descriptor.shortLabel}`,
     means:
-      "Explore Saturn V staging, launch windows, Block II AGC 1202 alarms & DAP phase planes, 26.6° coelliptic rendezvous, and Earth's 2.4° reentry corridor while telemetry updates live.",
+      "Drop an empty stage, trigger a 1202 alarm, line up a lunar rendezvous or change the entry angle. Your experiments leave the flight untouched.",
     tone: "emerald",
   };
 }

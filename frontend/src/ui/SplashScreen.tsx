@@ -43,7 +43,7 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
           </li>
           <li>
             <strong>Open LEARN</strong> ({phone ? "inside MENU" : "at the top right"}) for 4
-            live-synced Mission Whiteboards and 5 interactive labs.
+            live-synced Mission Whiteboards with hands-on experiments.
           </li>
           <li>
             <strong>

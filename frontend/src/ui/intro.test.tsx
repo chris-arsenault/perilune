@@ -141,7 +141,6 @@ describe("Help", () => {
     const creditsContent = find("help-content");
     expect(creditsContent?.textContent).toContain("Packages used");
     expect(creditsContent?.textContent).toContain("Volvelle");
-    expect(creditsContent?.textContent).toContain("Arconis");
     expect(creditsContent?.textContent).toContain("Voltaflora");
     expect(creditsContent?.textContent).toContain("Inspired by");
     expect(creditsContent?.textContent).toContain("Chimera");
@@ -150,7 +149,6 @@ describe("Help", () => {
     );
     expect(links).toEqual([
       "https://volvelle.ahara.io",
-      "https://arconis.ahara.io",
       "https://voltaflora.ahara.io",
       "https://www.chimera.audio/",
     ]);

@@ -1,12 +1,8 @@
-import type { SceneDef } from "volvelle";
+import type { Chapter } from "../lesson";
 import type { Parameter } from "./parameters";
 
-type Chapter = SceneDef & {
-  heading: string;
-  controls: readonly Parameter[];
-};
 const legs = ["earthLoop", "outArc", "lunarLoop", "returnArc"];
-export const chapters: readonly Chapter[] = [
+export const chapters: readonly Chapter<Parameter>[] = [
   {
     id: "overview",
     title: "Overview",

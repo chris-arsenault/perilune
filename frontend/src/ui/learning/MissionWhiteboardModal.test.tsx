@@ -220,11 +220,44 @@ describe("MissionWhiteboardModal", () => {
       container.querySelector<HTMLButtonElement>(".volvelle-figure__actions button")!.click()
     );
     expect(activeSliders()[0].valueAsNumber).toBe(0);
+  });
+
+  it("compares the same burn and the same height while changing only the mass retained", () => {
+    act(() => {
+      root.render(
+        <MissionWhiteboardModal snapshot={launchSnapshot} phone={false} onClose={vi.fn()} />
+      );
+    });
+    const chapter = container.querySelector<HTMLSelectElement>(".volvelle-nav select")!;
     setSelectValue(chapter, "fuel");
-    const single = () => container.querySelector('[data-volvelle-raw-id="single"]')?.textContent;
-    const amount = single();
-    setRangeValue(activeSliders()[0], 90);
-    expect(single()).not.toBe(amount);
+    const label = (id: string) =>
+      container.querySelector(`[data-volvelle-raw-id="${id}"]`)?.textContent;
+    const [mass, burn] = activeSliders();
+    expect(mass.valueAsNumber).toBe(130);
+    expect(burn.valueAsNumber).toBe(456.1);
+    expect(label("attachedPeak")).toBe("731 km");
+    expect(label("droppedPeak")).toBe("1,338 km");
+    expect(label("heightGain")).toBe("607 km higher");
+    expect(label("targetHeight")).toBe("To reach 731 km");
+    expect(label("attachedFuel")).toBe("456.1 t");
+    expect(label("droppedFuel")).toBe("344.1 t");
+    expect(label("fuelSaved")).toBe("112.0 t saved");
+
+    setRangeValue(mass, 0);
+    expect(label("attachedPeak")).toBe(label("droppedPeak"));
+    expect(label("heightGain")).toBe("Same peak height");
+    expect(label("attachedFuel")).toBe(label("droppedFuel"));
+    setRangeValue(mass, 130);
+    setRangeValue(burn, 0);
+    expect(label("attachedPeak")).toBe("179 km");
+    expect(label("fuelSaved")).toBe("0.0 t saved");
+    setSelectValue(chapter, "staging");
+    setSelectValue(chapter, "fuel");
+    expect(label("heightGain")).toBe("Same peak height");
+    act(() =>
+      container.querySelector<HTMLButtonElement>(".volvelle-figure__actions button")!.click()
+    );
+    expect(label("heightGain")).toBe("607 km higher");
   });
 
   it("updates both launch window controls and restores the route when returning from a lab", () => {

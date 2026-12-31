@@ -1,8 +1,7 @@
 import { controls } from "./parameters";
 import type { VolvelleFigure } from "volvelle";
-import { STANDARD_G0 } from "../../../contracts";
 import { computeLaunchWindowLab, MOON_LEAD_ANGLE_NOMINAL_DEG } from "../launchWindowLab";
-import { compareSingleTankVsSaturnV } from "../rocketEquationLab";
+import { createStagingComparison } from "./stagingComparison";
 
 function signed(degrees: number, digits: number) {
   return (degrees > 0 ? "+" : "") + degrees.toFixed(digits) + "°";
@@ -18,22 +17,7 @@ export function createExperiments(figure: VolvelleFigure, setLead: (degrees: num
       scaleBadge: { mode: "schematic", label },
       svg: `<g font-family="system-ui,sans-serif" fill="#ebf6ff" font-size="16"><rect width="${w}" height="${h}" fill="#0b1d2c"/>${svg}</g>`,
     });
-  const comparison = art(
-    "comparison",
-    "One tank or three stages?",
-    540,
-    330,
-    "Ideal speed change · km/s",
-    `
- <text x="24" y="38">One tank</text><text id="single" x="512" y="38" text-anchor="end" font-weight="bold"/>
- <rect x="24" y="52" width="480" height="36" fill="#203a51"/><rect id="singleBar" x="24" y="52" height="36" fill="#f5b878"/>
- <text x="24" y="128">Saturn V</text><text id="staged" x="512" y="128" text-anchor="end" font-weight="bold"/>
- <rect x="24" y="142" width="480" height="36" fill="#203a51"/>
- <rect id="a" x="24" y="142" height="36" fill="#67c1ed"/><rect id="b" y="142" height="36" fill="#76dec8"/><rect id="c" y="142" height="36" fill="#b6a3ff"/>
- <g font-size="14" fill="#b2c9db"><text x="24" y="200">0</text><text x="174" y="200">6</text><text x="333" y="200">12</text><text x="487" y="200">18</text></g>
- <text id="breakdown" x="24" y="241"/>
- <text id="sameMass" x="24" y="284" fill="#a8c7da"/><text x="24" y="309" fill="#a8c7da">Each Saturn V stage keeps its own engine efficiency.</text>`
-  );
+  const fuel = createStagingComparison(figure);
 
   const launch = art(
     "window",
@@ -114,21 +98,6 @@ export function createExperiments(figure: VolvelleFigure, setLead: (degrees: num
  <text id="zoomHint" x="180" y="209" text-anchor="middle" fill="#83eafa"/>`
   );
 
-  const curve = figure.cartesianPlot({
-    id: "curve",
-    title: "The rocket equation",
-    xDomain: [1, 16],
-    yDomain: [0, 14],
-    xLabel: "Start mass ÷ final mass",
-    yLabel: "Ideal Δv (km/s)",
-    scaleBadge: { mode: "measured", label: "Single tank" },
-    viewBox: [0, 0, 420, 280],
-    margin: { left: 50, right: 20, top: 20, bottom: 50 },
-  });
-  curve.axis({ orientation: "x", ticks: 6 });
-  curve.axis({ orientation: "y", ticks: 6 });
-  const line = curve.line<{ x: number; y: number }>({ data: [], strokeWidth: 4, tone: "warning" });
-  const point = curve.point({ x: 1, y: 0, radius: 9, tone: "warning", conceptId: "equation" });
   const handle = aiming.angleHandle({
     cx: 240,
     cy: 160,
@@ -137,39 +106,6 @@ export function createExperiments(figure: VolvelleFigure, setLead: (degrees: num
     ...controls.lead,
     onChange: setLead,
   });
-
-  function fuel(payload: number, isp: number) {
-    const { singleStage: one, multiStage: three } = compareSingleTankVsSaturnV({
-      payloadKg: payload * 1000,
-      ispSec: isp,
-    });
-    const [a, b, c] = three.stages.map((stage) => stage.deltaVMps / 1000);
-    const bar = (start: number, speed: number) => ({
-      attrs: { x: 24 + (start * 480) / 18, width: (speed * 480) / 18 },
-    });
-    const speed = one.deltaVMps / 1000;
-    comparison.setBindings({
-      single: { text: `${speed.toFixed(2)} km/s` },
-      staged: { text: `${(three.totalDeltaVMps / 1000).toFixed(2)} km/s` },
-      singleBar: bar(0, speed),
-      a: bar(0, a),
-      b: bar(a, b),
-      c: bar(a + b, c),
-      breakdown: {
-        text: `S-IC ${a.toFixed(2)} + S-II ${b.toFixed(2)} + S-IVB ${c.toFixed(2)} km/s`,
-      },
-      sameMass: {
-        text: `Both carry ${Math.round(three.totalPropellantKg / 1000)} t of propellant and ${Math.round(three.totalDryStructureKg / 1000)} t of structure.`,
-      },
-    });
-    line.setData(
-      Array.from({ length: 81 }, (_, i) => {
-        const x = 1 + (i * 15) / 80;
-        return { x, y: (isp * STANDARD_G0 * Math.log(x)) / 1000 };
-      })
-    );
-    point.update({ x: one.massRatio, y: speed });
-  }
 
   function targeting(delay: number, loops: number, angle: number) {
     const shot = computeLaunchWindowLab({

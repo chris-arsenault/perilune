@@ -93,7 +93,7 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
     }
     switch (chapter.id) {
       case "fuel":
-        experiments.fuel(values.payload, values.isp);
+        experiments.fuel(values.emptyStage, values.burned);
         break;
       case "timing":
       case "aim":

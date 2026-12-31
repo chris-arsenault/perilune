@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 340">
+  <defs>
+    <linearGradient id="metal">
+      <stop stop-color="#7c95b0"/><stop offset=".32" stop-color="#fff"/><stop offset=".6" stop-color="#e1ebf4"/><stop offset="1" stop-color="#7b93aa"/>
+    </linearGradient>
+    <linearGradient id="spent">
+      <stop stop-color="#ad6c3c"/><stop offset=".36" stop-color="#ffd89c"/><stop offset="1" stop-color="#cc813d"/>
+    </linearGradient>
+    <g id="upper">
+      <path d="M0-29V-22" stroke="#ecf6ff" stroke-width="1.5"/>
+      <path d="M-3-19 0-24 3-19V-13L7-7V12H-7V-7L-3-13Z" fill="url(#metal)"/>
+      <path d="M-3-14H3M-7-6H7M-7 8H7" stroke="#152433" stroke-width="2"/>
+      <path d="M-7-4H-4V2H-7ZM4-4H7V2H4ZM-1 3H1V8H-1Z" fill="#233446"/>
+      <path d="M-5 12L-7 16H-2L-3 12M5 12L7 16H2L3 12" fill="#a8bacb"/>
+    </g>
+  </defs>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#e9f6ff">
+    <g font-size="18" font-weight="600">
+      <text x="130" y="30" fill="#ffc17d">Stage attached</text>
+      <text x="430" y="30" fill="#7ce5d0">Stage dropped</text>
+    </g>
+    <g stroke="#365066" stroke-dasharray="3 5">
+      <path d="M16 65H243M317 65H544M16 130H243M317 130H544M16 195H243M317 195H544"/>
+    </g>
+    <g font-size="13" fill="#a2bacc">
+      <text x="280" y="25">km</text>
+      <text x="280" y="70">1,500</text>
+      <text x="280" y="135">1,000</text>
+      <text x="280" y="200">500</text>
+      <text x="280" y="265">0</text>
+    </g>
+    <path d="M16 260H260M300 260H544" stroke="#55748d"/>
+    <g stroke-width="3" stroke-dasharray="4 4">
+      <path id="attachedTrail" stroke="#f6b36c"/>
+      <path id="droppedTrail" stroke="#65d6c0"/>
+    </g>
+    <g text-anchor="start" font-size="23" font-weight="600">
+      <g id="attached">
+        <g transform="translate(0 -17)">
+          <use href="#upper"/>
+          <rect x="-7" y="12" width="14" height="23" fill="url(#spent)"/>
+          <path d="M-7 14H7M-7 31H7" stroke="#6c421d" stroke-width="2"/>
+          <path d="M-7 32L-11 36H-7M7 32L11 36H7M-6 35L-8 39H-2L-3 35M6 35L8 39H2L3 35" fill="#c5d5df"/>
+        </g>
+        <rect x="26" y="-14" width="115" height="28" fill="#0b1d2c"/>
+        <path d="M11 0H24" stroke="#ffc17d" stroke-width="2"/>
+        <text x="31" y="8" id="attachedPeak"/>
+      </g>
+      <g id="dropped">
+        <use href="#upper" y="-17"/>
+        <rect x="26" y="-14" width="115" height="28" fill="#0b1d2c"/>
+        <path d="M11 0H24" stroke="#7ce5d0" stroke-width="2"/>
+        <text x="31" y="8" id="droppedPeak"/>
+      </g>
+    </g>
+    <text x="280" y="298" id="heightGain" fill="#7ce5d0" font-size="24" font-weight="600"/>
+    <text x="280" y="323" id="equalBurn" fill="#bfd4e4" font-size="16"/>
+  </g>
+</svg>

@@ -28,12 +28,12 @@ export const chapters: readonly Chapter[] = [
   },
   {
     id: "fuel",
-    title: "Delta-v",
-    heading: "What does throwing away a tank buy you?",
+    title: "Empty stage",
+    heading: "What do you gain by dropping an empty stage?",
     caption:
-      "Delta-v (Δv) is the total speed change a rocket can produce. Double the payload and both bars shrink; raise the single-stage engine’s specific impulse (efficiency) to see how far better engines get you. Select the dot for the rocket equation.",
-    panels: ["comparison", "curve"],
-    controls: ["payload", "isp"],
+      "Both rockets start 60 km up, climbing at 1.5 km/s. One keeps its empty first stage (orange). The other drops it, so the same engines push less mass. Try setting the empty stage mass to zero.",
+    panels: ["height", "consumption"],
+    controls: ["emptyStage", "burned"],
   },
   {
     id: "timing",
@@ -105,13 +105,13 @@ export const chapters: readonly Chapter[] = [
 
 export const concepts = {
   equation: {
-    title: "The rocket equation",
+    title: "Why the lighter rocket climbs higher",
     category: "Ideal speed change",
     summary:
-      "Divide the rocket’s mass before a burn by its mass once the propellant is spent, before dropping any empty hardware. The logarithm makes each further gain in speed cost more fuel.",
+      "Both rockets start with the same upper stages and propellant. Keeping the empty tanks and engines adds mass without adding thrust. That reduces the ideal speed gain (Δv) from each tonne burned.",
     formula: "\\Delta v = I_{sp} g_0 \\ln(m_{start}/m_{end})",
     keyTakeaway:
-      "Higher specific impulse means more thrust from each kilogram of fuel. The curve ignores gravity and drag.",
+      "This vertical test assumes the Saturn V second stage can fire either way. We include gravity and the coast after cutoff, and ignore drag. The real rocket turns toward orbit.",
   },
   eagle: {
     title: "LM · Lunar module",

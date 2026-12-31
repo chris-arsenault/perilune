@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 340">
+  <g font-family="system-ui,sans-serif" fill="#e9f6ff">
+    <text x="14" y="34" id="targetHeight" font-size="20" font-weight="600"/>
+    <g data-concept="equation" id="why" aria-label="How the flight comparison works">
+      <rect x="242" y="5" width="110" height="44" rx="5" fill="transparent"/>
+      <text x="344" y="33" font-size="14" fill="#8de8f5" text-anchor="end" text-decoration="underline">How it works</text>
+    </g>
+    <g font-size="17">
+      <text x="14" y="86">Stage attached</text>
+      <text x="346" y="86" id="attachedFuel" font-weight="600" text-anchor="end"/>
+      <rect x="14" y="99" width="332" height="22" rx="3" fill="#203a51"/>
+      <rect x="14" y="99" id="attachedBar" height="22" rx="3" fill="#ffc17d"/>
+      <text x="14" y="157">Stage dropped</text>
+      <text x="346" y="157" id="droppedFuel" font-weight="600" text-anchor="end"/>
+      <rect x="14" y="170" width="332" height="22" rx="3" fill="#203a51"/>
+      <rect x="14" y="170" id="droppedBar" height="22" rx="3" fill="#7ce5d0"/>
+    </g>
+    <g font-size="13" fill="#a2bacc">
+      <text x="14" y="216">0</text>
+      <text x="346" y="216" id="capacity" text-anchor="end"/>
+    </g>
+    <path d="M14 260H346" stroke="#55748d"/>
+    <g text-anchor="middle">
+      <text x="180" y="298" id="fuelSaved" fill="#7ce5d0" font-size="24" font-weight="600"/>
+      <text x="180" y="323" id="cutoff" fill="#bfd4e4" font-size="16"/>
+    </g>
+  </g>
+</svg>

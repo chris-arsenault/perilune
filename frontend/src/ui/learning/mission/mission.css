@@ -73,8 +73,27 @@
   color: #75d9e9;
   text-transform: uppercase;
 }
+.mission-header .wb-title,
+.mission-guide .volvelle-figure__title,
+.mission-guide .volvelle-panel__title,
+.mission-guide .volvelle-concept-popover__title,
+.mission-guide [data-volvelle-raw-id="event"] {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-kerning: normal;
+  font-synthesis: none;
+  letter-spacing: normal;
+  line-height: 1.18;
+}
+.mission-header .wb-title {
+  font-size: 20px;
+}
 .mission-guide .volvelle-figure__title {
-  font: 650 clamp(22px, 2cqw, 32px)/1.16 var(--font-sans);
+  font-size: clamp(22px, 2cqw, 32px);
+  text-wrap: balance;
+}
+.mission-guide .volvelle-panel__title {
+  font-size: clamp(14px, 1.5cqw, 17px);
 }
 .mission-guide .volvelle-caption {
   max-width: 92ch;

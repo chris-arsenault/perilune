@@ -89,7 +89,7 @@ export function createExperiments(figure: VolvelleFigure, setLead: (degrees: num
     "At lunar distance",
     360,
     240,
-    "Separation after 3 days",
+    "Gap after 3 days",
     `
  <text x="180" y="47" font-size="24" text-anchor="middle" id="miss"/>
  <path d="M24 123H336" stroke="#6686a4"/>

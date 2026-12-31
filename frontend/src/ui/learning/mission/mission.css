@@ -8,8 +8,29 @@
 }
 .mission-header {
   background: var(--bg-panel-solid);
-  justify-content: space-between;
-  padding: 7px 16px;
+  border-bottom: 1px solid #21394b;
+  padding: 4px 3%;
+}
+.mission-header .wb-module-select {
+  width: auto;
+  color: #c2d8e7;
+  font: 500 14px var(--font-sans);
+  letter-spacing: normal;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.mission-header .wb-module-select:focus-visible {
+  outline: 1px solid var(--accent-cyan);
+  outline-offset: -3px;
+}
+.mission-header .wb-module-select:hover {
+  color: var(--accent-cyan);
+  background: var(--bg-well);
+}
+.mission-header .obs-btn {
+  margin-left: auto;
 }
 .mission-guide {
   min-height: 0;
@@ -20,10 +41,7 @@
   container-type: inline-size;
 }
 .mission-guide .volvelle-nav {
-  padding: 5px var(--gutter);
-  margin-inline: calc(-1 * var(--gutter));
-  border-bottom: 1px solid #294256;
-  background: #0c1e2c;
+  justify-content: center;
   flex-wrap: nowrap;
 }
 .mission-guide .volvelle-nav button,
@@ -39,8 +57,20 @@
 }
 .mission-guide .volvelle-nav select {
   min-width: 0;
-  flex: 1;
+  flex: 0 1 240px;
+  text-align: center;
+  background: transparent;
+  border-color: transparent;
   text-overflow: ellipsis;
+}
+.mission-guide .volvelle-nav select:hover {
+  border-color: #345064;
+}
+.mission-guide .volvelle-nav option {
+  background: var(--bg-panel-solid);
+}
+.mission-guide .volvelle-nav button {
+  flex: 0 0 120px;
 }
 .mission-guide .volvelle-nav button:last-child {
   background: #81e8f4;
@@ -63,15 +93,9 @@
   --volvelle-muted: #b5cddc;
   --volvelle-accent: #85e9f6;
   border: 0;
-  padding: 0 var(--gutter) 12px;
+  padding: 16px var(--gutter) 12px;
   gap: 10px;
   font-family: var(--font-sans);
-}
-.mission-guide .volvelle-figure__eyebrow {
-  font: 600 12px var(--font-sans);
-  letter-spacing: 0.16em;
-  color: #75d9e9;
-  text-transform: uppercase;
 }
 .mission-header .wb-title,
 .mission-guide .volvelle-figure__title,
@@ -86,19 +110,25 @@
   line-height: 1.18;
 }
 .mission-header .wb-title {
-  font-size: 20px;
+  font-size: 18px;
+  color: #9bb9cb;
 }
 .mission-guide .volvelle-figure__title {
-  font-size: clamp(22px, 2cqw, 32px);
+  font-size: clamp(22px, 2.25cqw, 34px);
+  text-align: center;
   text-wrap: balance;
 }
 .mission-guide .volvelle-panel__title {
   font-size: clamp(14px, 1.5cqw, 17px);
 }
 .mission-guide .volvelle-caption {
-  max-width: 92ch;
-  font-size: 16px;
+  max-width: 120ch;
+  justify-self: center;
+  text-align: center;
+  font-size: clamp(15px, 1.1cqw, 17px);
   line-height: 1.4;
+  color: #bdd2e1;
+  text-wrap: balance;
 }
 .mission-guide .volvelle-panel {
   border-radius: 3px;
@@ -192,6 +222,7 @@
   }
   .mission-guide .volvelle-nav button,
   .mission-guide .volvelle-nav select {
+    flex-basis: auto;
     padding: 0 8px;
     font-size: 13px;
   }

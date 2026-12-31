@@ -13,11 +13,10 @@ export function mountMission(container: HTMLElement, onChapter: (id: string) => 
   let followChapters = false;
   const figure = new VolvelleFigure(container, {
     id: "apollo-flight",
-    eyebrow: "Apollo 11  /  Flight guide",
     scenes: chapters,
     activeSceneId: chapter.id,
     concepts,
-    presentation: "briefing",
+    presentation: "lesson",
     stageLayout: "primary-aside",
     fit: "contain",
     onSceneChange(id) {

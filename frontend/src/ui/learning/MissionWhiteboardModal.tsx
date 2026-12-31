@@ -128,6 +128,25 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
 
   const [labOpen, setLabOpen] = useState(false);
   const [mobilePane, setMobilePane] = useState<"BOARD" | "LAB">("BOARD");
+  const lessonSelect = (
+    <select
+      className="wb-module-select"
+      aria-label="Choose lesson"
+      value={activeModule.id}
+      onChange={(e) => setActiveModuleId(e.target.value as WhiteboardModuleId)}
+      data-testid="wb-module-select"
+    >
+      {WHITEBOARD_MODULES.map((mod) => {
+        const isRecommended = mod.id === recommendedModuleId;
+        return (
+          <option key={mod.id} value={mod.id}>
+            {mod.numberLabel} {phone ? mod.title.toUpperCase() : mod.title}
+            {isRecommended ? " · LIVE NOW" : ""}
+          </option>
+        );
+      })}
+    </select>
+  );
   const modules = (
     <>
       {/* Multi-Module Learning Studio Switcher */}
@@ -167,23 +186,7 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
         </nav>
       ) : (
         <div className="wb-module-bar wb-module-bar--phone" data-testid="wb-module-bar">
-          <select
-            className="wb-module-select"
-            aria-label="Learning whiteboard module"
-            value={activeModule.id}
-            onChange={(e) => setActiveModuleId(e.target.value as WhiteboardModuleId)}
-            data-testid="wb-module-select"
-          >
-            {WHITEBOARD_MODULES.map((mod) => {
-              const isRecommended = mod.id === recommendedModuleId;
-              return (
-                <option key={mod.id} value={mod.id}>
-                  {mod.numberLabel} {mod.title.toUpperCase()}
-                  {isRecommended ? " · LIVE NOW" : ""}
-                </option>
-              );
-            })}
-          </select>
+          {lessonSelect}
         </div>
       )}
     </>
@@ -198,14 +201,15 @@ export function MissionWhiteboardModal({ snapshot, phone, onClose }: MissionWhit
       {activeModule.id === "mission" ? (
         <>
           <header className="mission-header">
-            <h1 className="wb-title" id="whiteboard-title">
-              {activeModule.fullTitle}
+            <h1 className="wb-title" id="whiteboard-title" aria-label={activeModule.fullTitle}>
+              {phone ? activeModule.fullTitle : "Apollo 11"}
             </h1>
+            {!phone && lessonSelect}
             <button type="button" className="obs-btn" onClick={onClose} data-testid="wb-close">
               CLOSE
             </button>
           </header>
-          {modules}
+          {phone && modules}
           <MissionPlate snapshot={committedSnapshot} />
         </>
       ) : (

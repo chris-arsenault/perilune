@@ -165,7 +165,8 @@ describe("MissionWhiteboardModal", () => {
     const item = (id: string) => container.querySelector(`[data-volvelle-raw-id="${id}"]`);
     expect(container.querySelectorAll(".volvelle-figure")).toHaveLength(1);
     const figure = container.querySelector<HTMLElement>(".volvelle-figure")!;
-    expect(figure.dataset.volvellePresentation).toBe("briefing");
+    expect(figure.dataset.volvellePresentation).toBe("lesson");
+    expect(figure.querySelector<HTMLElement>(".volvelle-figure__eyebrow")?.hidden).toBe(true);
     expect(figure.dataset.volvelleFit).toBe("contain");
     expect(
       figure.querySelector(".volvelle-figure__grid")?.getAttribute("data-volvelle-stage-layout")
@@ -477,7 +478,7 @@ describe("LEARN entry point wiring", () => {
 });
 
 describe("Multi-Module Learning Studio Integration", () => {
-  it("switches across all 4 modules via desktop tabs with distinct sources, live patches, and clean state resets", () => {
+  it("switches across all 4 modules via the lesson selector and desktop tabs with distinct sources, live patches, and clean state resets", () => {
     act(() => {
       root.render(
         <MissionWhiteboardModal snapshot={descentSnapshot} phone={false} onClose={vi.fn()} />
@@ -488,12 +489,15 @@ describe("Multi-Module Learning Studio Integration", () => {
     expect(WHITEBOARD_MODULES).toHaveLength(4);
     expect(container.querySelector(".mission-guide")).not.toBeNull();
     expect(container.querySelector(".mission-live")).not.toBeNull();
-    expect(get("wb-module-tab-mission").getAttribute("aria-selected")).toBe("true");
-    expect(find("wb-module-live-agc")).not.toBeNull();
-    expect(find("wb-module-live-mission")).toBeNull();
+    const lessons = get("wb-module-select") as HTMLSelectElement;
+    expect(lessons.value).toBe("mission");
+    expect(lessons.options).toHaveLength(4);
+    expect(lessons.options[1].textContent).toContain("LIVE NOW");
+    expect(lessons.options[0].textContent).not.toContain("LIVE NOW");
+    expect(find("wb-module-bar")).toBeNull();
 
     // Switch to Module 02 (AGC & Info Flow)
-    act(() => get("wb-module-tab-agc").click());
+    setSelectValue(lessons, "agc");
     expect(get("wb-module-tab-agc").getAttribute("aria-selected")).toBe("true");
     expect(latestViewerProps?.source).toBe(APOLLO11_AGC_WHITEBOARD_SOURCE);
     expect(latestViewerProps?.patches?.agc_live_banner).toBeDefined();

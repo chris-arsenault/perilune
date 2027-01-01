@@ -38,14 +38,18 @@ import {
 import { mountLesson, type Chapter, type Edit } from "./lesson";
 
 const steps = [
-  ["Depart the Moon", "Fire the service engine", "The burn puts Columbia on a path back to Earth."],
+  [
+    "Depart the Moon",
+    "Fire the service module’s engine",
+    "The burn puts Columbia on a path back to Earth.",
+  ],
   ["Coast home", "Trim the approach", "A small correction here changes the angle at entry."],
   ["Separate", "Discard the service module", "The command module now has its heat shield exposed."],
   ["Enter", "Turn the heat shield forward", "Air begins to slow the capsule at about 122 km."],
 ];
 // The two plots share one inspection position as a percentage of downrange.
 const controls = {
-  cursor: { label: "Through the flight path", min: 0, max: 100, step: 0.1, unit: "%" },
+  cursor: { label: "Position along path", min: 0, max: 100, step: 0.1, unit: "%" },
   step: { label: "Return flight", min: 0, max: 3, step: 1, format: (i: number) => steps[i][0] },
   gamma: {
     label: "Entry angle below horizontal",
@@ -90,7 +94,7 @@ const chapters: Chapter<Key>[] = [
     title: "Coming home",
     heading: "What protects the crew on the way in?",
     caption:
-      "Columbia needs the service module’s engine to leave the Moon. It needs the heat shield hidden underneath to come home. Select the Moon, either part of Columbia or Earth to step through the handoff.",
+      "Columbia needs the service module’s engine to leave the Moon, and the heat shield hidden underneath to come home. Select the Moon, either part of Columbia, or Earth to step through the handoff.",
     presets: { Depart: { step: 0 }, Separate: { step: 2 }, Enter: { step: 3 } },
     panels: ["home", "shield"],
     controls: ["step"],
@@ -114,7 +118,7 @@ const chapters: Chapter<Key>[] = [
     title: "Heat shield",
     heading: "Why is a Moon return so much hotter?",
     caption:
-      "Going 41% faster nearly doubles the energy that the air must absorb. Compare Low orbit and Moon return, then select each heat shield. Why does the peak heating rate change even more than the energy?",
+      "Going 41% faster nearly doubles the energy the air must absorb. Compare Low orbit and Moon return, then select either capsule to see why peak heating rises even faster than total energy.",
     presets: {
       "Low orbit": lowOrbit,
       "In between": { ...nominalEntry, speed: 9.4 },
@@ -126,7 +130,7 @@ const chapters: Chapter<Key>[] = [
   {
     id: "bank",
     title: "Steering with lift",
-    heading: "Can rolling the capsule move splashdown?",
+    heading: "Steering splashdown with lift",
     caption:
       "Drag the lift arrow from up to down. Upward lift keeps Columbia in thin air longer. Downward lift sends it into denser air sooner. Select the gold dot inside the capsule to see where lift comes from.",
     presets: { "Lift up": { bank: 0 }, Sideways: { bank: 90 }, "Lift down": { bank: 180 } },
@@ -138,7 +142,7 @@ const chapters: Chapter<Key>[] = [
     title: "Radio blackout",
     heading: "When does Houston lose the signal?",
     caption:
-      "Hot gas around Columbia can block the radio. Drag the dot along the curve. Watch the link drop on orange stretches and return as heating falls. Change the entry angle to see how long the crew flies alone.",
+      "Hot gas around Columbia blocks radio signals. Drag the dot along the curve to watch the link drop on orange stretches and return as heating falls, then change the entry angle to see how long the crew flies alone.",
     presets: {
       "Low orbit": lowOrbit,
       "Moon return": nominalEntry,
@@ -150,7 +154,7 @@ const chapters: Chapter<Key>[] = [
   {
     id: "chutes",
     title: "Splashdown",
-    heading: "Why open two sets of parachutes?",
+    heading: "Two sets of parachutes",
     caption:
       "Drag the altitude marker down toward the Pacific. Small drogues steady the capsule before the much larger mains open. Select a canopy or an altitude mark to see why the sequence matters.",
     presets: { Drogues: { altitude: 6000 }, Mains: { altitude: 2500 }, Splash: { altitude: 0 } },
@@ -162,7 +166,7 @@ const concepts = {
   depart: explain(
     "How Columbia leaves lunar orbit",
     "The engine fires in the direction of travel. The extra speed opens the orbit into a departure path that leads back to Earth.",
-    "The crew still needs the service module for the burn, electrical power and life support."
+    "The crew still needs the service module for the burn, electrical power, and life support."
   ),
   service: explain(
     "Why discard a working engine?",
@@ -171,12 +175,12 @@ const concepts = {
   ),
   cabin: explain(
     "Where the astronauts ride",
-    "All three astronauts return inside the command module. It carries batteries, a guidance computer, small steering jets and parachutes of its own.",
-    "After separation, the capsule can rotate but can no longer make a large correction with the service engine."
+    "All three astronauts return inside the command module, which carries its own batteries, guidance computer, steering jets, and parachutes.",
+    "After separation, the capsule can rotate, but it can no longer make a large course change with the service module’s engine."
   ),
   air: explain(
     "The edge of the atmosphere",
-    "The entry calculation starts about 122 km above Earth. Air is very thin there, yet at nearly 11 km/s Columbia can travel the length of a city in a second.",
+    "The entry calculation starts about 122 km above Earth. Air is thin there, yet at nearly 11 km/s Columbia crosses the length of a city every second.",
     "The important choice is how fast the path takes the crew into denser air."
   ),
   entry: explain(
@@ -193,12 +197,12 @@ const concepts = {
   overload: explain(
     "Why a steep dive hurts",
     "Columbia reaches dense air while it is still moving fast. It must lose much of its speed in a short time, so deceleration rises sharply.",
-    "The model flags a peak above 12 g even if the trajectory ends in the ocean."
+    "Peaks above 12 g are flagged as an overload even if the capsule still reaches the ocean."
   ),
   capture: explain(
     "Slowing enough to stay",
     "Drag has taken enough energy out of the flight for the capsule to descend. A shallow upward arc can spread the slowing over more distance.",
-    "Capture alone does not tell the crew how close they will land to the recovery ship. Try changing bank on the steering slide."
+    "Capture alone does not tell the crew how close they will splash down to the recovery ship; try changing bank on the Steering with lift slide."
   ),
   altitude: explain(
     "Where the air starts to bite",
@@ -212,8 +216,8 @@ const concepts = {
   ),
   force: explain(
     "What one g means",
-    "One g is the acceleration of gravity near Earth’s surface. A reading of five g means a seat must push on its occupant with roughly five times their usual weight.",
-    "The reading here is the aerodynamic load at the dot. The crew can feel very little at first despite moving extremely fast."
+    "One g is Earth’s surface gravity. At five g, the seat pushes an astronaut with five times their normal weight.",
+    "The reading here is the aerodynamic load at the dot; the crew feels very little at first despite moving extremely fast."
   ),
   maximum: explain(
     "The hardest instant of the trip",
@@ -231,9 +235,9 @@ const concepts = {
     "At equal density, convective heating rises roughly as speed cubed. The two flights can also reach peak heating in different densities."
   ),
   ablation: explain(
-    "AVCOAT · spend material to keep cool",
-    "The outer material heats, chars and releases gas. Chemical changes absorb energy, and the escaping material carries some of that energy away.",
-    "The colored layer illustrates peak heat flow. Its size represents neither remaining shield thickness nor cabin temperature."
+    "AVCOAT · char away to shed heat",
+    "The outer material heats, chars, and releases gas, absorbing energy and carrying heat away from the hull.",
+    "The colored layer illustrates peak heat flow; it does not show shield thickness or cabin temperature."
   ),
   offset: explain(
     "The capsule’s off-center mass",
@@ -257,93 +261,93 @@ const concepts = {
   ),
   ionized: explain(
     "Why the link drops",
-    "At high speeds the shock layer gets hot enough to separate electrons from atoms. The resulting plasma can interfere with a radio signal.",
-    "The orange segment uses a heating threshold as a proxy. Watch the model’s radio change as the dot crosses it."
+    "At high speeds the shock layer gets hot enough to strip electrons from air molecules, and the resulting plasma blocks radio signals.",
+    "Orange marks where heating crosses the blackout threshold; watch the radio readout flip as the dot enters it."
   ),
   peakHeat: explain(
     "When heating reaches its peak",
     "At first, increasing density makes the heating rate rise. Later the capsule loses enough speed for the rate to drop even as the air gets thicker.",
-    "The hottest part of the shield can lag behind the peak in heat flow. It takes time for a material to warm up."
+    "The hottest part of the shield can lag behind the peak in heat flow, because it takes time for material to warm up."
   ),
   threshold: explain(
-    "The model’s radio threshold",
-    "The experiment counts every second at or above 15 W/cm² as a lost link. The dashed line marks that threshold.",
-    "A lifting entry can move in and out of the hot layer. The total includes every interval, even when there is a gap between them."
+    "The blackout threshold",
+    "Every second at or above 15 W/cm² counts as a lost link, marked by the dashed line.",
+    "A lifting entry can move in and out of the hot layer, and the total counts every interval even if there is a gap between them."
   ),
   onboard: explain(
-    "Who flies during blackout?",
-    "Houston cannot supply fresh instructions during a radio outage. The guidance computer continues to read inertial measurements and command the roll jets.",
-    "The live radio line follows your mission. Moving the plot dot only samples the experiment."
+    "Flying through blackout",
+    "Houston cannot send fresh instructions during a radio outage, so the guidance computer keeps reading inertial instruments and firing the roll jets.",
+    "The live radio line follows your mission; moving the plot dot only samples the experiment."
   ),
   freefall: explain(
     "Before parachute deployment",
-    "The capsule has slowed dramatically but is still descending too fast for the large parachutes. Opening them now would load the lines too suddenly.",
+    "The capsule has slowed dramatically, but it is still descending too fast for the large parachutes. Opening them now would overload the lines.",
     "The crew needs the capsule steady and the speed low before the main canopies take the load."
   ),
   drogues: explain(
     "Two small canopies first",
     "The drogues stabilize the capsule and slow its tumble. With less area than the mains, they can be opened at a higher speed.",
-    "At about 7,315 m the job is stability. It is still too soon to put the whole load on the mains."
+    "At 7,315 m (24,000 ft) the job is stability; it is still too soon to put the whole load on the mains."
   ),
   mains: explain(
     "Three mains carry the weight",
-    "The drogues give way to three large parachutes. Their canopies open in stages, so the force on the suspension lines builds gradually.",
-    "The mains present far more area to the air. This allows a much lower descent speed before water contact."
+    "The drogues give way to three large parachutes that open in stages so the force on the suspension lines builds gradually.",
+    "The main canopies catch far more air, slowing Columbia gently for splashdown."
   ),
   deployment: explain(
-    "Which parachutes are open?",
-    "This row follows the flight in progress. It shows when the actual simulation releases the drogues and opens the mains.",
-    "Move the altitude marker to rehearse the sequence. The live deployment reading stays tied to Columbia."
+    "Which parachutes are open",
+    "This row follows the flight in progress, showing when the simulation releases the drogues and opens the mains.",
+    "Move the altitude marker to rehearse the sequence; the live deployment reading stays tied to Columbia."
   ),
   splash: explain(
     "Once Columbia is in the water",
-    "The crew releases the main parachutes after splashdown so wind cannot pull the capsule across the ocean. Recovery forces then reach the crew.",
-    "The altitude experiment shows the sequence. When the live mission reaches the Pacific, the recovery panel reports the actual contact speed."
+    "The crew releases the main parachutes after splashdown so wind cannot pull the capsule across the ocean, and recovery forces pick up the crew.",
+    "Move the altitude marker to rehearse the sequence; when the live flight reaches the Pacific, the recovery panel reports its actual splashdown speed."
   ),
 
   shield: {
     title: "Heat shield first",
     summary:
-      "The command module’s broad, blunt base pushes a shock wave ahead of the spacecraft. Much of the energy goes into the air. The AVCOAT shield chars and loses material, carrying heat away from the cabin.",
+      "The command module’s broad, blunt base pushes a shock wave ahead of the spacecraft so much of the energy goes into the air, while the AVCOAT shield chars away to carry heat from the cabin.",
     keyTakeaway:
-      "The service module covers this base until the crew discards it. Small jets on the capsule can still control its attitude.",
+      "The service module covers this base until the crew discards it; small jets on the capsule still steer which way it points.",
   },
   corridor: {
     title: "The entry corridor",
     summary:
-      "The reference angles are −5.3° to −7.7°, a span of 2.4°. The useful range changes with speed and bank. The plot integrates drag, lift and Earth’s gravity starting at 121.92 km.",
+      "The reference corridor spans −5.3° to −7.7° (2.4° wide), shifting with speed and bank. The plot integrates drag, lift, and Earth’s gravity starting at 121.92 km.",
     keyTakeaway:
-      "The teaching model flags a skip back out of the atmosphere or a peak above 12 g. Constant bank is a simplification. Actual guidance can change it during entry.",
+      "A skip out of the atmosphere or a peak above 12 g fails the corridor. Bank stays constant here, whereas flight guidance adjusts it during entry.",
   },
   heat: {
     title: "Energy and heating rate",
     summary:
-      "Kinetic energy per kilogram rises with the square of speed. At the same air density and nose radius, the Sutton–Graves estimate for the heating rate rises with the cube of speed.",
+      "Kinetic energy per kilogram rises with the square of speed, while convective heating rate at the same air density rises with the cube of speed.",
     formula: "E/m=v^2/2,\\qquad \\dot q \\propto \\sqrt{\\rho/R_n}\\,v^3",
     keyTakeaway:
-      "The two trajectories meet different densities at their heating peaks, so the peaks need not follow a simple cube ratio.",
+      "The two trajectories meet different air densities at their heating peaks, so the peaks need not follow a simple cube ratio.",
   },
   roll: {
     title: "Flying without wings",
     summary:
-      "An offset center of mass makes the capsule trim at about 22°. That produces lift roughly 30% as strong as drag in hypersonic flight. Roll jets turn the lift vector.",
+      "An offset center of mass makes the capsule tilt at about 22°, producing lift roughly 30% as strong as drag in hypersonic flight. Roll jets turn that lift vector.",
     formula: "L_{vertical} = L\\cos(\\phi)",
     keyTakeaway:
-      "At 90° all lift is sideways. The planar model keeps only vertical lift and compares downrange with a nominal return. It cannot predict crossrange.",
+      "At 90° all lift is sideways. This planar calculation tracks vertical lift and downrange distance, not sideways crossrange.",
   },
   plasma: {
     title: "Estimating radio loss",
     summary:
-      "Electrons in the hot shock layer can block S-band radio. The lesson uses heating above 15 W/cm² as a proxy for blackout. It adds up the time spent above that threshold, including separate intervals.",
+      "Electrons in the hot shock layer block S-band radio. Here, heating above 15 W/cm² serves as a blackout threshold, totaling every interval spent above it.",
     keyTakeaway:
-      "A real link also depends on plasma density, frequency and antenna orientation. The onboard computer can guide the capsule through a loss of contact.",
+      "Real signal loss also depends on plasma density, frequency, and antenna angle. The onboard computer guides the capsule through the outage.",
   },
   chutes: {
     title: "Taking the load in stages",
     summary:
-      "At about 24,000 ft two drogue parachutes stabilize the capsule. At 10,000 ft they give way to the main parachutes. The mains open in stages to limit the shock on the lines and crew.",
+      "At 7,315 m (24,000 ft) two drogue parachutes stabilize the capsule, and at 3,048 m (10,000 ft) they give way to three main parachutes that open in stages to limit shock on the lines and crew.",
     keyTakeaway:
-      "The diagram shows deployment milestones on a normal descent. Live flight models gradual inflation and water contact separately.",
+      "The diagram shows standard deployment heights; the live flight models gradual inflation and splashdown separately.",
   },
 };
 function entryConditions({ gamma, bank, speed }: typeof nominalEntry) {
@@ -776,14 +780,14 @@ function setup(f: VolvelleFigure, edit: Edit<Key>) {
       });
       landing(
         [
-          ["Drogues", "24,000 ft"],
-          ["Mains", "10,000 ft"],
+          ["Drogues", "7,315 m (24,000 ft)"],
+          ["Mains", "3,048 m (10,000 ft)"],
           [
             "Live · deploy",
             !r
               ? "—"
               : r.splashedDown
-                ? "Landed"
+                ? "Splashed down"
                 : r.mainChutesDeployed
                   ? "Mains"
                   : r.drogueDeployed

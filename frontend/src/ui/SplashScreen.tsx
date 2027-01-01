@@ -26,15 +26,12 @@ export function SplashScreen({ phone, onClose, onHidePermanently, onTakeTour }: 
           Pacific splashdown by its working guidance computers.
         </p>
         <p>
-          Perilune flies the complete 5-stage unbroken mission with zero resets: Saturn V liftoff,
-          Earth orbit, TLI, docking, three days of cislunar coast, lunar orbit, Eagle undocking
-          &amp; gear deployment, Tranquility Base touchdown, lunar liftoff leaving the Descent Stage
-          behind, coelliptic rendezvous docking with CSM-107 Columbia, far-side TEI, Transearth
-          Coast, Service Module jettison, hypersonic plasma reentry, parachutes, and Pacific Ocean
-          splashdown near USS Hornet. IBM&apos;s Instrument Unit LVDC steers Saturn V boost and
-          S-IVB TLI while an emulated Block II Apollo Guidance Computer monitors, backs up, and
-          takes full primary command from TD&amp;E through landing, lunar orbit docking, and Earth
-          reentry. Jump straight to any milestone checkpoint anytime, or take the controls yourself.
+          Perilune flies the whole mission continuously from Saturn V liftoff and three days of
+          cislunar coast to landing at Tranquility Base, lifting off to dock with Columbia in lunar
+          orbit, and returning through atmospheric entry to splash down near USS Hornet. IBM&apos;s
+          launch computer steers the Saturn V while an emulated Block II Apollo Guidance Computer
+          monitors, backs it up in MANUAL, and takes over once the third stage separates. Jump to
+          any checkpoint at any time, or take the controls yourself.
         </p>
         <ul className="obs-splash-learn">
           <li>

@@ -31,7 +31,7 @@ function telemetry(id: Id, s: ObservatorySnapshot) {
     case "rendezvous":
       return a
         ? [
-            a.docked ? "Docked" : a.radarLocked ? "Radar locked" : "Seeking radar",
+            a.docked ? "Docked" : a.radarLocked ? "Radar locked" : "Radar searching",
             "Range " + (a.csmRangeM / 1000).toFixed(2) + " km",
             "Range rate " + a.csmRangeRateMps.toFixed(1) + " m/s",
             "Elevation " + a.csmElevationDeg.toFixed(1) + "°",

@@ -123,7 +123,7 @@ const chapters: Chapter<Key>[] = [
     title: "Reunion",
     heading: "How does Eagle get back to Columbia?",
     caption:
-      "Columbia is already in orbit. Eagle must catch it, climb and slow to a stop alongside it. Select any gold waypoint to move Eagle there and find out why the crew needs that maneuver.",
+      "Columbia is already in orbit, so Eagle must catch it, climb, and match its speed alongside it. Select any gold waypoint to move Eagle there and see why that maneuver is needed.",
     presets: { Liftoff: { step: 0 }, Intercept: { step: 4 }, Dock: { step: 6 } },
     panels: ["route", "maneuver"],
     controls: ["step"],
@@ -141,7 +141,7 @@ const chapters: Chapter<Key>[] = [
   {
     id: "cue",
     title: "Burn cue",
-    heading: "What does the crew need to see?",
+    heading: "The 26.6° burn cue",
     caption:
       "Choose Too early, then drag the dot on the white sight line up to the green 26.6° target. As Eagle catches up from below, Columbia rises in the window. Select the target to see why the crew burns there.",
     presets: {
@@ -157,7 +157,7 @@ const chapters: Chapter<Key>[] = [
     title: "Waiting time",
     heading: "How long until the burn window opens?",
     caption:
-      "Give Columbia the same head start in both races. Select a bar to learn why the wait changes. Try Passed to see why a negative lead means the crew has missed its chance to climb.",
+      "Give Columbia the same head start at both heights, and select a bar to see why the wait changes. Try Passed to see why a negative lead (Eagle already ahead) means the window has closed.",
     presets: { "Far ahead": { phase: 20 }, "Near cue": { phase: 2 }, Passed: { phase: -5 } },
     panels: ["clock", "rates"],
     controls: ["phase", "height"],
@@ -179,7 +179,7 @@ const chapters: Chapter<Key>[] = [
   {
     id: "gravity",
     title: "Two gravities",
-    heading: "Where does the Moon take over?",
+    heading: "Where lunar gravity takes over",
     caption:
       "Drag the spacecraft across the dashed boundary. Both worlds still pull, but the flight display changes the body it uses to describe an orbit. Select the boundary or a live orbital measurement to learn why.",
     presets: {
@@ -194,23 +194,23 @@ const chapters: Chapter<Key>[] = [
 const concepts = {
   liftoff: explain(
     "P12 · leave the Moon",
-    "Eagle leaves its landing gear, descent engine and empty tanks on the surface. The lighter ascent stage turns sideways as it climbs to build orbital speed.",
-    "Going straight up could reach Columbia’s height but would leave Eagle falling back toward the Moon."
+    "Eagle leaves its landing gear, descent engine, and empty tanks on the surface. The lighter ascent stage turns sideways as it climbs to build orbital speed.",
+    "Going straight up could reach Columbia’s height, but it would leave Eagle falling back toward the Moon."
   ),
   csi: explain(
     "CSI · raise the far end",
     "Coelliptic sequence initiation is a small push along the flight path. It raises the opposite side of Eagle’s orbit while the crew stays below Columbia.",
-    "The crew sets up the next maneuver an orbit segment in advance. A burn has its largest effect far from where it happens."
+    "The crew sets up the next maneuver an orbit segment in advance, since a burn has its largest effect on the far side of the orbit."
   ),
   cdh: explain(
     "CDH · make the gap steady",
-    "The constant differential height maneuver shapes Eagle’s path to run roughly parallel to Columbia’s. That makes the rate of catch-up predictable.",
-    "The nominal height difference is 27.8 km, about 15 nautical miles. Both ships keep moving."
+    "The constant delta height maneuver shapes Eagle’s path to run roughly parallel to Columbia’s, making the catch-up rate predictable.",
+    "The planned height difference is 27.8 km, about 15 nautical miles."
   ),
   coast: explain(
     "Why waiting closes the gap",
-    "Each minute Eagle sweeps through a slightly larger angle around the Moon. The crew watches the line of sight rise as the two ships get closer.",
-    "The next two slides let you compare the lap times and look through Eagle’s window."
+    "Each minute Eagle sweeps through a slightly larger angle around the Moon, so the line of sight rises as the two ships close.",
+    "Lower orbit compares their lap times, and Burn cue shows the view through Eagle’s window."
   ),
   climbBurn: explain(
     "TPI · leave the lower orbit",
@@ -239,7 +239,7 @@ const concepts = {
   ),
   rangeAngle: explain(
     "What the window shows",
-    "Imagine drawing a straight line from Eagle to Columbia. Elevation is the angle up from Eagle’s local horizontal to that line. Radar measures distance along the line.",
+    "Draw a straight line from Eagle to Columbia: elevation is the angle up from Eagle’s local horizontal to that line, and radar measures distance along it.",
     "At the nominal cue, Columbia is about 60 km away even though its orbit is only 27.8 km higher."
   ),
   localLevel: explain(
@@ -249,28 +249,28 @@ const concepts = {
   ),
   target: explain(
     "Why 26.6°?",
-    "At a known height gap this angle picks out the geometry for the planned climb. Earlier, Columbia is too far ahead. Later, Eagle has less room to approach from behind.",
-    "Change the height gap. The target stays at 26.6°, but the lead required to reach it changes."
+    "At a known height gap this angle sets up the climb geometry: earlier Columbia is too far ahead, and later Eagle has less room to approach from behind.",
+    "Change the height gap: the target stays at 26.6°, while the lead angle that produces it changes."
   ),
   lead: explain(
-    "How far ahead is Columbia?",
-    "Imagine looking down at the Moon’s pole. Draw one line from the Moon’s center to each spacecraft. The angle between the lines measures Columbia’s lead.",
-    "As Eagle closes the gap, the lead shrinks. The angle the crew sees through the window grows at the same time."
+    "Columbia’s lead angle",
+    "Looking down at the Moon’s pole, draw one line from the Moon’s center to each spacecraft; the angle between them is Columbia’s lead.",
+    "As Eagle closes the gap, the lead shrinks while the elevation angle in the window grows."
   ),
   gain: explain(
-    "How much ground does Eagle gain?",
-    "In the time it takes Eagle to go around once, Columbia travels a little less than a full circle. The missing angle is the lead Eagle has erased.",
-    "Move Eagle closer to Columbia’s altitude. Their orbital periods become more alike, so Eagle gains less each lap."
+    "Catch-up per orbit",
+    "In the time it takes Eagle to go around once, Columbia travels a little less than a full circle, and that difference is the lead Eagle erases.",
+    "Move Eagle closer to Columbia’s altitude: their orbital periods become more alike, so Eagle gains less each lap."
   ),
   reference: explain(
     "A fixed comparison",
-    "This example keeps Eagle 15 km below Columbia. Only the starting lead changes. The time ends when the line of sight reaches the burn cue.",
+    "This bar holds Eagle 15 km below Columbia as a fixed baseline, timing the coast until the sight line reaches the burn cue.",
     "Set your own height gap to 15 km and the waits become identical."
   ),
   selected: explain(
     "Trading time for propellant",
-    "A larger gap puts Eagle in a shorter, faster orbit. It also lets the crew see the target elevation with more distance still to close.",
-    "The quicker catch-up comes at a price. On the next slide, increase the gap to see how much more braking is needed."
+    "A larger gap puts Eagle in a shorter, faster orbit and lets the crew see the target elevation with more distance left to close.",
+    "The quicker catch-up costs more propellant; in Intercept, raising the height gap increases the braking burn."
   ),
   earthForce: explain(
     "Earth still pulls",
@@ -289,13 +289,13 @@ const concepts = {
   ),
   low: explain(
     "Pe · lowest point",
-    "Periapsis is the low point of the orbit inferred from the current position and velocity. Over the Moon it is called perilune.",
-    "A predicted low point below the surface means the unpowered path intersects the body."
+    "Periapsis is the lowest point of the current orbit (called perilune over the Moon).",
+    "A low point below the surface means the spacecraft will hit the Moon unless an engine fires."
   ),
   shape: explain(
     "Eccentricity · shape",
-    "A circle has eccentricity zero. Larger values below one describe progressively longer ellipses. Above one, a two-body trajectory is open.",
-    "The displayed elements are a snapshot. Thrust or the other body’s gravity can change them."
+    "A circle has eccentricity zero. Values between 0 and 1 are increasingly stretched ellipses; at 1 or above, the path escapes.",
+    "The displayed elements are a snapshot; thrust or the other body’s gravity can change them."
   ),
   duration: explain(
     "Period · one trip around",
@@ -306,43 +306,43 @@ const concepts = {
   burns: {
     title: "Making two paths meet",
     summary:
-      "P12 guides lunar liftoff. Coelliptic sequence initiation (CSI) and constant delta height (CDH) establish a similar orbit below Columbia. The lower path lets Eagle gain on the target.",
+      "P12 guides lunar liftoff, while coelliptic sequence initiation (CSI) and constant delta height (CDH) establish a matching orbit below Columbia so Eagle can catch up.",
     keyTakeaway:
-      "The ascent engine gets Eagle into orbit. Small reaction control jets handle the approach and docking.",
+      "The ascent engine puts Eagle into orbit, and small reaction control jets handle the approach and docking.",
   },
   period: {
     title: "Shorter and faster",
     summary:
-      "The Moon pulls more strongly at smaller radius. To stay in a circular orbit closer to the Moon, a spacecraft needs more speed. Radius is measured from the Moon’s center.",
+      "The Moon pulls more strongly at smaller radius, so a circular orbit closer to the Moon requires higher speed. Radius is measured from the Moon’s center.",
     formula: "v=\\sqrt{\\mu/r},\\qquad T=2\\pi\\sqrt{r^3/\\mu}",
   },
   cue: {
-    title: "Two angles, two viewpoints",
+    title: "Lead angle and elevation",
     summary:
-      "Lead is an angle at the Moon’s center. Elevation is what the crew measures from Eagle’s local horizontal. Radar gives the slant range between the ships.",
+      "Lead is the angle at the Moon’s center, while elevation is what the crew measures from Eagle’s local horizontal; radar gives the slant range between the ships.",
     keyTakeaway:
-      "This model accepts a sight line within 1.5° of the target, with Columbia ahead and visible. The slider zooms in on the last six degrees of lead.",
+      "The window accepts a sight line within 1.5° of target while Columbia is ahead and visible; the slider zooms in on the last six degrees of lead.",
   },
   wait: {
     title: "Time to the optical cue",
     summary:
-      "In circular orbits, subtract Columbia’s angular speed from Eagle’s. Divide the angle left to gain by that rate. Once Eagle passes the window the crew would need a new plan.",
+      "In circular orbits, subtract Columbia’s angular speed from Eagle’s and divide the remaining lead by that difference. Once Eagle passes the window, the crew needs a new plan.",
     formula: "t=\\frac{\\phi-\\phi_{cue}}{\\omega_E-\\omega_C}",
   },
   transfer: {
     title: "Aim ahead, then brake",
     summary:
-      "P34 computes terminal phase initiation (TPI). P41 directs the jets and P35 helps correct the approach. The crew manages final braking (TPF).",
+      "P34 computes terminal phase initiation (TPI), P41 fires the jets, P35 trims the approach, and the crew flies final braking (TPF).",
     keyTakeaway:
-      "The model estimates two impulses over 130° using linearized relative motion. It leaves out midcourse corrections and the final docking pulses. The drawing exaggerates the height gap.",
+      "Delta-v is estimated as two impulses over 130° using a simplified relative-motion model (excluding midcourse trims and docking pulses), with the height gap exaggerated in the drawing.",
   },
   gravity: {
     title: "A change of reference",
     summary:
-      "Both bodies pull on the spacecraft throughout the flight. At the lunar sphere of influence the display starts measuring the orbit relative to the Moon.",
+      "Both bodies pull on the spacecraft throughout the flight. At the lunar sphere of influence, the display switches to measuring the orbit relative to the Moon.",
     formula: "a=\\mu/r^2",
     keyTakeaway:
-      "Move the probe until the two accelerations match. The balance point and the boundary fall in different places.",
+      "Move the spacecraft until the two accelerations match to see that the balance point and the boundary sit in different places.",
   },
 };
 function stepFor(s: ObservatorySnapshot) {
@@ -582,7 +582,7 @@ function setup(f: VolvelleFigure, edit: Edit<Key>) {
     xDomain: [xAt(controls.distance.max), xAt(controls.distance.min)],
     xStep: 0.1,
     lockY: true,
-    label: "Move between the Earth and Moon",
+    label: "Move between Earth and the Moon",
     onChange: ({ x }) =>
       edit({
         distance: Math.max(

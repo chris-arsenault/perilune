@@ -74,11 +74,11 @@ const stages = [
     "Columbia’s AGC",
     "Roll jets",
     "Aim the lift",
-    "Bank steers the falling capsule.",
+    "Banking steers the falling capsule.",
   ],
 ];
 const controls = {
-  leg: { label: "Stage of flight", min: 0, max: 3, step: 1, format: (i: number) => stages[i][0] },
+  leg: { label: "Phase of flight", min: 0, max: 3, step: 1, format: (i: number) => stages[i][0] },
   distance: { label: "Radio path length", min: 0, max: distance, step: 100, unit: "km" },
   word: { label: "Number to store", min: -127, max: 127, step: 1 },
   radar: {
@@ -114,7 +114,7 @@ const chapters: Chapter<Key>[] = [
     title: "Control loop",
     heading: "Which computer steers the spacecraft?",
     caption:
-      "The rocket has its own computer. Eagle and Columbia each carry an Apollo Guidance Computer (AGC). Choose a flight stage, then select Measure, Decide or Act to trace one steering correction.",
+      "The rocket has its own computer. Eagle and Columbia each carry an Apollo Guidance Computer (AGC). Choose a flight phase, then select Measure, Decide, or Act to trace one steering correction.",
     presets: { Launch: { leg: 0 }, Landing: { leg: 2 }, Return: { leg: 3 } },
     panels: ["loop", "orders"],
     controls: ["leg"],
@@ -136,7 +136,7 @@ const chapters: Chapter<Key>[] = [
   {
     id: "memory",
     title: "Inside the AGC",
-    heading: "How does the AGC store a negative number?",
+    heading: "Storing negative numbers in 15 bits",
     caption:
       "The AGC stores a negative number by flipping all 15 bits, including the sign. Compare +42 and −42. Select a group of bits to see how the crew reads it, or a live register to learn its job.",
     presets: { "+42": { word: 42 }, Zero: { word: 0 }, "−42": { word: -42 } },
@@ -162,7 +162,7 @@ const chapters: Chapter<Key>[] = [
     title: "Priority restart",
     heading: "What keeps running after an alarm?",
     caption:
-      "The computer can postpone a display update, but Eagle still needs steering. Select a job to see what would happen without it. Try Overload, then No margin to see when a restart stops helping.",
+      "The computer can postpone a display update, while Eagle still needs steering. Select a job to see what would happen without it, then try Overload and No margin to see when a restart stops helping.",
     presets: {
       Normal: workload(AGC_EXEC_PRESET_NOMINAL_P63),
       Overload: overload,
@@ -174,7 +174,7 @@ const chapters: Chapter<Key>[] = [
   {
     id: "steer",
     title: "Steering jets",
-    heading: "When should the autopilot fire a jet?",
+    heading: "When the autopilot fires a jet",
     caption:
       "Drag the dot left or right to change the pointing error, up or down to change how fast Eagle turns. Inside the green band the jets stay off. Compare the same motion during powered flight and a coast.",
     presets: {
@@ -209,13 +209,13 @@ const concepts = {
   ),
   guidanceComputer: explain(
     "What Eagle decides",
-    "During braking, guidance compares Eagle’s estimated position and velocity with the state needed for landing. It calculates how hard to fire and where to point the engine.",
+    "During braking, guidance compares Eagle’s estimated position and velocity with the path needed for landing, then calculates how hard to fire and where to point the engine.",
     "A difference in horizontal speed changes how much thrust must go toward braking instead of supporting Eagle against gravity."
   ),
   entryComputer: explain(
     "Steering after the engine is gone",
-    "Columbia’s computer estimates how far the capsule will travel as drag slows it down. It can command a roll to change how much lift points up.",
-    "Try the bank experiment in Reentry Corridor to see how that changes splashdown."
+    "Columbia’s computer estimates how far the capsule will travel as drag slows it down and commands a roll to change how much lift points up.",
+    "Try the bank experiment in Reentry Corridor to see how rolling shifts splashdown."
   ),
   gimbals: explain(
     "Steering a rocket under power",
@@ -224,48 +224,48 @@ const concepts = {
   ),
   departureEngine: explain(
     "A second start in Earth orbit",
-    "The S-IVB stage first helps finish the climb into orbit. It restarts to raise the far end of the orbit to the Moon’s distance.",
-    "The cutoff time matters. A small speed error can become a large miss after several days."
+    "The S-IVB stage first finishes the climb into orbit, then restarts to raise the far end of the orbit to the Moon’s distance.",
+    "Cutoff timing matters: a small speed error becomes a large miss after several days."
   ),
   throttle: explain(
-    "One engine, two jobs",
+    "Aiming and throttling the descent engine",
     "Eagle tilts the descent engine’s thrust to cancel horizontal speed. As it slows, more thrust points down toward the Moon.",
-    "Throttle controls thrust magnitude. Attitude controls the direction of the push."
+    "Throttle sets how hard the engine pushes; attitude sets which way."
   ),
   rollJets: explain(
     "How small jets steer a heavy capsule",
     "Pairs of jets apply a turning force to the capsule. Rolling the capsule rotates its aerodynamic lift, which changes the flight path.",
-    "The jets turn Columbia. Drag does most of the slowing."
+    "The jets turn Columbia, while aerodynamic drag does most of the slowing."
   ),
   program: explain(
     "Program · the current task",
-    "The program number tells the crew which major guidance routine is active. P11 monitors ascent. P63 guides the first part of lunar descent.",
-    "These green digits belong to the running flight. Changing the lesson’s stage leaves them alone."
+    "The program number tells the crew which major guidance routine is active, such as P11 for launch monitoring or P63 for braking.",
+    "These green digits follow the running flight; changing the lesson’s phase leaves them alone."
   ),
   verb: explain(
     "Verb · what to do",
     "The crew requests an operation with a two-digit verb. For example, Verb 06 asks the computer to display decimal data.",
-    "A verb is only half of a request. The noun supplies the subject."
+    "A verb is only half of a request; the noun supplies the subject."
   ),
   noun: explain(
     "Noun · which data",
-    "A noun identifies a particular set of quantities. The same display command can ask for different information by changing the noun.",
+    "A noun picks a specific set of numbers, so the same display command can show different data by changing the noun.",
     "The noun also determines what units and scale to use when reading the registers."
   ),
   display: explain(
     "Reading the three windows",
-    "R1, R2 and R3 show signed digits on the crew’s display and keyboard, called the DSKY. Their meaning depends on the selected noun.",
-    "The crew sees formatted data here. The next slides show the words used inside the computer."
+    "R1, R2, and R3 show signed digits on the crew’s display and keyboard (the DSKY), with units and meaning set by the selected noun.",
+    "The crew reads formatted decimal numbers here; the Inside the AGC slide shows the raw words inside memory."
   ),
   houston: explain(
     "What Houston can send",
     "Ground tracking can refine the spacecraft’s position and velocity. Mission Control sends updated numbers and instructions over the radio.",
-    "The crew can use a new target for minutes or hours. A steadying jet has to respond in a fraction of a second."
+    "A target update can wait minutes, while a steadying jet has to respond in a fraction of a second."
   ),
   farSide: explain(
     "When the Moon blocks the signal",
     "A direct radio link needs a clear path to Earth. Behind the Moon, rock blocks the signal regardless of how long the crew waits.",
-    "The travel times in this experiment assume an unobstructed path."
+    "The light-time readout assumes an unobstructed path to Earth."
   ),
   interrupt: explain(
     "Ten steering checks each second",
@@ -274,13 +274,13 @@ const concepts = {
   ),
   octal: explain(
     "Why the display uses groups of three",
-    "Three bits can represent eight values. Read a lit bit as 4, 2 or 1 from left to right and add them. A group of 101 reads as 5.",
+    "Three bits represent eight values: read each lit bit as 4, 2, or 1 from left to right and add them, so 101 reads as 5.",
     "Five octal digits are enough to write all 15 data bits. The separate parity bit checks for errors."
   ),
   sign: explain(
     "Why all the bits flip",
     "One’s complement uses the pattern opposite the positive number for its negative. In a 15-bit word the two patterns add to 32,767.",
-    "Flipping all zeros gives all ones. Both patterns represent zero. The slider uses positive zero."
+    "Flipping all zeros gives all ones, so zero has two patterns; the slider uses positive zero."
   ),
   accumulator: explain(
     "A · accumulator",
@@ -289,7 +289,7 @@ const concepts = {
   ),
   low: explain(
     "L · lower word",
-    "One word can be too coarse for navigation. The computer can keep the less significant part of a calculation in L.",
+    "One word can be too coarse for navigation, so the computer stores the extra lower digits of a calculation in L.",
     "A and L together can represent a result with more precision than either alone."
   ),
   returnAddress: explain(
@@ -304,13 +304,13 @@ const concepts = {
   ),
   requested: explain(
     "A hundred milliseconds of computer time",
-    "The gold bar adds the time needed by guidance, radar interruptions and background work. A demand of 105% means 105 milliseconds of work arrive every 100 milliseconds.",
+    "The gold bar adds the time needed by guidance, radar interruptions, and background work. A demand of 105% means 105 ms of work arrive every 100 ms.",
     "A backlog can fill the computer’s job slots. Compare Normal with Overload to see when new jobs start arriving faster than the computer can finish them."
   ),
   retained: explain(
-    "What survives the restart?",
-    "The restart keeps critical guidance work and discards lower priority jobs. Radar interruptions still take processor time even while those jobs are gone.",
-    "Try increasing the guidance demand. If the protected work alone fills the computer, dropping background jobs can’t clear the backlog."
+    "What survives the restart",
+    "A restart keeps critical guidance work and discards lower-priority jobs, though radar interruptions still take processor time.",
+    "Try increasing the guidance demand: if the protected work alone fills the computer, dropping background jobs cannot clear the backlog."
   ),
   radarCost: explain(
     "Why an unused radar costs time",
@@ -325,7 +325,7 @@ const concepts = {
   vector: explain(
     "1201 · nowhere to do the math",
     "A vector accumulator is scratch space for calculations such as position and velocity. Some jobs need one of these five areas as well as a Core Set.",
-    "In the 1201 example there is still time left in the interval. The missing resource is a place to work."
+    "In the 1201 example, time remains in the 100 ms cycle, so the missing resource is workspace rather than CPU time."
   ),
   nav: explain(
     "Navigation · where are we?",
@@ -361,46 +361,46 @@ const concepts = {
   loop: {
     title: "The guidance loop",
     summary:
-      "The Saturn V’s Launch Vehicle Digital Computer (LVDC) uses the ST-124M inertial platform. Each Apollo spacecraft has its own AGC. Sensors feed counters, navigation estimates motion, guidance sets a target and the autopilot commands the hardware.",
+      "The Saturn V’s Launch Vehicle Digital Computer (LVDC) uses the ST-124M inertial platform, while each Apollo spacecraft carries its own AGC. Sensors feed counters, navigation estimates motion, guidance sets a target, and the autopilot commands the hardware.",
     keyTakeaway:
-      "The next sensor sample measures the effect of that command. The crew uses the display and keyboard (DSKY) to select programs and inspect the result.",
+      "The next sensor sample measures the effect of that command, and the crew uses the display and keyboard (DSKY) to select programs and inspect results.",
   },
   radio: {
     title: "The fastest possible reply",
     summary:
-      "S-band carries voice, telemetry and commands. Even an instant reply has to make two trips at light speed. Eagle’s digital autopilot runs on a local timer interrupt (T5RUPT) every 100 milliseconds.",
+      "S-band carries voice, telemetry, and commands, and even an instant reply has to make two trips at light speed. Eagle’s digital autopilot runs locally on a 100 ms timer interrupt (T5RUPT).",
     formula: "t_{reply} = 2d/c",
     keyTakeaway:
-      "Houston can update targets. The spacecraft handles each steering correction, even behind the Moon or during radio blackout.",
+      "Houston can update targets, while the spacecraft handles each steering correction, even behind the Moon or during radio blackout.",
   },
   word: {
     title: "One’s complement",
     summary:
-      "The left bit gives the sign. Invert all 15 bits to negate a number. This leaves two ways to write zero, all zeros and all ones. Three bits make one octal digit.",
+      "The left bit gives the sign, and inverting all 15 bits negates the number. That leaves two ways to write zero (all zeros and all ones), and every three bits make one octal digit.",
     keyTakeaway:
-      "Block II has 2,048 words of writable memory and 36,864 words of fixed rope memory. The A register holds arithmetic results, L extends precision, Q holds a return address and Z points to the next instruction.",
+      "Block II has 2,048 words of writable memory and 36,864 words of fixed rope memory. The A register holds arithmetic results, L extends precision, Q holds a return address, and Z points to the next instruction.",
   },
   pools: {
     title: "Two kinds of workspace",
     summary:
-      "The Executive needs a Core Set to track each job. Some calculations also need a vector accumulator (VAC). If a job cannot get a Core Set, the computer signals 1202. No free VAC means 1201. Compare the two alarm examples to see which pool runs out.",
+      "The Executive needs a Core Set to track each job, and some calculations also need a vector accumulator (VAC). Running out of Core Sets triggers alarm 1202; running out of VACs triggers 1201.",
     keyTakeaway:
-      "This teaching model estimates job demand from CPU load. Real alarms depend on resource requests and timing. Sync estimates the split from the live total.",
+      "Job counts here are estimated from CPU load (and Sync splits the live total); real alarms depend on exact resource requests and timing.",
   },
   restart: {
     title: "BAILOUT and restart protection",
     summary:
-      "Restart tables tell the Executive which critical tasks to resume. Periodic interrupts keep the autopilot running. A background display update can wait.",
+      "Restart tables tell the Executive which critical tasks to resume, periodic interrupts keep the autopilot running, and background display updates wait.",
     keyTakeaway:
-      "Shedding display work only helps if the remaining jobs fit. Set guidance to 80% on the previous slide and radar to 25% to see a persistent overload.",
+      "Shedding display work only helps if the remaining jobs fit. Select No margin to see an overload a restart cannot clear.",
   },
   plane: {
     title: "The coast band",
     summary:
-      "Each boundary shifts with rate because the jets need time to stop rotation. Inside the band the jets stay off. Outside it the sign tells the autopilot which direction to fire.",
+      "Each boundary shifts with rate because the jets need time to stop rotation. Inside the band the jets stay off; outside it, the sign tells the autopilot which way to fire.",
     formula: "e_{\\pm}=k_1 \\dot e + k_2 \\dot e |\\dot e| \\pm d",
     keyTakeaway:
-      "A wide band saves propellant when small pointing errors matter less. The plot shows the powered band. Both decisions use the same point.",
+      "A wide band saves propellant when small pointing errors matter less. The plot draws the powered band, and both bands evaluate the same point.",
   },
 };
 
@@ -493,7 +493,7 @@ function setup(f: VolvelleFigure, edit: Edit<Key>) {
     "Crew display",
     "Live DSKY",
     `
- ${text(24, 33, "Display &amp; keyboard")}${link("loop")}
+ ${text(24, 33, "Display and keyboard")}${link("loop")}
  <rect x="25" y="51" width="300" height="164" rx="6" fill="#071921" stroke="${line}"/>
  ${["Program", "Verb", "Noun"].map((label, i) => inspect(["program", "verb", "noun"][i], label, text(79 + i * 97, 73, label, dim, 14, "middle") + field("key" + i, 79 + i * 97, 105, 23, "middle", 600))).join("")}
  <path d="M45 117H305" stroke="${line}"/>
@@ -729,7 +729,7 @@ function setup(f: VolvelleFigure, edit: Edit<Key>) {
               ? "Live · LVDC steering"
               : "Live · AGC onboard"
             : "No live flight",
-          "Verb selects an action, noun its data",
+          "Verb picks an action; noun picks the data",
           ice
         ),
       });
@@ -926,7 +926,7 @@ function setup(f: VolvelleFigure, edit: Edit<Key>) {
             alarm ? "Alarm " + a.alarmCode + " · priority restart" : "All six jobs running",
             alarm
               ? "The autopilot keeps checking attitude every 100 ms"
-              : "No work has to be dropped",
+              : "Nothing needs to be dropped",
             alarm ? gold : mint
           ),
         });

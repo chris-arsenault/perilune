@@ -113,7 +113,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "CISLUNAR",
         paragraphs: [
-          "The trip from the Earth to the Moon. The rocket's third stage fires once more to leave Earth orbit using the propellant left after launch. Columbia then turns around, docks with Eagle and pulls it free. About three days of coasting follow (with a midcourse trim), a far-side burn (LOI-1) captures them into lunar orbit followed by LOI-2 circularization, and Eagle undocks, unfolds its landing legs, and fires DOI to drop toward the surface.",
+          "The trip from Earth to the Moon. The rocket's third stage fires once more to leave Earth orbit using the propellant left after launch. Columbia then turns around, docks with Eagle, and pulls it free. After about three days of coasting and a small course trim, a burn behind the Moon (LOI-1) captures both spacecraft into lunar orbit and LOI-2 makes the orbit circular near 110 km. Eagle then undocks, unfolds its landing legs, and fires its descent engine to drop toward the surface.",
         ],
         terms: [
           {
@@ -154,7 +154,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "HIGH GATE",
-            text: "About 2.3 km up. Eagle tips upright and the crew see the landing site for the first time.",
+            text: "About 2.3 km up. Eagle tips upright and the crew sees the landing site for the first time.",
           },
           { term: "LOW GATE", text: "About 150 m up, passing a boulder field on the way in." },
           { term: "HOVER", text: "The last half minute or so before touchdown." },
@@ -322,7 +322,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "TGT", text: "Landing only: how far away the landing site is, and which way." },
           {
             term: "RNG / CLS",
-            text: "Lunar Ascent & Rendezvous only: slant range and closing rate to CSM-107 Columbia tracked by the Rendezvous Radar.",
+            text: "Lunar Ascent and Rendezvous only: slant range and closing rate to Columbia tracked by the Rendezvous Radar.",
           },
           {
             term: "ERTH / HRNT / G-LD / SINK",
@@ -410,7 +410,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         terms: [
           {
             term: "P11 / P15",
-            text: "CMC Colossus Launch & TLI Monitor while IBM LVDC steers Saturn V (and CMC BACKUP in MANUAL, for TLI only with P15 running).",
+            text: "CMC Colossus Launch and TLI Monitor while IBM LVDC steers Saturn V (and CMC BACKUP in MANUAL, for TLI only with P15 running).",
           },
           {
             term: "P20 / P30 / P40",
@@ -422,7 +422,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "P12 / P32 – P35 / P41 (Ascent)",
-            text: "Luminary Lunar Ascent (P12) and Coelliptic Rendezvous: P32 CSI, P33 CDH, P34 26.6° TPI, P35 midcourse corrections (TPM), with P20 radar tracking and P41 executing each RCS burn. The crew flies braking & docking by hand.",
+            text: "Luminary Lunar Ascent (P12) and Coelliptic Rendezvous: P32 CSI, P33 CDH, P34 26.6° TPI, P35 midcourse corrections (TPM), with P20 radar tracking and P41 executing each RCS burn. The crew flies braking and docking by hand.",
           },
           {
             term: "P61 – P67 (Return)",
@@ -434,15 +434,15 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           },
           {
             term: "N40 / N62 / N68",
-            text: "N40 burn monitor (TIG/TGO, Vgo, accumulated ΔV); N62 velocity monitor (Launch: Vi, Hdot & Alt; Cislunar/Return: Speed, Alt & Moon Range); N68 lunar landing slant range, TGO & speed.",
+            text: "N40 burn monitor (TIG/TGO, Vgo, accumulated ΔV); N62 velocity monitor (Launch: Vi, Hdot, and Alt; Cislunar/Return: Speed, Alt, and Moon Range); N68 lunar landing slant range, TGO, and speed.",
           },
           {
             term: "N54 / N64 / N67 / N76 / N81",
-            text: "N54 range, rate & elevation of Columbia; N64 Approach LPD or Entry G-load/Vi/range; N67 Final Phase Range-to-go to Hornet (km), Alt (0.1 km) & Speed (m/s); N76 P12 lunar ascent monitor; N81 burn ΔV load (CMC) or next rendezvous burn (LGC).",
+            text: "N54 range, rate, and elevation of Columbia; N64 Approach LPD or Entry G-load/Vi/range; N67 Final Phase Range-to-go to Hornet (km), Alt (0.1 km), and Speed (m/s); N76 P12 lunar ascent monitor; N81 burn ΔV load (CMC) or next rendezvous burn (LGC).",
           },
           {
             term: "N11 / N22 / N33 / N37 / N65 / N74 / N93 / N95",
-            text: "PAD-entry & timing Nouns: N11 CSI time; N22 burn/separation gimbal angles; N33 ignition or liftoff time; N37 TPI time; N65 computer clock (h/min/s); N74 P12/P41 ignition countdown & Vgo; N93 IMU platform torquing angles; N95 injection velocity-to-be-gained (ft/s).",
+            text: "PAD-entry and timing Nouns: N11 CSI time; N22 burn/separation gimbal angles; N33 ignition or liftoff time; N37 TPI time; N65 computer clock (h/min/s); N74 P12/P41 ignition countdown and Vgo; N93 IMU platform torquing angles; N95 injection velocity-to-be-gained (ft/s).",
           },
         ],
       },
@@ -589,7 +589,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
           { term: "W and S", text: "Pitch, in MANUAL." },
           {
             term: "A and D",
-            text: "Roll in MANUAL (and roll CM-107's lifting bank angle during hypersonic reentry).",
+            text: "Roll in MANUAL (and roll Columbia's lifting bank angle during atmospheric entry).",
           },
           { term: "Q and E", text: "Yaw, in MANUAL." },
         ],
@@ -612,12 +612,12 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       {
         heading: "Packages used",
         paragraphs: [
-          "Perilune runs entirely in your browser and uses three standalone engines for its learning diagrams and adaptive music:",
+          "Perilune runs entirely in your browser and uses two standalone engines for its learning diagrams and adaptive music:",
         ],
         terms: [
           {
             term: "Volvelle",
-            text: "Draws the interactive diagrams, plots and experiments in all four mission whiteboards.",
+            text: "Draws the interactive diagrams, plots, and experiments in all four mission whiteboards.",
             href: "https://volvelle.ahara.io",
             linkLabel: "volvelle.ahara.io",
           },

@@ -27,7 +27,7 @@ importers:
         version: https://codeload.github.com/chris-arsenault/voltaflora/tar.gz/6d8be0d0689de3d5bb39dd817fe8fc660d4b9d51#path:/frontend(patch_hash=268eeb606cb5e74979b121bcdcd48fce8ab6514124b9a91f1614dc84134f3e48)(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       volvelle:
         specifier: github:chris-arsenault/volvelle#main&path:/frontend
-        version: https://codeload.github.com/chris-arsenault/volvelle/tar.gz/9c9bc371aa3f6f01579b6c7afcb5a4b938d75b35#path:/frontend(react@19.3.1)
+        version: https://codeload.github.com/chris-arsenault/volvelle/tar.gz/ba84dff862ba9a75aa66790f948cd4eba1dfeb4b#path:/frontend(react@19.3.1)
     devDependencies:
       '@eslint/js':
         specifier: ^9.25.0
@@ -1520,8 +1520,8 @@ packages:
       react: ^19.0.0
       react-dom: ^19.0.0
 
-  volvelle@https://codeload.github.com/chris-arsenault/volvelle/tar.gz/9c9bc371aa3f6f01579b6c7afcb5a4b938d75b35#path:/frontend:
-    resolution: {path: /frontend, tarball: https://codeload.github.com/chris-arsenault/volvelle/tar.gz/9c9bc371aa3f6f01579b6c7afcb5a4b938d75b35}
+  volvelle@https://codeload.github.com/chris-arsenault/volvelle/tar.gz/ba84dff862ba9a75aa66790f948cd4eba1dfeb4b#path:/frontend:
+    resolution: {path: /frontend, tarball: https://codeload.github.com/chris-arsenault/volvelle/tar.gz/ba84dff862ba9a75aa66790f948cd4eba1dfeb4b}
     version: 0.3.0
     peerDependencies:
       react: '>=18.0.0'
@@ -2845,7 +2845,7 @@ snapshots:
       - immer
       - use-sync-external-store
 
-  volvelle@https://codeload.github.com/chris-arsenault/volvelle/tar.gz/9c9bc371aa3f6f01579b6c7afcb5a4b938d75b35#path:/frontend(react@19.3.1):
+  volvelle@https://codeload.github.com/chris-arsenault/volvelle/tar.gz/ba84dff862ba9a75aa66790f948cd4eba1dfeb4b#path:/frontend(react@19.3.1):
     dependencies:
       '@types/d3-scale': 4.0.9
       '@types/d3-shape': 3.2.0

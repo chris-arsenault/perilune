@@ -62,7 +62,7 @@ import {
   ATMOSPHERE_SPHERE_VS,
   AtmospherePipeline,
 } from "./atmospherePipeline";
-import { BloomPipeline, type HdrFilmicCompositeOptions } from "./bloomPipeline";
+import { BloomPipeline, type HdrFilmicCompositeOptions } from "../vector-engine";
 import {
   CAMERA_STAGE_PROFILES,
   CameraController,

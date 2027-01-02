@@ -12,7 +12,7 @@ export {
   BloomPipeline,
   type BloomPyramidLevelDim,
   type HdrFilmicCompositeOptions,
-} from "./bloomPipeline";
+} from "../vector-engine";
 export {
   CLASSIC_GRAPHICS_SETTINGS,
   DEFAULT_GRAPHICS_SETTINGS,

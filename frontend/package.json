@@ -1,36 +1,38 @@
 {
-  "name": "perilune-frontend",
+  "name": "perilune",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "packageManager": "pnpm@10.30.2",
+  "exports": {
+    "./vector": "./src/vector-engine/index.ts"
+  },
+  "files": [
+    "src/vector-engine/**/*.ts",
+    "!src/vector-engine/**/*.test.*"
+  ],
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && tsc -p tsconfig.vector.json --noEmit && vite build",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write --ignore-path ../.prettierignore .",
     "format:check": "prettier --check --ignore-path ../.prettierignore .",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -b && tsc -p tsconfig.vector.json --noEmit",
     "test": "vitest run",
     "test:sim": "vitest run --config vitest.sim.config.ts",
     "test:all": "vitest run && vitest run --config vitest.sim.config.ts",
     "test:watch": "vitest",
     "phone-check": "node scripts/phone-check.mjs"
   },
-  "dependencies": {
-    "driver.js": "1.14.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "voltaflora": "github:chris-arsenault/voltaflora#main&path:/frontend",
-    "volvelle": "github:chris-arsenault/volvelle#main&path:/frontend"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@eslint/js": "^9.25.0",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^5.1.1",
+    "driver.js": "1.14.0",
     "eslint": "^9.25.0",
     "eslint-config-prettier": "^10.1.2",
     "eslint-plugin-react-hooks": "^5.2.0",
@@ -38,9 +40,13 @@
     "globals": "^16.0.0",
     "happy-dom": "^17.4.4",
     "prettier": "^3.5.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.31.0",
     "vite": "^7.3.8",
-    "vitest": "^4.0.0"
+    "vitest": "^4.0.0",
+    "voltaflora": "github:chris-arsenault/voltaflora#main&path:/frontend",
+    "volvelle": "github:chris-arsenault/volvelle#main&path:/frontend"
   }
 }

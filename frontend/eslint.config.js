@@ -12,6 +12,7 @@ import tseslint from "typescript-eslint";
  */
 const ALLOWED_IMPORTS = {
   contracts: [],
+  "vector-engine": [],
   agc: ["contracts"],
   lvdc: ["contracts"],
   physics: ["contracts"],
@@ -20,13 +21,14 @@ const ALLOWED_IMPORTS = {
   "mission-control": ["contracts", "physics"],
   radio: ["contracts", "physics"],
   sim: ["contracts", "agc", "lvdc", "physics", "fsw", "crew", "mission-control", "radio"],
-  renderer: ["contracts"],
+  renderer: ["contracts", "vector-engine"],
   audio: ["contracts"],
   ui: ["contracts", "renderer", "audio"],
 };
 
 const REACT_FREE = new Set([
   "contracts",
+  "vector-engine",
   "agc",
   "lvdc",
   "physics",
@@ -113,6 +115,13 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
+    },
+  },
+  {
+    files: ["src/vector-engine/**/*.ts"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: globals.browser,
     },
   },
   {

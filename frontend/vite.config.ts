@@ -20,7 +20,7 @@ export default defineConfig({
             return "vendor-react";
           }
           if (id.includes("node_modules/volvelle/")) return "learning-volvelle";
-          if (id.includes("/src/renderer/")) {
+          if (id.includes("/src/renderer/") || id.includes("/src/vector-engine/")) {
             return "renderer-webgl";
           }
           if (id.includes("node_modules/voltaflora") || id.includes("/src/audio/")) {

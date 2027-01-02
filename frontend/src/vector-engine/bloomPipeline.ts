@@ -1,33 +1,26 @@
 /**
  * Full-scene Linear HDR (`RGBA16F`) & Multi-Pass Dual-Kawase Optical Bloom +
- * AgX-Inspired Filmic Tone-Mapping Pipeline for WebGL2 (with exact Classic
- * half-resolution 2-iteration separable Gaussian bloom fallback).
+ * Configurable AgX-Inspired Filmic Tone-Mapping Pipeline for WebGL2 (with
+ * Classic half-resolution 2-iteration separable Gaussian bloom fallback and
+ * automatic `RGBA8` LDR fallback when `EXT_color_buffer_float` is absent).
  *
- * HDR Filmic Architecture (`graphics.hdrFilmicBloom === true`):
+ * HDR Filmic Architecture:
  *   1. Full-Scene HDR Target (`beginSceneHdr()`): binds full-resolution `RGBA16F`
- *      color + `DEPTH_COMPONENT24` target (`sceneFbo`) so additive plumes,
- *      volumetric Mach diamonds, and reentry plasma accumulate above `1.0`.
+ *      color + `DEPTH_COMPONENT24` target (`sceneFbo`) so additive glowing vectors
+ *      and fills accumulate linearly above `1.0`.
  *   2. Emissive Extraction (`beginExtraction()`): binds `1/2`-res `levels[0]`
- *      with depth occluders so solid spacecraft hulls mask blooms cleanly.
+ *      with depth buffer so 3D occluders mask blooms cleanly (or draws directly
+ *      with `depthTest: false` for 2D vector scenes).
  *   3. 4-Level Dual-Kawase Optical Bloom Pyramid (`composeHdrFilmic()`):
  *      `1/2 -> 1/4 -> 1/8 -> 1/16` downsample + weighted additive upsample
  *      combining a razor-tight phosphor core with wide silky optical halation.
- *   4. Subtle Horizontal Anamorphic Optical Streak (`1/4` res `streakFbo`):
- *      luminance-thresholded 9-tap horizontal flare triggered smoothly only on
- *      extreme-energy events (F-1 liftoff, J-2 staging, Max-Q, peak plasma).
- *   5. AgX-Inspired Filmic HDR Composite onto default framebuffer `null`:
- *      preserves exact `#05070b` void black and crisp midtones while rolling
- *      `> 1.0` HDR peaks smoothly toward incandescent white-gold, with subtle
- *      low-altitude Earth atmospheric aerial perspective.
- *
- * Classic Architecture (`graphics.hdrFilmicBloom === false`):
- *   - Passes 1–3 render directly onto default framebuffer `null`.
- *   - Pass 4 (`beginExtraction()` + `blurAndComposite()`) runs the exact
- *     classic 2-iteration separable 9-tap Gaussian blur (`levels[0] <-> scratch`)
- *     and additive HDR knee composite.
- *
- * Uses `RGBA16F` when `EXT_color_buffer_float` is available and FBOs pass
- * `checkFramebufferStatus`, falling back cleanly to `RGBA8` otherwise.
+ *   4. Optional Horizontal Anamorphic Optical Streak (`1/4` res `streakFbo`):
+ *      luminance-thresholded 9-tap horizontal flare gated by `anamorphicEnabled`
+ *      (defaults to `false` in 2D presets, `true` in 3D presets when
+ *      `anamorphicIntensity > 0.01`).
+ *   5. Configurable AgX-Inspired Filmic HDR Composite onto default framebuffer
+ *      `null`: preserves exact void black and crisp midtones while rolling
+ *      `> 1.0` HDR peaks smoothly along a configurable desaturation & shoulder curve.
  */
 
 import { createShaderProgram } from "./linePipeline";
@@ -45,11 +38,67 @@ import {
 export interface HdrFilmicCompositeOptions {
   bloomEnabled: boolean;
   bloomIntensity: number;
+  /**
+   * Explicitly enable or disable the horizontal anamorphic optical streak pass.
+   * When omitted (`undefined`), defaults to `true` so 3D callers controlling
+   * `anamorphicIntensity` directly preserve exact behavior; 2D presets default
+   * this to `false`.
+   */
+  anamorphicEnabled?: boolean;
   anamorphicIntensity: number;
   aerialHazeIntensity: number;
   aerialColorR: number;
   aerialColorG: number;
   aerialColorB: number;
+  /**
+   * AgX chromaticity desaturation strength in `[0, 1]`.
+   * Defaults to `1.0` (exact 3D filmic roll-off toward white-gold); lower
+   * values preserve vivid saturated neon hues in 2D vector scenes.
+   */
+  agxDesaturation?: number;
+  /**
+   * AgX C1-continuous rational shoulder knee in `[0.5, 0.99]`.
+   * Defaults to `0.82` (exact 3D Perilune shoulder).
+   */
+  agxShoulderKnee?: number;
+}
+
+/** Default 3D filmic composite preset matching Perilune's classic look. */
+export const DEFAULT_3D_HDR_COMPOSITE_OPTIONS: Readonly<HdrFilmicCompositeOptions> = {
+  bloomEnabled: true,
+  bloomIntensity: 0.9,
+  anamorphicEnabled: true,
+  anamorphicIntensity: 0,
+  aerialHazeIntensity: 0,
+  aerialColorR: 0.045,
+  aerialColorG: 0.145,
+  aerialColorB: 0.31,
+  agxDesaturation: 1.0,
+  agxShoulderKnee: 0.82,
+};
+
+/** Default 2D HD vector composite preset (`anamorphicEnabled: false`, vivid hue retention). */
+export const DEFAULT_2D_HDR_COMPOSITE_OPTIONS: Readonly<HdrFilmicCompositeOptions> = {
+  bloomEnabled: true,
+  bloomIntensity: 0.75,
+  anamorphicEnabled: false,
+  anamorphicIntensity: 0,
+  aerialHazeIntensity: 0,
+  aerialColorR: 0,
+  aerialColorG: 0,
+  aerialColorB: 0,
+  agxDesaturation: 0.35,
+  agxShoulderKnee: 0.86,
+};
+
+/** Create a mutable `HdrFilmicCompositeOptions` object from a `"2d"` (default) or `"3d"` preset. */
+export function createHdrCompositeOptions(
+  overrides?: Partial<HdrFilmicCompositeOptions>,
+  preset: "2d" | "3d" = "2d"
+): HdrFilmicCompositeOptions {
+  const base =
+    preset === "3d" ? DEFAULT_3D_HDR_COMPOSITE_OPTIONS : DEFAULT_2D_HDR_COMPOSITE_OPTIONS;
+  return { ...base, ...overrides };
 }
 
 /** Resolution descriptor for a single Dual-Kawase bloom pyramid mip level. */
@@ -80,7 +129,7 @@ export class BloomPipeline {
   private readonly compTexLoc: WebGLUniformLocation | null;
   private readonly compIntensityLoc: WebGLUniformLocation | null;
 
-  // Phase 3 Dual-Kawase pyramid, anamorphic streak & AgX filmic HDR composite programs
+  // Dual-Kawase pyramid, anamorphic streak & AgX filmic HDR composite programs
   private readonly kawaseDownProg: WebGLProgram;
   private readonly kdTexLoc: WebGLUniformLocation | null;
   private readonly kdHalfPixelLoc: WebGLUniformLocation | null;
@@ -105,6 +154,8 @@ export class BloomPipeline {
   private readonly hcAnamorphicIntensityLoc: WebGLUniformLocation | null;
   private readonly hcAerialHazeLoc: WebGLUniformLocation | null;
   private readonly hcAerialColorLoc: WebGLUniformLocation | null;
+  private readonly hcAgxDesatLoc: WebGLUniformLocation | null;
+  private readonly hcAgxKneeLoc: WebGLUniformLocation | null;
 
   private readonly emptyVao: WebGLVertexArrayObject;
 
@@ -114,7 +165,7 @@ export class BloomPipeline {
   private sceneDepthRb: WebGLRenderbuffer | null = null;
 
   // 4-level Dual-Kawase pyramid (1/2, 1/4, 1/8, 1/16), with depth buffer on levels[0]
-  private readonly levels: PyramidLevel[] = [
+  private readonly levels: [PyramidLevel, PyramidLevel, PyramidLevel, PyramidLevel] = [
     { fbo: null, tex: null, width: 0, height: 0 },
     { fbo: null, tex: null, width: 0, height: 0 },
     { fbo: null, tex: null, width: 0, height: 0 },
@@ -131,7 +182,12 @@ export class BloomPipeline {
   private streakTex: WebGLTexture | null = null;
 
   // Pre-allocated public dimension view (zero per-frame allocations)
-  private readonly levelDimsCache: Array<{ width: number; height: number }> = [
+  private readonly levelDimsCache: [
+    { width: number; height: number },
+    { width: number; height: number },
+    { width: number; height: number },
+    { width: number; height: number },
+  ] = [
     { width: 0, height: 0 },
     { width: 0, height: 0 },
     { width: 0, height: 0 },
@@ -185,6 +241,8 @@ export class BloomPipeline {
     );
     this.hcAerialHazeLoc = gl.getUniformLocation(this.hdrCompositeProg, "uAerialHaze");
     this.hcAerialColorLoc = gl.getUniformLocation(this.hdrCompositeProg, "uAerialColor");
+    this.hcAgxDesatLoc = gl.getUniformLocation(this.hdrCompositeProg, "uAgxDesaturation");
+    this.hcAgxKneeLoc = gl.getUniformLocation(this.hdrCompositeProg, "uAgxShoulderKnee");
 
     const vao = gl.createVertexArray();
     if (!vao) {
@@ -220,8 +278,12 @@ export class BloomPipeline {
   /** Inspect current 4-level Dual-Kawase pyramid dimensions (`1/2, 1/4, 1/8, 1/16`). */
   getPyramidDimensions(): readonly BloomPyramidLevelDim[] {
     for (let i = 0; i < PYRAMID_LEVEL_COUNT; i++) {
-      this.levelDimsCache[i].width = this.levels[i].width;
-      this.levelDimsCache[i].height = this.levels[i].height;
+      const dst = this.levelDimsCache[i];
+      const src = this.levels[i];
+      if (dst && src) {
+        dst.width = src.width;
+        dst.height = src.height;
+      }
     }
     return this.levelDimsCache;
   }
@@ -310,6 +372,10 @@ export class BloomPipeline {
     }
 
     for (let i = 0; i < PYRAMID_LEVEL_COUNT; i++) {
+      const lvl = this.levels[i];
+      if (!lvl) {
+        continue;
+      }
       const divisor = 1 << (i + 1);
       const w = Math.max(2, Math.floor(mainW / divisor));
       const h = Math.max(2, Math.floor(mainH / divisor));
@@ -323,10 +389,10 @@ export class BloomPipeline {
         this.releaseTargets();
         return false;
       }
-      this.levels[i].fbo = fbo;
-      this.levels[i].tex = tex;
-      this.levels[i].width = w;
-      this.levels[i].height = h;
+      lvl.fbo = fbo;
+      lvl.tex = tex;
+      lvl.width = w;
+      lvl.height = h;
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
@@ -399,7 +465,7 @@ export class BloomPipeline {
     return true;
   }
 
-  /** Bind full-resolution HDR scene framebuffer (`sceneFbo`) for Passes 1–3. */
+  /** Bind full-resolution HDR scene framebuffer (`sceneFbo`) for main scene passes. */
   beginSceneHdr(): boolean {
     if (!this.ready || !this.sceneFbo) {
       return false;
@@ -494,7 +560,7 @@ export class BloomPipeline {
    *      and weighted additive Dual-Kawase upsample (`3->2->1`, plus tight phosphor `0`
    *      + wide pyramid `1` -> `classicScratchFbo`).
    *   2. Composites `sceneTex + bloom + anamorphic + aerialHaze` onto default
-   *      framebuffer `null` through the AgX-inspired filmic HDR tone mapper.
+   *      framebuffer `null` through the configurable AgX-inspired filmic HDR tone mapper.
    */
   composeHdrFilmic(
     mainWidthPx: number,
@@ -533,7 +599,10 @@ export class BloomPipeline {
     gl.activeTexture(gl.TEXTURE0);
 
     const bloomActive = opts.bloomEnabled && opts.bloomIntensity > 0.001;
-    const anamorphicActive = bloomActive && opts.anamorphicIntensity > 0.01;
+    const anamorphicEnabled = opts.anamorphicEnabled ?? true;
+    const anamorphicActive = bloomActive && anamorphicEnabled && opts.anamorphicIntensity > 0.01;
+    const agxDesat = Math.max(0, Math.min(1, opts.agxDesaturation ?? 1.0));
+    const agxKnee = Math.max(0.5, Math.min(0.99, opts.agxShoulderKnee ?? 0.82));
 
     if (bloomActive) {
       // 1. 4-Level Dual-Kawase Downsample: 1/2 -> 1/4 -> 1/8 -> 1/16
@@ -543,6 +612,9 @@ export class BloomPipeline {
       for (let i = 0; i < PYRAMID_LEVEL_COUNT - 1; i++) {
         const src = this.levels[i];
         const dst = this.levels[i + 1];
+        if (!src || !dst) {
+          continue;
+        }
         gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
         gl.viewport(0, 0, dst.width, dst.height);
         gl.bindTexture(gl.TEXTURE_2D, src.tex);
@@ -606,7 +678,7 @@ export class BloomPipeline {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // 4. AgX-Inspired Filmic HDR Composite onto default framebuffer `null`
+    // 4. Configurable AgX-Inspired Filmic HDR Composite onto default framebuffer `null`
     gl.disable(gl.BLEND);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, mainWidthPx, mainHeightPx);
@@ -629,6 +701,8 @@ export class BloomPipeline {
     gl.uniform1f(this.hcAnamorphicIntensityLoc, anamorphicActive ? opts.anamorphicIntensity : 0.0);
     gl.uniform1f(this.hcAerialHazeLoc, Math.max(0, Math.min(1, opts.aerialHazeIntensity)));
     gl.uniform3f(this.hcAerialColorLoc, opts.aerialColorR, opts.aerialColorG, opts.aerialColorB);
+    gl.uniform1f(this.hcAgxDesatLoc, agxDesat);
+    gl.uniform1f(this.hcAgxKneeLoc, agxKnee);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -652,6 +726,9 @@ export class BloomPipeline {
 
     for (let i = 0; i < PYRAMID_LEVEL_COUNT; i++) {
       const lvl = this.levels[i];
+      if (!lvl) {
+        continue;
+      }
       if (lvl.fbo) gl.deleteFramebuffer(lvl.fbo);
       if (lvl.tex) gl.deleteTexture(lvl.tex);
       lvl.fbo = null;

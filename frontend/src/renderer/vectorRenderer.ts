@@ -27,7 +27,7 @@ import {
   type ViewportSafeArea,
 } from "../contracts";
 import { AtmospherePipeline } from "./atmospherePipeline";
-import { BloomPipeline, type HdrFilmicCompositeOptions } from "./bloomPipeline";
+import { BloomPipeline, type HdrFilmicCompositeOptions } from "../vector-engine";
 import { CameraController } from "./camera";
 import { createDefaultOverlayFlags } from "./dynamicOverlay";
 import {

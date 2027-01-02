@@ -3,21 +3,9 @@
  * "Chimera" super-HD wireframe aesthetic.
  */
 
-export type Rgba = readonly [number, number, number, number];
-export type Rgb = readonly [number, number, number];
+import { hexToRgba, withAlpha, type Rgb, type Rgba } from "../vector-engine";
 
-export function hexToRgba(hex: string, alpha = 1): Rgba {
-  const clean = hex.startsWith("#") ? hex.slice(1) : hex;
-  const value = Number.parseInt(clean, 16);
-  const r = ((value >> 16) & 0xff) / 255;
-  const g = ((value >> 8) & 0xff) / 255;
-  const b = (value & 0xff) / 255;
-  return [r, g, b, alpha];
-}
-
-export function withAlpha(color: Rgba, alpha: number): Rgba {
-  return [color[0], color[1], color[2], alpha];
-}
+export { hexToRgba, withAlpha, type Rgb, type Rgba };
 
 export const PALETTE = {
   /** Matte deep-space void for background clear & Pass 1 solid depth occluder. */
